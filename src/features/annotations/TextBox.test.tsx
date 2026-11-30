@@ -153,7 +153,9 @@ describe("typing a new text box directly on the page (#719, B2-30)", () => {
     fireEvent.pointerUp(layer()!, pointer(100, 100));
     const textarea = await editor();
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(textarea).toHaveFocus();
+    // The editor takes the focus in its mount effect, which React runs after the commit that puts the
+    // textarea in the DOM: on a busy machine `findByRole` can return between the two (#763).
+    await waitFor(() => expect(textarea).toHaveFocus());
     expect(layer()).toBeNull();
 
     const bar = within(await toolbar());
