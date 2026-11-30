@@ -173,7 +173,7 @@ describe("correcting recognised text in the invisible text layer (#749, B7-12)",
     await user.click(await screen.findByRole("menuitem", { name: "修正辨識的文字" }));
 
     const firstWordBtn = await screen.findByRole("button", { name: /Hel1o/ });
-    const renderCallsBefore = vi.mocked(renderer.render).mock.calls.length;
+    const callsBefore = vi.mocked(renderer.render).mock.calls.length;
 
     await user.click(firstWordBtn);
 
@@ -182,9 +182,16 @@ describe("correcting recognised text in the invisible text layer (#749, B7-12)",
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("toolbar", { name: strings.annotations.textBoxEditor.toolbarLabel })).toBeNull();
     expect(screen.getByText("只改搜尋與複製用的字，畫面不會改變")).toBeInTheDocument();
-    expect(textbox).toHaveFocus();
+    // The editor takes the focus in its mount effect, after the commit that `findByRole` may return on (#763).
+    await waitFor(() => expect(textbox).toHaveFocus());
     expect(textbox).toHaveValue("Hel1o");
-    expect(vi.mocked(renderer.render).mock.calls.length).toBe(renderCallsBefore);
+    // No `withoutAnnotations` patch under the editor: the recognised text is invisible. Count only patch
+    // renders: on a slow machine the page itself may still be rendering at this point (#766).
+    const patches = vi
+      .mocked(renderer.render)
+      .mock.calls.slice(callsBefore)
+      .filter(([request]) => request.withoutAnnotations === true);
+    expect(patches).toHaveLength(0);
 
     await expectAccessible(document.body);
 
