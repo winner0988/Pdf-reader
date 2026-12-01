@@ -149,3 +149,4 @@ pdf_worker（engine/edit_text.rs）
 - **畫面**：
   - `src/features/editText/EditText.test.tsx`：開關、列行、拒絕原因、輸入法、`Esc`、正規化、原字型直接套用、替代與改選字型、太長與碰到右邊、驗證與錯誤、簽章與禁止修改、整頁不能改，並附 axe 檢查。
   - `src/features/editText/model.test.ts`：正規化、驗證、行長、說明、錯誤訊息。
+- **E2E**：`tests/e2e/edit-page-text.spec.ts` 在真正的 app 裡打開 `benign/contract-v1.pdf`，把第 1 條的「Alpha Corp」改成「Delta Corp」（用原字型，按一次 `Enter`）。接著搜尋、復原、重做，另存複本後重開。結果：新字搜得到，舊字搜不到，其他行都還在，改過的那一行還可以再改。
