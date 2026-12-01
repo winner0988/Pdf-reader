@@ -161,7 +161,7 @@ async function heldOpen() {
 }
 
 describe("editing a line of the page's text (B7-13, #750)", () => {
-  it("is turned on from the toolbar, the menu or the palette, lists the lines, says why one cannot be edited, and Esc turns it off", async () => {
+  it("is turned on from the toolbar, lists the lines, says why one cannot be edited, and Esc turns it off", async () => {
     const { editing, user } = await setup();
 
     const button = screen.getByRole("button", { name: t.tool });
@@ -184,6 +184,10 @@ describe("editing a line of the page's text (B7-13, #750)", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("button", { name: t.lineLabel("Hello World") })).toBeNull());
     expect(button).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("is turned on from the More menu and the command palette too", async () => {
+    const { user } = await setup();
 
     // The "⋯" menu has it next to correcting recognised text.
     await user.click(screen.getByRole("button", { name: strings.toolbar.more }));

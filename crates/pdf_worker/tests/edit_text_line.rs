@@ -518,13 +518,19 @@ fn refusals_pdf() -> Vec<u8> {
         BT /F1 12 Tf 72 610 Td 2 Tr (Filled Stroked) Tj ET\n\
         BT /T3 24 Tf 72 560 Td (aa) Tj ET\n\
         BT /V1 20 Tf 400 700 Td <7E3D66F8> Tj ET\n\
-        BT /F1 12 Tf 72 500 Td 0 Tr (Plain Line) Tj ET\n";
+        BT /F1 12 Tf 72 500 Td 0 Tr (Plain Line) Tj ET\n\
+        q BT /F1 12 Tf 72 460 Td 4 Tr (Fill Clip) Tj ET Q\n\
+        q BT /F1 12 Tf 72 430 Td 5 Tr (Stroke Clip) Tj ET Q\n\
+        q BT /F1 12 Tf 72 400 Td 6 Tr (Both Clip) Tj ET Q\n\
+        BT /C1 12 Tf 72 370 Td (ABC) Tj ET\n\
+        BT /N1 12 Tf 72 340 Td <00410042> Tj ET\n\
+        BT /H1 20 Tf 72 300 Td <7E3D66F8> Tj ET\n";
     let charproc = "1000 0 0 0 1000 1000 d1\n0 0 1000 1000 re f\n";
     common::build_pdf(&[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
-         /Resources << /Font << /F1 5 0 R /T3 6 0 R /V1 8 0 R >> >> >>"
+         /Resources << /Font << /F1 5 0 R /T3 6 0 R /V1 8 0 R /C1 11 0 R /N1 12 0 R /H1 15 0 R >> >> >>"
             .into(),
         stream("", content),
         HELVETICA.into(),
@@ -543,11 +549,31 @@ fn refusals_pdf() -> Vec<u8> {
         "<< /Type /FontDescriptor /FontName /MingLiU /Flags 6 /FontBBox [0 -200 1000 800] \
          /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>"
             .into(),
+        // A custom encoding without ToUnicode: glyph names no table knows.
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /FirstChar 65 /LastChar 67 \
+         /Widths [600 600 600] /Encoding << /Type /Encoding /Differences [65 /gx1 /gx2 /gx3] >> >>"
+            .into(),
+        // Type 0 with Identity-H and no ToUnicode: CIDs that say nothing about the characters.
+        "<< /Type /Font /Subtype /Type0 /BaseFont /NoMap /Encoding /Identity-H \
+         /DescendantFonts [13 0 R] >>"
+            .into(),
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /NoMap \
+         /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
+         /FontDescriptor 14 0 R /DW 600 >>"
+            .into(),
+        "<< /Type /FontDescriptor /FontName /NoMap /Flags 32 /FontBBox [0 -200 1000 800] \
+         /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>"
+            .into(),
+        // No ToUnicode either, but a collection MuPDF has a table for; MuPDF draws it with a
+        // builtin font, under that font's name.
+        "<< /Type /Font /Subtype /Type0 /BaseFont /MingLiU /Encoding /UniCNS-UCS2-H \
+         /DescendantFonts [9 0 R] >>"
+            .into(),
     ])
 }
 
 #[test]
-fn refuses_invisible_clipping_outlined_type3_and_vertical_lines_and_leaves_the_page() {
+fn refuses_invisible_clipping_outlined_type3_vertical_and_unreadable_lines_and_leaves_the_page() {
     let guard = common::temp_pdf("edit-line-refusals", &refusals_pdf());
     let mut host = new_host();
     let doc = open(&mut host, &guard);
@@ -568,6 +594,37 @@ fn refuses_invisible_clipping_outlined_type3_and_vertical_lines_and_leaves_the_p
         Some(EditableLineRefusal::RenderMode)
     );
     assert_eq!(refusal("Plain Line"), None);
+    // Filled, stroked, or both, and added to the clip (4 to 6 Tr).
+    for text in ["Fill Clip", "Stroke Clip", "Both Clip"] {
+        assert_eq!(
+            refusal(text),
+            Some(EditableLineRefusal::RenderMode),
+            "{text}"
+        );
+    }
+    // The characters of a custom encoding without ToUnicode cannot be read, in a simple font
+    // (on 370) and in a Type 0 font (on 340).
+    let on_baseline = |baseline: f32| {
+        let y = 792.0 - baseline;
+        listed
+            .iter()
+            .find(|l| (l.rect.x0 - 72.0).abs() < 1.0 && l.rect.y0 < y && l.rect.y1 > y)
+            .unwrap_or_else(|| panic!("no line on {baseline}: {listed:?}"))
+    };
+    for baseline in [370.0, 340.0] {
+        assert_eq!(
+            on_baseline(baseline).refusal,
+            Some(EditableLineRefusal::UnknownCharacters),
+            "{:?}",
+            on_baseline(baseline)
+        );
+    }
+    // Readable from Adobe-CNS1's table, but drawn by a font MuPDF put in, under its own name, on
+    // a page with a font whose characters are guessed: it cannot be told from one of those.
+    assert_eq!(
+        refusal("總書"),
+        Some(EditableLineRefusal::UnknownCharacters)
+    );
     let type3 = listed
         .iter()
         .find(|l| l.rect.y0 > 200.0 && l.rect.y1 < 240.0)
@@ -1103,4 +1160,33 @@ fn a_letter_whose_box_lies_above_its_start_stays() {
     edit(&mut host, doc, 0, &target, "Hello Earth", None).expect("edit");
     assert_eq!(search(&mut host, doc, 0, "Hello Earth").len(), 1);
     assert_eq!(high(&lines(&mut host, doc, 0)), 1, "the high letter stays");
+}
+
+/// MuPDF draws a font it has no file for with a builtin font, under that font's name: on a page
+/// without a font whose characters are guessed, such a line can still be edited.
+#[test]
+fn a_line_a_builtin_font_draws_is_kept_editable_on_a_page_without_guessed_characters() {
+    let pdf = common::build_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+         /Resources << /Font << /H1 5 0 R >> >> >>"
+            .into(),
+        stream("", "BT /H1 20 Tf 72 700 Td <7E3D66F8> Tj ET\n"),
+        "<< /Type /Font /Subtype /Type0 /BaseFont /MingLiU /Encoding /UniCNS-UCS2-H \
+         /DescendantFonts [6 0 R] >>"
+            .into(),
+        "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /MingLiU \
+         /CIDSystemInfo << /Registry (Adobe) /Ordering (CNS1) /Supplement 0 >> \
+         /FontDescriptor 7 0 R >>"
+            .into(),
+        "<< /Type /FontDescriptor /FontName /MingLiU /Flags 6 /FontBBox [0 -200 1000 800] \
+         /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>"
+            .into(),
+    ]);
+    let guard = common::temp_pdf("edit-line-builtin-font", &pdf);
+    let mut host = new_host();
+    let doc = open(&mut host, &guard);
+    let listed = lines(&mut host, doc, 0);
+    assert_eq!(line(&listed, "總書").refusal, None, "{listed:?}");
 }

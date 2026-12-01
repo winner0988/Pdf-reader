@@ -791,6 +791,26 @@ fn scan_lines(page: &mut PdfPage) -> Result<PageLines, EngineError> {
     for (line, room) in lines.iter_mut().zip(rooms) {
         line.room = room;
     }
+    // Characters MuPDF only guesses cannot be read either (ADR 0036: a custom encoding without
+    // ToUnicode is refused). A line in a font named like none of the page's fonts was drawn by a
+    // font MuPDF put in (a builtin or fallback font, under its own name), so it may stand for a
+    // guessed one: refused too when the page has one.
+    let fonts = page_fonts(&page.object())?;
+    let mut guessed: HashSet<&[u8]> = HashSet::new();
+    for (font, _, name) in &fonts {
+        if guesses_characters(font)? {
+            guessed.insert(name.as_slice());
+        }
+    }
+    if !guessed.is_empty() {
+        let named: HashSet<&[u8]> = fonts.iter().map(|(_, _, name)| name.as_slice()).collect();
+        for line in &mut lines {
+            let raw = chars.fonts[line.font].raw.as_bytes();
+            if line.refusal.is_none() && (guessed.contains(raw) || !named.contains(raw)) {
+                line.refusal = Some(EditableLineRefusal::UnknownCharacters);
+            }
+        }
+    }
     // How the glyphs of the page's own content are painted. A line drawn by a form is checked
     // when it is edited.
     let page_ctm = page.object().page_ctm()?;
@@ -950,6 +970,39 @@ fn page_fonts(page_object: &PdfObject) -> Result<Vec<(PdfObject, i32, Vec<u8>)>,
         }
     }
     Ok(fonts)
+}
+
+/// Whether MuPDF can only guess the characters of `font`: a Type 0 font without a `ToUnicode`
+/// stream whose CIDs belong to none of the character collections MuPDF has tables for
+/// (`pdf_load_to_unicode`: Adobe-CNS1, -GB1, -Japan1 and -Korea1; without `CIDSystemInfo` it
+/// takes Adobe-Identity). MuPDF then reads them back
+/// from the font's own tables, or from those of a substitute when the font is not embedded,
+/// where `<0041>` comes out as "^" (#750).
+fn guesses_characters(font: &PdfObject) -> Result<bool, EngineError> {
+    if !is_name(font, "Subtype", b"Type0") {
+        return Ok(false);
+    }
+    if let Some(map) = font.get_dict("ToUnicode")?
+        && map.is_stream()?
+    {
+        return Ok(false);
+    }
+    let info = font
+        .get_dict("DescendantFonts")?
+        .and_then(|fonts| fonts.get_array(0).ok().flatten())
+        .and_then(|descendant| descendant.get_dict("CIDSystemInfo").ok().flatten());
+    let part = |key: &str| -> Vec<u8> {
+        info.as_ref()
+            .and_then(|info| info.get_dict(key).ok().flatten())
+            .and_then(|value| value.as_bytes().ok())
+            .unwrap_or_default()
+    };
+    let known = part("Registry") == b"Adobe"
+        && matches!(
+            part("Ordering").as_slice(),
+            b"CNS1" | b"GB1" | b"Japan1" | b"Korea1"
+        );
+    Ok(!known)
 }
 
 /// The font object of the page that MuPDF calls `raw`, when exactly one is.
@@ -2211,6 +2264,51 @@ mod tests {
         assert_eq!(number(-0.0), "0");
         assert_eq!(number(12.345678), "12.345678");
         assert_eq!(number(-3.25), "-3.25");
+    }
+
+    /// A Type 0 font over a TrueType CID font with `Identity-H`, of the collection `registry`-`ordering`.
+    fn type0_font(doc: &MuPdfDocument, registry: &str, ordering: &str) -> PdfObject {
+        doc.new_object_from_str(&format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /F /Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /F /CIDSystemInfo << /Registry ({registry}) /Ordering ({ordering}) /Supplement 0 >> >>] >>"
+        ))
+        .expect("font")
+    }
+
+    #[test]
+    fn a_type0_font_without_to_unicode_outside_the_known_collections_is_guessed() {
+        let mut doc = MuPdfDocument::new();
+        assert!(guesses_characters(&type0_font(&doc, "Adobe", "Identity")).unwrap());
+        for known in ["CNS1", "GB1", "Japan1", "Korea1"] {
+            assert!(
+                !guesses_characters(&type0_font(&doc, "Adobe", known)).unwrap(),
+                "{known}"
+            );
+        }
+        assert!(guesses_characters(&type0_font(&doc, "Other", "Japan1")).unwrap());
+        // Without CIDSystemInfo MuPDF takes Adobe-Identity.
+        let bare = doc
+            .new_object_from_str(
+                "<< /Type /Font /Subtype /Type0 /DescendantFonts [<< /Subtype /CIDFontType2 >>] >>",
+            )
+            .expect("font");
+        assert!(guesses_characters(&bare).unwrap());
+        // A ToUnicode stream says what the characters are; a ToUnicode name says nothing.
+        let map = doc
+            .add_stream(&mupdf::Buffer::from_bytes(b"").unwrap(), None, false)
+            .expect("stream");
+        let mut mapped = type0_font(&doc, "Adobe", "Identity");
+        mapped.dict_put("ToUnicode", map).unwrap();
+        assert!(!guesses_characters(&mapped).unwrap());
+        let mut named = type0_font(&doc, "Adobe", "Identity");
+        named
+            .dict_put("ToUnicode", PdfObject::new_name("Identity-H").unwrap())
+            .unwrap();
+        assert!(guesses_characters(&named).unwrap());
+        // A simple font's characters come from its encoding.
+        let simple = doc
+            .new_object_from_str("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .expect("font");
+        assert!(!guesses_characters(&simple).unwrap());
     }
 
     #[test]

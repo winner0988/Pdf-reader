@@ -38,7 +38,7 @@ pdf_worker（engine/edit_text.rs）
   - `room`：從起點沿這一行往前，到同一基線上的下一段字或頁緣的距離。
 - **不能改的行**：列出來並附原因（`EditableLineRefusal`），頁面不變。
   - `type3Font`：Type 3 字型。
-  - `unknownCharacters`：讀不出的字元（`U+FFFD` 或沒有 Unicode 的 CID／GID）；自訂編碼又沒有 `ToUnicode` 時就是這樣。
+  - `unknownCharacters`：讀不出的字元（`U+FFFD` 或沒有 Unicode 的 CID／GID）；自訂編碼又沒有 `ToUnicode` 時就是這樣。Type 0 字型沒有 `ToUnicode` 串流、字集也不是 Adobe 的 CNS1／GB1／Japan1／Korea1 時，MuPDF 只能從字型本身（未嵌入時是替代字型）的 cmap 猜字，例如 `<0041>` 讀成 `^`，所以也列為讀不出（`guesses_characters`，和 MuPDF 的 `pdf_load_to_unicode` 同一條規則）。頁面上有這種字型時，字型名稱對不到頁面上任何字型物件的行也不能改：那是 MuPDF 換上的內建或後備字型畫的（名稱是那個字型自己的），分不出是不是代替猜字的字型；頁面上沒有猜字的字型時，這種行照常可以改。
   - `vertical`：直書。
   - `renderMode`：不是 `0 Tr` 的字，也就是描邊、隱形、裁切。
   - `unplaceable`：矩陣退化（行列式小於 `1e-6` 或含非有限值），或同一個字畫了超過 8 次。
@@ -111,21 +111,23 @@ pdf_worker（engine/edit_text.rs）
 ## 已知限制
 
 - 一次一行，不重排：改長了可能蓋到右邊的字（編輯器會提醒）；改短了會留下空白。
-- 只做橫書，直書列為不能改。只能改 `0 Tr` 的字；`1`、`2`、`4`–`7 Tr` 都偵測得到並拒絕，不列為已知漏洞。
+- 只做橫書，直書列為不能改。只能改 `0 Tr` 的字；`1`–`7 Tr` 每一種都偵測得到並拒絕（worker 測試逐一涵蓋），所以 `4`–`6 Tr` 不是已知限制。
 - 編輯器是與頁面對齊的方框，旋轉或傾斜的行也是在水平的方框裡打字，但寫回頁面時會保留原來的方向。
 - **檢查 Form 裡的一行會留下未引用的副本**：例如按 Enter 準備新字時，會以 `instance_forms: true` 走訪，產生沒有任何物件引用的 Form 副本。完整重寫存檔時這些副本會被丟掉，但交叉參考表會把它們的編號列為 free；其他物件逐位元組相同（`listing_lines_changes_nothing_in_the_document`）。只列行不會產生副本。
 - 第 3 步的移除數量檢查與第 5 步的讀回檢查是防禦用的：沒有故障注入，測試觸發不到。讀回檢查在開發時抓到過深層複製造成的錯誤（新字讀回 `U+FFFD`）。
 - 同一個字畫超過 8 次的行不能改。
+- 原字型是依 MuPDF 給的名稱找回字型物件；頁面（含 Form）上有兩個同名的字型物件時分不出是哪一個，就不用原字型，改用本機字型。讀不出字的判斷也依名稱：同名的字型只要有一個讀不出，那個名稱的行都不能改；有猜字字型的頁面上，MuPDF 換上的字型畫的行一律不能改，即使原來的字型讀得出來。
 
 ## 測試與安全檢查
 
 - **合約**：`ipc_contract::validate` 測空白、過長、控制字元與行數上限；`fuzz_seeds` 寫入 `GetEditableLines`、`CheckEditableLine`、`EditableLines`、`EditableLineChecked` 與 `Edit::EditTextLine` 的種子。
 - **Worker**：
-  - 單元測試在 `edit_text.rs`：讀回、`ToUnicode` 解析、Windows-1252、字形拒絕、移除守門。
-  - 整合測試在 `crates/pdf_worker/tests/edit_text_line.rs`，共 19 項，存檔後都過 `qpdf --check`：
+  - 單元測試在 `edit_text.rs`：讀回、`ToUnicode` 解析、Windows-1252、字形拒絕、移除守門、只能猜字的 Type 0 字型。
+  - 整合測試在 `crates/pdf_worker/tests/edit_text_line.rs`，共 20 項，存檔後都過 `qpdf --check`：
     - 用原字型與用準備好的子集修改；連結、註解、背景字與上下行都保留；
     - 用 `pdf_redact_page` 會拿掉這些的對照組；
     - 過期的行與編號；
+    - 不能改的行：`1`–`7 Tr`、Type 3、直書，以及自訂編碼又沒有 `ToUnicode` 的簡單字型與 Type 0 字型；沒有猜字字型的頁面上，內建字型畫的行仍可以改；
     - 簽章與禁止修改；
     - Form（接在頁面字之後、在 `cm` 底下、帶 `/Matrix`、同一個 Form 畫兩次、另一頁共用）；
     - 只列行不改文件；
@@ -139,11 +141,11 @@ pdf_worker（engine/edit_text.rs）
     - 旋轉的字母；
     - 同起點的大字與小行；
     - 外框在起點上方的字母。
-  - 突變測試：每一道守門各改壞一次，都有測試變紅，包括字元、起點、帶子、字級、方向、移除守門、內縮歸零。
+  - 突變測試：每一道守門各改壞一次，都有測試變紅，包括字元、起點、帶子、字級、方向、移除守門、內縮歸零，以及猜字規則的四個部分（已知字集、`ToUnicode` 串流、依名稱、換上的字型）。把移除改成 `pdf_redact_page`（對這一行的矩形）時，6 項整合測試變紅：上一行、蓋在這一行上的字、旋轉的字母等被一起拿掉。
 - **主行程**：
   - `src-tauri/src/documents.rs`：用原字型與準備好的子集修改、復原、重做、當機還原日誌與還原，以及禁止修改、已簽章、過期的行、不存在的子集。
   - `src-tauri/src/text_lines.rs`：家族鍵、別名、後備清單、評分、寬度上限。
-- **Fuzz**：`fuzz/fuzz_targets/edit_document.rs` 第 38 種編輯，從頁面實際列出的行挑一行修改，有時帶樣本子集。
+- **Fuzz**：`fuzz/fuzz_targets/edit_document.rs` 加入 `EditTextLine`：從頁面實際列出的行挑一行修改，有時帶樣本子集。
 - **畫面**：
   - `src/features/editText/EditText.test.tsx`：開關、列行、拒絕原因、輸入法、`Esc`、正規化、原字型直接套用、替代與改選字型、太長與碰到右邊、驗證與錯誤、簽章與禁止修改、整頁不能改，並附 axe 檢查。
   - `src/features/editText/model.test.ts`：正規化、驗證、行長、說明、錯誤訊息。
