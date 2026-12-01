@@ -697,6 +697,36 @@ fn match_glyphs(line: &ScannedLine, glyphs: &PageGlyphs) -> Option<Vec<Vec<usize
     Some(found)
 }
 
+/// Whether text drawn in `matrix` can be drawn again in it: finite, and not flattened.
+fn placeable(matrix: &Matrix) -> bool {
+    let determinant = matrix.a * matrix.d - matrix.b * matrix.c;
+    [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]
+        .into_iter()
+        .all(f32::is_finite)
+        && determinant.abs() >= MIN_DETERMINANT
+}
+
+/// Why the glyphs `found` of a line ([`match_glyphs`]) cannot be edited, if they cannot: painted
+/// otherwise than filled; or drawn more often over themselves than a line to look bold is, or in
+/// a matrix that cannot be drawn in again.
+fn glyphs_refusal(found: &[Vec<usize>], glyphs: &PageGlyphs) -> Option<EditableLineRefusal> {
+    if found
+        .iter()
+        .flatten()
+        .any(|&at| glyphs.list[at].render_mode != 0)
+    {
+        return Some(EditableLineRefusal::RenderMode);
+    }
+    let first = found.first().map_or(&[][..], Vec::as_slice);
+    if first.is_empty()
+        || first.len() > MAX_DRAWINGS
+        || first.iter().any(|&at| !placeable(&glyphs.list[at].matrix))
+    {
+        return Some(EditableLineRefusal::Unplaceable);
+    }
+    None
+}
+
 /// Whether a glyph the removal walk meets is the one the scan found in its place: the same
 /// characters, starting at the same point. The two walks go the same way; this makes sure.
 fn is_listed_glyph(listed: &ContentGlyph, chars: &[char], origin: Vec2) -> bool {
@@ -769,13 +799,8 @@ fn scan_lines(page: &mut PdfPage) -> Result<PageLines, EngineError> {
         if line.refusal.is_some() {
             continue;
         }
-        if let Some(found) = match_glyphs(line, &glyphs)
-            && found
-                .iter()
-                .flatten()
-                .any(|&at| glyphs.list[at].render_mode != 0)
-        {
-            line.refusal = Some(EditableLineRefusal::RenderMode);
+        if let Some(found) = match_glyphs(line, &glyphs) {
+            line.refusal = glyphs_refusal(&found, &glyphs);
         }
     }
     // Reading order: bands from the top, and from the left in a band.
@@ -1735,20 +1760,21 @@ impl PdfDocument {
         let found = found.ok_or(EngineError::InvalidEdit(
             "the line's glyphs cannot be told apart in the page's content",
         ))?;
-        if found
-            .iter()
-            .flatten()
-            .any(|&at| glyphs.list[at].render_mode != 0)
-        {
-            return Err(EngineError::InvalidEdit(
-                "the line is not simply filled text",
-            ));
+        match glyphs_refusal(&found, &glyphs) {
+            Some(EditableLineRefusal::RenderMode) => {
+                return Err(EngineError::InvalidEdit(
+                    "the line is not simply filled text",
+                ));
+            }
+            Some(_) => {
+                return Err(EngineError::InvalidEdit(
+                    "the line's glyphs cannot be placed again",
+                ));
+            }
+            None => {}
         }
         let mut first: Vec<usize> = found.first().cloned().unwrap_or_default();
         first.sort_unstable();
-        if first.is_empty() || first.len() > MAX_DRAWINGS {
-            return Err(EngineError::InvalidEdit("the line is drawn too many times"));
-        }
         let starts = first
             .iter()
             .map(|&at| glyphs.list[at].matrix.clone())
@@ -1829,18 +1855,6 @@ impl PdfDocument {
         check_editable_line_text("new line text", text)
             .map_err(|_| EngineError::InvalidEdit("the new text of a line"))?;
         let target = self.edit_target(index, line_id, expected)?;
-        for start in &target.starts {
-            let determinant = start.a * start.d - start.b * start.c;
-            if ![start.a, start.b, start.c, start.d, start.e, start.f]
-                .into_iter()
-                .all(f32::is_finite)
-                || determinant.abs() < MIN_DETERMINANT
-            {
-                return Err(EngineError::InvalidEdit(
-                    "the line's glyphs cannot be placed again",
-                ));
-            }
-        }
         let alpha = target
             .glyphs
             .first()
@@ -2074,6 +2088,61 @@ mod tests {
         };
         assert_eq!(model_reading(&model, "a-\u{2010}b"), "a--b");
         assert_eq!(model_reading(&model, "ba"), "ba");
+    }
+
+    fn glyph_in(matrix: Matrix, render_mode: i32) -> ContentGlyph {
+        ContentGlyph {
+            chars: vec!['a'],
+            origin: (matrix.e, matrix.f),
+            quad: square(matrix.e, matrix.f, 12.0),
+            render_mode,
+            fill_alpha: 1.0,
+            size: 12.0,
+            matrix,
+        }
+    }
+
+    #[test]
+    fn glyphs_drawn_otherwise_than_filled_too_often_or_flattened_are_refused() {
+        let plain = Matrix::new(12.0, 0.0, 0.0, 12.0, 72.0, 700.0);
+        let glyphs = |list: Vec<ContentGlyph>| PageGlyphs::new(list);
+        let one = glyphs(vec![glyph_in(plain.clone(), 0), glyph_in(plain.clone(), 0)]);
+        assert_eq!(glyphs_refusal(&[vec![0], vec![1]], &one), None);
+        let stroked = glyphs(vec![glyph_in(plain.clone(), 0), glyph_in(plain.clone(), 1)]);
+        assert_eq!(
+            glyphs_refusal(&[vec![0], vec![1]], &stroked),
+            Some(EditableLineRefusal::RenderMode)
+        );
+        let flat = glyphs(vec![glyph_in(
+            Matrix::new(12.0, 0.0, 24.0, 0.0, 72.0, 700.0),
+            0,
+        )]);
+        assert_eq!(
+            glyphs_refusal(&[vec![0]], &flat),
+            Some(EditableLineRefusal::Unplaceable)
+        );
+        let endless = glyphs(vec![glyph_in(
+            Matrix::new(f32::INFINITY, 0.0, 0.0, 12.0, 72.0, 700.0),
+            0,
+        )]);
+        assert_eq!(
+            glyphs_refusal(&[vec![0]], &endless),
+            Some(EditableLineRefusal::Unplaceable)
+        );
+        let many = glyphs(
+            (0..=MAX_DRAWINGS)
+                .map(|_| glyph_in(plain.clone(), 0))
+                .collect(),
+        );
+        let all: Vec<usize> = (0..=MAX_DRAWINGS).collect();
+        assert_eq!(
+            glyphs_refusal(&[all], &many),
+            Some(EditableLineRefusal::Unplaceable)
+        );
+        assert_eq!(
+            glyphs_refusal(&[vec![]], &one),
+            Some(EditableLineRefusal::Unplaceable)
+        );
     }
 
     #[test]

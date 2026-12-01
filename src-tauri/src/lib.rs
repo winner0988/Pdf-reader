@@ -48,6 +48,7 @@ mod speech;
 mod strings;
 mod text_boxes;
 mod text_index;
+mod text_lines;
 mod update_check;
 pub mod xfdf;
 
@@ -160,6 +161,8 @@ pub fn run() {
             commands::get_page_links,
             commands::get_page_annotations,
             commands::get_recognised_words,
+            commands::get_editable_lines,
+            commands::prepare_text_line,
             commands::get_annotation_summary,
             commands::get_page_fields,
             commands::get_signatures,
