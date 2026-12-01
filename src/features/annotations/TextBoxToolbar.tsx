@@ -54,6 +54,11 @@ export type TextBoxToolbarProps = {
   onAlignChange: (align: TextAlign) => void;
   /** Optional Edit button (shown when a text box is selected, not actively typing). */
   onEdit?: () => void;
+  /** Optional callout controls (shown when an existing text box is selected, B7-10). */
+  hasCallout?: boolean;
+  calloutArrow?: boolean;
+  onToggleCallout?: () => void;
+  onToggleCalloutArrow?: () => void;
   /** Optional Delete button (shown when a text box is selected, not actively typing). */
   onDelete?: () => void;
   /** Non-blocking notices (missing bold/italic, fallback font preview, viewOnly, overflow). */
@@ -89,6 +94,10 @@ export function TextBoxToolbar({
   onColorChange,
   onAlignChange,
   onEdit,
+  hasCallout = false,
+  calloutArrow = true,
+  onToggleCallout,
+  onToggleCalloutArrow,
   onDelete,
   statusNotes = [],
   problem,
@@ -218,6 +227,36 @@ export function TextBoxToolbar({
             </Button>
           ))}
         </div>
+
+        {onToggleCallout && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-pressed={hasCallout}
+            title={disabledReason ?? (hasCallout ? a.removeCallout : a.addCallout)}
+            disabled={disabled}
+            onClick={onToggleCallout}
+            className="h-7 px-2 text-xs aria-pressed:bg-accent"
+          >
+            {hasCallout ? a.removeCallout : a.addCallout}
+          </Button>
+        )}
+
+        {hasCallout && onToggleCalloutArrow && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-pressed={calloutArrow}
+            title={disabledReason ?? a.calloutArrow}
+            disabled={disabled}
+            onClick={onToggleCalloutArrow}
+            className="h-7 px-2 text-xs aria-pressed:bg-accent"
+          >
+            {a.calloutArrow}
+          </Button>
+        )}
 
         {onEdit && (
           <Button
