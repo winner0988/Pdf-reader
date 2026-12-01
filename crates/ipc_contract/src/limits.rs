@@ -492,3 +492,10 @@ pub const MAX_RECOGNISED_WORDS_PER_PAGE: u32 = 20_000;
 
 /// Longest recognised or corrected word text accepted or emitted per edit (B7-12, #749).
 pub const MAX_RECOGNISED_WORD_BYTES: u32 = 4_096;
+
+/// Most lines of page text `get_editable_lines` lists for one page (B7-13, #750, ADR 0036).
+pub const MAX_EDITABLE_LINES_PER_PAGE: u32 = 20_000;
+
+/// Longest line of page text listed, expected or written by "edit text", in UTF-8 bytes (B7-13,
+/// #750). A longer line is not listed.
+pub const MAX_EDITABLE_LINE_BYTES: u32 = 4_096;

@@ -667,7 +667,7 @@ fn build_replacement_stream_bytes(
     .into_bytes()
 }
 
-fn append_page_content_isolated(
+pub(super) fn append_page_content_isolated(
     doc: &mut MuPdfDocument,
     page_object: &mut PdfObject,
     overlay_bytes: &[u8],
