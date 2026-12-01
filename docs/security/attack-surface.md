@@ -316,7 +316,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `Cancel` | 主行程目前不送；worker 收到也不處理 | `serve.rs` | — | `worker_messages` |
 | `Shutdown` | 主行程目前不送（直接結束 worker）；worker 收到就結束 | `serve.rs` | `crates/ipc_contract/src/frame.rs` | `worker_messages` |
 
-### 2.5 編輯（`WorkerEdit`，38 種）
+### 2.5 編輯（`WorkerEdit`，39 種）
 
 前端送的是 `Edit`，主行程檢查後轉成 `WorkerEdit`。插入的頁面來源與文字方塊的字型子集是主行程留著的，前端不能直接給位元組。結構不正確的頁碼標籤樹在改動頁面之前由 worker 拒絕（有上限）。
 
@@ -334,7 +334,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `AddInk` | 頁碼；筆畫不得為空，≤ `MAX_INK_STROKES`；點數 ≤ `MAX_INK_POINTS`；顏色與筆寬是固定的選項 |
 | `AddShape`、`SetLineEnds`、`SetShapeStyle`、`SetShapeVertices`、`SetShapeCloudy` | 頁碼；矩形、線段端點或多邊形／折線頂點座標（頂點數 3–`MAX_SHAPE_VERTICES` 或 2–`MAX_SHAPE_VERTICES`，不得相鄰重複）；形狀、箭頭、雲形邊框（僅矩形與多邊形）、顏色與線寬是固定的選項 |
 | `AddStamp`、`AddImageStamp` | 頁碼；矩形；圖章名稱是固定的選項；圖片是 `PrepareStampImage` 做好的 PNG |
-| `SetTextBox`、`PlaceTextBox` | 頁碼；矩形；樣式（`TextBoxStyle::validate`）；字是 `PrepareTextBox` 做好的模型 |
+| `SetTextBox`、`PlaceTextBox`、`SetTextBoxCallout` | 頁碼；矩形；樣式（`TextBoxStyle::validate`）；圖說引線（`CalloutLine::validate`，2 或 3 點、座標有限且不超上限、相鄰點不同且在頁面內）；字是 `PrepareTextBox` 做好的模型 |
 | `AddBookmark`、`RenameBookmark`、`DeleteBookmark`、`MoveBookmark` | 位置 ≤ `MAX_OUTLINE_ITEMS`；頁碼；標題不得空白、≤ `MAX_TEXT_BYTES`、不含控制字元（`check_clean`） |
 | `AddWatermark` | 頁面清單（`check_page_list`）；浮水印內容與選項（`Watermark::validate`）；圖片是 `PrepareStampImage` 做好的 PNG |
 | `AddLink`、`SetLinkTarget`、`DeleteLink` | 頁碼；矩形邊長 ≥ `MIN_LINK_SIDE_PT`（4.0 pt）；網址只允許 http、https、mailto 且 ≤ `MAX_TEXT_BYTES`（4096 位元組）、不含控制字元與空白字元（`NewLinkTarget::validate`） |
