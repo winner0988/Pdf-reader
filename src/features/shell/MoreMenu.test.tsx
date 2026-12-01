@@ -52,6 +52,7 @@ describe("MoreMenu structure and order", () => {
       ocr: { running: false, onStart: vi.fn() },
       onSearchableCopy: vi.fn(),
       onCorrectRecognisedText: vi.fn(),
+      onEditPageText: vi.fn(),
       flatten: { onClick: vi.fn() },
       onExport: vi.fn(),
       onExportAnnotations: vi.fn(),
@@ -107,6 +108,7 @@ describe("MoreMenu structure and order", () => {
       { text: "辨識此文件的文字", role: "menuitem", disabled: false },
       { text: "另存為可搜尋的 PDF…", role: "menuitem", disabled: false },
       { text: "修正辨識的文字", role: "menuitem", disabled: false },
+      { text: "編輯文字", role: "menuitem", disabled: false },
       { text: "扁平化表單…", role: "menuitem", disabled: false },
       { text: "匯出…", role: "menuitem", disabled: false },
       { text: "匯出註解摘要…", role: "menuitem", disabled: false },
@@ -193,6 +195,7 @@ describe("MoreMenu structure and order", () => {
       { text: "正在辨識文字…", role: "menuitem", disabled: true },
       { text: "另存為可搜尋的 PDF…", role: "menuitem", disabled: true },
       { text: "修正辨識的文字", role: "menuitem", disabled: true },
+      { text: "編輯文字", role: "menuitem", disabled: true },
       { text: `扁平化表單…${strings.permissions.notAllowed}`, role: "menuitem", disabled: true },
       { text: `匯出…${strings.permissions.notAllowed}`, role: "menuitem", disabled: false }, // onExport provided
       { text: `匯出註解摘要…${strings.permissions.notAllowed}`, role: "menuitem", disabled: false }, // onExportAnnotations provided

@@ -4,6 +4,8 @@
 import type { ErrorCode, FindingKind } from "@/features/shell/model";
 import type {
   BlockedAction,
+  EditableLineRefusal,
+  EditableLinesUnusable,
   NotRemembered,
   RecognisedWordsUnusable,
   SearchableSkipReason,
@@ -1416,6 +1418,7 @@ export const strings: Strings = {
     createPdf: "Create PDF from File…",
     searchableCopy: "Save as Searchable PDF…",
     correctRecognisedText: "Correct Recognized Text",
+    editPageText: "Edit Text",
     dontRecord: "Do not record this file",
     markSensitive: "Mark as Sensitive…",
     unmarkSensitive: "Remove Sensitive Mark…",
@@ -1596,6 +1599,48 @@ export const strings: Strings = {
         mixedRenderModes: "This page mixes hidden text rendering modes and cannot be edited directly.",
       } satisfies Record<RecognisedWordsUnusable, string>,
     },
+  },
+  editText: {
+    tool: "Edit Text",
+    modeLabel: "Edit text mode",
+    modeOn: "Edit text: click a line or use Tab / Enter to change it, one line at a time; press Esc to exit.",
+    exitMode: "Done",
+    editorLabel: "Edit text",
+    notice: "Changes this line: the old words on the page are replaced",
+    lineLabel: (text: string) => `Edit this line: "${text}"`,
+    refusedLabel: (text: string, why: string) => `Cannot edit "${text}": ${why}`,
+    save: "Apply",
+    cancel: "Cancel",
+    font: "Font",
+    autoFont: "Automatic (closest to the original)",
+    substituted: (name: string) =>
+      `Substituted: ${name} (the original font is not on this computer, so the text will look different)`,
+    viewOnly: (name: string) =>
+      `${name} is licensed for viewing and printing only; after saving, other apps may not let anyone edit this document.`,
+    longer: (points: number) => `The new text is about ${points} pt longer than the line.`,
+    overlaps: (points: number) =>
+      `The new text is about ${points} pt longer than the line and will touch the text on its right or run off the page.`,
+    again: "Press Enter again to apply, or choose another font; press Esc to cancel.",
+    emptyError: "Enter the text of this line (this tool cannot delete a whole line).",
+    tooLongError: "Text is too long; please shorten it.",
+    controlCharError: "Cannot contain invisible control characters.",
+    changed: "This line just changed; please click it again.",
+    noFont: "No font on this computer can show this text; the line was not changed.",
+    failed: "Could not edit this line. Please try again.",
+    loadFailed: "Could not read the text of this page.",
+    noLines: "This page has no text that can be edited.",
+    signedBlocked: "Digitally signed",
+    refusals: {
+      type3Font: "it uses a Type 3 font (letters drawn as graphics)",
+      unknownCharacters: "some of its characters cannot be read",
+      vertical: "vertical text cannot be edited yet",
+      renderMode: "it is not ordinary filled text (for example outlined or invisible text)",
+      unplaceable: "its letters are squashed or drawn over themselves too often to be put back",
+    } satisfies Record<EditableLineRefusal, string>,
+    unusable: {
+      signed: "This document has digital signatures; its text cannot be edited.",
+      notAllowed: "The author disallowed modifying this document; its text cannot be edited.",
+    } satisfies Record<EditableLinesUnusable, string>,
   },
   settings: {
     title: "Settings",
@@ -1912,6 +1957,7 @@ export const strings: Strings = {
       createPdf: ["create pdf", "convert to pdf", "new pdf"],
       ocr: ["ocr", "recognize text", "optical character recognition"],
       searchableCopy: ["searchable pdf", "save as searchable pdf", "ocr save", "invisible text layer"],
+      editPageText: ["edit text", "edit pdf", "change text", "replace text", "fix a typo"],
       correctRecognisedText: [
         "correct recognized text",
         "correct text",
