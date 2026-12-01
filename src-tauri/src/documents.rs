@@ -2306,6 +2306,7 @@ impl Documents {
                     rect: item.stb.rect,
                     model,
                     style: item.stb.style,
+                    callout: item.stb.callout.clone(),
                 });
             }
         }
@@ -3340,6 +3341,7 @@ fn pages_after(
         | Edit::AddImageStamp { page, .. }
         | Edit::AddTextBox { page, .. }
         | Edit::SetTextBox { page, .. }
+        | Edit::SetTextBoxCallout { page, .. }
         | Edit::SetAnnotationRect { page, .. }
         | Edit::SetPictureAngle { page, .. }
         | Edit::AddShape { page, .. }
@@ -3549,6 +3551,7 @@ fn pages_after(
         | Edit::AddImageStamp { .. }
         | Edit::AddTextBox { .. }
         | Edit::SetTextBox { .. }
+        | Edit::SetTextBoxCallout { .. }
         | Edit::SetAnnotationRect { .. }
         | Edit::SetPictureAngle { .. }
         | Edit::AddShape { .. }
@@ -11234,6 +11237,7 @@ mod with_worker {
                             color: Rgb { r: 0, g: 0, b: 0 },
                             align: TextAlign::Left,
                         },
+                        callout: None,
                     },
                     // Fallback font: NonExistentFontFamilyXYZ falls back to Microsoft JhengHei / Segoe UI / Arial
                     SourceTextBox {
@@ -11251,6 +11255,7 @@ mod with_worker {
                             color: Rgb { r: 255, g: 0, b: 0 },
                             align: TextAlign::Center,
                         },
+                        callout: None,
                     },
                     // Skipped: unpermitted control character
                     SourceTextBox {
@@ -11268,6 +11273,7 @@ mod with_worker {
                             color: Rgb { r: 0, g: 0, b: 0 },
                             align: TextAlign::Left,
                         },
+                        callout: None,
                     },
                 ];
 
@@ -11372,6 +11378,7 @@ mod with_worker {
                             color: Rgb { r: 0, g: 0, b: 0 },
                             align: TextAlign::Left,
                         },
+                        callout: None,
                     },
                     SourceTextBox {
                         page: 0,
@@ -11388,6 +11395,7 @@ mod with_worker {
                             color: Rgb { r: 0, g: 0, b: 0 },
                             align: TextAlign::Left,
                         },
+                        callout: None,
                     },
                     SourceTextBox {
                         page: 0,
@@ -11404,6 +11412,7 @@ mod with_worker {
                             color: Rgb { r: 0, g: 0, b: 0 },
                             align: TextAlign::Left,
                         },
+                        callout: None,
                     },
                 ];
 
@@ -11438,6 +11447,7 @@ mod with_worker {
                             color: Rgb { r: 0, g: 0, b: 0 },
                             align: TextAlign::Left,
                         },
+                        callout: None,
                     },
                     SourceTextBox {
                         page: 0,
@@ -11454,6 +11464,7 @@ mod with_worker {
                             color: Rgb { r: 0, g: 0, b: 0 },
                             align: TextAlign::Left,
                         },
+                        callout: None,
                     },
                     SourceTextBox {
                         page: 0,
@@ -11470,6 +11481,7 @@ mod with_worker {
                             color: Rgb { r: 0, g: 0, b: 0 },
                             align: TextAlign::Left,
                         },
+                        callout: None,
                     },
                 ];
 
@@ -11525,6 +11537,7 @@ mod with_worker {
                 color: Rgb { r: 0, g: 0, b: 0 },
                 align: TextAlign::Left,
             },
+            callout: None,
         }];
 
         documents
@@ -11582,6 +11595,7 @@ mod with_worker {
                     color: Rgb { r: 0, g: 0, b: 0 },
                     align: TextAlign::Left,
                 },
+                callout: None,
             })
             .collect();
 
@@ -11644,6 +11658,7 @@ mod with_worker {
                 color: Rgb { r: 0, g: 0, b: 0 },
                 align: TextAlign::Left,
             },
+            callout: None,
         }
     }
 
@@ -11922,6 +11937,149 @@ mod with_worker {
         let recovered = opened_info(later.recover(reopened.doc).unwrap());
         let told = later.text_box(recovered.doc, 0, id).unwrap();
         assert_eq!((told.text.as_str(), told.style), ("Goodbye", red()));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn callout_supports_undo_redo_and_crash_recovery_journal() {
+        use ipc_contract::types::CalloutLine;
+
+        let data = DataFolder::new("callout-journal");
+        let path = write_pdf("callout-host", &letter_pdf(1));
+        let earlier = data.documents();
+        let mut doc = open_in(&earlier, &path).doc;
+
+        // 1. Place plain text box, then attach 3-point callout, update to 2-point without arrow,
+        //    and remove callout — verifying undo and redo through every step.
+        let prepared = earlier
+            .prepare_text_box(doc, "Callout box", arial())
+            .unwrap();
+        edited_pages(
+            &earlier,
+            &mut doc,
+            Edit::AddTextBox {
+                page: 0,
+                rect: Rect {
+                    x0: 260.0,
+                    y0: 140.0,
+                    x1: 420.0,
+                    y1: 190.0,
+                },
+                model: prepared.model,
+                style: TextBoxStyle {
+                    size: 14.0,
+                    color: Rgb { r: 0, g: 0, b: 0 },
+                    align: TextAlign::Left,
+                },
+                callout: None,
+            },
+        );
+        let id = earlier.page_annotations(doc, 0).unwrap()[0].id;
+        assert!(
+            earlier.page_annotations(doc, 0).unwrap()[0]
+                .callout
+                .is_none()
+        );
+
+        let three_pt = CalloutLine {
+            points: vec![
+                Point { x: 100.0, y: 220.0 },
+                Point { x: 220.0, y: 165.0 },
+                Point { x: 260.0, y: 165.0 },
+            ],
+            arrow: true,
+        };
+        edited_pages(
+            &earlier,
+            &mut doc,
+            Edit::SetTextBoxCallout {
+                page: 0,
+                annotation: id,
+                callout: Some(three_pt.clone()),
+            },
+        );
+        let annots = earlier.page_annotations(doc, 0).unwrap();
+        assert_eq!(annots[0].callout.as_ref().map(|c| c.points.len()), Some(3));
+        assert_eq!(annots[0].callout.as_ref().map(|c| c.arrow), Some(true));
+
+        let two_pt = CalloutLine {
+            points: vec![Point { x: 120.0, y: 165.0 }, Point { x: 260.0, y: 165.0 }],
+            arrow: false,
+        };
+        edited_pages(
+            &earlier,
+            &mut doc,
+            Edit::SetTextBoxCallout {
+                page: 0,
+                annotation: id,
+                callout: Some(two_pt.clone()),
+            },
+        );
+        let annots = earlier.page_annotations(doc, 0).unwrap();
+        assert_eq!(annots[0].callout.as_ref().map(|c| c.points.len()), Some(2));
+        assert_eq!(annots[0].callout.as_ref().map(|c| c.arrow), Some(false));
+
+        edited_pages(
+            &earlier,
+            &mut doc,
+            Edit::SetTextBoxCallout {
+                page: 0,
+                annotation: id,
+                callout: None,
+            },
+        );
+        assert!(
+            earlier.page_annotations(doc, 0).unwrap()[0]
+                .callout
+                .is_none()
+        );
+
+        // Undo remove -> 2-pt; undo 2-pt -> 3-pt; undo 3-pt -> plain; redo -> 3-pt.
+        doc = opened_info(earlier.undo(doc, None).unwrap()).doc;
+        assert_eq!(
+            earlier.page_annotations(doc, 0).unwrap()[0]
+                .callout
+                .as_ref()
+                .map(|c| (c.points.len(), c.arrow)),
+            Some((2, false))
+        );
+        doc = opened_info(earlier.undo(doc, None).unwrap()).doc;
+        assert_eq!(
+            earlier.page_annotations(doc, 0).unwrap()[0]
+                .callout
+                .as_ref()
+                .map(|c| (c.points.len(), c.arrow)),
+            Some((3, true))
+        );
+        doc = opened_info(earlier.undo(doc, None).unwrap()).doc;
+        assert!(
+            earlier.page_annotations(doc, 0).unwrap()[0]
+                .callout
+                .is_none()
+        );
+        doc = opened_info(earlier.redo(doc).unwrap()).doc;
+        assert_eq!(
+            earlier.page_annotations(doc, 0).unwrap()[0]
+                .callout
+                .as_ref()
+                .map(|c| (c.points.len(), c.arrow)),
+            Some((3, true))
+        );
+
+        // 2. Crash recovery replays SetTextBoxCallout from the journal.
+        drop(earlier);
+        let later = data.documents();
+        let reopened = open_in(&later, &path);
+        assert_eq!(reopened.recovery, Recovery::Available);
+        let recovered = opened_info(later.recover(reopened.doc).unwrap());
+        let recovered_annots = later.page_annotations(recovered.doc, 0).unwrap();
+        assert_eq!(recovered_annots.len(), 1);
+        let recovered_callout = recovered_annots[0]
+            .callout
+            .as_ref()
+            .expect("callout restored after crash");
+        assert_eq!(recovered_callout.points.len(), 3);
+        assert!(recovered_callout.arrow);
         std::fs::remove_file(path).ok();
     }
 

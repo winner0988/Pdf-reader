@@ -28,8 +28,8 @@ use super::annotations::{
     parse_ink_width, parse_stamp_name, read_shape_vertices, square_inner_rect,
 };
 use super::stamp_image::{entry_of, read_setting};
-use super::text_box::is_text_box;
 use super::text_box::pdf::{KEY as TEXT_BOX_KEY, read_source_text_box_info};
+use super::text_box::{is_text_box, read_annotation_geometry};
 use super::{EngineError, PdfDocument};
 
 /// Whether `bounds` is finite, upright, and within page coordinate limits.
@@ -665,11 +665,8 @@ pub(super) fn extract_source_text_boxes(
             if annot.rect().is_ok_and(|r| r.x1 < r.x0 || r.y1 < r.y0) {
                 continue;
             }
-            let rect = Rect {
-                x0: bounds.x0,
-                y0: bounds.y0,
-                x1: bounds.x1,
-                y1: bounds.y1,
+            let Some((rect, callout)) = read_annotation_geometry(&annot, &page) else {
+                continue;
             };
             if check_annotation_rect(&rect).is_err() {
                 continue;
@@ -686,6 +683,7 @@ pub(super) fn extract_source_text_boxes(
                 text,
                 font_family: font,
                 style,
+                callout,
             });
         }
     }
@@ -802,8 +800,15 @@ pub(super) fn recreate_annotations(
             && check_annotation_rect(&tb.rect).is_ok()
             && tb.style.validate().is_ok()
             && tb.model.validate().is_ok()
+            && tb.callout.as_ref().is_none_or(|c| c.validate().is_ok())
         {
-            let _ = doc.place_text_box(at + tb.page, tb.rect, &tb.model, &tb.style);
+            let _ = doc.place_text_box(
+                at + tb.page,
+                tb.rect,
+                &tb.model,
+                &tb.style,
+                tb.callout.as_ref(),
+            );
         }
     }
 

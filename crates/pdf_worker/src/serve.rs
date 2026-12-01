@@ -1010,8 +1010,9 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
             rect,
             model,
             style,
+            callout,
         } => {
-            document.place_text_box(*page, *rect, model, style)?;
+            document.place_text_box(*page, *rect, model, style, callout.as_ref())?;
         }
         WorkerEdit::SetTextBox {
             page,
@@ -1021,6 +1022,13 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
             rect,
         } => {
             document.set_text_box(*page, *annotation, model.as_ref(), style, *rect)?;
+        }
+        WorkerEdit::SetTextBoxCallout {
+            page,
+            annotation,
+            callout,
+        } => {
+            document.set_text_box_callout(*page, *annotation, callout.as_ref())?;
         }
         WorkerEdit::SetPictureAngle {
             page,

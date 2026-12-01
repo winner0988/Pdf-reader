@@ -105,6 +105,7 @@ pub fn bindings() -> String {
         ExportEvent,
         Shape,
         LineEnds,
+        CalloutLine,
         Edit,
         TextMarkKind,
         HighlightColor,

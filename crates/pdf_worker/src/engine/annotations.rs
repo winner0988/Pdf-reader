@@ -186,7 +186,7 @@ impl PdfDocument {
             if annotations.len() == MAX_ANNOTATIONS_PER_PAGE as usize {
                 break;
             }
-            if let Ok(Some(entry)) = entry(&annotation, rotation) {
+            if let Ok(Some(entry)) = entry(&annotation, &page, rotation) {
                 annotations.push(entry);
             }
         }
@@ -628,7 +628,7 @@ impl PdfDocument {
             let page = self.pdf_page(page_index)?;
             let mut found: Vec<(PdfAnnotation, SummaryEntry)> = Vec::new();
             for annotation in page.annotations() {
-                let Some(entry) = summary_entry(&annotation) else {
+                let Some(entry) = summary_entry(&annotation, &page) else {
                     continue;
                 };
                 if found.len() == MAX_ANNOTATIONS_PER_PAGE as usize {
@@ -683,7 +683,9 @@ impl PdfDocument {
                         },
                         None => String::new(),
                     },
-                    AnnotationSummaryKind::Note | AnnotationSummaryKind::TextBox => annotation
+                    AnnotationSummaryKind::Note
+                    | AnnotationSummaryKind::TextBox
+                    | AnnotationSummaryKind::Callout => annotation
                         .contents()
                         .ok()
                         .flatten()
@@ -1014,7 +1016,11 @@ pub(super) fn has_unsupported_shape_features(annotation: &PdfAnnotation) -> Resu
 
 /// What the app lists of `annotation`, on a page turned `page_rotation` degrees; `None` for a
 /// pop-up window, or one without a number.
-fn entry(annotation: &PdfAnnotation, page_rotation: i32) -> Result<Option<PageAnnotation>, Error> {
+fn entry(
+    annotation: &PdfAnnotation,
+    page: &PdfPage,
+    page_rotation: i32,
+) -> Result<Option<PageAnnotation>, Error> {
     let kind = match annotation.r#type()? {
         PdfAnnotationType::Popup => return Ok(None),
         PdfAnnotationType::Highlight => AnnotationKind::Highlight,
@@ -1086,12 +1092,23 @@ fn entry(annotation: &PdfAnnotation, page_rotation: i32) -> Result<Option<PageAn
     if number == 0 {
         return Ok(None);
     }
-    let bounds = annotation.bounds()?;
-    let rect = Rect {
-        x0: bounds.x0,
-        y0: bounds.y0,
-        x1: bounds.x1,
-        y1: bounds.y1,
+    let (rect, callout) = if kind == AnnotationKind::TextBox {
+        let Some((box_rect, callout)) = super::text_box::read_annotation_geometry(annotation, page)
+        else {
+            return Ok(None);
+        };
+        (box_rect, callout)
+    } else {
+        let bounds = annotation.bounds()?;
+        (
+            Rect {
+                x0: bounds.x0,
+                y0: bounds.y0,
+                x1: bounds.x1,
+                y1: bounds.y1,
+            },
+            None,
+        )
     };
     // One the main process would refuse is left out, not the whole page's list.
     if [rect.x0, rect.y0, rect.x1, rect.y1]
@@ -1181,6 +1198,7 @@ fn entry(annotation: &PdfAnnotation, page_rotation: i32) -> Result<Option<PageAn
         shape_width,
         vertices,
         shape_cloudy,
+        callout,
     }))
 }
 
@@ -1205,7 +1223,8 @@ struct SummaryEntry {
 
 /// What a summary lists of `annotation`; `None` for a kind it leaves out (links, fields, pop-ups,
 /// shapes), one without a number, or one the main process would refuse.
-fn summary_entry(annotation: &PdfAnnotation) -> Option<SummaryEntry> {
+fn summary_entry(annotation: &PdfAnnotation, page: &PdfPage) -> Option<SummaryEntry> {
+    let mut text_box_rect = None;
     let kind = match annotation.r#type().ok()? {
         PdfAnnotationType::Highlight => AnnotationSummaryKind::Highlight,
         PdfAnnotationType::Underline => AnnotationSummaryKind::Underline,
@@ -1215,7 +1234,13 @@ fn summary_entry(annotation: &PdfAnnotation) -> Option<SummaryEntry> {
         PdfAnnotationType::Ink => AnnotationSummaryKind::Ink,
         PdfAnnotationType::Stamp => AnnotationSummaryKind::Stamp,
         PdfAnnotationType::FreeText if super::text_box::is_text_box(annotation) => {
-            AnnotationSummaryKind::TextBox
+            let (rect, callout) = super::text_box::read_annotation_geometry(annotation, page)?;
+            text_box_rect = Some(rect);
+            if callout.is_some() {
+                AnnotationSummaryKind::Callout
+            } else {
+                AnnotationSummaryKind::TextBox
+            }
         }
         PdfAnnotationType::Square => {
             if has_unsupported_shape_features(annotation).unwrap_or(true) {
@@ -1263,12 +1288,17 @@ fn summary_entry(annotation: &PdfAnnotation) -> Option<SummaryEntry> {
     let number = u32::try_from(annotation.xref().ok()?)
         .ok()
         .filter(|number| *number != 0)?;
-    let bounds = annotation.bounds().ok()?;
-    let rect = Rect {
-        x0: bounds.x0,
-        y0: bounds.y0,
-        x1: bounds.x1,
-        y1: bounds.y1,
+    let rect = match text_box_rect {
+        Some(rect) => rect,
+        None => {
+            let bounds = annotation.bounds().ok()?;
+            Rect {
+                x0: bounds.x0,
+                y0: bounds.y0,
+                x1: bounds.x1,
+                y1: bounds.y1,
+            }
+        }
     };
     if ![rect.x0, rect.y0, rect.x1, rect.y1]
         .iter()

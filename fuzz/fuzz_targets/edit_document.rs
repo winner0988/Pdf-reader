@@ -10,11 +10,12 @@ use std::io::sink;
 use std::sync::OnceLock;
 
 use ipc_contract::types::{
-    AnnotationId, BookmarkId, CropMargins, Edit, FieldId, HighlightColor, HighlightMark, InkColor,
-    InkWidth, LinkId, NewLinkTarget, PageCorner, PageMarkPages, PageMarkPosition, PageMarks,
-    PageNumberFormat, PageNumberMark, Point, Quad, Rect, Restrictions, Rgb, Rotation,
-    SanitizeOptions, Shape, SourceId, StampImageId, StampName, TextAlign, TextBoxModelId,
-    TextBoxStyle, TextMarkKind, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
+    AnnotationId, BookmarkId, CalloutLine, CropMargins, Edit, FieldId, HighlightColor,
+    HighlightMark, InkColor, InkWidth, LinkId, NewLinkTarget, PageCorner, PageMarkPages,
+    PageMarkPosition, PageMarks, PageNumberFormat, PageNumberMark, Point, Quad, Rect, Restrictions,
+    Rgb, Rotation, SanitizeOptions, Shape, SourceId, StampImageId, StampName, TextAlign,
+    TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark, WatermarkContent, WatermarkPages,
+    WatermarkPlace,
 };
 use ipc_contract::validate::Validate;
 use ipc_contract::worker::{
@@ -102,6 +103,20 @@ fn sample_shape_vertices(u: &mut Unstructured) -> Vec<Point> {
     }
 }
 
+fn sample_callout_line(u: &mut Unstructured) -> CalloutLine {
+    let arrow = u.int_in_range(0..=1).unwrap_or(0) == 1;
+    let points = match u.int_in_range(0..=2).unwrap_or(0) {
+        0 => vec![
+            Point { x: 40.0, y: 150.0 },
+            Point { x: 80.0, y: 150.0 },
+            Point { x: 100.0, y: 150.0 },
+        ],
+        1 => vec![Point { x: 40.0, y: 120.0 }, Point { x: 100.0, y: 150.0 }],
+        _ => vec![Point { x: 40.0, y: 120.0 }, Point { x: 40.0, y: 120.0 }],
+    };
+    CalloutLine { points, arrow }
+}
+
 fn sample_ink_color(u: &mut Unstructured) -> InkColor {
     match u.int_in_range(0..=3).unwrap_or(0) {
         0 => InkColor::Black,
@@ -148,7 +163,7 @@ fuzz_target!(|data: &[u8]| {
     let mut applied_edits = Vec::new();
 
     for _ in 0..num_edits {
-        let kind = u.int_in_range(0..=37).unwrap_or(0);
+        let kind = u.int_in_range(0..=38).unwrap_or(0);
         let p = (u.int_in_range(0..=255).unwrap_or(0) as u32) % page_count;
 
         let edit = match kind {
@@ -380,6 +395,11 @@ fuzz_target!(|data: &[u8]| {
                     color: Rgb { r: 0, g: 0, b: 0 },
                     align: TextAlign::Left,
                 };
+                let callout = if u.int_in_range(0..=1).unwrap_or(0) == 1 {
+                    Some(sample_callout_line(&mut u))
+                } else {
+                    None
+                };
                 Edit::AddTextBox {
                     page: p,
                     rect: Rect {
@@ -390,6 +410,7 @@ fuzz_target!(|data: &[u8]| {
                     },
                     model: TextBoxModelId(1),
                     style,
+                    callout,
                 }
             }
             22 => Edit::AddBookmark {
@@ -606,6 +627,19 @@ fuzz_target!(|data: &[u8]| {
                         page_index: p,
                         index: id,
                     },
+                }
+            }
+            37 => {
+                let id = u.int_in_range(0..=10).unwrap_or(0);
+                let callout = if u.int_in_range(0..=1).unwrap_or(0) == 1 {
+                    Some(sample_callout_line(&mut u))
+                } else {
+                    None
+                };
+                Edit::SetTextBoxCallout {
+                    page: p,
+                    annotation: AnnotationId(id),
+                    callout,
                 }
             }
             _ => {
