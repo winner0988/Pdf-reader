@@ -14,12 +14,12 @@ function makeSource(annotations: PageAnnotation[]): AnnotationSource {
   return {
     annotations: vi.fn().mockResolvedValue(annotations),
     loaded: () => annotations,
-    drop: vi.fn(),
   };
 }
 
 function makeTextBoxApi(): AnnotationsApi {
   return {
+    getPageAnnotations: vi.fn().mockResolvedValue([]),
     getFonts: vi.fn().mockResolvedValue([
       { id: 1, name: "Arial", family: "Arial", bold: false, italic: false, source: "installed" },
     ]),
