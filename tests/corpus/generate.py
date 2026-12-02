@@ -673,6 +673,64 @@ def benign_scanned_noisy() -> bytes:
     return doc.build()
 
 
+SCANNED_LAYER_JPEG_LINES = ["Invoice 2026", "Total due 100"]
+
+
+def benign_scanned_text_layer_jpeg() -> bytes:
+    """Beige-paper JPEG scan (8x8 DC blocks) with an aligned 3 Tr Helvetica text layer (#751)."""
+    doc = Document("scanned-text-layer-jpeg")
+    width, height = 1224, 1584  # 612 x 792 pt at 144 dpi (2 px/pt; multiples of 8)
+    paper = (240, 232, 212)
+    ink = (32, 28, 24)
+
+    def pixel(x: int, y: int) -> tuple[int, int, int]:
+        # Line 1 ("Invoice 2026" at PDF y=680, 20 Tf): page y ~ 97.6..116.1 -> px y 200..224, x 144..368
+        if 200 <= y < 224 and 144 <= x < 368 and ((x - 144) // 8) % 2 == 0:
+            return ink
+        # Line 2 ("Total due 100" at PDF y=600, 20 Tf): page y ~ 177.6..196.1 -> px y 360..384, x 144..384
+        if 360 <= y < 384 and 144 <= x < 384 and ((x - 144) // 8) % 2 == 0:
+            return ink
+        return paper
+
+    image = doc.pdf.add_stream(
+        f"/Type /XObject /Subtype /Image /Width {width} /Height {height} "
+        "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode",
+        dc_only_jpeg(width, height, pixel),
+    )
+    content = (
+        b"q 612 0 0 792 0 0 cm /Im1 Do Q\n"
+        b"BT /F1 20 Tf 3 Tr 72 680 Td (Invoice 2026) Tj ET\n"
+        b"BT /F1 20 Tf 3 Tr 72 600 Td (Total due 100) Tj ET\n"
+    )
+    doc.add_pages([Page(
+        extra_content=content,
+        resources=f"/XObject << /Im1 {image} 0 R >> ",
+    )])
+    return doc.build()
+
+
+def benign_scanned_text_layer_1bit() -> bytes:
+    """1-bit Flate monochrome scan with an aligned 3 Tr Helvetica text layer (#751)."""
+    doc = Document("scanned-text-layer-1bit")
+    width, height = 1224, 1584  # 612 x 792 pt at 144 dpi (2 px/pt)
+    raw = scan_image(SCANNED_LINES, width=width, height=height, cell=4, x=144, y=200, leading=160)
+    image = doc.pdf.add_stream(
+        f"/Type /XObject /Subtype /Image /Width {width} /Height {height} "
+        "/ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode",
+        zlib.compress(raw, 9),
+    )
+    content = (
+        b"q 612 0 0 792 0 0 cm /Im1 Do Q\n"
+        b"BT /F1 21 Tf 3 Tr 72 678 Td (PRIVACY FIRST) Tj ET\n"
+        b"BT /F1 21 Tf 3 Tr 72 598 Td (SECRET PAPER) Tj ET\n"
+    )
+    doc.add_pages([Page(
+        extra_content=content,
+        resources=f"/XObject << /Im1 {image} 0 R >> ",
+    )])
+    return doc.build()
+
+
 # RC4 and the standard security handler, revision 2 (PDF 1.7, 7.6.3). The AES-256 handler
 # (revision 6) and signatures follow below, also with the standard library only (QA-04).
 PASSWORD_PADDING = bytes.fromhex(
@@ -2913,6 +2971,14 @@ SAMPLES = [
     Sample("benign/scanned-noisy.pdf", benign_scanned_noisy,
            "A scan: two lines of text (PRIVACY FIRST, SECRET PAPER) with isolated noise dots.",
            "Denoised and recognised by OCR (B6-11).", 1),
+    Sample("benign/scanned-text-layer-jpeg.pdf", benign_scanned_text_layer_jpeg,
+           "A beige-paper JPEG scan (8x8 dark text blocks) with an aligned 3 Tr invisible text layer (#751).",
+           "Edit Text lists both lines as scanned lines and replaces one in place on the beige paper.", 1,
+           text=SCANNED_LAYER_JPEG_LINES),
+    Sample("benign/scanned-text-layer-1bit.pdf", benign_scanned_text_layer_1bit,
+           "A 1-bit Flate monochrome scan with an aligned 3 Tr invisible text layer (#751).",
+           "Edit Text lists both lines as scanned lines and replaces one in place without altering outside pixels.", 1,
+           text=SCANNED_LINES),
     Sample("benign/encrypted-rc4-40.pdf", benign_encrypted,
            "Encrypted with the standard handler (RC4 40-bit, R2); user password 'user', owner password 'owner'.",
            "Asks for a password (MVP-16): 'user' or 'owner' opens it, any other is refused.", 1),

@@ -191,6 +191,34 @@
       "sha256": "1630263c11a505af8bf1594b28dfdd8fa61d3e0debaf37857fb076a00034ac8f"
     },
     {
+      "path": "benign/scanned-text-layer-jpeg.pdf",
+      "category": "benign",
+      "purpose": "A beige-paper JPEG scan (8x8 dark text blocks) with an aligned 3 Tr invisible text layer (#751).",
+      "expected": "Edit Text lists both lines as scanned lines and replaces one in place on the beige paper.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Invoice 2026",
+        "Total due 100"
+      ],
+      "bytes": 58492,
+      "sha256": "02610069cb8d40f1e50bd600d52e74d20c65aed88380b304be2d341528ac1f26"
+    },
+    {
+      "path": "benign/scanned-text-layer-1bit.pdf",
+      "category": "benign",
+      "purpose": "A 1-bit Flate monochrome scan with an aligned 3 Tr invisible text layer (#751).",
+      "expected": "Edit Text lists both lines as scanned lines and replaces one in place without altering outside pixels.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "PRIVACY FIRST",
+        "SECRET PAPER"
+      ],
+      "bytes": 1474,
+      "sha256": "f78000de86527098dee12f3c88bdac960d0ad45da12648458c3d75ca37d92121"
+    },
+    {
       "path": "benign/encrypted-rc4-40.pdf",
       "category": "benign",
       "purpose": "Encrypted with the standard handler (RC4 40-bit, R2); user password 'user', owner password 'owner'.",

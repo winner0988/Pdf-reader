@@ -1663,6 +1663,7 @@ export const strings = {
     exitMode: "結束編輯",
     editorLabel: "編輯文字",
     notice: "改這一行的字：頁面上的舊字會換成新字",
+    scannedBackgroundHint: "底色有花紋或線條時，可能留下痕跡。",
     lineLabel: (text: string) => `編輯這一行：「${text}」`,
     refusedLabel: (text: string, why: string) => `不能編輯「${text}」：${why}`,
     save: "確定",
@@ -1689,10 +1690,15 @@ export const strings = {
       vertical: "直書的字還不能編輯",
       renderMode: "這一行不是一般填色的字（例如外框字或隱形字）",
       unplaceable: "這一行的字被壓扁或重疊太多次，無法放回原處",
+      scanImageFormat: "掃描圖片的格式不支援（僅支援 8 位元灰階或 RGB 的 JPEG／Flate，以及 1 位元黑白圖片，且不含遮罩或自訂解碼）",
+      scanImageLayout: "這一頁的圖片放法不支援（僅支援單張掃描圖片、不含表單物件，且僅限 90° 倍數旋轉）",
+      scanLineSkewed: "掃描頁上的這一行字是斜的，無法直接替換",
+      scanImageTooLarge: "掃描圖片的像素超過可處理上限",
     } satisfies Record<EditableLineRefusal, string>,
     unusable: {
       signed: "這份文件有數位簽章，無法編輯文字。",
       notAllowed: "這份文件的作者禁止修改內容，無法編輯文字。",
+      memoryOcrOnly: "這一頁的字是辨識出來的，只在記憶體裡：先另存為可搜尋的 PDF，再打開副本編輯。",
     } satisfies Record<EditableLinesUnusable, string>,
   },
   settings: {

@@ -1615,6 +1615,7 @@ export const strings: Strings = {
     exitMode: "Done",
     editorLabel: "Edit text",
     notice: "Changes this line: the old words on the page are replaced",
+    scannedBackgroundHint: "If the background has patterns or lines, marks may remain.",
     lineLabel: (text: string) => `Edit this line: "${text}"`,
     refusedLabel: (text: string, why: string) => `Cannot edit "${text}": ${why}`,
     save: "Apply",
@@ -1644,10 +1645,18 @@ export const strings: Strings = {
       vertical: "vertical text cannot be edited yet",
       renderMode: "it is not ordinary filled text (for example outlined or invisible text)",
       unplaceable: "its letters are squashed or drawn over themselves too often to be put back",
+      scanImageFormat:
+        "the scanned image format is not supported (only 8-bit grayscale/RGB JPEG or Flate and 1-bit monochrome without masks or custom decode are supported)",
+      scanImageLayout:
+        "the scanned page layout is not supported (only a single image drawn once, without form XObjects, and rotated in multiples of 90°)",
+      scanLineSkewed: "this line on the scanned page is tilted and cannot be replaced in place",
+      scanImageTooLarge: "the scanned image exceeds the maximum pixel limit",
     } satisfies Record<EditableLineRefusal, string>,
     unusable: {
       signed: "This document has digital signatures; its text cannot be edited.",
       notAllowed: "The author disallowed modifying this document; its text cannot be edited.",
+      memoryOcrOnly:
+        "This page's text was recognized in memory only: save as a searchable PDF first, then open the saved copy to edit.",
     } satisfies Record<EditableLinesUnusable, string>,
   },
   settings: {

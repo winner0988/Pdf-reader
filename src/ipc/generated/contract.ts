@@ -2012,14 +2012,14 @@ export type EditableLineFont = {
 name: string, bold: boolean, italic: boolean, serif: boolean, monospaced: boolean, };
 
 /**
- * Why a line of page text cannot be edited (B7-13, #750, ADR 0036). The page is not changed.
+ * Why a line of page text cannot be edited (B7-13, #750; B7-14, #751; ADR 0036). The page is not changed.
  */
-export type EditableLineRefusal = "type3Font" | "unknownCharacters" | "vertical" | "renderMode" | "unplaceable";
+export type EditableLineRefusal = "type3Font" | "unknownCharacters" | "vertical" | "renderMode" | "unplaceable" | "scanImageFormat" | "scanImageLayout" | "scanLineSkewed" | "scanImageTooLarge";
 
 /**
- * One line of the text on a page, as "edit text" can change it (B7-13, #750, ADR 0036): a run of
- * glyphs on one baseline in one font, size and colour. Positions are in page space (points from
- * the top left of the page as shown).
+ * One line of the text on a page, as "edit text" can change it (B7-13, #750; B7-14, #751; ADR 0036):
+ * a run of glyphs on one baseline in one font, size and colour, or an invisible `3 Tr` line on a
+ * scanned page image. Positions are in page space (points from the top left of the page as shown).
  */
 export type EditableLine = { 
 /**
@@ -2044,14 +2044,20 @@ size: number, color: Rgb, font: EditableLineFont,
  */
 room: number, 
 /**
+ * Whether this line comes from an invisible `3 Tr` text layer on a scanned page image
+ * (B7-14, #751): editing fills the image behind it with paper colour and draws visible text
+ * in an installed font.
+ */
+scanned: boolean, 
+/**
  * Why the line cannot be changed; `None` when it can.
  */
 refusal: EditableLineRefusal | null, };
 
 /**
- * Why no line of a page can be edited (B7-13, #750, ADR 0036).
+ * Why no line of a page can be edited (B7-13, #750; B7-14, #751; ADR 0036).
  */
-export type EditableLinesUnusable = "signed" | "notAllowed";
+export type EditableLinesUnusable = "signed" | "notAllowed" | "memoryOcrOnly";
 
 /**
  * The lines of text of one page that "edit text" lists, or why none can be edited (B7-13,

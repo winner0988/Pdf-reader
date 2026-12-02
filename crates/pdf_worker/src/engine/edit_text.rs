@@ -43,10 +43,12 @@ use ipc_contract::worker::{EditableLineCheck, TextBoxModel};
 use mupdf::pdf::{
     PdfDocument as MuPdfDocument, PdfObject, PdfPage, TextFilterAction, TextFilterOptions,
 };
-use mupdf::{Font, Matrix, StrokeState, TextCharFlags, TextPage, TextPageFlags, WriteMode};
+use mupdf::text_page::TextBlockType;
+use mupdf::{Buffer, Font, Matrix, StrokeState, TextCharFlags, TextPage, TextPageFlags, WriteMode};
 
 use super::text_box::{clean_model_subset, model_glyph_ids, needs_layout, write_model_font};
 use super::{EngineError, PdfDocument};
+use crate::compress;
 
 /// A gap between two characters wider than this many times the size of the text starts another
 /// line: the next cell of a table, the next column.
@@ -83,6 +85,21 @@ const MAX_MAP_ENTRIES: usize = 65_536;
 /// The names the edit gives the font and the graphics state it adds to a page's resources.
 const FONT_KEY: &str = "PdfReaderEditFont";
 const STATE_KEY: &str = "PdfReaderEditState";
+/// Pixels padded around a scanned line's mapped pixel box before filling with paper colour
+/// (measured on 200 dpi realistic scan: 1 px clears anti-aliased edge pixels, 2 px adds margin
+/// without reaching neighbouring lines).
+const SCAN_FILL_PAD_PX: usize = 2;
+/// Width (in pixels) of the border ring outside the fill box sampled for median paper colour.
+const SCAN_RING_PX: usize = 4;
+/// Ratio from a scanned line's quad height to the visible replacement font size (measured between
+/// standard 3 Tr font quad height ~0.73x and tight OCR GlyphLessFont height ~1.04x).
+const SCAN_FONT_SIZE_RATIO: f32 = 0.80;
+/// Fallback JPEG quality when the source JPEG's DQT/SOF parameters cannot be parsed.
+const SCAN_FALLBACK_JPEG_QUALITY: u8 = 90;
+/// Maximum sin(angle) from horizontal/vertical for an editable line on a scanned page (~0.57 deg).
+const SCAN_AXIS_TOLERANCE: f32 = 0.01;
+/// Relative off-diagonal tolerance for a right-angle image placement matrix.
+const SCAN_MATRIX_TOLERANCE: f32 = 1e-3;
 
 // ------------------------------------------------------------------------------------------------
 // Geometry
@@ -262,10 +279,31 @@ struct PageChars {
     fonts: Vec<FontFacts>,
 }
 
-/// The structured text of the page's content, without its annotations.
+/// The structured text of the page's content, without its annotations, keeping image blocks so
+/// scanned pages (`3 Tr` text over one image) can be told apart in the same pass.
 fn content_text(page: &PdfPage) -> Result<TextPage, EngineError> {
     let list = page.to_display_list(false)?;
-    Ok(list.to_text_page(TextPageFlags::PRESERVE_LIGATURES | TextPageFlags::PRESERVE_WHITESPACE)?)
+    Ok(list.to_text_page(
+        TextPageFlags::PRESERVE_LIGATURES
+            | TextPageFlags::PRESERVE_WHITESPACE
+            | TextPageFlags::PRESERVE_IMAGES,
+    )?)
+}
+
+#[derive(Debug, Clone)]
+struct PageImageBlock {
+    bounds: mupdf::Rect,
+    ctm: Option<Matrix>,
+}
+
+fn page_images(text: &TextPage) -> Vec<PageImageBlock> {
+    text.blocks()
+        .filter(|block| block.r#type() == TextBlockType::Image)
+        .map(|block| PageImageBlock {
+            bounds: block.bounds(),
+            ctm: block.ctm(),
+        })
+        .collect()
 }
 
 fn page_chars(text: &TextPage) -> PageChars {
@@ -273,6 +311,9 @@ fn page_chars(text: &TextPage) -> PageChars {
     let mut lines = Vec::new();
     let mut count = 0usize;
     for block in text.blocks() {
+        if block.r#type() != TextBlockType::Text {
+            continue;
+        }
         for line in block.lines() {
             let vertical = line.wmode() == WriteMode::Vertical;
             let mut chars = Vec::new();
@@ -341,13 +382,39 @@ struct ScannedLine {
     /// Index into [`PageChars::fonts`].
     font: usize,
     room: f32,
+    /// Invisible `3 Tr` line lying on a supported single-image scanned page (B7-14, #751).
+    scanned: bool,
     refusal: Option<EditableLineRefusal>,
     /// The characters that have glyphs: not those MuPDF put in for a gap.
     chars: Vec<PageChar>,
 }
 
+fn char_height(ch: &PageChar) -> f32 {
+    let dx = ch.quad.ll.x - ch.quad.ul.x;
+    let dy = ch.quad.ll.y - ch.quad.ul.y;
+    dx.hypot(dy).max(0.1)
+}
+
 /// Whether `next` goes on the line of `last` in the same style.
 fn continues(last: &PageChar, next: &PageChar, along: Vec2, across: Vec2) -> bool {
+    // Invisible `3 Tr` OCR layers (e.g. ADR 0028 `GlyphLessFont`) vary `Tz` per character to align
+    // widths, which changes `ch.size()` (`sqrt(|det|)`) across the same visual line. Group those
+    // by quad height, baseline and gap instead.
+    if last.paint().is_empty() && next.paint().is_empty() {
+        let last_h = char_height(last);
+        let next_h = char_height(next);
+        let h = last_h.max(next_h);
+        if (last_h - next_h).abs() > 0.25 * h {
+            return false;
+        }
+        let offset = sub(next.origin, last.origin);
+        if dot(offset, across).abs() > 0.25 * h {
+            return false;
+        }
+        let end = (last.quad.ur.x, last.quad.ur.y);
+        let gap = dot(sub((next.quad.ul.x, next.quad.ul.y), end), along);
+        return gap <= LINE_GAP_EM * h && dot(offset, along) > -0.5 * h;
+    }
     let size = last.size.max(next.size).max(0.1);
     if last.font != next.font
         || (last.size - next.size).abs() > 0.01 * size
@@ -504,6 +571,7 @@ fn line_of(chars: Vec<PageChar>, vertical: bool, page: &PageChars) -> Option<Sca
         argb: head.argb,
         font: head.font,
         room: 0.0,
+        scanned: false,
         refusal,
         chars: glyphs,
     })
@@ -763,18 +831,693 @@ fn without_copies(lines: Vec<ScannedLine>) -> Vec<ScannedLine> {
 }
 
 // ------------------------------------------------------------------------------------------------
+// Scanned-page detection, pixel editing and replacement placement (B7-14, #751)
+// ------------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanImageEncoding {
+    /// 8-bit Gray or RGB, `/Filter /DCTDecode`.
+    Jpeg { channels: usize },
+    /// 8-bit Gray or RGB, `/Filter /FlateDecode`.
+    Flate8 { channels: usize },
+    /// 1-bit Gray, uncompressed or `/Filter /FlateDecode`.
+    Bit1,
+}
+
+#[derive(Debug, Clone)]
+struct ScanImage {
+    /// Resource name under `/Resources /XObject` (e.g. `"Im1"`).
+    name: String,
+    /// Indirect object number of the source image XObject.
+    obj_num: i32,
+    width: usize,
+    height: usize,
+    encoding: ScanImageEncoding,
+    /// Top-down image `[0, 1] x [0, 1]` -> MuPDF page space.
+    ctm: Matrix,
+    bounds: mupdf::Rect,
+}
+
+enum ScanPageImage {
+    /// Page has no image blocks.
+    None,
+    /// Single-image scanned page passing layout, size and format checks.
+    Usable(ScanImage),
+    /// Page has image blocks, but any `3 Tr` line falling on them must be refused for `reason`.
+    Refused {
+        reason: EditableLineRefusal,
+        blocks: Vec<PageImageBlock>,
+    },
+}
+
+fn blank_font() -> EditableLineFont {
+    EditableLineFont {
+        name: String::new(),
+        bold: false,
+        italic: false,
+        serif: false,
+        monospaced: false,
+    }
+}
+
+fn is_right_angle_matrix(m: &Matrix) -> bool {
+    let vals = [m.a, m.b, m.c, m.d, m.e, m.f];
+    if !vals.into_iter().all(f32::is_finite) {
+        return false;
+    }
+    let det = m.a * m.d - m.b * m.c;
+    if det.abs() < MIN_DETERMINANT {
+        return false;
+    }
+    let upright_or_180 = m.a.abs() > 1e-4
+        && m.d.abs() > 1e-4
+        && m.b.abs() <= SCAN_MATRIX_TOLERANCE * m.a.abs()
+        && m.c.abs() <= SCAN_MATRIX_TOLERANCE * m.d.abs();
+    let rot_90_or_270 = m.b.abs() > 1e-4
+        && m.c.abs() > 1e-4
+        && m.a.abs() <= SCAN_MATRIX_TOLERANCE * m.b.abs()
+        && m.d.abs() <= SCAN_MATRIX_TOLERANCE * m.c.abs();
+    upright_or_180 || rot_90_or_270
+}
+
+fn is_default_unit_range(array: &PdfObject, channels: usize) -> Result<bool, EngineError> {
+    if !array.is_array()? || array.len()? != channels * 2 {
+        return Ok(false);
+    }
+    for i in 0..channels {
+        let Some(lo) = array.get_array((i * 2) as i32)? else {
+            return Ok(false);
+        };
+        let Some(hi) = array.get_array((i * 2 + 1) as i32)? else {
+            return Ok(false);
+        };
+        let (Ok(lo), Ok(hi)) = (lo.as_float(), hi.as_float()) else {
+            return Ok(false);
+        };
+        if lo.abs() > 1e-5 || (hi - 1.0).abs() > 1e-5 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Checks whether `object` has a supported format for scanned-page pixel editing (B7-14, #751):
+/// 8-bit Gray/RGB (including 1/3-channel `ICCBased`) JPEG or Flate, or 1-bit Gray uncompressed or
+/// Flate; rejects `/SMask`, `/Mask`, `/ImageMask`, non-default `/Decode` (or `ICCBased /Range`),
+/// Indexed, CMYK, Lab, 16-bit, JBIG2, CCITT, JPX, RunLength, etc.
+fn classify_scan_image(
+    object: &PdfObject,
+) -> Result<Result<(usize, usize, ScanImageEncoding), EditableLineRefusal>, EngineError> {
+    // Dimensions and pixel cap first so oversized images are rejected before format inspection.
+    let (Some(w_raw), Some(h_raw)) = (
+        compress::whole_number(object, "Width")?,
+        compress::whole_number(object, "Height")?,
+    ) else {
+        return Ok(Err(EditableLineRefusal::ScanImageFormat));
+    };
+    let (Ok(w_u64), Ok(h_u64)) = (u64::try_from(w_raw), u64::try_from(h_raw)) else {
+        return Ok(Err(EditableLineRefusal::ScanImageFormat));
+    };
+    if w_u64 == 0 || h_u64 == 0 {
+        return Ok(Err(EditableLineRefusal::ScanImageFormat));
+    }
+    if w_u64 > compress::MAX_SIDE
+        || h_u64 > compress::MAX_SIDE
+        || w_u64.saturating_mul(h_u64) > compress::MAX_PIXELS
+    {
+        return Ok(Err(EditableLineRefusal::ScanImageTooLarge));
+    }
+    let (Ok(width), Ok(height)) = (usize::try_from(w_u64), usize::try_from(h_u64)) else {
+        return Ok(Err(EditableLineRefusal::ScanImageTooLarge));
+    };
+
+    // Masks / stencils are refused.
+    if let Some(mask) = object.get_dict("SMask")?
+        && !mask.is_null()?
+    {
+        return Ok(Err(EditableLineRefusal::ScanImageFormat));
+    }
+    if let Some(mask) = object.get_dict("Mask")?
+        && !mask.is_null()?
+    {
+        return Ok(Err(EditableLineRefusal::ScanImageFormat));
+    }
+    if let Some(stencil) = object.get_dict("ImageMask")?
+        && stencil.is_bool()?
+        && stencil.as_bool()?
+    {
+        return Ok(Err(EditableLineRefusal::ScanImageFormat));
+    }
+
+    // Colour space: 1-channel Gray or 3-channel RGB (including ICCBased with N = 1 or 3).
+    let Some(channels_u64) = compress::components(object)? else {
+        return Ok(Err(EditableLineRefusal::ScanImageFormat));
+    };
+    let channels = channels_u64 as usize;
+
+    // For ICCBased, reject a non-default `/Range` on the profile stream.
+    if let Some(space) = object.get_dict("ColorSpace")?
+        && space.is_array()?
+        && let Some(family) = space.get_array(0)?
+        && family.as_name().is_ok_and(|n| n == b"ICCBased")
+        && let Some(profile) = space.get_array(1)?
+        && let Some(range) = profile.get_dict("Range")?
+        && !range.is_null()?
+        && !is_default_unit_range(&range, channels)?
+    {
+        return Ok(Err(EditableLineRefusal::ScanImageFormat));
+    }
+
+    // Non-default `/Decode` array is refused.
+    if let Some(decode) = object.get_dict("Decode")?
+        && !decode.is_null()?
+        && !is_default_unit_range(&decode, channels)?
+    {
+        return Ok(Err(EditableLineRefusal::ScanImageFormat));
+    }
+
+    let Some(filters) = compress::filters(object)? else {
+        return Ok(Err(EditableLineRefusal::ScanImageFormat));
+    };
+    let bpc = compress::whole_number(object, "BitsPerComponent")?;
+    let encoding = match (channels, bpc, filters.as_slice()) {
+        (1 | 3, Some(8) | None, [filter]) if filter == b"DCTDecode" => {
+            ScanImageEncoding::Jpeg { channels }
+        }
+        (1 | 3, Some(8), [filter]) if filter == b"FlateDecode" => {
+            ScanImageEncoding::Flate8 { channels }
+        }
+        (1, Some(1), []) => ScanImageEncoding::Bit1,
+        (1, Some(1), [filter]) if filter == b"FlateDecode" => ScanImageEncoding::Bit1,
+        _ => return Ok(Err(EditableLineRefusal::ScanImageFormat)),
+    };
+
+    Ok(Ok((width, height, encoding)))
+}
+
+/// Inspects a page's image blocks and `/Resources /XObject` (including inherited resources) to
+/// decide whether `3 Tr` lines on the page's image can be edited as scanned-page lines.
+fn inspect_scan_page(
+    page_object: &PdfObject,
+    blocks: Vec<PageImageBlock>,
+) -> Result<ScanPageImage, EngineError> {
+    if blocks.is_empty() {
+        return Ok(ScanPageImage::None);
+    }
+    if blocks.len() != 1 {
+        return Ok(ScanPageImage::Refused {
+            reason: EditableLineRefusal::ScanImageLayout,
+            blocks,
+        });
+    }
+    let Some(resources) = page_resources(page_object)? else {
+        return Ok(ScanPageImage::Refused {
+            reason: EditableLineRefusal::ScanImageLayout,
+            blocks,
+        });
+    };
+    let Some(xobjects) = resources.get_dict("XObject")? else {
+        return Ok(ScanPageImage::Refused {
+            reason: EditableLineRefusal::ScanImageLayout,
+            blocks,
+        });
+    };
+    if !xobjects.is_dict()? {
+        return Ok(ScanPageImage::Refused {
+            reason: EditableLineRefusal::ScanImageLayout,
+            blocks,
+        });
+    }
+    let mut found_image: Option<(String, i32, PdfObject)> = None;
+    let mut count = 0usize;
+    for item in xobjects.dict_iter()? {
+        count += 1;
+        if count > MAX_RESOURCE_NODES {
+            return Ok(ScanPageImage::Refused {
+                reason: EditableLineRefusal::ScanImageLayout,
+                blocks,
+            });
+        }
+        let Ok((key, val)) = item else {
+            return Ok(ScanPageImage::Refused {
+                reason: EditableLineRefusal::ScanImageLayout,
+                blocks,
+            });
+        };
+        if is_name(&val, "Subtype", b"Form") {
+            return Ok(ScanPageImage::Refused {
+                reason: EditableLineRefusal::ScanImageLayout,
+                blocks,
+            });
+        }
+        if compress::is_image(&val) {
+            if found_image.is_some() {
+                return Ok(ScanPageImage::Refused {
+                    reason: EditableLineRefusal::ScanImageLayout,
+                    blocks,
+                });
+            }
+            let Ok(num) = val.as_indirect() else {
+                return Ok(ScanPageImage::Refused {
+                    reason: EditableLineRefusal::ScanImageLayout,
+                    blocks,
+                });
+            };
+            let Ok(name_bytes) = key.as_name() else {
+                return Ok(ScanPageImage::Refused {
+                    reason: EditableLineRefusal::ScanImageLayout,
+                    blocks,
+                });
+            };
+            let Ok(name) = String::from_utf8(name_bytes) else {
+                return Ok(ScanPageImage::Refused {
+                    reason: EditableLineRefusal::ScanImageLayout,
+                    blocks,
+                });
+            };
+            if num <= 0 {
+                return Ok(ScanPageImage::Refused {
+                    reason: EditableLineRefusal::ScanImageLayout,
+                    blocks,
+                });
+            }
+            found_image = Some((name, num, val));
+        } else {
+            return Ok(ScanPageImage::Refused {
+                reason: EditableLineRefusal::ScanImageLayout,
+                blocks,
+            });
+        }
+    }
+    let Some((name, obj_num, img_obj)) = found_image else {
+        return Ok(ScanPageImage::Refused {
+            reason: EditableLineRefusal::ScanImageLayout,
+            blocks,
+        });
+    };
+    let Some(ctm) = blocks[0].ctm.clone() else {
+        return Ok(ScanPageImage::Refused {
+            reason: EditableLineRefusal::ScanImageLayout,
+            blocks,
+        });
+    };
+    if !is_right_angle_matrix(&ctm) || ctm.invert().is_none() {
+        return Ok(ScanPageImage::Refused {
+            reason: EditableLineRefusal::ScanImageLayout,
+            blocks,
+        });
+    }
+    match classify_scan_image(&img_obj)? {
+        Ok((width, height, encoding)) => Ok(ScanPageImage::Usable(ScanImage {
+            name,
+            obj_num,
+            width,
+            height,
+            encoding,
+            ctm,
+            bounds: blocks[0].bounds,
+        })),
+        Err(reason) => Ok(ScanPageImage::Refused { reason, blocks }),
+    }
+}
+
+/// Whether all four corners of `line.quad` fall inside at least one image block on the page.
+fn line_on_image(line: &ScannedLine, blocks: &[PageImageBlock]) -> bool {
+    let corners = quad_points(&line.quad);
+    blocks.iter().any(|block| {
+        if let Some(inv) = block.ctm.as_ref().and_then(Matrix::invert) {
+            let w_pt = (block.bounds.x1 - block.bounds.x0).abs().max(1.0);
+            let h_pt = (block.bounds.y1 - block.bounds.y0).abs().max(1.0);
+            // Allow 1 pt rounding slack at image boundaries.
+            let slack = (1.0 / w_pt.min(h_pt)).min(0.02);
+            corners.iter().all(|&(x, y)| {
+                let (u, v) = inv.transform_xy(x, y);
+                u >= -slack && u <= 1.0 + slack && v >= -slack && v <= 1.0 + slack
+            })
+        } else {
+            let b = block.bounds;
+            corners.iter().all(|&(x, y)| {
+                x >= b.x0 - 1.0 && x <= b.x1 + 1.0 && y >= b.y0 - 1.0 && y <= b.y1 + 1.0
+            })
+        }
+    })
+}
+
+fn line_height(quad: &Quad, across: Vec2) -> f32 {
+    dot((quad.ll.x - quad.ul.x, quad.ll.y - quad.ul.y), across).abs()
+}
+
+/// Whether a scanned line is tilted or sheared (not aligned with page axes).
+fn is_skewed_line(line: &ScannedLine) -> bool {
+    if line.along.0.abs().min(line.along.1.abs()) > SCAN_AXIS_TOLERANCE {
+        return true;
+    }
+    let Some(down) = unit((
+        line.quad.ll.x - line.quad.ul.x,
+        line.quad.ll.y - line.quad.ul.y,
+    )) else {
+        return true;
+    };
+    if dot(down, line.along).abs() > SCAN_AXIS_TOLERANCE {
+        return true;
+    }
+    let h = line_height(&line.quad, line.across);
+    !(h.is_finite() && h >= 1.0)
+}
+
+/// Maps `quad` (page space) through `ctm.invert()` to top-down image pixel bounds
+/// `[px0..px1, py0..py1]` padded by `pad_px` pixels on each side.
+fn scan_pixel_box(
+    quad: &Quad,
+    ctm: &Matrix,
+    width: usize,
+    height: usize,
+    pad_px: usize,
+) -> Option<(usize, usize, usize, usize)> {
+    let inv = ctm.invert()?;
+    let (mut u0, mut u1, mut v0, mut v1) = (
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    );
+    for (x, y) in quad_points(quad) {
+        let (u, v) = inv.transform_xy(x, y);
+        if !(u.is_finite() && v.is_finite()) {
+            return None;
+        }
+        u0 = u0.min(u);
+        u1 = u1.max(u);
+        v0 = v0.min(v);
+        v1 = v1.max(v);
+    }
+    let px0 = ((u0 * width as f32).floor() as isize).clamp(0, width as isize) as usize;
+    let px1 = ((u1 * width as f32).ceil() as isize).clamp(0, width as isize) as usize;
+    let py0 = ((v0 * height as f32).floor() as isize).clamp(0, height as isize) as usize;
+    let py1 = ((v1 * height as f32).ceil() as isize).clamp(0, height as isize) as usize;
+    let px0 = px0.saturating_sub(pad_px);
+    let py0 = py0.saturating_sub(pad_px);
+    let px1 = (px1 + pad_px).min(width);
+    let py1 = (py1 + pad_px).min(height);
+    (px1 > px0 && py1 > py0).then_some((px0, py0, px1, py1))
+}
+
+fn median_u8(values: &mut [u8]) -> u8 {
+    if values.is_empty() {
+        return 255;
+    }
+    values.sort_unstable();
+    values[values.len() / 2]
+}
+
+/// Deflates `raw` into PDF `/FlateDecode` stream bytes using MuPDF's own writer on a scratch
+/// document, so saved Flate/1-bit scans stay compressed without changing global save options.
+fn flate_compress(raw: &[u8]) -> Result<Option<Vec<u8>>, EngineError> {
+    let mut scratch = MuPdfDocument::new();
+    let stream = scratch.add_stream(&Buffer::from_bytes(raw)?, None, false)?;
+    let num = stream.as_indirect()?;
+    let mut opts = mupdf::pdf::PdfWriteOptions::default();
+    opts.set_compress(true);
+    let mut pdf = Vec::new();
+    scratch.write_to_with_options(&mut pdf, opts)?;
+    let reopened = MuPdfDocument::try_from(mupdf::Document::from_bytes(&pdf, "application/pdf")?)?;
+    let obj = reopened.new_indirect(num, 0)?;
+    if is_name(&obj, "Filter", b"FlateDecode") {
+        Ok(Some(obj.read_raw_stream()?))
+    } else {
+        Ok(None)
+    }
+}
+
+struct PreparedScanImage {
+    /// New image stream payload (JPEG, Flate-compressed, or raw bytes).
+    stream_bytes: Vec<u8>,
+    /// True when `stream_bytes` is already encoded under `dict /Filter`.
+    compressed: bool,
+    /// Dictionary for the new indirect image stream object.
+    dict: PdfObject,
+    /// Ink colour sampled from the darkest 5% inside the box before filling (or opposite of paper
+    /// for 1-bit scans).
+    ink: Rgb,
+}
+
+/// Decodes the scan image, samples paper & ink colours, fills the line box with paper colour, and
+/// encodes the replacement image stream in the original format without mutating the document.
+fn prepare_scan_image_edit(
+    doc: &MuPdfDocument,
+    scan: &ScanImage,
+    quad: &Quad,
+) -> Result<PreparedScanImage, EngineError> {
+    let (px0, py0, px1, py1) =
+        scan_pixel_box(quad, &scan.ctm, scan.width, scan.height, SCAN_FILL_PAD_PX).ok_or(
+            EngineError::InvalidEdit("the line does not map to image pixels"),
+        )?;
+    let img_obj = doc.new_indirect(scan.obj_num, 0)?;
+    let decoded = img_obj.read_stream()?;
+    let (w, h) = (scan.width, scan.height);
+
+    let (stream_bytes, compressed, ink) = match scan.encoding {
+        ScanImageEncoding::Bit1 => {
+            let row_bytes = w.div_ceil(8);
+            if decoded.len() != row_bytes * h {
+                return Err(EngineError::InvalidEdit(
+                    "1-bit scan image stream length does not match its dimensions",
+                ));
+            }
+            let get_bit = |buf: &[u8], x: usize, y: usize| -> u8 {
+                if (buf[y * row_bytes + x / 8] & (0x80 >> (x % 8))) != 0 {
+                    255
+                } else {
+                    0
+                }
+            };
+            // Sample outer ring for paper colour (0 or 255).
+            let rx0 = px0.saturating_sub(SCAN_RING_PX);
+            let ry0 = py0.saturating_sub(SCAN_RING_PX);
+            let rx1 = (px1 + SCAN_RING_PX).min(w);
+            let ry1 = (py1 + SCAN_RING_PX).min(h);
+            let mut ring = Vec::new();
+            for y in ry0..ry1 {
+                for x in rx0..rx1 {
+                    if x >= px0 && x < px1 && y >= py0 && y < py1 {
+                        continue;
+                    }
+                    ring.push(get_bit(&decoded, x, y));
+                }
+            }
+            let paper = median_u8(&mut ring);
+            let paper_bit = paper >= 128;
+            // 1-bit has only two values: ink is the opposite of paper.
+            let ink_v = if paper_bit { 0u8 } else { 255u8 };
+            let ink = Rgb {
+                r: ink_v,
+                g: ink_v,
+                b: ink_v,
+            };
+            // Mutate only the bits inside [px0..px1, py0..py1] on a clone of the packed bytes,
+            // preserving all outside pixels and row-end padding bits verbatim.
+            let mut out = decoded;
+            for y in py0..py1 {
+                let row_start = y * row_bytes;
+                for x in px0..px1 {
+                    let mask = 0x80u8 >> (x % 8);
+                    let byte = &mut out[row_start + x / 8];
+                    if paper_bit {
+                        *byte |= mask;
+                    } else {
+                        *byte &= !mask;
+                    }
+                }
+            }
+            (out, false, ink)
+        }
+        ScanImageEncoding::Jpeg { channels } | ScanImageEncoding::Flate8 { channels } => {
+            if decoded.len() != w * h * channels {
+                return Err(EngineError::InvalidEdit(
+                    "8-bit scan image stream length does not match its dimensions",
+                ));
+            }
+            let mut pixels = decoded;
+            let rx0 = px0.saturating_sub(SCAN_RING_PX);
+            let ry0 = py0.saturating_sub(SCAN_RING_PX);
+            let rx1 = (px1 + SCAN_RING_PX).min(w);
+            let ry1 = (py1 + SCAN_RING_PX).min(h);
+            let mut ch_samples: [Vec<u8>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+            for y in ry0..ry1 {
+                for x in rx0..rx1 {
+                    if x >= px0 && x < px1 && y >= py0 && y < py1 {
+                        continue;
+                    }
+                    let at = (y * w + x) * channels;
+                    for (c, bucket) in ch_samples.iter_mut().enumerate().take(channels) {
+                        bucket.push(pixels[at + c]);
+                    }
+                }
+            }
+            let bg = if channels == 1 {
+                let g = median_u8(&mut ch_samples[0]);
+                [g, g, g]
+            } else {
+                [
+                    median_u8(&mut ch_samples[0]),
+                    median_u8(&mut ch_samples[1]),
+                    median_u8(&mut ch_samples[2]),
+                ]
+            };
+
+            // Sample ink colour before filling: median of the darkest 5% of pixels in the box.
+            let mut inside: Vec<(u32, [u8; 3])> = Vec::with_capacity((px1 - px0) * (py1 - py0));
+            for y in py0..py1 {
+                for x in px0..px1 {
+                    let at = (y * w + x) * channels;
+                    let rgb = if channels == 1 {
+                        let g = pixels[at];
+                        [g, g, g]
+                    } else {
+                        [pixels[at], pixels[at + 1], pixels[at + 2]]
+                    };
+                    let luma =
+                        u32::from(rgb[0]) * 299 + u32::from(rgb[1]) * 587 + u32::from(rgb[2]) * 114;
+                    inside.push((luma, rgb));
+                }
+            }
+            inside.sort_unstable();
+            let ink = if inside.is_empty() {
+                Rgb { r: 0, g: 0, b: 0 }
+            } else {
+                let take = (inside.len() / 20).max(1);
+                let mut rs: Vec<u8> = inside[..take].iter().map(|(_, c)| c[0]).collect();
+                let mut gs: Vec<u8> = inside[..take].iter().map(|(_, c)| c[1]).collect();
+                let mut bs: Vec<u8> = inside[..take].iter().map(|(_, c)| c[2]).collect();
+                Rgb {
+                    r: median_u8(&mut rs),
+                    g: median_u8(&mut gs),
+                    b: median_u8(&mut bs),
+                }
+            };
+
+            // Fill box with paper colour.
+            for y in py0..py1 {
+                for x in px0..px1 {
+                    let at = (y * w + x) * channels;
+                    pixels[at..at + channels].copy_from_slice(&bg[..channels]);
+                }
+            }
+
+            if matches!(scan.encoding, ScanImageEncoding::Jpeg { .. }) {
+                let orig_raw = img_obj.read_raw_stream()?;
+                let jpeg = compress::encode_jpeg_preserving(
+                    &pixels,
+                    w,
+                    h,
+                    channels,
+                    &orig_raw,
+                    SCAN_FALLBACK_JPEG_QUALITY,
+                )
+                .ok_or(EngineError::InvalidEdit(
+                    "could not re-encode scanned JPEG image",
+                ))?;
+                (jpeg, true, ink)
+            } else {
+                (pixels, false, ink)
+            }
+        }
+    };
+
+    let mut dict = img_obj.copy_dict()?;
+    dict.dict_delete("DecodeParms")?;
+    dict.dict_delete("Metadata")?;
+    dict.dict_delete("Length")?;
+    let (stream_bytes, compressed) = if compressed {
+        dict.dict_put("Filter", PdfObject::new_name("DCTDecode")?)?;
+        dict.dict_put("BitsPerComponent", PdfObject::new_int(8)?)?;
+        (stream_bytes, true)
+    } else if let Some(deflated) = flate_compress(&stream_bytes)? {
+        dict.dict_put("Filter", PdfObject::new_name("FlateDecode")?)?;
+        (deflated, true)
+    } else {
+        dict.dict_delete("Filter")?;
+        (stream_bytes, false)
+    };
+
+    Ok(PreparedScanImage {
+        stream_bytes,
+        compressed,
+        dict,
+        ink,
+    })
+}
+
+/// Replaces `/Resources /XObject /<name>` on `page_object`'s own copy of `/Resources` and
+/// `/XObject`, leaving any shared resources or other pages pointing to the original image object.
+fn replace_page_xobject(
+    doc: &mut MuPdfDocument,
+    page_object: &mut PdfObject,
+    name: &str,
+    new_image: &PdfObject,
+) -> Result<(), EngineError> {
+    let mut resources = writable_resources(doc, page_object)?;
+    let mut xobjects = match resources.get_dict("XObject")? {
+        Some(entries) if entries.is_dict()? => entries.copy_dict()?,
+        _ => return Err(EngineError::EditNotVerified("the page's xobjects")),
+    };
+    xobjects.dict_put(name, new_image.clone())?;
+    resources.dict_put("XObject", xobjects)?;
+    Ok(())
+}
+
+/// Computes the page-space baseline origin and PDF-space text matrix for visible replacement text
+/// on a scanned line.
+fn scan_text_placement(
+    quad: &Quad,
+    along: Vec2,
+    across: Vec2,
+    size: f32,
+    ascent: i32,
+    descent: i32,
+    inv_page_ctm: &Matrix,
+) -> Option<(Vec2, Matrix)> {
+    let h = line_height(quad, across);
+    if !(h.is_finite() && h > 0.0 && size.is_finite() && size > 0.0) {
+        return None;
+    }
+    let span = f32::from((ascent - descent).max(1) as i16);
+    let baseline_frac = (-descent as f32 / span).clamp(0.10, 0.30);
+    // `across` points from `ul` toward `ll` (downward in reading space), so baseline sits
+    // `baseline_frac * h` above `ll` (along `-across`).
+    let baseline = (
+        quad.ll.x - across.0 * (h * baseline_frac),
+        quad.ll.y - across.1 * (h * baseline_frac),
+    );
+    let p0 = inv_page_ctm.transform_xy(baseline.0, baseline.1);
+    let pu = inv_page_ctm.transform_xy(baseline.0 + along.0 * size, baseline.1 + along.1 * size);
+    let pv = inv_page_ctm.transform_xy(baseline.0 - across.0 * size, baseline.1 - across.1 * size);
+    let matrix = Matrix::new(
+        pu.0 - p0.0,
+        pu.1 - p0.1,
+        pv.0 - p0.0,
+        pv.1 - p0.1,
+        p0.0,
+        p0.1,
+    );
+    placeable(&matrix).then_some((baseline, matrix))
+}
+
+// ------------------------------------------------------------------------------------------------
 // The lines of a page
 // ------------------------------------------------------------------------------------------------
 
 struct PageLines {
     lines: Vec<ScannedLine>,
     chars: PageChars,
+    scan_page: ScanPageImage,
 }
 
 /// The lines of page `page`, numbered in reading order; with what the walk of the page's own
 /// content says of how their glyphs are painted.
 fn scan_lines(page: &mut PdfPage) -> Result<PageLines, EngineError> {
     let text = content_text(page)?;
+    let image_blocks = page_images(&text);
     let chars = page_chars(&text);
     let mut lines: Vec<ScannedLine> = without_copies(
         segments(&chars)
@@ -795,7 +1538,8 @@ fn scan_lines(page: &mut PdfPage) -> Result<PageLines, EngineError> {
     // ToUnicode is refused). A line in a font named like none of the page's fonts was drawn by a
     // font MuPDF put in (a builtin or fallback font, under its own name), so it may stand for a
     // guessed one: refused too when the page has one.
-    let fonts = page_fonts(&page.object())?;
+    let page_object = page.object();
+    let fonts = page_fonts(&page_object)?;
     let mut guessed: HashSet<&[u8]> = HashSet::new();
     for (font, _, name) in &fonts {
         if guesses_characters(font)? {
@@ -811,16 +1555,52 @@ fn scan_lines(page: &mut PdfPage) -> Result<PageLines, EngineError> {
             }
         }
     }
+    let scan_page = inspect_scan_page(&page_object, image_blocks)?;
     // How the glyphs of the page's own content are painted. A line drawn by a form is checked
     // when it is edited.
-    let page_ctm = page.object().page_ctm()?;
+    let page_ctm = page_object.page_ctm()?;
     let glyphs = content_glyphs(page, &page_ctm, false)?;
     for line in &mut lines {
-        if line.refusal.is_some() {
-            continue;
-        }
-        if let Some(found) = match_glyphs(line, &glyphs) {
-            line.refusal = glyphs_refusal(&found, &glyphs);
+        if line.refusal.is_none() {
+            if let Some(found) = match_glyphs(line, &glyphs) {
+                line.refusal = glyphs_refusal(&found, &glyphs);
+            }
+        } else if line.refusal == Some(EditableLineRefusal::RenderMode)
+            && line
+                .chars
+                .iter()
+                .all(|c| c.paint().is_empty() || c.c.is_whitespace())
+            && let Some(found) = match_glyphs(line, &glyphs)
+            && found.iter().flatten().next().is_some()
+            && found
+                .iter()
+                .flatten()
+                .all(|&at| glyphs.list[at].render_mode == 3)
+        {
+            match &scan_page {
+                ScanPageImage::None => {}
+                ScanPageImage::Refused { reason, blocks } => {
+                    if line_on_image(line, blocks) {
+                        line.refusal = Some(*reason);
+                    }
+                }
+                ScanPageImage::Usable(img) => {
+                    let single = [PageImageBlock {
+                        bounds: img.bounds,
+                        ctm: Some(img.ctm.clone()),
+                    }];
+                    if line_on_image(line, &single) {
+                        if is_skewed_line(line) {
+                            line.refusal = Some(EditableLineRefusal::ScanLineSkewed);
+                        } else {
+                            line.scanned = true;
+                            line.refusal = None;
+                            let h = line_height(&line.quad, line.across);
+                            line.size = (h * SCAN_FONT_SIZE_RATIO).clamp(1.0, MAX_PAGE_SIDE_PT);
+                        }
+                    }
+                }
+            }
         }
     }
     // Reading order: bands from the top, and from the left in a band.
@@ -840,7 +1620,11 @@ fn scan_lines(page: &mut PdfPage) -> Result<PageLines, EngineError> {
     for (id, line) in lines.iter_mut().enumerate() {
         line.id = id as u32;
     }
-    Ok(PageLines { lines, chars })
+    Ok(PageLines {
+        lines,
+        chars,
+        scan_page,
+    })
 }
 
 fn rgb_of(argb: u32) -> Rgb {
@@ -859,8 +1643,13 @@ fn listed(line: &ScannedLine, chars: &PageChars) -> EditableLine {
         quad: line.quad,
         size: line.size,
         color: rgb_of(line.argb),
-        font: chars.fonts[line.font].traits.clone(),
+        font: if line.scanned {
+            blank_font()
+        } else {
+            chars.fonts[line.font].traits.clone()
+        },
         room: line.room,
+        scanned: line.scanned,
         refusal: line.refusal,
     }
 }
@@ -1723,11 +2512,13 @@ struct Target {
     /// Where each drawing of the line starts: the matrix of each glyph of its first character
     /// (more than one when the line is drawn again a little aside to look bold).
     starts: Vec<Matrix>,
+    /// Present when editing a `3 Tr` line on a scanned page image (B7-14, #751).
+    scan_image: Option<ScanImage>,
 }
 
 impl PdfDocument {
     /// The lines of text of page `index` that "edit text" lists, or why none can be edited
-    /// (B7-13, #750, ADR 0036). Nothing in the document changes.
+    /// (B7-13, #750; B7-14, #751; ADR 0036). Nothing in the document changes.
     pub fn editable_lines(&self, index: u32) -> Result<EditableLinesPage, EngineError> {
         let mut page = self.pdf_page(index)?;
         if self.is_signed() {
@@ -1741,6 +2532,11 @@ impl PdfDocument {
             });
         }
         let scanned = scan_lines(&mut page)?;
+        if scanned.lines.is_empty() && self.ocr_text(index).is_some() {
+            return Ok(EditableLinesPage::Unusable {
+                reason: EditableLinesUnusable::MemoryOcrOnly,
+            });
+        }
         let fonts = page_fonts(&page.object())?;
         let lines = scanned
             .lines
@@ -1750,6 +2546,7 @@ impl PdfDocument {
                 // A font of the page MuPDF names so that is a Type 3 font.
                 let raw = &scanned.chars.fonts[line.font].raw;
                 if listed.refusal.is_none()
+                    && !listed.scanned
                     && fonts.iter().any(|(font, _, name)| {
                         name.as_slice() == raw.as_bytes() && is_name(font, "Subtype", b"Type3")
                     })
@@ -1792,15 +2589,52 @@ impl PdfDocument {
         if line.refusal.is_some() {
             return Err(EngineError::InvalidEdit("the line cannot be edited"));
         }
-        let font_raw = scanned.chars.fonts[line.font].raw.clone();
         let page_object = page.object();
+        let page_ctm = page_object.page_ctm()?;
+
+        if line.scanned {
+            let ScanPageImage::Usable(scan_image) = scanned.scan_page else {
+                return Err(EngineError::InvalidEdit(
+                    "the scanned page image cannot be edited",
+                ));
+            };
+            let glyphs = content_glyphs(&mut page, &page_ctm, false)?;
+            let found = match_glyphs(&line, &glyphs).ok_or(EngineError::InvalidEdit(
+                "the line's glyphs cannot be told apart in the page's content",
+            ))?;
+            if found.iter().flatten().next().is_none()
+                || !found
+                    .iter()
+                    .flatten()
+                    .all(|&at| glyphs.list[at].render_mode == 3)
+            {
+                return Err(EngineError::InvalidEdit(
+                    "the scanned line's glyphs are not all invisible 3 Tr text",
+                ));
+            }
+            let glyphs = found
+                .into_iter()
+                .flatten()
+                .map(|at| (at, glyphs.list[at].clone()))
+                .collect();
+            return Ok(Target {
+                line,
+                font: None,
+                font_raw: String::new(),
+                instance_forms: false,
+                glyphs,
+                starts: Vec::new(),
+                scan_image: Some(scan_image),
+            });
+        }
+
+        let font_raw = scanned.chars.fonts[line.font].raw.clone();
         let fonts = page_fonts(&page_object)?;
         if fonts.iter().any(|(font, _, name)| {
             name.as_slice() == font_raw.as_bytes() && is_name(font, "Subtype", b"Type3")
         }) {
             return Err(EngineError::InvalidEdit("the line is set in a Type 3 font"));
         }
-        let page_ctm = page_object.page_ctm()?;
         let mut instance_forms = false;
         let mut glyphs = content_glyphs(&mut page, &page_ctm, false)?;
         let mut found = match_glyphs(&line, &glyphs);
@@ -1848,11 +2682,12 @@ impl PdfDocument {
             instance_forms,
             glyphs,
             starts,
+            scan_image: None,
         })
     }
 
     /// Whether line `line_id` of page `index` still says `expected`, and whether its own font can
-    /// set `text` (B7-13, #750, ADR 0036). Nothing in the document changes.
+    /// set `text` (B7-13, #750; B7-14, #751; ADR 0036). Nothing in the document changes.
     pub fn check_editable_line(
         &self,
         index: u32,
@@ -1863,6 +2698,14 @@ impl PdfDocument {
         check_editable_line_text("new line text", text)
             .map_err(|_| EngineError::InvalidEdit("the new text of a line"))?;
         let target = self.edit_target(index, line_id, expected)?;
+        if target.scan_image.is_some() {
+            return Ok(EditableLineCheck {
+                original: false,
+                font: blank_font(),
+                size: target.line.size,
+                width: None,
+            });
+        }
         let page = self.pdf_page(index)?;
         let own = match (&target.font, font_object(&page.object(), &target.font_raw)?) {
             (Some(font), Some(object)) => own_font_text(&object, font, text)?,
@@ -1876,13 +2719,7 @@ impl PdfDocument {
                 .iter()
                 .find(|facts| facts.raw == target.font_raw)
                 .map(|facts| facts.traits.clone())
-                .unwrap_or(EditableLineFont {
-                    name: String::new(),
-                    bold: false,
-                    italic: false,
-                    serif: false,
-                    monospaced: false,
-                })
+                .unwrap_or_else(blank_font)
         };
         let width = own
             .as_ref()
@@ -1896,7 +2733,10 @@ impl PdfDocument {
     }
 
     /// Replaces line `line_id` of page `index`, which must say `expected`, with `text`: in the
-    /// line's own font without `model`, else in the font of `model` (B7-13, #750, ADR 0036).
+    /// line's own font without `model`, else in the font of `model` (B7-13, #750; B7-14, #751;
+    /// ADR 0036). On a scanned page line (`3 Tr` over a single image), `model` is required, the
+    /// image area is filled with paper colour into a new image XObject, the `3 Tr` glyphs are
+    /// removed, and visible text is written in the sampled ink colour.
     pub fn edit_text_line(
         &mut self,
         index: u32,
@@ -1914,13 +2754,19 @@ impl PdfDocument {
             .map_or(1.0, |(_, glyph)| glyph.fill_alpha)
             .clamp(0.0, 1.0);
 
-        // Everything about the new words is checked before the page changes.
+        // Everything about the new words (and scanned image pixels) is checked before the page
+        // changes.
         enum Words {
             Own(OwnFontText),
             Model(TextBoxModel, Vec<u8>, Vec<u8>),
         }
         let words = match model {
             None => {
+                if target.scan_image.is_some() {
+                    return Err(EngineError::InvalidEdit(
+                        "a scanned page line requires a prepared font",
+                    ));
+                }
                 let page = self.pdf_page(index)?;
                 let own = match (&target.font, font_object(&page.object(), &target.font_raw)?) {
                     (Some(font), Some(object)) => own_font_text(&object, font, text)?,
@@ -1950,12 +2796,39 @@ impl PdfDocument {
             }
         };
 
+        let prepared_scan = match &target.scan_image {
+            Some(scan) => {
+                let Words::Model(model, ..) = &words else {
+                    return Err(EngineError::InvalidEdit(
+                        "a scanned page line requires a prepared font",
+                    ));
+                };
+                let (_, inv_page_ctm) = self.page_to_pdf(index)?;
+                let placement = scan_text_placement(
+                    &target.line.quad,
+                    target.line.along,
+                    target.line.across,
+                    target.line.size,
+                    model.ascent,
+                    model.descent,
+                    &inv_page_ctm,
+                )
+                .ok_or(EngineError::InvalidEdit(
+                    "cannot compute placement matrix for scanned line",
+                ))?;
+                let image = prepare_scan_image_edit(&self.doc, scan, &target.line.quad)?;
+                Some((scan.name.clone(), image, placement))
+            }
+            None => None,
+        };
+
         let reading = match &words {
             Words::Own(_) => text.to_owned(),
             Words::Model(model, ..) => model_reading(model, text),
         };
 
         // Take the line's glyphs out: each must be the one listed.
+        let expect_tr3 = prepared_scan.is_some();
         let removed = {
             let mut page = self.pdf_page(index)?;
             let targets: HashMap<usize, &ContentGlyph> = target
@@ -1972,6 +2845,9 @@ impl PdfDocument {
                 let Some(listed) = targets.get(&at) else {
                     return TextFilterAction::Keep;
                 };
+                if expect_tr3 && glyph.raw_render_mode() != 3 {
+                    return TextFilterAction::Keep;
+                }
                 let matrix = glyph.trm() * glyph.ctm();
                 let origin = (&matrix * page_ctm.clone()).transform_xy(0.0, 0.0);
                 if is_listed_glyph(listed, glyph.unicode(), origin) {
@@ -1989,7 +2865,7 @@ impl PdfDocument {
             ));
         }
 
-        // Write the new words where the line started.
+        // Write the replacement image (if scanned) and the new words.
         let (mut page_object, _) = self.page_to_pdf(index)?;
         let (font_object, string) = match words {
             Words::Own(own) => (own.font, own.string),
@@ -2005,34 +2881,50 @@ impl PdfDocument {
             FONT_KEY,
             &font_object,
         )?;
-        let state_key = if alpha < 0.999 {
-            let state = self
-                .doc
-                .new_object_from_str(&format!("<< /Type /ExtGState /ca {} >>", number(alpha)))?;
-            let state = self.doc.add_object(&state)?;
-            Some(put_resource(
-                &mut self.doc,
-                &mut page_object,
-                "ExtGState",
-                STATE_KEY,
-                &state,
-            )?)
-        } else {
-            None
-        };
-        let content: Vec<u8> = target
-            .starts
-            .iter()
-            .flat_map(|start| {
-                line_content(
-                    start,
-                    &font_key,
-                    state_key.as_deref(),
-                    rgb_of(target.line.argb),
-                    &string,
-                )
-            })
-            .collect();
+
+        let (verify_origin, content) =
+            if let Some((img_name, scan_img, (baseline, text_matrix))) = prepared_scan {
+                let new_image = self.doc.add_stream(
+                    &Buffer::from_bytes(&scan_img.stream_bytes)?,
+                    Some(&scan_img.dict),
+                    scan_img.compressed,
+                )?;
+                replace_page_xobject(&mut self.doc, &mut page_object, &img_name, &new_image)?;
+                let bytes = line_content(&text_matrix, &font_key, None, scan_img.ink, &string);
+                (baseline, bytes)
+            } else {
+                let state_key = if alpha < 0.999 {
+                    let state = self.doc.new_object_from_str(&format!(
+                        "<< /Type /ExtGState /ca {} >>",
+                        number(alpha)
+                    ))?;
+                    let state = self.doc.add_object(&state)?;
+                    Some(put_resource(
+                        &mut self.doc,
+                        &mut page_object,
+                        "ExtGState",
+                        STATE_KEY,
+                        &state,
+                    )?)
+                } else {
+                    None
+                };
+                let bytes: Vec<u8> = target
+                    .starts
+                    .iter()
+                    .flat_map(|start| {
+                        line_content(
+                            start,
+                            &font_key,
+                            state_key.as_deref(),
+                            rgb_of(target.line.argb),
+                            &string,
+                        )
+                    })
+                    .collect();
+                (target.line.origin, bytes)
+            };
+
         super::recognised_text::append_page_content_isolated(
             &mut self.doc,
             &mut page_object,
@@ -2040,12 +2932,12 @@ impl PdfDocument {
         )?;
         self.invalidate_page_text_cache(index);
 
-        // Read the page again: the new words start where the line started.
+        // Read the page again: the new words start where the line was placed.
         let page = self.pdf_page(index)?;
         let text_page = content_text(&page)?;
         if !shows(
             &page_chars(&text_page),
-            target.line.origin,
+            verify_origin,
             target.line.size,
             &reading,
         ) {

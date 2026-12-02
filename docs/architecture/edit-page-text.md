@@ -1,8 +1,8 @@
-# 編輯頁面上原有的文字（B7-13）
+# 編輯頁面上原有的文字（B7-13、B7-14）
 
 **做法決定**：[ADR 0036](../adr/0036-edit-existing-text.md)（一次改一行，以 fork 的內容過濾移除舊字，新字用原字型、本機同款字型或最接近的本機字型並標示「已替代」）、[ADR 0018](../adr/0018-text-boxes-and-fonts.md)（字型只以位元組交給 worker，畫面拿不到路徑）、[ADR 0013](../adr/0013-editing-and-saving.md)（型別化編輯、復原與存檔）。
 
-「編輯文字」工具讓使用者點頁面上的一行字，就地改成別的字：頁面上的舊字形真的被拿掉，新字從這一行原來的起點、沿原來的方向畫上去，保留字級、顏色、不透明度、旋轉、傾斜與水平縮放。一次改一行，不重排段落，只做橫書。掃描頁（B7-14，#751）與只改隱形文字層的「修正辨識的文字」（B7-12，[correct-recognised-text.md](correct-recognised-text.md)）是另外的功能。
+「編輯文字」工具讓使用者點頁面上的一行字，就地改成別的字：頁面上的舊字形真的被拿掉，新字從這一行原來的起點、沿原來的方向畫上去，保留字級、顏色、不透明度、旋轉、傾斜與水平縮放。一次改一行，不重排段落，只做橫書。除了原生文字（B7-13，#750），也支援已有隱形 `3 Tr` 文字層的單圖掃描頁（B7-14，#751）。只改隱形文字層而不改畫面像素的「修正辨識的文字」（B7-12，[correct-recognised-text.md](correct-recognised-text.md)）是另外的功能。
 
 ## 資料流
 
@@ -40,11 +40,16 @@ pdf_worker（engine/edit_text.rs）
   - `type3Font`：Type 3 字型。
   - `unknownCharacters`：讀不出的字元（`U+FFFD` 或沒有 Unicode 的 CID／GID）；自訂編碼又沒有 `ToUnicode` 時就是這樣。Type 0 字型沒有 `ToUnicode` 串流、字集也不是 Adobe 的 CNS1／GB1／Japan1／Korea1 時，MuPDF 只能從字型本身（未嵌入時是替代字型）的 cmap 猜字，例如 `<0041>` 讀成 `^`，所以也列為讀不出（`guesses_characters`，和 MuPDF 的 `pdf_load_to_unicode` 同一條規則）。頁面上有這種字型時，字型名稱對不到頁面上任何字型物件的行也不能改：那是 MuPDF 換上的內建或後備字型畫的（名稱是那個字型自己的），分不出是不是代替猜字的字型；頁面上沒有猜字的字型時，這種行照常可以改。
   - `vertical`：直書。
-  - `renderMode`：不是 `0 Tr` 的字，也就是描邊、隱形、裁切。
+  - `renderMode`：不是 `0 Tr` 的字，也就是描邊、隱形（不在可編輯掃描圖上的 `3 Tr`）、裁切。
   - `unplaceable`：矩陣退化（行列式小於 `1e-6` 或含非有限值），或同一個字畫了超過 8 次。
+  - `scanImageFormat`：掃描頁的圖片格式不支援就地修改（例如 `/SMask`、`/Mask`、`/ImageMask`、非預設 `/Decode` 或 `ICCBased /Range`、Indexed／CMYK／Lab、16 位元、JBIG2／CCITT／JPEG 2000／RunLength 等）。
+  - `scanImageLayout`：掃描頁版面不符單圖條件（多張圖片、含有 Form XObject、同一張圖畫了超過一次、或圖片有非 90° 倍數旋轉／歪斜）。
+  - `scanLineSkewed`：掃描頁的隱形文字行有傾斜或歪斜。
+  - `scanImageTooLarge`：掃描頁圖片超過解碼上限（> 3,600 萬像素或任一邊 > 65,535 px）。
 - **整頁不能改**（`EditableLinesUnusable`）：
   - `signed`：文件有數位簽章；
-  - `notAllowed`：作者以 `/P` 禁止修改（ADR 0013 的權限）。
+  - `notAllowed`：作者以 `/P` 禁止修改（ADR 0013 的權限）；
+  - `memoryOcrOnly`：頁面本身沒有文字，只有工作階段記憶體裡的 OCR 辨識結果（需先另存為可搜尋的 PDF 再打開副本編輯）。
 - **上限**：
   - 座標與數量送出前先用 `ipc_contract` 的上限檢查：每頁最多 `MAX_EDITABLE_LINES_PER_PAGE = 20000` 行，每行最多 `MAX_EDITABLE_LINE_BYTES = 4096` 位元組，座標不超過 `MAX_PAGE_SIDE_PT`。
   - 頁外的字形（例如 x = 2,000,000）直接略過，所以主行程不會因為合約檢查失敗而關掉 worker。
@@ -108,10 +113,32 @@ pdf_worker（engine/edit_text.rs）
   - **失敗時**：編輯器保持開啟，並顯示原因：這一行剛才變了（`invalidArgument`）、沒有字型能顯示這些字、已簽章、禁止修改、需要先存檔（`limitExceeded`）等。
 - 存檔、關閉分頁或視窗前，開著的編輯器會先送出（`edits.registerFlusher`）；這時若還在等使用者再按一次 Enter，存檔就會停下來。
 
+### 5. 有隱形文字層的掃描頁（B7-14，#751）
+
+掃描頁本身已經寫入 `3 Tr` 隱形文字層時（例如經本 app 的「另存為可搜尋的 PDF」或其他 OCR 工具產生），在符合安全與無損條件下，可直接用「編輯文字」改其中一行：
+
+- **偵測與版面／格式檢查**：
+  - `content_text` 開啟 `PRESERVE_IMAGES` 讀出頁面的圖片區塊（`TextBlockType::Image`）。一頁（含繼承的 `/Resources`）必須恰有 1 個 Image XObject、0 個 Form XObject、該圖只畫一次，且影像變換矩陣為軸對齊或 90°／180°／270° 旋轉（可含翻轉，不可歪斜）；否則落在圖片上的 `3 Tr` 行以 `scanImageLayout` 拒絕。
+  - 圖片先檢查尺寸上限（`compress::MAX_PIXELS = 36_000_000`、`compress::MAX_SIDE = 65_535`），超過以 `scanImageTooLarge` 拒絕。
+  - 支援的格式：8 位元灰階／RGB（含 `N = 1` 或 `3` 且 `/Range` 為預設 `[0 1 …]` 的 `ICCBased`）的 `DCTDecode`（JPEG）或 `FlateDecode`，以及 1 位元灰階無壓縮或 `FlateDecode`。有 `/SMask`、`/Mask`、`/ImageMask`、非預設 `/Decode`、Indexed／CMYK／Lab、16 位元，或 JBIG2／CCITT／JPEG 2000／RunLength 等壓縮的圖片一律以 `scanImageFormat` 拒絕。
+  - 只有四個角都落在圖片內（容許 1 pt 邊界誤差）且水平／垂直對齊的 `3 Tr` 行才標記為 `scanned: true`；有傾斜或歪斜的掃描行以 `scanLineSkewed` 拒絕；落在圖片外的 `3 Tr` 維持 `renderMode`。
+  - 隱形文字的 `continues` 規則依字元四邊形高度分組，使 `searchable_copy`（`GlyphLessFont` 逐字調整 `Tz`）產生的整行不會被拆成單字元。
+- **僅有記憶體 OCR 的掃描頁**：頁面沒有自己的文字但 worker 記憶體已有該頁 OCR 結果時，`GetEditableLines` 回傳 `Unusable { reason: MemoryOcrOnly }`，畫面提示先另存為可搜尋的 PDF 再打開副本編輯。不直接改僅存於記憶體 OCR 的頁，是因為寫入一行新字後頁面就不再是無字頁，`engine.rs` 的搜尋、取字與掃描頁判斷只在頁面沒有自己的文字時才會取用記憶體 OCR，直接改動會讓同頁其他未編輯的行搜不到。
+- **字型與畫面**：`CheckEditableLine` 對掃描行一律回傳 `original: false` 與空白字型特徵，由主行程依後備清單挑本機字型做成子集；前端一律顯示「已替代：<字型名稱>」並開放字型選單，另附上「底色有花紋或線條時，可能留下痕跡。」。
+- **像素覆蓋與新物件寫回**：
+  - 透過 MuPDF 影像區塊的 `ctm.invert()`（已含 PDF 下到上轉上到下的 Y 翻轉，對任意 `/Rotate`、水平／垂直翻轉與 90°／180°／270° 圖片旋轉皆一致）把行的四邊形轉回影像像素座標，四邊各外擴 `2 px`（`SCAN_FILL_PAD_PX`）。
+  - 紙張底色取外圍 `4 px`（`SCAN_RING_PX`）環狀區域各色版的中位數；墨色在填色前取框內最暗 5% 像素的中位數（1 位元圖則直接取紙色的反色）。
+  - 以紙色填平框內像素後重新編碼：JPEG 以 `compress::encode_jpeg_preserving` 讀取原串流 DQT 量化表與 SOF 取樣倍率重新編碼（解析不到時退回品質 90），使箱外區域在實測 200 dpi 掃描件上的平均絕對誤差（MAD）僅約 `0.0016`；Flate 與 1 位元圖只動框內位元組／位元並以 `/FlateDecode` 重新壓縮，箱外逐像素完全不變。
+  - 一律呼叫 `add_stream` 建立新的間接圖片物件，並在複製頁面自己的 `/Resources` 與 `/XObject` 字典後替換該頁引用（`replace_page_xobject`），絕不原地修改原圖片物件，確保兩頁共用同一張圖時另一頁不受影響。
+  - 以 `filter_text` 確認並移除原本的 `3 Tr` 字形後，依行高 × `0.80`（`SCAN_FONT_SIZE_RATIO`）與所選字型子集的 ascent／descent 定位基線，在頁面內容末尾加上隔離的 `q … Q` 可見字（以取樣墨色填色），最後再讀回驗證新字確實出現在原位置。
+- **復原、重做與當機還原日誌**：沿用既有的 `Edit::EditTextLine` 變體（不新增欄位，與 #768 日誌相容）；日誌只記錄編輯參數與字型子集，不存圖片位元組，復原或重做時由 worker 依同一演算法重算，且重播產出逐位元組相同。
+
 ## 已知限制
 
 - 一次一行，不重排：改長了可能蓋到右邊的字（編輯器會提醒）；改短了會留下空白。
-- 只做橫書，直書列為不能改。只能改 `0 Tr` 的字；`1`–`7 Tr` 每一種都偵測得到並拒絕（worker 測試逐一涵蓋），所以 `4`–`6 Tr` 不是已知限制。
+- 只做橫書，直書列為不能改。非掃描頁只能改 `0 Tr` 的字；`1`–`7 Tr` 每一種都偵測得到並拒絕（worker 測試逐一涵蓋），所以 `4`–`6 Tr` 不是已知限制。
+- 掃描頁以箱外環狀中位數當底色填平舊字，若底色有花紋、格線或漸層，改過的地方可能留下色塊痕跡。
+- 掃描頁目前只支援單圖、無 Form、軸對齊／90° 倍數旋轉、8 位元灰階／RGB JPEG 或 Flate 及 1 位元灰階無壓縮／Flate，且不支援傾斜的掃描行；也暫不直接編輯僅存於記憶體 OCR 的頁面。
 - 編輯器是與頁面對齊的方框，旋轉或傾斜的行也是在水平的方框裡打字，但寫回頁面時會保留原來的方向。
 - **檢查 Form 裡的一行會留下未引用的副本**：例如按 Enter 準備新字時，會以 `instance_forms: true` 走訪，產生沒有任何物件引用的 Form 副本。完整重寫存檔時這些副本會被丟掉，但交叉參考表會把它們的編號列為 free；其他物件逐位元組相同（`listing_lines_changes_nothing_in_the_document`）。只列行不會產生副本。
 - 第 3 步的移除數量檢查與第 5 步的讀回檢查是防禦用的：沒有故障注入，測試觸發不到。讀回檢查在開發時抓到過深層複製造成的錯誤（新字讀回 `U+FFFD`）。
@@ -120,7 +147,7 @@ pdf_worker（engine/edit_text.rs）
 
 ## 測試與安全檢查
 
-- **合約**：`ipc_contract::validate` 測空白、過長、控制字元與行數上限；`fuzz_seeds` 寫入 `GetEditableLines`、`CheckEditableLine`、`EditableLines`、`EditableLineChecked` 與 `Edit::EditTextLine` 的種子。
+- **合約**：`ipc_contract::validate` 測空白、過長、控制字元與行數上限；`fuzz_seeds` 寫入 `GetEditableLines`、`CheckEditableLine`、`EditableLines`（含掃描行與 `MemoryOcrOnly`）、`EditableLineChecked` 與 `Edit::EditTextLine` 的種子。
 - **Worker**：
   - 單元測試在 `edit_text.rs`：讀回、`ToUnicode` 解析、Windows-1252、字形拒絕、移除守門、只能猜字的 Type 0 字型。
   - 整合測試在 `crates/pdf_worker/tests/edit_text_line.rs`，共 20 項，存檔後都過 `qpdf --check`：
@@ -141,12 +168,21 @@ pdf_worker（engine/edit_text.rs）
     - 旋轉的字母；
     - 同起點的大字與小行；
     - 外框在起點上方的字母。
-  - 突變測試：每一道守門各改壞一次，都有測試變紅，包括字元、起點、帶子、字級、方向、移除守門、內縮歸零，以及猜字規則的四個部分（已知字集、`ToUnicode` 串流、依名稱、換上的字型）。把移除改成 `pdf_redact_page`（對這一行的矩形）時，6 項整合測試變紅：上一行、蓋在這一行上的字、旋轉的字母等被一起拿掉。
+  - 掃描頁整合測試在 `crates/pdf_worker/tests/edit_scanned_text.rs`，共 8 項，存檔後都過 `qpdf --check`：
+    - 米色紙 JPEG 語料（`benign/scanned-text-layer-jpeg.pdf`）修改、箱外近似無損、舊字像素清除、搜尋更新、重播逐位元組相同；
+    - 1 位元 Flate 語料（`benign/scanned-text-layer-1bit.pdf`）修改、箱外逐像素相同、舊字清除、維持 `/FlateDecode`、重開後已改行成為一般字且其餘掃描行仍可改；
+    - 兩頁共用同圖時只改當頁（新間接物件）、另一頁逐位元組不變，且連結與註解保留；
+    - 各種不支援格式／版面／斜行／超大圖拒絕（`/SMask`、`/Mask`、`/ImageMask`、非預設 `/Decode`、Indexed／CMYK／Lab、16 位元、RunLength／JBIG2／CCITT／JPX、多圖、Form、畫兩次、斜放／歪斜圖片、斜行、超過像素／邊長上限、圖外 `3 Tr`）；
+    - 僅記憶體 OCR 頁回報 `MemoryOcrOnly`，另存為可搜尋 PDF（`GlyphLessFont` 逐字 `Tz`）重開後整行不拆開且可編輯；
+    - 8 位元 Flate RGB／Gray 與 `ICCBased`（N=1）箱外逐像素不變；
+    - `/Rotate 90`、垂直翻轉圖與旋轉 90° 的圖片皆正確對應像素；
+    - 200 dpi 擬真雜訊 JPEG 掃描頁箱外 MAD < 0.02（實測 `0.00159`）。
+  - 突變／負向對照測試：原生文字的每一道守門各改壞一次，都有測試變紅；把移除改成 `pdf_redact_page` 時 6 項整合測試變紅。掃描頁把填色方框寬高各加倍時，8 位元 Flate RGB 逐像素與 200 dpi JPEG 箱外誤差測試變紅；把圖片改為原地覆寫原物件時，兩頁共用同圖測試變紅。
 - **主行程**：
-  - `src-tauri/src/documents.rs`：用原字型與準備好的子集修改、復原、重做、當機還原日誌與還原，以及禁止修改、已簽章、過期的行、不存在的子集。
+  - `src-tauri/src/documents.rs`：用原字型與準備好的子集修改、掃描頁修改／復原／重做／當機還原（且日誌不存圖片位元組）、#768 日誌反序列化與重播相容、以及禁止修改、已簽章、過期的行、不存在的子集。
   - `src-tauri/src/text_lines.rs`：家族鍵、別名、後備清單、評分、寬度上限。
 - **Fuzz**：`fuzz/fuzz_targets/edit_document.rs` 加入 `EditTextLine`：從頁面實際列出的行挑一行修改，有時帶樣本子集。
 - **畫面**：
-  - `src/features/editText/EditText.test.tsx`：開關、列行、拒絕原因、輸入法、`Esc`、正規化、原字型直接套用、替代與改選字型、太長與碰到右邊、驗證與錯誤、簽章與禁止修改、整頁不能改，並附 axe 檢查。
-  - `src/features/editText/model.test.ts`：正規化、驗證、行長、說明、錯誤訊息。
-- **E2E**：`tests/e2e/edit-page-text.spec.ts` 在真正的 app 裡打開 `benign/contract-v1.pdf`，把第 1 條的「Alpha Corp」改成「Delta Corp」（用原字型，按一次 `Enter`）。接著搜尋、復原、重做，另存複本後重開。結果：新字搜得到，舊字搜不到，其他行都還在，改過的那一行還可以再改。
+  - `src/features/editText/EditText.test.tsx`：開關、列行、掃描行替代與底色提示、拒絕原因（含掃描圖片格式／版面／傾斜／過大）、`memoryOcrOnly` 提示、輸入法、`Esc`、正規化、原字型直接套用、替代與改選字型、太長與碰到右邊、驗證與錯誤、簽章與禁止修改、整頁不能改，並附 axe 檢查。
+  - `src/features/editText/model.test.ts`：正規化、驗證、行長、說明（含掃描行必顯示替代）、錯誤訊息。
+- **E2E**：`tests/e2e/edit-page-text.spec.ts` 在真正的 app 裡打開 `benign/contract-v1.pdf` 與 `benign/scanned-text-layer-jpeg.pdf`，驗證原生文字與掃描頁文字的就地修改、提示、搜尋、復原、重做與另存複本後重開。

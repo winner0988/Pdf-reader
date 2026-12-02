@@ -990,7 +990,7 @@ pub struct EditableLineFont {
     pub monospaced: bool,
 }
 
-/// Why a line of page text cannot be edited (B7-13, #750, ADR 0036). The page is not changed.
+/// Why a line of page text cannot be edited (B7-13, #750; B7-14, #751; ADR 0036). The page is not changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum EditableLineRefusal {
@@ -1006,11 +1006,21 @@ pub enum EditableLineRefusal {
     /// Its glyphs cannot be placed again: their matrix is degenerate, or they could not be told
     /// apart in the page's content.
     Unplaceable,
+    /// Scanned page whose image format is not supported (only 8-bit Gray/RGB JPEG or Flate and
+    /// 1-bit Gray raw or Flate without masks or non-default `/Decode`, B7-14, #751).
+    ScanImageFormat,
+    /// Scanned page whose image placement is not supported (must have one image XObject drawn once,
+    /// no Form XObjects, and only multiples of 90° rotation without shear, B7-14, #751).
+    ScanImageLayout,
+    /// Line on a scanned page is tilted or sheared rather than axis-aligned (B7-14, #751).
+    ScanLineSkewed,
+    /// Scanned page image exceeds the worker's pixel or side-length limits (B7-14, #751).
+    ScanImageTooLarge,
 }
 
-/// One line of the text on a page, as "edit text" can change it (B7-13, #750, ADR 0036): a run of
-/// glyphs on one baseline in one font, size and colour. Positions are in page space (points from
-/// the top left of the page as shown).
+/// One line of the text on a page, as "edit text" can change it (B7-13, #750; B7-14, #751; ADR 0036):
+/// a run of glyphs on one baseline in one font, size and colour, or an invisible `3 Tr` line on a
+/// scanned page image. Positions are in page space (points from the top left of the page as shown).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EditableLine {
@@ -1028,11 +1038,15 @@ pub struct EditableLine {
     /// How far from where the line starts, in points along it, there is room before other text or
     /// the edge of the page: a longer line may cover what lies beyond.
     pub room: f32,
+    /// Whether this line comes from an invisible `3 Tr` text layer on a scanned page image
+    /// (B7-14, #751): editing fills the image behind it with paper colour and draws visible text
+    /// in an installed font.
+    pub scanned: bool,
     /// Why the line cannot be changed; `None` when it can.
     pub refusal: Option<EditableLineRefusal>,
 }
 
-/// Why no line of a page can be edited (B7-13, #750, ADR 0036).
+/// Why no line of a page can be edited (B7-13, #750; B7-14, #751; ADR 0036).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum EditableLinesUnusable {
@@ -1040,6 +1054,9 @@ pub enum EditableLinesUnusable {
     Signed,
     /// The author's permissions (`/P`) forbid changing it.
     NotAllowed,
+    /// The page only has in-memory OCR text (ADR 0015), not an embedded text layer in the file;
+    /// the user must save a searchable copy first (B7-14, #751).
+    MemoryOcrOnly,
 }
 
 /// The lines of text of one page that "edit text" lists, or why none can be edited (B7-13,
