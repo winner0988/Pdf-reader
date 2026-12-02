@@ -215,8 +215,8 @@
         "PRIVACY FIRST",
         "SECRET PAPER"
       ],
-      "bytes": 1474,
-      "sha256": "f78000de86527098dee12f3c88bdac960d0ad45da12648458c3d75ca37d92121"
+      "bytes": 243387,
+      "sha256": "0bb4366761345ba66257a11930e776752cdfe15888179fad383a6186e988b4a5"
     },
     {
       "path": "benign/encrypted-rc4-40.pdf",

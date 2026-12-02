@@ -717,7 +717,7 @@ def benign_scanned_text_layer_1bit() -> bytes:
     image = doc.pdf.add_stream(
         f"/Type /XObject /Subtype /Image /Width {width} /Height {height} "
         "/ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode",
-        zlib.compress(raw, 9),
+        zlib_stored(raw),
     )
     content = (
         b"q 612 0 0 792 0 0 cm /Im1 Do Q\n"
