@@ -42,6 +42,7 @@ import {
 import { annotationAt } from "@/features/annotations/model";
 import { PageAnnotations, type InlineTextBoxSession } from "@/features/annotations/PageAnnotations";
 import type { InlineTextEditorHandle } from "@/features/annotations/InlineTextEditor";
+import { PageEditableLines, type EditableLinesSession } from "@/features/editText/PageEditableLines";
 import { PageRecognisedWords } from "@/features/ocr/PageRecognisedWords";
 import { PageDrawing } from "@/features/annotations/PageDrawing";
 import { linkRectAt, pictureRectAt, redactionRectAt, stampRectAt, type Tool } from "@/features/annotations/tools";
@@ -177,6 +178,8 @@ type DocumentViewProps = {
   inlineTextBox?: InlineTextBoxSession;
   /** Active `3 Tr` word correction session (B7-12, #749), when open. */
   recognisedWords?: RecognisedWordsSession;
+  /** "Edit text" (B7-13, #750), while it is on: the lines of each page shown, to edit one. */
+  editableLines?: EditableLinesSession;
   /** Shows a status-bar hint (e.g. a view-only font notice from the floating toolbar). */
   onAnnotationProblem?: (text: string) => void;
   /** A new link is placed or dragged on a page (Issue #588, B6-03). */
@@ -288,6 +291,7 @@ export function DocumentView({
   onNewTextBox,
   inlineTextBox,
   recognisedWords,
+  editableLines,
   onAnnotationProblem,
   onNewLink,
   onEditLink,
@@ -752,6 +756,22 @@ export function DocumentView({
             recognisedWords.onEditingWordChange(wordId === null ? null : { page: index, wordId })
           }
           onRegisterEditor={recognisedWords.onRegisterEditor}
+        />,
+      );
+    }
+    if (editableLines && doc !== undefined) {
+      slots.push(
+        <PageEditableLines
+          key={`editable-lines-${index}`}
+          session={editableLines}
+          doc={doc}
+          index={index}
+          page={pages[index]!}
+          rotation={rotation}
+          contractRotation={contractRotation}
+          box={box}
+          scale={renderAt}
+          left={left}
         />,
       );
     }

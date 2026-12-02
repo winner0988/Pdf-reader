@@ -21,6 +21,7 @@ import {
   Square,
   Stamp,
   Strikethrough,
+  TextCursorInput,
   Type,
   Underline,
   Volume2,
@@ -254,6 +255,15 @@ export type ToolbarProps = {
   onCorrectRecognisedText?: () => void;
   /** Signed document or modify-disallowed document cannot correct recognised text: explains why. */
   correctRecognisedTextBlocked?: string;
+  /**
+   * "Edit text" (B7-13, #750): turned on or off; while it is on, a click on a line of a page
+   * edits it in place. Given where the main process can, and the document may be changed.
+   */
+  onEditPageText?: () => void;
+  /** Whether "edit text" is on. */
+  editPageTextActive?: boolean;
+  /** Why "edit text" cannot be used: a signed document, or one whose author forbids changes. */
+  editPageTextBlocked?: string;
   /** The "⋯" menu opened. */
   onMoreMenuOpen?: () => void;
   /**
@@ -418,6 +428,19 @@ export function Toolbar(props: ToolbarProps) {
             data-text-box-button=""
           >
             <Type />
+          </IconButton>
+        )}
+        {document && (props.onEditPageText || props.editPageTextBlocked) && (
+          <IconButton
+            label={strings.editText.tool}
+            // The reason, when it is disabled, is in the tooltip.
+            shortcut={props.editPageTextBlocked}
+            pressed={props.editPageTextActive === true}
+            disabled={!props.onEditPageText}
+            onClick={props.onEditPageText}
+            data-edit-text-button=""
+          >
+            <TextCursorInput />
           </IconButton>
         )}
         {document && props.link && (
@@ -821,6 +844,7 @@ function MoreMenu(props: ToolbarProps) {
         {props.ocr && renderItem("ocr")}
         {renderItem("searchableCopy")}
         {renderItem("correctRecognisedText")}
+        {renderItem("editPageText")}
         {props.flatten && renderItem("flatten")}
         {renderItem("export")}
         {renderItem("exportAnnotations")}
