@@ -56,7 +56,10 @@ fuzz_target!(|data: &[u8]| {
                 color: Rgb { r: 0, g: 0, b: 160 },
                 align: TextAlign::Left,
             };
-            if document.place_text_box(0, rect, &model, &style).is_err() {
+            if document
+                .place_text_box(0, rect, &model, &style, None)
+                .is_err()
+            {
                 continue;
             }
             // Drawn small: the subset is read by MuPDF's TrueType loader.

@@ -591,6 +591,18 @@ pub struct LineEnds {
     pub to: Point,
 }
 
+/// A callout leader line attached to a text box (`FreeText` with `/IT /FreeTextCallout`, B7-10):
+/// 2 points (`[tip, anchor]`) or 3 points (`[tip, knee, anchor]`) in page space, with an optional
+/// open arrowhead (`/LE /OpenArrow` vs `/LE /None`) at `points[0]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CalloutLine {
+    /// 2 points (`[tip, anchor]`) or 3 points (`[tip, knee, anchor]`) in page space.
+    pub points: Vec<Point>,
+    /// Whether an open arrowhead (`/LE /OpenArrow`) is drawn at `points[0]`.
+    pub arrow: bool,
+}
+
 /// A geometric shape annotation on a page (B4-05, B7-10): rectangle, ellipse, line/arrow,
 /// polygon, or polyline.
 ///
@@ -767,11 +779,15 @@ pub enum Edit {
     /// the size, colour and alignment of `style`. Lines are broken at `\n` and where the box is
     /// not wide enough. The words and the font are checked when they are prepared (see the
     /// `font…` and `textNotSupported` error codes), so this edit does not need the font again.
+    /// When `callout` is given (B7-10), attaches a callout leader line (`/IT /FreeTextCallout`).
     AddTextBox {
         page: u32,
         rect: Rect,
         model: TextBoxModelId,
         style: TextBoxStyle,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        callout: Option<CalloutLine>,
     },
     /// Gives the text box `annotation` of page `page` another `style`, and other words if `model`
     /// is given (what `prepare_text_box` made of them and their font); without it, the words and
@@ -785,6 +801,15 @@ pub enum Edit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         rect: Option<Rect>,
+    },
+    /// Adds, updates, or removes the callout leader line of text box `annotation` on page `page`
+    /// (`Some` attaches `/IT /FreeTextCallout` with `/CL`, `/LE`, `/RD`; `None` reverts to a plain
+    /// `/IT /FreeTextTypeWriter` text box) (B7-10).
+    #[serde(rename_all = "camelCase")]
+    SetTextBoxCallout {
+        page: u32,
+        annotation: AnnotationId,
+        callout: Option<CalloutLine>,
     },
     /// Moves and resizes the drawing or stamp `annotation` of page `page` to `rect`, which is a
     /// rectangle as `PageAnnotation::rect` lists it (B2-08). A drawing keeps the thickness of
@@ -1541,6 +1566,10 @@ pub struct PageAnnotation {
     /// Whether a rectangle or polygon uses the cloudy border effect (`/BE << /S /C /I 1 >>`, B7-10).
     #[serde(default)]
     pub shape_cloudy: bool,
+    /// The callout leader line of a text box in page space, if it is a callout (`FreeTextCallout`, B7-10).
+    #[serde(default)]
+    #[ts(optional)]
+    pub callout: Option<CalloutLine>,
 }
 
 /// How a picture stamp is turned (B3-01), for the page to draw its outline: the picture is
@@ -3372,6 +3401,7 @@ pub enum AnnotationSummaryKind {
     Squiggly,
     Note,
     TextBox,
+    Callout,
     Ink,
     Stamp,
     Rectangle,

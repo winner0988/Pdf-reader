@@ -335,6 +335,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     shape_width: None,
                     vertices: None,
                     shape_cloudy: false,
+                    callout: None,
                 },
                 PageAnnotation {
                     id: AnnotationId(13),
@@ -353,6 +354,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     shape_width: None,
                     vertices: None,
                     shape_cloudy: false,
+                    callout: None,
                 },
                 PageAnnotation {
                     id: AnnotationId(14),
@@ -375,6 +377,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     shape_width: None,
                     vertices: None,
                     shape_cloudy: false,
+                    callout: None,
                 },
                 PageAnnotation {
                     id: AnnotationId(15),
@@ -396,6 +399,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     shape_width: Some(InkWidth::Medium),
                     vertices: None,
                     shape_cloudy: false,
+                    callout: None,
                 },
             ],
         },
@@ -540,6 +544,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     color: Rgb { r: 0, g: 0, b: 0 },
                     align: TextAlign::Left,
                 },
+                callout: None,
             }],
         },
         WorkerResponse::Saved {
@@ -1425,6 +1430,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         color: Rgb { r: 0, g: 0, b: 0 },
                         align: TextAlign::Left,
                     },
+                    callout: None,
                 }],
             },
         },
@@ -1507,6 +1513,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                     align: TextAlign::Center,
                 },
+                callout: Some(ipc_contract::types::CalloutLine {
+                    points: vec![
+                        Point { x: 20.0, y: 120.0 },
+                        Point { x: 50.0, y: 100.0 },
+                        Point { x: 72.0, y: 100.0 },
+                    ],
+                    arrow: true,
+                }),
+            },
+        },
+        WorkerRequest::Edit {
+            request,
+            doc,
+            edit: WorkerEdit::SetTextBoxCallout {
+                page: 0,
+                annotation: AnnotationId(12),
+                callout: Some(ipc_contract::types::CalloutLine {
+                    points: vec![Point { x: 20.0, y: 120.0 }, Point { x: 72.0, y: 100.0 }],
+                    arrow: false,
+                }),
             },
         },
         WorkerRequest::Edit {

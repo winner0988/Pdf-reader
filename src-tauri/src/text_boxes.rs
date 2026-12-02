@@ -151,6 +151,7 @@ mod tests {
                 color: Rgb { r: 0, g: 0, b: 0 },
                 align: TextAlign::Left,
             },
+            callout: None,
         }
     }
 

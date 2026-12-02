@@ -54,6 +54,8 @@ struct Candidate {
     line: Option<[f32; 4]>,
     vertices: Vec<[f32; 2]>,
     cloudy: bool,
+    callout: Option<Vec<[f32; 2]>>,
+    fringe: Option<[f32; 4]>,
     start: Point,
     number: u32,
     indirect: i32,
@@ -223,6 +225,16 @@ impl PdfDocument {
                     ExportedAnnotationKind::Rectangle | ExportedAnnotationKind::Polygon
                 ) && super::annotations::has_app_cloudy_border(&annotation);
 
+                let (callout, fringe) =
+                    if kind == ExportedAnnotationKind::TextBox && is_callout_intent(&dict) {
+                        match read_callout(&dict) {
+                            Some(cl) => (Some(cl), read_fringe(&dict)),
+                            None => (None, None),
+                        }
+                    } else {
+                        (None, None)
+                    };
+
                 let indirect = match dict.as_indirect() {
                     Ok(id) => id,
                     Err(_) => {
@@ -253,6 +265,15 @@ impl PdfDocument {
                     })
                     .filter(|p| p.x.is_finite() && p.y.is_finite())
                     .unwrap_or_else(|| {
+                        if kind == ExportedAnnotationKind::TextBox
+                            && let Some((box_rect, _)) =
+                                super::text_box::read_annotation_geometry(&annotation, &page)
+                        {
+                            return Point {
+                                x: box_rect.x0,
+                                y: box_rect.y0,
+                            };
+                        }
                         let b = annotation.bounds().unwrap_or_default();
                         Point { x: b.x0, y: b.y0 }
                     });
@@ -273,6 +294,8 @@ impl PdfDocument {
                     line,
                     vertices,
                     cloudy,
+                    callout,
+                    fringe,
                     start,
                     number,
                     indirect,
@@ -339,6 +362,8 @@ impl PdfDocument {
 
                 let line_endings = if candidate.kind == ExportedAnnotationKind::Line {
                     read_line_endings(&candidate.annotation)
+                } else if candidate.callout.is_some() {
+                    read_callout_head(&dict)
                 } else {
                     None
                 };
@@ -372,6 +397,8 @@ impl PdfDocument {
                     text_style,
                     vertices: candidate.vertices,
                     cloudy: candidate.cloudy,
+                    callout: candidate.callout,
+                    fringe: candidate.fringe,
                 };
 
                 partial_items.push(PartialItem { item, irt_target });
@@ -547,6 +574,72 @@ fn parse_le(item: PdfObject) -> ExportedLineEnding {
     } else {
         ExportedLineEnding::None
     }
+}
+
+/// Whether `/IT` is `/FreeTextCallout` (ISO 32000-1 Table 174).
+fn is_callout_intent(dict: &PdfObject) -> bool {
+    dict.get_dict("IT")
+        .ok()
+        .flatten()
+        .and_then(|o| o.as_name().ok())
+        .as_deref()
+        == Some(b"FreeTextCallout")
+}
+
+/// Reads `/CL` callout points (4 or 6 numbers) in PDF user space (ISO 19444-1 § 6.4.15).
+fn read_callout(dict: &PdfObject) -> Option<Vec<[f32; 2]>> {
+    let obj = dict.get_dict("CL").ok()??;
+    let len = obj.len().ok()?;
+    if len != 4 && len != 6 {
+        return None;
+    }
+    let count = len / 2;
+    let mut points = Vec::with_capacity(count);
+    for i in 0..count {
+        let x = obj.get_array((i * 2) as i32).ok()??.as_float().ok()?;
+        let y = obj.get_array((i * 2 + 1) as i32).ok()??.as_float().ok()?;
+        if !x.is_finite()
+            || !y.is_finite()
+            || x.abs() > MAX_PAGE_SIDE_PT
+            || y.abs() > MAX_PAGE_SIDE_PT
+        {
+            return None;
+        }
+        points.push([x, y]);
+    }
+    if points.windows(2).any(|w| w[0] == w[1]) {
+        return None;
+    }
+    Some(points)
+}
+
+/// Reads `/RD` rect differences `[left, bottom, right, top]` for XFDF `fringe` attribute.
+fn read_fringe(dict: &PdfObject) -> Option<[f32; 4]> {
+    let obj = dict.get_dict("RD").ok()??;
+    if obj.len().ok()? != 4 {
+        return None;
+    }
+    let mut rd = [0.0f32; 4];
+    for (i, slot) in rd.iter_mut().enumerate() {
+        let v = obj.get_array(i as i32).ok()??.as_float().ok()?;
+        if !v.is_finite() || v < 0.0 || v > MAX_PAGE_SIDE_PT {
+            return None;
+        }
+        *slot = v;
+    }
+    Some(rd)
+}
+
+/// Reads `/LE` line ending for a FreeTextCallout (a single PDF name per ISO 32000-1 Table 174,
+/// or first element if written as an array).
+fn read_callout_head(dict: &PdfObject) -> Option<[ExportedLineEnding; 2]> {
+    let le_obj = dict.get_dict("LE").ok()??;
+    let head = if le_obj.is_array().unwrap_or(false) {
+        parse_le(le_obj.get_array(0).ok()??)
+    } else {
+        parse_le(le_obj)
+    };
+    Some([head, ExportedLineEnding::None])
 }
 
 /// Reads line endings from `/LE` or fallback to annotation styles.
@@ -983,6 +1076,7 @@ mod tests {
             },
             &model,
             &tb_style,
+            None,
         )
         .expect("place text box");
 

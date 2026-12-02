@@ -19,6 +19,7 @@ worker 與主行程的做法在前面各節；畫面（選取文字後的「螢�
 | 橢圓（B4-05） | `Circle`，`/Rect` 是外框，`/C` 是顏色，`/BS` 的 `/W` 是粗細 | 四種顏色（黑、紅、藍、綠）、三種粗細（1、2.5、5 pt） |
 | 直線與箭頭（B4-05） | `Line`，`/L` 是起點與終點 `[x1 y1 x2 y2]`，`/C` 是顏色，`/BS` 的 `/W` 是粗細；箭頭帶有 `/LE [/None /OpenArrow]` | 四種顏色（黑、紅、藍、綠）、三種粗細（1、2.5、5 pt）；箭頭只在終點帶開放式箭頭 |
 | 多邊形與折線（B7-10） | `Polygon`／`PolyLine`，`/Vertices` 是頁面頂點陣列，`/C` 是顏色，`/BS` 的 `/W` 是粗細；`Polygon` 支援 `/BE << /S /C /I 1 >>` 雲形邊框 | 四種顏色（黑、紅、藍、綠）、三種粗細（1、2.5、5 pt）；多邊形至少 3 個頂點，折線至少 2 個頂點，最多 `MAX_SHAPE_VERTICES`（1,000）個、相鄰兩點不可相同 |
+| 圖說（B7-10） | `FreeText`，`/IT /FreeTextCallout`，`/CL` 是 4 或 6 個 PDF 座標（起點→〔轉折點→〕錨點），`/LE` 為單一名稱（`/OpenArrow` 或 `/None`），`/Rect` 包含內框與引線＋箭頭，`/RD` 是外框到文字內框的四邊內縮差，`/BS << /W 1.5 >>` | 與文字方塊共用內嵌字型子集與 `PdfReaderTextBox` 私有欄位（`/V 2` 含 `/Callout` 幾何，向後相容 `/V 1`），不呼叫 MuPDF `update()`，由 worker 自行寫出完整 `/AP /N` 外觀（引線、箭頭、方框邊線與內嵌文字）；不帶 `PdfReaderTextBox` 的外部 `FreeTextCallout` 維持 `Other` 不可編輯 |
 
 - 每個新註解都有外觀串流（`/AP`，MuPDF 產生），其他閱讀器也看得到。
 - **不寫入任何可識別使用者的資訊**：MuPDF 建立註解時不寫作者（`/T`）、建立與修改時間（`/CreationDate`、`/M`）或唯一名稱（`/NM`），app 也不加。worker 的測試檢查這幾個欄位都不存在。
@@ -70,8 +71,9 @@ worker 與主行程的做法在前面各節；畫面（選取文字後的「螢�
 | `setShapeCloudy { page, annotation, cloudy }` | 開啟或關閉矩形與多邊形的雲形邊框（`/BE << /S /C /I 1 >>` 與還原 `/Rect`／`/RD`，B7-10） | 只能是矩形或多邊形；`Circle`、`Line`、`PolyLine` 拒絕 |
 | `addStamp { page, rect, stamp }` | 在 `rect` 蓋上標準印章 | `rect` 是正的，每邊至少 `LIMITS.minAnnotationSidePt`（8 pt），座標都是有限值 |
 | `addImageStamp { page, rect, image }` | 在 `rect` 蓋上使用者自己的圖片印章；`image` 是 `pick_stamp_image` 回的編號（見上一節與下一節） | 同 `addStamp`；圖片必須是這份文件目前有的（主行程找不到時拒絕） |
-| `addTextBox { page, rect, model, style }` | 在 `rect` 放一個文字方塊（FreeText 註解，B2-28，見 [text-box-engine.md](text-box-engine.md)）；`model` 是 `prepare_text_box` 回的號碼（文字與字型已經準備好），`style`：大小、顏色、對齊；粗體與斜體是同一家族的另一個字型，不是欄位 | 同 `addStamp`，大小在 4 到 288 點；文字在準備時驗證（不可全是空白，最多 `LIMITS.maxTextBoxBytes`（4,096 bytes），除了 `\n` 不能有控制字元與看不見的格式字元）。文字與字型先經 `prepare_text_box` 準備（見 [text-box-engine.md](text-box-engine.md)）；準備好的文字在這份文件的編輯歷史裡一直保管到不再被用到 |
-| `setTextBox { page, annotation, model, style }` | 改文字方塊：換大小、顏色、對齊（`style`），`model` 有的話連文字與字型一起換（`prepare_text_box` 回的號碼），沒有就用方塊原來的文字與字型，**不需要字型**；方塊留在原處 | `style` 同 `addTextBox`；`model` 必須是這份文件準備過的；只能是 app 的文字方塊 |
+| `addTextBox { page, rect, model, style, callout? }` | 在 `rect` 放一個文字方塊（FreeText 註解，B2-28，見 [text-box-engine.md](text-box-engine.md)）；`model` 是 `prepare_text_box` 回的號碼（文字與字型已經準備好），`style`：大小、顏色、對齊；選填 `callout`（B7-10）為 2 或 3 點引線與是否帶箭頭 | 同 `addStamp`，大小在 4 到 288 點；文字在準備時驗證（不可全是空白，最多 `LIMITS.maxTextBoxBytes`（4,096 bytes），除了 `\n` 不能有控制字元與看不見的格式字元）；有 `callout` 時引線點數為 2 或 3、相鄰點不同且在頁面內 |
+| `setTextBox { page, annotation, model, style, rect? }` | 改文字方塊：換大小、顏色、對齊（`style`），`model` 有的話連文字與字型一起換（`prepare_text_box` 回的號碼），沒有就用方塊原來的文字與字型，**不需要字型**；保留既有的圖說引線（若同時變更 `rect` 則重新吸附錨點） | `style` 同 `addTextBox`；`model` 必須是這份文件準備過的；只能是 app 的文字方塊 |
+| `setTextBoxCallout { page, annotation, callout }` | 為 app 的文字方塊加上、調整或移除圖說引線（`callout: null` 還原為一般 `/IT /FreeTextTypeWriter` 文字方塊，移除 `/CL`、`/LE`、`/RD`，B7-10） | 只能是 app 的文字方塊；非 `null` 時驗證 `CalloutLine`（2 或 3 點、座標有限且在頁面內、相鄰點不重複） |
 | `setAnnotationRect { page, annotation, rect }` | 移動並縮放手繪、幾何圖形（矩形、橢圓、多邊形與折線採頂點平移）、印章或文字方塊，`rect` 是列出的範圍（見下方）的新位置 | 同上；只能是手繪、矩形、橢圓、多邊形、折線、印章或 app 的文字方塊（多邊形與折線依 `rect` 基準角差值平移所有頂點並檢查頁面邊界） |
 | `setPictureAngle { page, annotation, degrees }` | 把使用者自己的圖片印章轉到 `degrees`（從正立起算，順時針為正），以中心為軸；大小不變，範圍變成裝得下轉過的圖片的框（B3-01，見下方） | `degrees` 是有限的數字，絕對值不超過 `MAX_PICTURE_ANGLE_DEGREES`（360，一整圈；`limits.rs`，頁面不需要它：送出的角度一律在 -180 到 180 之間）；只能是使用者自己的圖片印章（`PageAnnotation.picture` 不是 `null`） |
 
@@ -106,7 +108,7 @@ worker 與主行程的做法在前面各節；畫面（選取文字後的「螢�
 
 ## 列出頁面的註解（`get_page_annotations`）
 
-- 回傳 `PageAnnotation[]`：`id`、`kind`（`highlight`、`underline`、`strikeOut`、`squiggly`、`note`、`ink`、`stamp`、`textBox`、`rectangle`、`ellipse`、`line`、`arrow`、`polygon`、`polyLine`、`redaction`〔遮蔽標記，B2-19，見 [redaction.md](redaction.md)〕、`other`）、`rect`（顯示的範圍，頁面空間；手繪含線條四周的邊）、`color`（螢光筆是 app 的四種顏色之一時）、`text`（附註的文字）、`picture`（認得的圖片印章才有：`angle`、`width`、`height`，見上方「旋轉圖片印章」；其他是 `null`）、`line_ends`（直線與箭頭的起訖端點座標）、`vertices`（多邊形與折線的頁面空間頂點陣列）、`shape_cloudy`（是否為雲形邊框）、`shape_color`（圖形顏色）、`shape_width`（圖形線寬）。
+- 回傳 `PageAnnotation[]`：`id`、`kind`（`highlight`、`underline`、`strikeOut`、`squiggly`、`note`、`ink`、`stamp`、`textBox`、`rectangle`、`ellipse`、`line`、`arrow`、`polygon`、`polyLine`、`redaction`〔遮蔽標記，B2-19，見 [redaction.md](redaction.md)〕、`other`）、`rect`（顯示的範圍，頁面空間；手繪含線條四周的邊；圖說為內框文字方塊範圍）、`color`（螢光筆是 app 的四種顏色之一時）、`text`（附註或文字方塊的文字）、`picture`（認得的圖片印章才有：`angle`、`width`、`height`，見上方「旋轉圖片印章」；其他是 `null`）、`line_ends`（直線與箭頭的起訖端點座標）、`vertices`（多邊形與折線的頁面空間頂點陣列）、`shape_cloudy`（是否為雲形邊框）、`shape_color`（圖形顏色）、`shape_width`（圖形線寬）、`callout`（圖說的引線點陣列與是否帶箭頭，一般文字方塊為 `null`）。
 - 不列出：連結（見 [links.md](links.md)）、表單欄位、彈出視窗。手繪、幾何圖形與印章（含文件原有的）可以移動與縮放，其他種類（方框等，`other`）只能選取並刪除。
 - 文件原有的註解照常由 MuPDF 渲染在頁面上。
 - worker 的輸出一律當成不可信任的資料：

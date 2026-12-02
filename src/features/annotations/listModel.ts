@@ -5,6 +5,7 @@ export type AnnotationFilterKind =
   | "textMark"
   | "note"
   | "textBox"
+  | "callout"
   | "ink"
   | "stamp"
   | "shape";
@@ -24,6 +25,8 @@ export function matchesFilter(kind: AnnotationSummaryKind, filter: AnnotationFil
       return kind === "note";
     case "textBox":
       return kind === "textBox";
+    case "callout":
+      return kind === "callout";
     case "ink":
       return kind === "ink";
     case "stamp":

@@ -356,6 +356,7 @@ fn app_annotations_are_recreated_on_inserted_pages() {
             rect: tb_rect,
             model: model.clone(),
             style: tb_style,
+            callout: None,
         },
     })
     .expect("text box");
@@ -398,6 +399,7 @@ fn app_annotations_are_recreated_on_inserted_pages() {
         rect: tb_rect,
         model,
         style: tb_style,
+        callout: None,
     };
     host.request(|request| WorkerRequest::Edit {
         request,
@@ -1021,6 +1023,7 @@ fn corpus_annotations_action_sample_reports_text_box_and_recreates_all_five_kind
         rect: text_boxes[0].rect,
         model,
         style: text_boxes[0].style,
+        callout: text_boxes[0].callout.clone(),
     };
 
     let (target_doc, _) = opened(&mut host, &corpus("benign/multi-page-10.pdf"));
