@@ -517,10 +517,10 @@ fn parse_jpeg_params(jpeg: &[u8]) -> Option<SourceJpegParams> {
         }
     }
     let &(h0, v0, tq0) = comp_info.first()?;
-    let luma_q = tables[usize::from(tq0)]?;
+    let luma_q = tables.get(usize::from(tq0)).copied().flatten()?;
     let chroma_q = comp_info
         .get(1)
-        .and_then(|&(_, _, tq)| tables[usize::from(tq)]);
+        .and_then(|&(_, _, tq)| tables.get(usize::from(tq)).copied().flatten());
     let sampling = if comp_info.len() == 3 {
         let (h1, v1, _) = comp_info[1];
         let (h2, v2, _) = comp_info[2];
@@ -1355,5 +1355,70 @@ mod tests {
             Err(Failure::Signed)
         ));
         assert!(out.is_empty(), "nothing was written");
+    }
+
+    fn handmade_jpeg_with_sof(dqt_tq: u8, dqt_val: u8, components: &[(u8, u8, u8)]) -> Vec<u8> {
+        let mut jpeg = vec![0xFF, 0xD8];
+        // DQT (8-bit quantization table)
+        jpeg.extend_from_slice(&[0xFF, 0xDB, 0x00, 67, dqt_tq & 0x0F]);
+        jpeg.extend(std::iter::repeat_n(dqt_val, 64));
+        // SOF0
+        let sof_len = u16::try_from(8 + components.len() * 3).expect("short");
+        jpeg.extend_from_slice(&[0xFF, 0xC0]);
+        jpeg.extend_from_slice(&sof_len.to_be_bytes());
+        jpeg.push(8);
+        jpeg.extend_from_slice(&16u16.to_be_bytes());
+        jpeg.extend_from_slice(&16u16.to_be_bytes());
+        jpeg.push(u8::try_from(components.len()).expect("short"));
+        for &(id, hv, tq) in components {
+            jpeg.extend_from_slice(&[id, hv, tq]);
+        }
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        jpeg
+    }
+
+    #[test]
+    fn parse_jpeg_params_rejects_or_ignores_out_of_range_quantization_table_indices() {
+        let tq4 = handmade_jpeg_with_sof(0, 12, &[(1, 0x11, 4)]);
+        assert!(parse_jpeg_params(&tq4).is_none());
+
+        let tq255 = handmade_jpeg_with_sof(0, 12, &[(1, 0x11, 255)]);
+        assert!(parse_jpeg_params(&tq255).is_none());
+
+        let chroma_out_of_range =
+            handmade_jpeg_with_sof(0, 12, &[(1, 0x22, 0), (2, 0x11, 9), (3, 0x11, 9)]);
+        let params = parse_jpeg_params(&chroma_out_of_range).expect("luma table is valid");
+        assert_eq!(params.luma_q, [12u16; 64]);
+        assert!(params.chroma_q.is_none());
+        assert_eq!(params.sampling, Some(SamplingFactor::F_2_2));
+
+        let samples = vec![128u8; 16 * 16];
+        let encoded =
+            encode_jpeg_preserving(&samples, 16, 16, 1, &tq4, 90).expect("falls back to Q90");
+        let mut expected = Vec::new();
+        let mut encoder = Encoder::new(&mut expected, 90);
+        encoder.set_optimized_huffman_tables(true);
+        encoder.set_chroma_subsampling_method(ChromaSubsamplingMethod::Average);
+        encoder
+            .encode(&samples, 16, 16, ColorType::Luma)
+            .expect("expected Q90");
+        assert_eq!(encoded, expected);
+
+        let rgb = vec![128u8; 16 * 16 * 3];
+        let encoded_rgb = encode_jpeg_preserving(&rgb, 16, 16, 3, &chroma_out_of_range, 90)
+            .expect("uses luma table fallback for chroma");
+        let mut expected_rgb = Vec::new();
+        let mut encoder = Encoder::new(&mut expected_rgb, 90);
+        encoder.set_optimized_huffman_tables(true);
+        encoder.set_chroma_subsampling_method(ChromaSubsamplingMethod::Average);
+        encoder.set_quantization_tables(
+            QuantizationTableType::Custom(Box::new([12u16; 64])),
+            QuantizationTableType::Custom(Box::new([12u16; 64])),
+        );
+        encoder.set_sampling_factor(SamplingFactor::F_2_2);
+        encoder
+            .encode(&rgb, 16, 16, ColorType::Rgb)
+            .expect("expected luma fallback");
+        assert_eq!(encoded_rgb, expected_rgb);
     }
 }
