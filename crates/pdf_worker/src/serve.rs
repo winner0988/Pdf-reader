@@ -728,6 +728,45 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
                 },
             }),
+            WorkerRequest::GetEditableLines {
+                request,
+                doc,
+                page_index,
+            } => Some(match documents.get(&doc) {
+                None => error(
+                    request,
+                    WorkerErrorCode::UnknownDocument,
+                    "unknown document",
+                ),
+                Some(document) => match document.editable_lines(page_index) {
+                    Ok(result) => WorkerResponse::EditableLines {
+                        request,
+                        page_index,
+                        result,
+                    },
+                    Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                },
+            }),
+            WorkerRequest::CheckEditableLine {
+                request,
+                doc,
+                page_index,
+                line,
+                expected,
+                text,
+            } => Some(match documents.get(&doc) {
+                None => error(
+                    request,
+                    WorkerErrorCode::UnknownDocument,
+                    "unknown document",
+                ),
+                Some(document) => {
+                    match document.check_editable_line(page_index, line, &expected, &text) {
+                        Ok(check) => WorkerResponse::EditableLineChecked { request, check },
+                        Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                    }
+                }
+            }),
             WorkerRequest::WriteAttachment {
                 request,
                 doc,
@@ -1077,6 +1116,15 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
             text,
         } => {
             document.correct_recognised_text(*page, *word, expected, text)?;
+        }
+        WorkerEdit::EditTextLine {
+            page,
+            line,
+            expected,
+            text,
+            model,
+        } => {
+            document.edit_text_line(*page, *line, expected, text, model.as_ref())?;
         }
     }
     document.clear_text_cache();
@@ -1719,7 +1767,7 @@ fn engine_error_code(engine: &EngineError, other: WorkerErrorCode) -> WorkerErro
             std::io::ErrorKind::FileTooLarge => WorkerErrorCode::LimitExceeded,
             _ => WorkerErrorCode::Unwritable,
         },
-        EngineError::Encode(_) => WorkerErrorCode::Internal,
+        EngineError::Encode(_) | EngineError::EditNotVerified(_) => WorkerErrorCode::Internal,
         EngineError::MuPdf(_) => other,
     }
 }

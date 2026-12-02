@@ -10,12 +10,12 @@ use std::io::sink;
 use std::sync::OnceLock;
 
 use ipc_contract::types::{
-    AnnotationId, BookmarkId, CalloutLine, CropMargins, Edit, FieldId, HighlightColor,
-    HighlightMark, InkColor, InkWidth, LinkId, NewLinkTarget, PageCorner, PageMarkPages,
-    PageMarkPosition, PageMarks, PageNumberFormat, PageNumberMark, Point, Quad, Rect, Restrictions,
-    Rgb, Rotation, SanitizeOptions, Shape, SourceId, StampImageId, StampName, TextAlign,
-    TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark, WatermarkContent, WatermarkPages,
-    WatermarkPlace,
+    AnnotationId, BookmarkId, CalloutLine, CropMargins, Edit, EditableLinesPage, FieldId,
+    HighlightColor, HighlightMark, InkColor, InkWidth, LinkId, NewLinkTarget, PageCorner,
+    PageMarkPages, PageMarkPosition, PageMarks, PageNumberFormat, PageNumberMark, Point, Quad,
+    Rect, Restrictions, Rgb, Rotation, SanitizeOptions, Shape, SourceId, StampImageId, StampName,
+    TextAlign, TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark, WatermarkContent,
+    WatermarkPages, WatermarkPlace,
 };
 use ipc_contract::validate::Validate;
 use ipc_contract::worker::{
@@ -163,7 +163,7 @@ fuzz_target!(|data: &[u8]| {
     let mut applied_edits = Vec::new();
 
     for _ in 0..num_edits {
-        let kind = u.int_in_range(0..=38).unwrap_or(0);
+        let kind = u.int_in_range(0..=39).unwrap_or(0);
         let p = (u.int_in_range(0..=255).unwrap_or(0) as u32) % page_count;
 
         let edit = match kind {
@@ -642,7 +642,7 @@ fuzz_target!(|data: &[u8]| {
                     callout,
                 }
             }
-            _ => {
+            38 => {
                 let word = u.int_in_range(0..=10).unwrap_or(0) as u32;
                 let expected = match u.int_in_range(0..=2).unwrap_or(0) {
                     0 => "Hel1o".to_owned(),
@@ -655,6 +655,34 @@ fuzz_target!(|data: &[u8]| {
                     word,
                     expected,
                     text,
+                }
+            }
+            _ => {
+                // Edit text (B7-13, #750): a line the page lists, so that the edit gets past the
+                // check of what the line says; listing a fuzzed page is fuzzed with it.
+                let listed = match document.editable_lines(p) {
+                    Ok(EditableLinesPage::Usable { lines }) => lines,
+                    _ => Vec::new(),
+                };
+                let pick = u.int_in_range(0..=20).unwrap_or(0);
+                let (line, expected) = listed
+                    .get(pick % listed.len().max(1))
+                    .map_or((pick as u32, "Hello World".to_owned()), |line| {
+                        (line.id, line.text.clone())
+                    });
+                // The sample model sets only its own words.
+                let with_model = u.int_in_range(0..=1).unwrap_or(0) == 1;
+                let text = if with_model {
+                    "Fuzz TextBox".to_owned()
+                } else {
+                    format!("edit {}", u.int_in_range(0..=999).unwrap_or(0))
+                };
+                Edit::EditTextLine {
+                    page: p,
+                    line,
+                    expected,
+                    text,
+                    model: with_model.then_some(TextBoxModelId(1)),
                 }
             }
         };

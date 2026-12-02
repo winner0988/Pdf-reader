@@ -26,6 +26,32 @@ use mupdf::Buffer;
 use mupdf::pdf::{PdfAnnotation, PdfAnnotationType, PdfObject, PdfPage};
 
 pub use font::{inspect_font, prepare_text_box, prepare_text_boxes};
+pub(in crate::engine) use layout::needs_layout;
+
+/// The subset of a prepared model cut again from itself, to embed (the model may come from the
+/// crash recovery journal; see `font::clean_subset`): edit text (B7-13) sets a line in it.
+pub(in crate::engine) fn clean_model_subset(model: &TextBoxModel) -> Result<Vec<u8>, EngineError> {
+    model
+        .validate()
+        .map_err(|_| EngineError::InvalidEdit("the prepared font"))?;
+    font::clean_subset(model).ok_or(EngineError::Font(FontRefusal::NotAFont))
+}
+
+/// The number in the subset of the glyph of each character of the model's words, in order;
+/// `None` if a character has none.
+pub(in crate::engine) fn model_glyph_ids(model: &TextBoxModel) -> Option<Vec<u16>> {
+    layout::glyphs(model).map(|glyphs| glyphs.iter().map(|glyph| glyph.cid).collect())
+}
+
+/// The font of `model` as objects of `doc` (a Type 0 font over the subset, with a `ToUnicode`
+/// map): the font, and the stream of its file.
+pub(in crate::engine) fn write_model_font(
+    doc: &mut mupdf::pdf::PdfDocument,
+    model: &TextBoxModel,
+    subset: &[u8],
+) -> Result<(PdfObject, PdfObject), EngineError> {
+    pdf::write_font(doc, model, subset)
+}
 
 use super::annotations::{binding_rect, find};
 use super::{EngineError, PdfDocument};

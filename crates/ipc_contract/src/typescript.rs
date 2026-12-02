@@ -244,9 +244,16 @@ pub fn bindings() -> String {
         RecognisedWord,
         RecognisedWordsUnusable,
         RecognisedWordsPage,
+        EditableLineFont,
+        EditableLineRefusal,
+        EditableLine,
+        EditableLinesUnusable,
+        EditableLinesPage,
+        PrepareTextLineArgs,
+        PreparedTextLine,
     );
 
-    let limits: [(&str, String); 93] = [
+    let limits: [(&str, String); 95] = [
         ("maxPageCount", MAX_PAGE_COUNT.to_string()),
         ("maxPageSidePt", MAX_PAGE_SIDE_PT.to_string()),
         ("minCroppedSidePt", MIN_CROPPED_SIDE_PT.to_string()),
@@ -390,6 +397,11 @@ pub fn bindings() -> String {
             "maxRecognisedWordBytes",
             MAX_RECOGNISED_WORD_BYTES.to_string(),
         ),
+        (
+            "maxEditableLinesPerPage",
+            MAX_EDITABLE_LINES_PER_PAGE.to_string(),
+        ),
+        ("maxEditableLineBytes", MAX_EDITABLE_LINE_BYTES.to_string()),
         ("protocolVersion", crate::PROTOCOL_VERSION.to_string()),
     ];
     out.push_str(

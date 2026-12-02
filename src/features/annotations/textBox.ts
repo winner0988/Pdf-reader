@@ -305,3 +305,10 @@ export function growInlineRect(
     page,
   );
 }
+
+/**
+ * What an inline editor's `onCommit` answers to keep the editor open without anything being
+ * wrong: the parent has something to say first, in `plainText.extra` (e.g. "edit text" naming
+ * the font that stands in for the line's own, #750). The next commit asks again.
+ */
+export const KEEP_EDITING = { keepEditing: true } as const;

@@ -894,6 +894,104 @@ pub async fn get_page_annotations(
     blocking(move || app.state::<Documents>().page_annotations(doc, page_index)).await
 }
 
+/// The lines of text of one page that "edit text" lists, or why none of the page can be edited
+/// (B7-13, Issue #750, ADR 0036).
+#[tauri::command]
+pub async fn get_editable_lines(
+    app: AppHandle,
+    doc: DocumentId,
+    page_index: u32,
+) -> Result<ipc_contract::types::EditableLinesPage, IpcError> {
+    blocking(move || app.state::<Documents>().editable_lines(doc, page_index)).await
+}
+
+/// Gets the new words of a line ready to put in its place (B7-13, Issue #750, ADR 0036,
+/// docs/architecture/edit-page-text.md): in the line's own font when it can set them and the
+/// user chose no font; else in an installed font, the one the user chose or the closest to the
+/// line's (its family first, then by what it is like), read here by its id (the page never gets
+/// a path) and cut to the words by the worker (ADR 0018). The answer names the prepared words for
+/// `Edit::EditTextLine`, the font, whether it stands in for the line's own, and how long the
+/// words come out.
+#[tauri::command]
+pub async fn prepare_text_line(
+    app: AppHandle,
+    args: ipc_contract::types::PrepareTextLineArgs,
+) -> Result<ipc_contract::types::PreparedTextLine, IpcError> {
+    use crate::text_lines;
+    use ipc_contract::types::PreparedTextLine;
+
+    args.validate().map_err(|error| IpcError {
+        code: ErrorCode::InvalidArgument,
+        message: error.to_string(),
+    })?;
+    blocking(move || {
+        let documents = app.state::<Documents>();
+        let check = documents.check_editable_line(
+            args.doc,
+            args.page,
+            args.line,
+            &args.expected,
+            &args.text,
+        )?;
+        if args.font.is_none() && check.original {
+            return Ok(PreparedTextLine {
+                model: None,
+                font_name: text_lines::shown_name(&check.font.name).to_owned(),
+                substituted: false,
+                view_only: false,
+                width: check.width.unwrap_or(0.0),
+            });
+        }
+        let fonts = app.state::<crate::fonts::Fonts>();
+        let installed = fonts.list();
+        let candidates = match args.font {
+            Some(id) => {
+                let same = installed
+                    .iter()
+                    .find(|info| info.id == id)
+                    .is_some_and(|info| text_lines::is_own_family(&check.font, info));
+                vec![(id, same)]
+            }
+            None => text_lines::candidates(&check.font, &args.text, &installed),
+        };
+        let mut refused = None;
+        for (id, same) in candidates {
+            let (name, file) = match fonts.file(id) {
+                Ok(found) => found,
+                Err(error) => {
+                    refused = Some(IpcError {
+                        code: ErrorCode::FontUnavailable,
+                        message: format!("the font cannot be read: {error:?}"),
+                    });
+                    continue;
+                }
+            };
+            match documents.prepare_line_font(
+                args.doc,
+                &args.text,
+                (name.clone(), file.bytes, file.face),
+            ) {
+                Ok(prepared) => {
+                    return Ok(PreparedTextLine {
+                        model: Some(prepared.model),
+                        font_name: name,
+                        substituted: !same,
+                        view_only: prepared.view_only,
+                        width: text_lines::width(prepared.advance, check.size),
+                    });
+                }
+                Err(error) if text_lines::is_font_refusal(error.code) => refused = Some(error),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(refused.unwrap_or(IpcError {
+            code: ErrorCode::FontUnavailable,
+            message: "no installed font is close to the line's".to_owned(),
+        }))
+    })
+    .await
+}
+
 /// Editable `3 Tr` invisible OCR words of one page, or why the page cannot be corrected in place
 /// (B7-12, Issue #749, ADR 0036).
 #[tauri::command]

@@ -894,6 +894,8 @@ impl Validate for WorkerResponse {
             WorkerResponse::DocumentProperties { properties, .. } => properties.validate(),
             WorkerResponse::DocumentFonts { fonts, .. } => fonts.validate(),
             WorkerResponse::RecognisedWords { result, .. } => result.validate(),
+            WorkerResponse::EditableLines { result, .. } => result.validate(),
+            WorkerResponse::EditableLineChecked { check, .. } => check.validate(),
             WorkerResponse::Error { error, .. } => error.validate(),
         }
     }
@@ -937,6 +939,105 @@ fn check_property_text(what: &'static str, text: &str) -> Result<(), ValidationE
     check_text(what, text, MAX_PROPERTY_TEXT_BYTES as u32)?;
     check_clean(what, text)?;
     Ok(())
+}
+
+impl Validate for crate::types::EditableLineFont {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_text("line font name", &self.name, MAX_FONT_NAME_BYTES as u32)?;
+        check_clean("line font name", &self.name)
+    }
+}
+
+/// A size of text in points: finite, more than nothing, at most a page's side.
+fn check_text_size(what: &'static str, size: f32) -> Result<(), ValidationError> {
+    if !size.is_finite() {
+        return Err(ValidationError::NotFinite { what });
+    }
+    if size <= 0.0 || size > MAX_PAGE_SIDE_PT {
+        return Err(ValidationError::OutOfRange { what });
+    }
+    Ok(())
+}
+
+/// A length along a line in points: finite, not negative, at most a page's side.
+fn check_line_length(what: &'static str, length: f32) -> Result<(), ValidationError> {
+    if !length.is_finite() {
+        return Err(ValidationError::NotFinite { what });
+    }
+    if !(0.0..=MAX_PAGE_SIDE_PT).contains(&length) {
+        return Err(ValidationError::OutOfRange { what });
+    }
+    Ok(())
+}
+
+impl Validate for crate::types::EditableLine {
+    fn validate(&self) -> Result<(), ValidationError> {
+        self.rect.validate()?;
+        self.quad.validate()?;
+        check_editable_line_text("editable line", &self.text)?;
+        check_text_size("editable line size", self.size)?;
+        check_line_length("editable line room", self.room)?;
+        self.font.validate()
+    }
+}
+
+impl Validate for crate::types::EditableLinesPage {
+    fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            crate::types::EditableLinesPage::Usable { lines } => {
+                check_count("editable lines", lines.len(), MAX_EDITABLE_LINES_PER_PAGE)?;
+                let mut ids = HashSet::new();
+                for line in lines {
+                    if !ids.insert(line.id) {
+                        return Err(ValidationError::Invalid {
+                            what: "editable lines",
+                            reason: "a line id appears twice",
+                        });
+                    }
+                    line.validate()?;
+                }
+                Ok(())
+            }
+            crate::types::EditableLinesPage::Unusable { .. } => Ok(()),
+        }
+    }
+}
+
+impl Validate for crate::worker::EditableLineCheck {
+    fn validate(&self) -> Result<(), ValidationError> {
+        self.font.validate()?;
+        check_text_size("editable line size", self.size)?;
+        if let Some(width) = self.width {
+            check_line_length("new line width", width)?;
+        }
+        if self.original != self.width.is_some() {
+            return Err(ValidationError::Invalid {
+                what: "editable line check",
+                reason: "a width comes with the line's own font, and only with it",
+            });
+        }
+        Ok(())
+    }
+}
+
+impl Validate for crate::types::PrepareTextLineArgs {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_annotated_page(self.page)?;
+        check_editable_line_text("expected line text", &self.expected)?;
+        check_editable_line_text("new line text", &self.text)
+    }
+}
+
+impl Validate for crate::types::PreparedTextLine {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_text(
+            "line font name",
+            &self.font_name,
+            MAX_FONT_NAME_BYTES as u32,
+        )?;
+        check_clean("line font name", &self.font_name)?;
+        check_line_length("new line width", self.width)
+    }
 }
 
 impl Validate for PdfDate {
@@ -2376,6 +2477,17 @@ impl Validate for Edit {
                 check_recognised_word_text("expected recognised text", expected)?;
                 check_recognised_word_text("corrected recognised text", text)
             }
+            Edit::EditTextLine {
+                page,
+                line: _,
+                expected,
+                text,
+                model: _,
+            } => {
+                check_annotated_page(*page)?;
+                check_editable_line_text("expected line text", expected)?;
+                check_editable_line_text("new line text", text)
+            }
         }
     }
 }
@@ -2649,6 +2761,19 @@ pub fn check_recognised_word_text(what: &'static str, text: &str) -> Result<(), 
         });
     }
     check_text(what, text, MAX_RECOGNISED_WORD_BYTES)?;
+    check_clean(what, text)
+}
+
+/// Validates the text of a line of page text, as listed or as written in its place (B7-13, #750):
+/// not blank, bounded, one line, and free of control or invisible formatting characters.
+pub fn check_editable_line_text(what: &'static str, text: &str) -> Result<(), ValidationError> {
+    if text.trim().is_empty() {
+        return Err(ValidationError::Invalid {
+            what,
+            reason: "empty",
+        });
+    }
+    check_text(what, text, MAX_EDITABLE_LINE_BYTES)?;
     check_clean(what, text)
 }
 

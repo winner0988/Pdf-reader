@@ -795,6 +795,31 @@ pub enum WorkerEdit {
         expected: String,
         text: String,
     },
+    /// As [`Edit::EditTextLine`], with the model itself when there is one: `None` sets the words
+    /// in the line's own font (B7-13, #750, ADR 0036).
+    EditTextLine {
+        page: u32,
+        line: u32,
+        expected: String,
+        text: String,
+        model: Option<TextBoxModel>,
+    },
+}
+
+/// What the worker says of a line of page text and new words for it (B7-13, #750, ADR 0036):
+/// whether the line's own font can set them, and what the main process needs to find an installed
+/// font when it cannot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditableLineCheck {
+    /// The line's own font has a glyph for every character of the new words, and says which
+    /// character each is, so the words can be set in it.
+    pub original: bool,
+    pub font: crate::types::EditableLineFont,
+    /// The size of the text, in points.
+    pub size: f32,
+    /// How long the new words are in the line's own font, in points; `None` when it cannot set
+    /// them.
+    pub width: Option<f32>,
 }
 
 /// An edit names something its document does not have: a file whose pages it takes (B2-06), the
@@ -1096,6 +1121,22 @@ impl WorkerEdit {
                 word: *word,
                 expected: expected.clone(),
                 text: text.clone(),
+            },
+            Edit::EditTextLine {
+                page,
+                line,
+                expected,
+                text,
+                model,
+            } => WorkerEdit::EditTextLine {
+                page: *page,
+                line: *line,
+                expected: expected.clone(),
+                text: text.clone(),
+                model: match model {
+                    Some(id) => Some(text_box(*id).ok_or(UnknownFile::TextBox)?),
+                    None => None,
+                },
             },
         })
     }
@@ -1512,6 +1553,23 @@ pub enum WorkerRequest {
         doc: DocumentId,
         page_index: u32,
     },
+    /// Lists the lines of text on `page_index` that "edit text" can change, with why a line
+    /// cannot be, or why none can (B7-13, #750, ADR 0036). Answered by `EditableLines`.
+    GetEditableLines {
+        request: RequestId,
+        doc: DocumentId,
+        page_index: u32,
+    },
+    /// Whether line `line` of `page_index` still says `expected`, and whether its own font can
+    /// set `text` (B7-13, #750, ADR 0036). Answered by `EditableLineChecked`.
+    CheckEditableLine {
+        request: RequestId,
+        doc: DocumentId,
+        page_index: u32,
+        line: u32,
+        expected: String,
+        text: String,
+    },
     Shutdown,
 }
 
@@ -1749,6 +1807,17 @@ pub enum WorkerResponse {
         request: RequestId,
         page_index: u32,
         result: crate::types::RecognisedWordsPage,
+    },
+    /// The lines of `GetEditableLines` (B7-13, #750, ADR 0036).
+    EditableLines {
+        request: RequestId,
+        page_index: u32,
+        result: crate::types::EditableLinesPage,
+    },
+    /// The answer to `CheckEditableLine` (B7-13, #750, ADR 0036).
+    EditableLineChecked {
+        request: RequestId,
+        check: EditableLineCheck,
     },
     Error {
         request: Option<RequestId>,

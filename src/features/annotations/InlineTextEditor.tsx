@@ -17,6 +17,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
+  type ReactNode,
   type Ref,
 } from "react";
 
@@ -30,6 +31,7 @@ import {
   growInlineRect,
   inlineBoxWidthPt,
   isFontRenderable,
+  type KEEP_EDITING,
   settleVariant,
   sizeAllowed,
   startingFamily,
@@ -110,6 +112,8 @@ export type InlinePlainTextOptions = {
   escapeCancels?: boolean;
   enterCommits?: boolean;
   autoWidth?: boolean;
+  /** More of the parent's own under the notice: what it has to say, and controls of its own. */
+  extra?: ReactNode;
 };
 
 export type InlineTextEditorProps = {
@@ -141,10 +145,14 @@ export type InlineTextEditorProps = {
   /** Background font/lineStep probe; called after the first char or when font changes. */
   onPrepareProbe?: (text: string, fontId: FontId) => Promise<PreparedTextBox>;
   /**
-   * Commits the draft. Returns `null` on success (parent unmounts editor), or an error string to
-   * keep the editor open and show in the toolbar alert.
+   * Commits the draft. Returns `null` on success (parent unmounts editor), an error string to
+   * keep the editor open and show in the toolbar alert, or `KEEP_EDITING` to keep it open
+   * without an alert.
    */
-  onCommit: (draft: InlineTextDraft, options?: { restoreFocus?: boolean }) => Promise<string | null>;
+  onCommit: (
+    draft: InlineTextDraft,
+    options?: { restoreFocus?: boolean },
+  ) => Promise<string | null | typeof KEEP_EDITING>;
   /** Called when an empty new box finishes without creating anything. */
   onCancel: (options?: { restoreFocus?: boolean }) => void;
   /** Called if the page unmounts while editing (e.g. virtual scroll) to flush unsaved typed words. */
@@ -244,6 +252,8 @@ export function InlineTextEditor({
   const [variantNote, setVariantNote] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** A commit the user asked for kept the editor open: the textarea gets the focus back. */
+  const refocusRef = useRef(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -422,7 +432,12 @@ export function InlineTextEditor({
       committingRef.current = false;
       if (failed !== null) {
         setBusy(false);
-        setProblem(failed);
+        // `KEEP_EDITING`: nothing is wrong, the parent says what it has to say in `plainText.extra`.
+        setProblem(typeof failed === "string" ? failed : null);
+        // The textarea was disabled while committing, which can take the focus from it: give it
+        // back when the user asked from the editor (Enter, Esc, its button), so that Enter again
+        // reaches it; not after a click elsewhere, which keeps the focus where it went.
+        if (options?.restoreFocus !== false) refocusRef.current = true;
         return false;
       }
       finishedRef.current = true;
@@ -499,6 +514,13 @@ export function InlineTextEditor({
   );
 
   useImperativeHandle(ref, () => ({ commit }), [commit]);
+
+  // Once the textarea is enabled again after such a commit, it takes the focus back.
+  useEffect(() => {
+    if (busy || !refocusRef.current) return;
+    refocusRef.current = false;
+    textareaRef.current?.focus();
+  }, [busy]);
 
   useEffect(() => {
     if (!onHandle) return;
@@ -844,6 +866,7 @@ export function InlineTextEditor({
               </Button>
             </div>
           </div>
+          {plainText.extra}
           {problem && (
             <p role="alert" className="text-xs text-destructive">
               {problem}

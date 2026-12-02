@@ -79,6 +79,7 @@ mod create;
 mod crop;
 mod deskew;
 mod docx;
+mod edit_text;
 mod forms;
 mod identifier;
 mod merge_annotations;
@@ -240,6 +241,10 @@ pub enum EngineError {
     CorruptedPageTree,
     #[error("the page labels tree is corrupted")]
     CorruptedPageLabels,
+    /// An edit changed the page and then found it not as it should be (B7-13): the document is
+    /// opened again without it.
+    #[error("the edit did not come out as it should: {0}")]
+    EditNotVerified(&'static str),
     #[error("MuPDF: {0}")]
     MuPdf(#[from] mupdf::Error),
 }

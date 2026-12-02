@@ -904,6 +904,8 @@ fn response_request(response: &WorkerResponse) -> Option<RequestId> {
         | WorkerResponse::DocumentProperties { request, .. }
         | WorkerResponse::DocumentFonts { request, .. }
         | WorkerResponse::RecognisedWords { request, .. }
+        | WorkerResponse::EditableLines { request, .. }
+        | WorkerResponse::EditableLineChecked { request, .. }
         | WorkerResponse::AnnotationExport { request, .. } => Some(*request),
         WorkerResponse::Error { request, .. } => *request,
     }
@@ -1014,6 +1016,12 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         }
         WorkerRequest::GetRecognisedWords { .. } => {
             matches!(response, WorkerResponse::RecognisedWords { .. })
+        }
+        WorkerRequest::GetEditableLines { .. } => {
+            matches!(response, WorkerResponse::EditableLines { .. })
+        }
+        WorkerRequest::CheckEditableLine { .. } => {
+            matches!(response, WorkerResponse::EditableLineChecked { .. })
         }
         WorkerRequest::Cancel { .. } | WorkerRequest::Close { .. } | WorkerRequest::Shutdown => {
             false

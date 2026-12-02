@@ -3,7 +3,16 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
-import type { DocumentId, Edit, PagesSource, UndoArgs, UnlockSourceArgs } from "@/ipc/generated/contract";
+import type {
+  DocumentId,
+  Edit,
+  EditableLinesPage,
+  PagesSource,
+  PreparedTextLine,
+  PrepareTextLineArgs,
+  UndoArgs,
+  UnlockSourceArgs,
+} from "@/ipc/generated/contract";
 
 export type EditingApi = {
   /**
@@ -38,6 +47,18 @@ export type EditingApi = {
   pickPagesSource?(doc: DocumentId): Promise<PagesSource | null>;
   /** Tries `password` on the file `pickPagesSource` could not open without one. */
   unlockPagesSource?(doc: DocumentId, password: string): Promise<PagesSource>;
+  /**
+   * The lines of text of page `pageIndex` that "edit text" lists (B7-13, #750, ADR 0036), or why
+   * none of the page can be edited. Without it (demo data) the text of a page cannot be edited.
+   */
+  getEditableLines?(doc: DocumentId, pageIndex: number): Promise<EditableLinesPage>;
+  /**
+   * Gets the new words of a line ready to put in its place (B7-13, #750): in the line's own font
+   * when it sets them and no font is chosen, else in an installed font (`args.font`, or the
+   * closest to the line's). Rejects with `invalidArgument` when the line changed since it was
+   * listed, and with `fontUnavailable` or another font refusal when no installed font will do.
+   */
+  prepareTextLine?(args: PrepareTextLineArgs): Promise<PreparedTextLine>;
 };
 
 export const tauriEditingApi: EditingApi = {
@@ -49,4 +70,6 @@ export const tauriEditingApi: EditingApi = {
   pickPagesSource: (doc) => invoke<PagesSource | null>("pick_pages_source", { doc }),
   unlockPagesSource: (doc, password) =>
     invoke<PagesSource>("unlock_pages_source", { args: { doc, password } satisfies UnlockSourceArgs }),
+  getEditableLines: (doc, pageIndex) => invoke<EditableLinesPage>("get_editable_lines", { doc, pageIndex }),
+  prepareTextLine: (args) => invoke<PreparedTextLine>("prepare_text_line", { args }),
 };

@@ -402,6 +402,9 @@ fn text_boxes_of(stored: &Stored) -> Option<ReadTextBoxes> {
         Edit::AddTextBox { model, .. } => models.iter().any(|(id, _)| id == model),
         Edit::SetTextBox {
             model: Some(model), ..
+        }
+        | Edit::EditTextLine {
+            model: Some(model), ..
         } => models.iter().any(|(id, _)| id == model),
         _ => true,
     });
