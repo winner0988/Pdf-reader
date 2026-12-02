@@ -1552,7 +1552,7 @@ fn writable_resources(
 /// Puts `object` in the page's resources of kind `kind` (`Font`, `ExtGState`) under a name of
 /// its own, or the name it has there already; gives the name. The dictionary of that kind is
 /// copied first: one copied with the page's resources is still shared with other pages.
-fn put_resource(
+pub(super) fn put_resource(
     doc: &mut MuPdfDocument,
     page_object: &mut PdfObject,
     kind: &str,
