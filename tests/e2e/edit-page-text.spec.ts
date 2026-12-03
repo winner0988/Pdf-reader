@@ -164,6 +164,20 @@ test.describe("editing page text (#750, B7-13)", () => {
   test("recognises a scanned page, edits one line, and saves the other recognised line as searchable text (#751)", async ({
     launch,
   }) => {
+    // Strip the 3 Tr lines from benign/scanned-text-layer-1bit.pdf with same-length ASCII spaces
+    // (preserving xref offsets and stream /Length) to get a 1-bit Flate scan with NO text layer.
+    const scanBytes = Buffer.from(readFileSync(corpus("benign/scanned-text-layer-1bit.pdf")));
+    for (const needle of [
+      "BT /F1 21 Tf 3 Tr 72 678 Td (PRIVACY FIRST) Tj ET",
+      "BT /F1 21 Tf 3 Tr 72 598 Td (SECRET PAPER) Tj ET",
+    ]) {
+      const idx = scanBytes.indexOf(needle);
+      expect(idx).toBeGreaterThan(-1);
+      scanBytes.fill(0x20, idx, idx + needle.length);
+    }
+    const scanOnly = path.join(folder, "scan-only-1bit.pdf");
+    writeFileSync(scanOnly, scanBytes);
+
     const ocrDataDir = path.join(folder, "ocr-data");
     mkdirSync(ocrDataDir, { recursive: true });
     writeFileSync(
@@ -171,7 +185,7 @@ test.describe("editing page text (#750, B7-13)", () => {
       JSON.stringify({ version: 1, theme: "system", recordRecentFiles: true, ocrAuto: true, ocrLanguage: "eng" }),
     );
 
-    const page = await launch(corpus("benign/scanned-text.pdf"), { dataDir: ocrDataDir });
+    const page = await launch(scanOnly, { dataDir: ocrDataDir });
     await expect(page.getByRole("img", { name: strings.canvas.page(1) })).toHaveAttribute("data-state", "ready");
     await expect(page.getByTestId("ocr-note")).toHaveText(strings.ocr.pageNote, { timeout: 60_000 });
 

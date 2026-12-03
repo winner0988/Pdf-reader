@@ -3020,7 +3020,8 @@ impl PdfDocument {
         let other_lines: Vec<TextLine> = ocr_lines
             .iter()
             .enumerate()
-            .filter_map(|(idx, line)| (idx != line_id as usize).then(|| line.clone()))
+            .filter(|&(idx, _)| idx != line_id as usize)
+            .map(|(_, line)| line.clone())
             .collect();
         let has_other_ocr_stream =
             super::searchable_copy::build_page_text_stream(&other_lines, &inv_page_ctm, "F")
@@ -3113,7 +3114,8 @@ impl PdfDocument {
         ocr_lines: Option<&[TextLine]>,
     ) -> Result<(), EngineError> {
         if let Some(ocr_lines) = ocr_lines {
-            return self.edit_memory_ocr_text_line(index, line_id, expected, text, model, ocr_lines);
+            return self
+                .edit_memory_ocr_text_line(index, line_id, expected, text, model, ocr_lines);
         }
         check_editable_line_text("new line text", text)
             .map_err(|_| EngineError::InvalidEdit("the new text of a line"))?;
@@ -3578,5 +3580,114 @@ mod tests {
         assert_eq!(without_subset_tag("ABCDEF+Calibri"), "Calibri");
         assert_eq!(without_subset_tag("Calibri"), "Calibri");
         assert_eq!(without_subset_tag("ABCDEf+Calibri"), "ABCDEf+Calibri");
+    }
+
+    #[test]
+    fn memory_ocr_unusable_states_and_line_refusals() {
+        use mupdf::pdf::{InsertImageOptions, PageImageSource};
+        use mupdf::{Colorspace, Pixmap, Rect as MuRect};
+
+        let mut raw = MuPdfDocument::new();
+        let mut page = raw.new_page((612.0, 792.0)).expect("new page");
+        let mut white =
+            Pixmap::new_with_w_h(&Colorspace::device_gray(), 100, 100, false).expect("pixmap");
+        white.clear_with(255).expect("clear");
+        page.insert_image(
+            &mut raw,
+            MuRect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 612.0,
+                y1: 792.0,
+            },
+            PageImageSource::Pixmap(&white),
+            InsertImageOptions::default(),
+        )
+        .expect("insert image");
+        drop(page);
+        let mut bytes = Vec::new();
+        raw.write_to(&mut bytes).expect("write");
+        let mut doc = PdfDocument::from_bytes(&bytes).expect("open");
+
+        // Waiting -> OcrWaiting
+        let key = doc.doc.find_page(0).unwrap().as_indirect().unwrap();
+        doc.ocr_waiting(key);
+        assert_eq!(
+            doc.editable_lines(0).unwrap(),
+            EditableLinesPage::Unusable {
+                reason: EditableLinesUnusable::OcrWaiting,
+            }
+        );
+
+        // Failed -> OcrFailed
+        doc.ocr_set_failed_for_test(0, false);
+        assert_eq!(
+            doc.editable_lines(0).unwrap(),
+            EditableLinesPage::Unusable {
+                reason: EditableLinesUnusable::OcrFailed,
+            }
+        );
+
+        // Timed out -> OcrTimedOut
+        doc.ocr_set_failed_for_test(0, true);
+        assert_eq!(
+            doc.editable_lines(0).unwrap(),
+            EditableLinesPage::Unusable {
+                reason: EditableLinesUnusable::OcrTimedOut,
+            }
+        );
+
+        // Recognised lines: horizontal OK, vertical refused, skewed refused, id preserves order.
+        let horiz = TextLine {
+            text: "Hello".to_owned(),
+            quad: Quad {
+                ul: Point { x: 72.0, y: 100.0 },
+                ur: Point { x: 132.0, y: 100.0 },
+                ll: Point { x: 72.0, y: 116.0 },
+                lr: Point { x: 132.0, y: 116.0 },
+            },
+            edges: vec![0.0, 12.0, 24.0, 36.0, 48.0, 60.0],
+        };
+        let vert = TextLine {
+            text: "直書".to_owned(),
+            quad: Quad {
+                ul: Point { x: 300.0, y: 100.0 },
+                ur: Point { x: 300.0, y: 140.0 },
+                ll: Point { x: 284.0, y: 100.0 },
+                lr: Point { x: 284.0, y: 140.0 },
+            },
+            edges: vec![0.0, 20.0, 40.0],
+        };
+        let skewed = TextLine {
+            text: "Tilt".to_owned(),
+            quad: Quad {
+                ul: Point { x: 72.0, y: 200.0 },
+                ur: Point { x: 172.0, y: 226.0 },
+                ll: Point { x: 68.0, y: 215.0 },
+                lr: Point { x: 168.0, y: 241.0 },
+            },
+            edges: vec![0.0, 25.0, 50.0, 75.0, 103.0],
+        };
+        doc.ocr_set_text_for_test(
+            0,
+            PageText {
+                lines: vec![horiz, vert, skewed],
+                truncated: false,
+                recognised: true,
+            },
+        );
+        match doc.editable_lines(0).unwrap() {
+            EditableLinesPage::Usable { lines, memory_ocr } => {
+                assert!(memory_ocr);
+                assert_eq!(lines.len(), 3);
+                assert_eq!(lines[0].id, 0);
+                assert!(lines[0].scanned && lines[0].refusal.is_none());
+                assert_eq!(lines[1].id, 1);
+                assert_eq!(lines[1].refusal, Some(EditableLineRefusal::Vertical));
+                assert_eq!(lines[2].id, 2);
+                assert_eq!(lines[2].refusal, Some(EditableLineRefusal::ScanLineSkewed));
+            }
+            other => panic!("expected Usable, got {other:?}"),
+        }
     }
 }

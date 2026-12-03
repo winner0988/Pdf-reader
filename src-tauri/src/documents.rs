@@ -656,7 +656,9 @@ impl Documents {
                 if let Some(page_text) = text {
                     page_text
                         .validate()
-                        .and_then(|()| ipc_contract::validate::check_ocr_edit_lines(&page_text.lines))
+                        .and_then(|()| {
+                            ipc_contract::validate::check_ocr_edit_lines(&page_text.lines)
+                        })
                         .map_err(|error| IpcError {
                             code: ErrorCode::ProtocolViolation,
                             message: error.to_string(),
@@ -9724,6 +9726,287 @@ mod with_worker {
         let mut doc = info.doc;
         edited_pages(&documents, &mut doc, edit);
         assert!(says(&documents, doc, "Hello Earth") && !says(&documents, doc, "Hello World"));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn frontend_supplied_ocr_lines_is_refused_by_apply_edit() {
+        use ipc_contract::types::{Point, Quad, TextLine};
+
+        let (documents, info, path) = open_bytes("edit-line-reject-ocr", &two_lines_pdf());
+        let bad = Edit::EditTextLine {
+            page: 0,
+            line: 0,
+            expected: "Hello World".to_owned(),
+            text: "Hello Earth".to_owned(),
+            model: None,
+            ocr_lines: Some(vec![TextLine {
+                text: "Hello World".to_owned(),
+                quad: Quad {
+                    ul: Point { x: 72.0, y: 100.0 },
+                    ur: Point { x: 140.0, y: 100.0 },
+                    ll: Point { x: 72.0, y: 114.0 },
+                    lr: Point { x: 140.0, y: 114.0 },
+                },
+                edges: (0..=11).map(|i| i as f32 * 6.0).collect(),
+            }]),
+        };
+        let error = documents
+            .apply_edit(&EditArgs {
+                doc: info.doc,
+                edit: bad,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument, "{error:?}");
+        assert!(says(&documents, info.doc, "Hello World"));
+        assert!(!says(&documents, info.doc, "Hello Earth"));
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Strips the two `BT ... ET` lines from `benign/scanned-text-layer-1bit.pdf` with same-length
+    /// ASCII spaces (keeping xref offsets and stream `/Length` intact), giving a 1-bit Flate scan
+    /// page with NO embedded text layer so OCR recognises it into worker memory.
+    fn scan_only_1bit_flate_pdf() -> Vec<u8> {
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/corpus/benign/scanned-text-layer-1bit.pdf");
+        let mut bytes = std::fs::read(sample).expect("read scanned-text-layer-1bit.pdf");
+        for needle in [
+            b"BT /F1 21 Tf 3 Tr 72 678 Td (PRIVACY FIRST) Tj ET".as_slice(),
+            b"BT /F1 21 Tf 3 Tr 72 598 Td (SECRET PAPER) Tj ET".as_slice(),
+        ] {
+            let at = bytes
+                .windows(needle.len())
+                .position(|w| w == needle)
+                .expect("expected 3 Tr line in scanned-text-layer-1bit.pdf");
+            bytes[at..at + needle.len()].fill(b' ');
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_memory_ocr_scanned_page_is_edited_journalled_undone_redone_and_recovered() {
+        use ipc_contract::types::EditableLinesPage;
+        use ipc_contract::worker::OcrPageState;
+
+        let data = DataFolder::new("edit-memory-ocr-journal");
+        let path = write_pdf("b714-edit-memory-ocr", &scan_only_1bit_flate_pdf());
+        let earlier = data.documents();
+        let mut doc = open_in(&earlier, &path).doc;
+
+        // Run OCR on page 0 via the worker OcrLink.
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/tessdata");
+        let eng_data = std::fs::read(bundled.join("eng.traineddata")).unwrap();
+        let tab = earlier.tab_of(doc).expect("tab");
+        assert!(earlier.with_link(tab, &mut |link| {
+            link.load_language("eng", eng_data.clone()).unwrap();
+            assert_eq!(link.check_page(0).unwrap(), OcrPageState::Queued);
+        }));
+        let started = std::time::Instant::now();
+        let mut finished = false;
+        while !finished && started.elapsed() < std::time::Duration::from_secs(60) {
+            earlier.with_link(tab, &mut |link| {
+                let (done, _) = link.poll().unwrap();
+                if !done.is_empty() {
+                    finished = true;
+                }
+            });
+            if !finished {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+        assert!(finished, "OCR did not finish in time");
+
+        let privacy = match earlier.editable_lines(doc, 0).unwrap() {
+            EditableLinesPage::Usable { lines, memory_ocr } => {
+                assert!(memory_ocr, "expected memory_ocr = true");
+                lines
+                    .into_iter()
+                    .find(|line| line.text.contains("PRIVACY"))
+                    .expect("PRIVACY line")
+            }
+            other => panic!("expected usable memory-OCR lines, got {other:?}"),
+        };
+        assert!(privacy.scanned && privacy.refusal.is_none());
+
+        let check = earlier
+            .check_editable_line(doc, 0, privacy.id, &privacy.text, "PRIVACY NOTICE")
+            .unwrap();
+        assert!(!check.original && check.width.is_none());
+        let prepared = earlier
+            .prepare_line_font(doc, "PRIVACY NOTICE", arial())
+            .unwrap();
+
+        // Frontend sends ocr_lines: None; main process fetches and records them.
+        edited_pages(
+            &earlier,
+            &mut doc,
+            edit_line(&privacy, "PRIVACY NOTICE", Some(prepared.model)),
+        );
+        assert!(says(&earlier, doc, "PRIVACY NOTICE"));
+        assert!(!says(&earlier, doc, &privacy.text));
+        assert!(says(&earlier, doc, "SECRET PAPER"));
+        assert_eq!(
+            earlier
+                .search_page(doc, 0, "PRIVACY", false, 10)
+                .unwrap()
+                .hits
+                .len(),
+            1
+        );
+
+        // Journal contains the recorded ocrLines.
+        let file = std::fs::read_dir(data.recovery())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let journal = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            journal.contains("\"ocrLines\"") && journal.contains("SECRET PAPER"),
+            "journal must record OCR lines: {journal}"
+        );
+
+        // Undo returns the page to having no text of its own.
+        stepped(&earlier, &mut doc, true);
+        assert!(!says(&earlier, doc, "PRIVACY NOTICE"));
+        assert!(!says(&earlier, doc, "SECRET PAPER"));
+        assert!(earlier.page_text(doc, 0).unwrap().lines.is_empty());
+
+        // Redo replays directly from recorded edit without memory OCR.
+        stepped(&earlier, &mut doc, false);
+        assert!(says(&earlier, doc, "PRIVACY NOTICE"));
+        assert!(!says(&earlier, doc, &privacy.text));
+        assert!(says(&earlier, doc, "SECRET PAPER"));
+        drop(earlier);
+
+        // Crash recovery in a brand-new Documents instance (no memory OCR) restores both lines.
+        let later = data.documents();
+        let reopened = open_in(&later, &path);
+        assert_eq!(reopened.recovery, Recovery::Available);
+        let recovered = opened_info(later.recover(reopened.doc).unwrap());
+        assert!(says(&later, recovered.doc, "PRIVACY NOTICE"));
+        assert!(!says(&later, recovered.doc, &privacy.text));
+        assert!(says(&later, recovered.doc, "SECRET PAPER"));
+        assert_eq!(
+            later
+                .search_page(recovered.doc, 0, "PRIVACY", false, 10)
+                .unwrap()
+                .hits
+                .len(),
+            1
+        );
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn memory_ocr_edit_refused_with_limit_exceeded_when_journal_is_full() {
+        use ipc_contract::types::{EditableLinesPage, InkColor, InkWidth, Point};
+        use ipc_contract::worker::OcrPageState;
+
+        let data = DataFolder::new("edit-memory-ocr-journal-full");
+        let path = write_pdf("b714-edit-memory-ocr-full", &scan_only_1bit_flate_pdf());
+        let documents = data.documents();
+        let mut doc = open_in(&documents, &path).doc;
+
+        // Fill the recovery journal close to MAX_JOURNAL_BYTES (4 MiB) with ~10 large ink edits
+        // so adding a memory-OCR edit trips Journals::check with LimitExceeded in under a second.
+        let stroke = |n: usize| -> Vec<Point> {
+            (0..n)
+                .map(|i| Point {
+                    x: 100.123 + (i % 400) as f32 * 0.25,
+                    y: 400.456 + (i / 400) as f32 * 0.25,
+                })
+                .collect()
+        };
+        let journal_len = || -> u64 {
+            std::fs::read_dir(data.recovery())
+                .ok()
+                .and_then(|mut it| it.next())
+                .and_then(Result::ok)
+                .and_then(|e| e.metadata().ok())
+                .map(|m| m.len())
+                .unwrap_or(0)
+        };
+        while journal_len() < (crate::recovery::MAX_JOURNAL_BYTES as u64).saturating_sub(500_000) {
+            let event = documents
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: Edit::AddInk {
+                        page: 0,
+                        strokes: vec![stroke(16_000)],
+                        color: InkColor::Black,
+                        width: InkWidth::Thin,
+                    },
+                })
+                .expect("add large ink");
+            doc = opened_info(event).doc;
+        }
+        while journal_len() < (crate::recovery::MAX_JOURNAL_BYTES as u64).saturating_sub(10_000) {
+            let remaining = (crate::recovery::MAX_JOURNAL_BYTES as u64)
+                .saturating_sub(journal_len())
+                .saturating_sub(5_000);
+            let pts = ((remaining / 30) as usize).clamp(10, 10_000);
+            let event = documents
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: Edit::AddInk {
+                        page: 0,
+                        strokes: vec![stroke(pts)],
+                        color: InkColor::Black,
+                        width: InkWidth::Thin,
+                    },
+                })
+                .expect("top up ink");
+            doc = opened_info(event).doc;
+        }
+
+        // Now run OCR on page 0.
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/tessdata");
+        let eng_data = std::fs::read(bundled.join("eng.traineddata")).unwrap();
+        let tab = documents.tab_of(doc).expect("tab");
+        assert!(documents.with_link(tab, &mut |link| {
+            link.load_language("eng", eng_data.clone()).unwrap();
+            assert_eq!(link.check_page(0).unwrap(), OcrPageState::Queued);
+        }));
+        let started = std::time::Instant::now();
+        let mut finished = false;
+        while !finished && started.elapsed() < std::time::Duration::from_secs(60) {
+            documents.with_link(tab, &mut |link| {
+                let (done, _) = link.poll().unwrap();
+                if !done.is_empty() {
+                    finished = true;
+                }
+            });
+            if !finished {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+        assert!(finished, "OCR did not finish in time");
+
+        let privacy = match documents.editable_lines(doc, 0).unwrap() {
+            EditableLinesPage::Usable { lines, memory_ocr } => {
+                assert!(memory_ocr);
+                lines
+                    .into_iter()
+                    .find(|line| line.text.contains("PRIVACY"))
+                    .expect("PRIVACY line")
+            }
+            other => panic!("expected usable memory-OCR lines, got {other:?}"),
+        };
+        let prepared = documents
+            .prepare_line_font(doc, "PRIVACY NOTICE", arial())
+            .unwrap();
+        let error = documents
+            .apply_edit(&EditArgs {
+                doc,
+                edit: edit_line(&privacy, "PRIVACY NOTICE", Some(prepared.model)),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::LimitExceeded, "{error:?}");
+        // Document stayed unchanged: memory OCR is still intact and new text was not written.
+        assert!(!says(&documents, doc, "PRIVACY NOTICE"));
+        assert!(says(&documents, doc, "PRIVACY FIRST"));
         std::fs::remove_file(path).ok();
     }
 
