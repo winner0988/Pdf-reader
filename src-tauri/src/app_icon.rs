@@ -171,9 +171,14 @@ fn half(size: u32) -> u32 {
 }
 
 /// The picture of `mode`'s icon Windows would draw at this size; nothing if the exe has no such
-/// icon (a test's exe has none).
-fn picture(mode: WindowsMode, (width, height): (u32, u32)) -> Option<Image<'static>> {
-    Image::from_icon_resource(mode.icon(), width, height).ok()
+/// icon.
+fn picture(mode: WindowsMode, size: (u32, u32)) -> Option<Image<'static>> {
+    icon_picture(mode.icon(), size)
+}
+
+/// The picture of the exe's icon `id` at this size; nothing if the exe has no icon of that id.
+fn icon_picture(id: u16, (width, height): (u32, u32)) -> Option<Image<'static>> {
+    Image::from_icon_resource(id, width, height).ok()
 }
 
 /// The icon for the notification area now: that of Windows' mode at the notification area's
@@ -391,7 +396,8 @@ mod tests {
 
     #[test]
     fn an_exe_without_the_icons_has_no_picture() {
-        // The test's exe has no icon resources; the app then keeps the icon it has.
-        assert!(picture(WindowsMode::Light, (32, 32)).is_none());
+        // Since tauri-build 2.8.0 the test's exe carries the app's icons too, so this asks for
+        // an id none of the exe's icons has; the app then keeps the icon it has.
+        assert!(icon_picture(u16::MAX, (32, 32)).is_none());
     }
 }
