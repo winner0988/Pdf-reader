@@ -548,7 +548,10 @@ test("the keyboard stays on a text box through its edits: moved twice, changed a
     const before = await firstPage(page).getAttribute("data-doc");
     await page.keyboard.press("Enter");
     await expect(inlineInput(page)).toBeVisible();
-    await editorToolbar(page).getByLabel(e.size, { exact: true }).fill("30");
+    await expect(inlineInput(page)).toBeFocused();
+    const size = editorToolbar(page).getByLabel(e.size, { exact: true });
+    await size.fill("30");
+    await expect(size).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(inlineInput(page)).toHaveCount(0);
     await expect(firstPage(page)).not.toHaveAttribute("data-doc", before ?? "");
@@ -556,6 +559,9 @@ test("the keyboard stays on a text box through its edits: moved twice, changed a
     await expect(box).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(editorToolbar(page).getByLabel(e.size, { exact: true })).toHaveValue("30");
+    // The editor focuses its textarea in a mount effect after the DOM commit that inserts the
+    // toolbar; pressing Esc before that effect runs hits the still-focused box outline instead (#779).
+    await expect(inlineInput(page)).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(inlineInput(page)).toHaveCount(0);
     await expect(box).toBeFocused();
