@@ -9,24 +9,25 @@ use ipc_contract::frame::encode;
 use ipc_contract::types::{
     AnnotationId, AnnotationKind, AnnotationSummary, AnnotationSummaryItem, AnnotationSummaryKind,
     AttachmentId, AttachmentSource, BatesMark, BlockedAction, BookmarkId, Certification,
-    CreateKind, DocumentFontEntry, DocumentFonts, DocumentId, DocumentPermissions, FieldId,
-    FieldKind, FieldOption, FindPersonalDataQuery, FindingKind, FontRefusal, FormField,
-    HeaderFooterMarks, HighlightColor, HighlightMark, ImageQuality, InkColor, InkWidth, LinkId,
-    LinkTarget, OutlineItem, OutlineResult, PageAnnotation, PageCorner, PageLink, PageMarkPages,
-    PageMarkPosition, PageMarks, PageNumberFormat, PageNumberMark, PageSize, PageText, Password,
-    PdfDate, PersonalDataCategory, PersonalDataMatch, PersonalDataMatches, PictureView, Point,
-    Quad, RasterRegion, RecognisedWord, RecognisedWordsPage, RecognisedWordsUnusable, Rect,
+    CreateKind, DocumentFontEntry, DocumentFonts, DocumentId, DocumentPermissions, EditableLine,
+    EditableLineFont, EditableLinesPage, EditableLinesUnusable, FieldId, FieldKind, FieldOption,
+    FindPersonalDataQuery, FindingKind, FontRefusal, FormField, HeaderFooterMarks, HighlightColor,
+    HighlightMark, ImageQuality, InkColor, InkWidth, LinkId, LinkTarget, OutlineItem,
+    OutlineResult, PageAnnotation, PageCorner, PageLink, PageMarkPages, PageMarkPosition,
+    PageMarks, PageNumberFormat, PageNumberMark, PageSize, PageText, Password, PdfDate,
+    PersonalDataCategory, PersonalDataMatch, PersonalDataMatches, PictureView, Point, Quad,
+    RasterRegion, RecognisedWord, RecognisedWordsPage, RecognisedWordsUnusable, Rect,
     RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb, Rotation, SanitizeOptions,
     SanitizeReport, SearchHit, SecurityFinding, SecurityReport, Shape, SignatureInfo,
     SignatureReport, SignatureStatus, StampName, TextAlign, TextBoxInfo, TextBoxStyle, TextLine,
     TextMarkKind, UnverifiableReason, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
 };
 use ipc_contract::worker::{
-    CreateSource, FileHandle, FontData, InsertedTextBox, ModelGlyph, NewSignature, OcrFinished,
-    OcrOutcome, OcrPageState, OpenedDocument, PageNumberParts, PasswordKey, PreparedTextBoxModel,
-    Raster, SigningTime, SourceTextBox, TextBoxModel, VisibleSignature, WorkerAttachment,
-    WorkerDocumentProperties, WorkerEdit, WorkerError, WorkerErrorCode, WorkerPageMarks,
-    WorkerRequest, WorkerResponse, WorkerWatermark,
+    CreateSource, EditableLineCheck, FileHandle, FontData, InsertedTextBox, ModelGlyph,
+    NewSignature, OcrFinished, OcrOutcome, OcrPageState, OpenedDocument, PageNumberParts,
+    PasswordKey, PreparedTextBoxModel, Raster, SigningTime, SourceTextBox, TextBoxModel,
+    VisibleSignature, WorkerAttachment, WorkerDocumentProperties, WorkerEdit, WorkerError,
+    WorkerErrorCode, WorkerPageMarks, WorkerRequest, WorkerResponse, WorkerWatermark,
 };
 
 /// The words of a text box, as a worker would prepare them (a small one).
@@ -334,6 +335,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     shape_width: None,
                     vertices: None,
                     shape_cloudy: false,
+                    callout: None,
                 },
                 PageAnnotation {
                     id: AnnotationId(13),
@@ -352,6 +354,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     shape_width: None,
                     vertices: None,
                     shape_cloudy: false,
+                    callout: None,
                 },
                 PageAnnotation {
                     id: AnnotationId(14),
@@ -374,6 +377,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     shape_width: None,
                     vertices: None,
                     shape_cloudy: false,
+                    callout: None,
                 },
                 PageAnnotation {
                     id: AnnotationId(15),
@@ -395,6 +399,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     shape_width: Some(InkWidth::Medium),
                     vertices: None,
                     shape_cloudy: false,
+                    callout: None,
                 },
             ],
         },
@@ -539,6 +544,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     color: Rgb { r: 0, g: 0, b: 0 },
                     align: TextAlign::Left,
                 },
+                callout: None,
             }],
         },
         WorkerResponse::Saved {
@@ -683,6 +689,99 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             page_index: 1,
             result: RecognisedWordsPage::Unusable {
                 reason: RecognisedWordsUnusable::NoTextLayer,
+            },
+        },
+        WorkerResponse::EditableLines {
+            request,
+            page_index: 0,
+            result: EditableLinesPage::Usable {
+                lines: vec![
+                    EditableLine {
+                        id: 0,
+                        text: "Hello World".to_owned(),
+                        rect: Rect {
+                            x0: 72.0,
+                            y0: 79.1,
+                            x1: 135.4,
+                            y1: 95.6,
+                        },
+                        quad: Quad {
+                            ul: Point { x: 72.0, y: 79.1 },
+                            ur: Point { x: 135.4, y: 79.1 },
+                            ll: Point { x: 72.0, y: 95.6 },
+                            lr: Point { x: 135.4, y: 95.6 },
+                        },
+                        size: 12.0,
+                        color: Rgb { r: 255, g: 0, b: 0 },
+                        font: EditableLineFont {
+                            name: "Helvetica".to_owned(),
+                            bold: false,
+                            italic: false,
+                            serif: false,
+                            monospaced: false,
+                        },
+                        room: 540.0,
+                        scanned: false,
+                        refusal: None,
+                    },
+                    EditableLine {
+                        id: 1,
+                        text: "Invoice 2026".to_owned(),
+                        rect: Rect {
+                            x0: 72.0,
+                            y0: 98.0,
+                            x1: 185.0,
+                            y1: 116.0,
+                        },
+                        quad: Quad {
+                            ul: Point { x: 72.0, y: 98.0 },
+                            ur: Point { x: 185.0, y: 98.0 },
+                            ll: Point { x: 72.0, y: 116.0 },
+                            lr: Point { x: 185.0, y: 116.0 },
+                        },
+                        size: 16.0,
+                        color: Rgb { r: 0, g: 0, b: 0 },
+                        font: EditableLineFont {
+                            name: String::new(),
+                            bold: false,
+                            italic: false,
+                            serif: false,
+                            monospaced: false,
+                        },
+                        room: 540.0,
+                        scanned: true,
+                        refusal: None,
+                    },
+                ],
+            },
+        },
+        WorkerResponse::EditableLines {
+            request,
+            page_index: 1,
+            result: EditableLinesPage::Unusable {
+                reason: EditableLinesUnusable::Signed,
+            },
+        },
+        WorkerResponse::EditableLines {
+            request,
+            page_index: 2,
+            result: EditableLinesPage::Unusable {
+                reason: EditableLinesUnusable::MemoryOcrOnly,
+            },
+        },
+        WorkerResponse::EditableLineChecked {
+            request,
+            check: EditableLineCheck {
+                original: true,
+                font: EditableLineFont {
+                    name: "Helvetica".to_owned(),
+                    bold: false,
+                    italic: false,
+                    serif: false,
+                    monospaced: false,
+                },
+                size: 12.0,
+                width: Some(63.4),
             },
         },
         WorkerResponse::Error {
@@ -1369,6 +1468,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         color: Rgb { r: 0, g: 0, b: 0 },
                         align: TextAlign::Left,
                     },
+                    callout: None,
                 }],
             },
         },
@@ -1451,6 +1551,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                     align: TextAlign::Center,
                 },
+                callout: Some(ipc_contract::types::CalloutLine {
+                    points: vec![
+                        Point { x: 20.0, y: 120.0 },
+                        Point { x: 50.0, y: 100.0 },
+                        Point { x: 72.0, y: 100.0 },
+                    ],
+                    arrow: true,
+                }),
+            },
+        },
+        WorkerRequest::Edit {
+            request,
+            doc,
+            edit: WorkerEdit::SetTextBoxCallout {
+                page: 0,
+                annotation: AnnotationId(12),
+                callout: Some(ipc_contract::types::CalloutLine {
+                    points: vec![Point { x: 20.0, y: 120.0 }, Point { x: 72.0, y: 100.0 }],
+                    arrow: false,
+                }),
             },
         },
         WorkerRequest::Edit {
@@ -1687,6 +1807,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 word: 0,
                 expected: "Hel1o".to_owned(),
                 text: "Hello".to_owned(),
+            },
+        },
+        WorkerRequest::GetEditableLines {
+            request,
+            doc,
+            page_index: 0,
+        },
+        WorkerRequest::CheckEditableLine {
+            request,
+            doc,
+            page_index: 0,
+            line: 0,
+            expected: "Hello World".to_owned(),
+            text: "Hello Earth".to_owned(),
+        },
+        WorkerRequest::Edit {
+            request,
+            doc,
+            edit: WorkerEdit::EditTextLine {
+                page: 0,
+                line: 0,
+                expected: "Hello World".to_owned(),
+                text: "Hello Earth".to_owned(),
+                model: None,
             },
         },
         WorkerRequest::Shutdown,

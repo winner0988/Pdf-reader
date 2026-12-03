@@ -1,6 +1,7 @@
 // What the page shows of annotations (B2-07, docs/architecture/annotations.md): the highlighter's
 // colors, how an annotation is named, which one is under the pointer, and what a note may say.
 
+import { pointNearCallout } from "@/features/annotations/callout";
 import { strings } from "@/i18n";
 import { LIMITS, type HighlightColor, type PageAnnotation } from "@/ipc/generated/contract";
 
@@ -30,6 +31,9 @@ export function annotationLabel(annotation: PageAnnotation): string {
     case "note":
       return annotation.text ? t.noteSaying(annotation.text) : t.kind.note;
     case "textBox":
+      if (annotation.callout) {
+        return annotation.text ? t.calloutSaying(annotation.text) : t.kind.callout;
+      }
       return annotation.text ? t.textBoxSaying(annotation.text) : t.kind.textBox;
     case "ink":
     case "stamp":
@@ -51,7 +55,8 @@ export function annotationAt(
   point: { x: number; y: number },
 ): PageAnnotation | null {
   for (let index = annotations.length - 1; index >= 0; index--) {
-    const { rect } = annotations[index]!;
+    const candidate = annotations[index]!;
+    const { rect } = candidate;
     const minX = Math.min(rect.x0, rect.x1);
     const maxX = Math.max(rect.x0, rect.x1);
     const minY = Math.min(rect.y0, rect.y1);
@@ -59,7 +64,10 @@ export function annotationAt(
     const padX = maxX - minX < 8 ? 4 : 0;
     const padY = maxY - minY < 8 ? 4 : 0;
     if (point.x >= minX - padX && point.x <= maxX + padX && point.y >= minY - padY && point.y <= maxY + padY) {
-      return annotations[index]!;
+      return candidate;
+    }
+    if (candidate.callout && pointNearCallout(candidate.callout, point)) {
+      return candidate;
     }
   }
   return null;

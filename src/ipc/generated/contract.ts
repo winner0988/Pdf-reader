@@ -568,10 +568,25 @@ export type Shape = { "kind": "rectangle", rect: Rect, cloudy: boolean, } | { "k
 export type LineEnds = { from: Point, to: Point, };
 
 /**
+ * A callout leader line attached to a text box (`FreeText` with `/IT /FreeTextCallout`, B7-10):
+ * 2 points (`[tip, anchor]`) or 3 points (`[tip, knee, anchor]`) in page space, with an optional
+ * open arrowhead (`/LE /OpenArrow` vs `/LE /None`) at `points[0]`.
+ */
+export type CalloutLine = { 
+/**
+ * 2 points (`[tip, anchor]`) or 3 points (`[tip, knee, anchor]`) in page space.
+ */
+points: Array<Point>, 
+/**
+ * Whether an open arrowhead (`/LE /OpenArrow`) is drawn at `points[0]`.
+ */
+arrow: boolean, };
+
+/**
  * A change to an open document (ADR 0013), applied in its worker. Pages are 0-based and are
  * those of the document as it is before the edit.
  */
-export type Edit = { "kind": "rotatePages", pages: Array<number>, by: Rotation, } | { "kind": "deletePages", pages: Array<number>, } | { "kind": "movePages", pages: Array<number>, before: number, } | { "kind": "insertBlankPage", at: number, like: number, } | { "kind": "insertPages", at: number, source: SourceId, } | { "kind": "addHighlight", markKind: TextMarkKind, marks: Array<HighlightMark>, color: HighlightColor, } | { "kind": "addNote", page: number, at: Point, text: string, } | { "kind": "deleteAnnotation", page: number, annotation: AnnotationId, } | { "kind": "setHighlightColor", page: number, annotation: AnnotationId, color: HighlightColor, } | { "kind": "setNoteText", page: number, annotation: AnnotationId, text: string, } | { "kind": "addInk", page: number, strokes: Array<Array<Point>>, color: InkColor, width: InkWidth, } | { "kind": "addStamp", page: number, rect: Rect, stamp: StampName, } | { "kind": "addImageStamp", page: number, rect: Rect, image: StampImageId, } | { "kind": "addTextBox", page: number, rect: Rect, model: TextBoxModelId, style: TextBoxStyle, } | { "kind": "setTextBox", page: number, annotation: AnnotationId, model: TextBoxModelId | null, style: TextBoxStyle, rect?: Rect, } | { "kind": "setAnnotationRect", page: number, annotation: AnnotationId, rect: Rect, } | { "kind": "setPictureAngle", page: number, annotation: AnnotationId, degrees: number, } | { "kind": "addShape", page: number, shape: Shape, color: InkColor, width: InkWidth, } | { "kind": "setLineEnds", page: number, annotation: AnnotationId, from: Point, to: Point, } | { "kind": "setShapeStyle", page: number, annotation: AnnotationId, color: InkColor, width: InkWidth, } | { "kind": "setShapeVertices", page: number, annotation: AnnotationId, vertices: Array<Point>, } | { "kind": "setShapeCloudy", page: number, annotation: AnnotationId, cloudy: boolean, } | { "kind": "setFieldValue", page: number, field: FieldId, value: string, } | { "kind": "flattenForm" } | { "kind": "addRedaction", page: number, rect: Rect, } | { "kind": "addRedactionGroup", page: number, rects: Array<Rect>, } | { "kind": "applyRedactions" } | { "kind": "addBookmark", parent: BookmarkId | null, index: number, title: string, page: number, } | { "kind": "renameBookmark", id: BookmarkId, title: string, } | { "kind": "deleteBookmark", id: BookmarkId, } | { "kind": "moveBookmark", id: BookmarkId, parent: BookmarkId | null, index: number, } | { "kind": "cropPages", pages: Array<number>, margins: CropMargins, } | { "kind": "addWatermark", pages: Array<number>, watermark: Watermark, image: StampImageId | null, } | { "kind": "replacePages", first: number, count: number, source: SourceId, from: number, to: number, } | { "kind": "addLink", page: number, rect: Rect, target: NewLinkTarget, } | { "kind": "setLinkTarget", link: LinkId, target: NewLinkTarget, } | { "kind": "deleteLink", link: LinkId, } | { "kind": "correctRecognisedText", page: number, word: number, expected: string, text: string, };
+export type Edit = { "kind": "rotatePages", pages: Array<number>, by: Rotation, } | { "kind": "deletePages", pages: Array<number>, } | { "kind": "movePages", pages: Array<number>, before: number, } | { "kind": "insertBlankPage", at: number, like: number, } | { "kind": "insertPages", at: number, source: SourceId, } | { "kind": "addHighlight", markKind: TextMarkKind, marks: Array<HighlightMark>, color: HighlightColor, } | { "kind": "addNote", page: number, at: Point, text: string, } | { "kind": "deleteAnnotation", page: number, annotation: AnnotationId, } | { "kind": "setHighlightColor", page: number, annotation: AnnotationId, color: HighlightColor, } | { "kind": "setNoteText", page: number, annotation: AnnotationId, text: string, } | { "kind": "addInk", page: number, strokes: Array<Array<Point>>, color: InkColor, width: InkWidth, } | { "kind": "addStamp", page: number, rect: Rect, stamp: StampName, } | { "kind": "addImageStamp", page: number, rect: Rect, image: StampImageId, } | { "kind": "addTextBox", page: number, rect: Rect, model: TextBoxModelId, style: TextBoxStyle, callout?: CalloutLine, } | { "kind": "setTextBox", page: number, annotation: AnnotationId, model: TextBoxModelId | null, style: TextBoxStyle, rect?: Rect, } | { "kind": "setTextBoxCallout", page: number, annotation: AnnotationId, callout: CalloutLine | null, } | { "kind": "setAnnotationRect", page: number, annotation: AnnotationId, rect: Rect, } | { "kind": "setPictureAngle", page: number, annotation: AnnotationId, degrees: number, } | { "kind": "addShape", page: number, shape: Shape, color: InkColor, width: InkWidth, } | { "kind": "setLineEnds", page: number, annotation: AnnotationId, from: Point, to: Point, } | { "kind": "setShapeStyle", page: number, annotation: AnnotationId, color: InkColor, width: InkWidth, } | { "kind": "setShapeVertices", page: number, annotation: AnnotationId, vertices: Array<Point>, } | { "kind": "setShapeCloudy", page: number, annotation: AnnotationId, cloudy: boolean, } | { "kind": "setFieldValue", page: number, field: FieldId, value: string, } | { "kind": "flattenForm" } | { "kind": "addRedaction", page: number, rect: Rect, } | { "kind": "addRedactionGroup", page: number, rects: Array<Rect>, } | { "kind": "applyRedactions" } | { "kind": "addBookmark", parent: BookmarkId | null, index: number, title: string, page: number, } | { "kind": "renameBookmark", id: BookmarkId, title: string, } | { "kind": "deleteBookmark", id: BookmarkId, } | { "kind": "moveBookmark", id: BookmarkId, parent: BookmarkId | null, index: number, } | { "kind": "cropPages", pages: Array<number>, margins: CropMargins, } | { "kind": "addWatermark", pages: Array<number>, watermark: Watermark, image: StampImageId | null, } | { "kind": "replacePages", first: number, count: number, source: SourceId, from: number, to: number, } | { "kind": "addLink", page: number, rect: Rect, target: NewLinkTarget, } | { "kind": "setLinkTarget", link: LinkId, target: NewLinkTarget, } | { "kind": "deleteLink", link: LinkId, } | { "kind": "correctRecognisedText", page: number, word: number, expected: string, text: string, } | { "kind": "editTextLine", page: number, line: number, expected: string, text: string, model: TextBoxModelId | null, };
 
 /**
  * The kind of text markup annotation (B2-07, B4-04).
@@ -706,7 +721,11 @@ vertices: Array<Point> | null,
 /**
  * Whether a rectangle or polygon uses the cloudy border effect (`/BE << /S /C /I 1 >>`, B7-10).
  */
-shapeCloudy: boolean, };
+shapeCloudy: boolean, 
+/**
+ * The callout leader line of a text box in page space, if it is a callout (`FreeTextCallout`, B7-10).
+ */
+callout?: CalloutLine, };
 
 /**
  * What applying the redaction marks of a document would do besides removing what their areas
@@ -1773,7 +1792,7 @@ export type XfdfOutcome = { "kind": "empty", skipped: number, } | { "kind": "can
 /**
  * The kinds of annotations a summary lists (B3-18).
  */
-export type AnnotationSummaryKind = "highlight" | "underline" | "strikeOut" | "squiggly" | "note" | "textBox" | "ink" | "stamp" | "rectangle" | "ellipse" | "line" | "arrow" | "polygon" | "polyLine";
+export type AnnotationSummaryKind = "highlight" | "underline" | "strikeOut" | "squiggly" | "note" | "textBox" | "callout" | "ink" | "stamp" | "rectangle" | "ellipse" | "line" | "arrow" | "polygon" | "polyLine";
 
 /**
  * One annotation in a summary (B3-18, B4-06).
@@ -1981,6 +2000,110 @@ export type RecognisedWordsUnusable = "signed" | "notAllowed" | "memoryOcrOnly" 
  */
 export type RecognisedWordsPage = { "status": "usable", words: Array<RecognisedWord>, } | { "status": "unusable", reason: RecognisedWordsUnusable, };
 
+/**
+ * The font of a line of page text, as far as the page tells (B7-13, #750, ADR 0036): what the
+ * main process looks for among the installed fonts when the line's own font cannot set the new
+ * words.
+ */
+export type EditableLineFont = { 
+/**
+ * The font's name in the file without a subset's `ABCDEF+` tag (display text; may be empty).
+ */
+name: string, bold: boolean, italic: boolean, serif: boolean, monospaced: boolean, };
+
+/**
+ * Why a line of page text cannot be edited (B7-13, #750; B7-14, #751; ADR 0036). The page is not changed.
+ */
+export type EditableLineRefusal = "type3Font" | "unknownCharacters" | "vertical" | "renderMode" | "unplaceable" | "scanImageFormat" | "scanImageLayout" | "scanLineSkewed" | "scanImageTooLarge";
+
+/**
+ * One line of the text on a page, as "edit text" can change it (B7-13, #750; B7-14, #751; ADR 0036):
+ * a run of glyphs on one baseline in one font, size and colour, or an invisible `3 Tr` line on a
+ * scanned page image. Positions are in page space (points from the top left of the page as shown).
+ */
+export type EditableLine = { 
+/**
+ * Numbers the lines of the page as it is now, in reading order.
+ */
+id: number, 
+/**
+ * What the line says (cleaned display text).
+ */
+text: string, rect: Rect, 
+/**
+ * Upper corners on the ascender side, `ul` where the line starts.
+ */
+quad: Quad, 
+/**
+ * The size of the text, in points.
+ */
+size: number, color: Rgb, font: EditableLineFont, 
+/**
+ * How far from where the line starts, in points along it, there is room before other text or
+ * the edge of the page: a longer line may cover what lies beyond.
+ */
+room: number, 
+/**
+ * Whether this line comes from an invisible `3 Tr` text layer on a scanned page image
+ * (B7-14, #751): editing fills the image behind it with paper colour and draws visible text
+ * in an installed font.
+ */
+scanned: boolean, 
+/**
+ * Why the line cannot be changed; `None` when it can.
+ */
+refusal: EditableLineRefusal | null, };
+
+/**
+ * Why no line of a page can be edited (B7-13, #750; B7-14, #751; ADR 0036).
+ */
+export type EditableLinesUnusable = "signed" | "notAllowed" | "memoryOcrOnly";
+
+/**
+ * The lines of text of one page that "edit text" lists, or why none can be edited (B7-13,
+ * #750, ADR 0036).
+ */
+export type EditableLinesPage = { "status": "usable", lines: Array<EditableLine>, } | { "status": "unusable", reason: EditableLinesUnusable, };
+
+/**
+ * Arguments of `prepare_text_line` (B7-13, #750, ADR 0036): which line, what it says now, the
+ * words to put in its place, and, when the user chose one, the installed font to set them in.
+ * Any other field is rejected.
+ */
+export type PrepareTextLineArgs = { doc: DocumentId, page: number, line: number, expected: string, text: string, 
+/**
+ * A font of the list `get_fonts` gave; `None` lets the app choose: the line's own font when
+ * it can set the words, else the closest installed one.
+ */
+font: FontId | null, };
+
+/**
+ * What `prepare_text_line` came to (B7-13, #750, ADR 0036).
+ */
+export type PreparedTextLine = { 
+/**
+ * The prepared font to name in `Edit::EditTextLine`; `None` when the line's own font sets
+ * the words.
+ */
+model: TextBoxModelId | null, 
+/**
+ * The name of the font the words will be set in.
+ */
+fontName: string, 
+/**
+ * Neither the line's own font nor one of its family installed here: the editor says so
+ * (「已替代」).
+ */
+substituted: boolean, 
+/**
+ * The font's licence lets a document with it be viewed and printed only.
+ */
+viewOnly: boolean, 
+/**
+ * How long the new words are, in points along the line.
+ */
+width: number, };
+
 /** Limits enforced by the main process (crates/ipc_contract/src/limits.rs). */
 export const LIMITS = {
   maxPageCount: 100000,
@@ -2075,6 +2198,8 @@ export const LIMITS = {
   maxSpeechVoices: 512,
   maxRecognisedWordsPerPage: 20000,
   maxRecognisedWordBytes: 4096,
+  maxEditableLinesPerPage: 20000,
+  maxEditableLineBytes: 4096,
   protocolVersion: 0,
 } as const;
 

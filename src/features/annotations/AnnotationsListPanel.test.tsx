@@ -321,4 +321,32 @@ describe("AnnotationsListPanel", () => {
     await user.selectOptions(screen.getByTestId("annotation-filter-select"), "shape");
     expect(screen.getAllByTestId("annotation-list-item")).toHaveLength(4);
   });
+
+  it("lists and filters callout annotations (B7-10)", async () => {
+    const user = userEvent.setup();
+    const items = [
+      ...sampleItems,
+      {
+        id: 111 as AnnotationId,
+        pageIndex: 0,
+        kind: "callout",
+        rect: dummyRect,
+        text: "Callout pointing to figure",
+      },
+    ] as unknown as AnnotationSummaryItem[];
+    const api = makeApi({ items, truncated: false });
+    render(<AnnotationsListPanel doc={1 as DocumentId} api={api} delayMs={0} />);
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId("annotation-list-item")).toHaveLength(9);
+    });
+
+    const rendered = screen.getAllByTestId("annotation-list-item");
+    expect(rendered[8]).toHaveTextContent("圖說");
+    expect(rendered[8]).toHaveTextContent("Callout pointing to figure");
+
+    await user.selectOptions(screen.getByTestId("annotation-filter-select"), "callout");
+    expect(screen.getAllByTestId("annotation-list-item")).toHaveLength(1);
+    expect(screen.getByText("Callout pointing to figure")).toBeInTheDocument();
+  });
 });

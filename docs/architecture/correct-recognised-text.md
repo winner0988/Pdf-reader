@@ -25,7 +25,7 @@
    - 送出的 `Edit::CorrectRecognisedText { page, word, expected, text }` 在主行程驗證長度（`MAX_RECOGNISED_WORD_BYTES = 4096`）、不得空白與不得含控制字元／雙向覆寫字元後轉為 `WorkerEdit::CorrectRecognisedText`。
    - Worker 重新掃描目標頁並比對 `word` 與 `expected` 字串一致後：
      - 透過 `remove_tr3_glyphs` 以同一組選項 `filter_options(false)`（`recurse: false`、`instance_forms: true`、`no_update: false`）移除目標字元索引中符合 `glyph.render_mode() == Some(TextRenderMode::Invisible)` 的字形；兩次走訪使用完全相同的走訪順序與頁面座標，`instance_forms: true` 會替目標頁抽換出頁面專用的 Form XObject 副本（同一頁畫兩次的 Form 也各自獨立），不影響同文件其他頁面。
-     - 確保頁面資源字典掛載共用的隱藏字型 `/PdfReaderOcrFont`（重用文件既有的 `GlyphLessFont` 物件，避免每改一個字重複寫入 160 KB 字型），在 `page_to_pdf`（考慮 `/MediaBox` 原點與頁面 `/Rotate`）座標空間加上孤立的 `q ... Q` 與 `Tz` 縮放後的 `3 Tr` UTF-16BE 文字串流。
+     - 透過與編輯頁面文字共用的 `edit_text::put_resource`（`writable_resources`）確保頁面資源字典掛載共用的隱藏字型 `/PdfReaderOcrFont`（頁面無自有 `/Resources` 時複製頁面樹繼承的資源，且 `/Resources` 與 `/Font` 字典一律先複製再寫入以隔離共用頁面；重用文件既有的 `GlyphLessFont` 物件，避免每改一個字重複寫入 160 KB 字型），在 `page_to_pdf`（考慮 `/MediaBox` 原點與頁面 `/Rotate`）座標空間加上孤立的 `q ... Q` 與 `Tz` 縮放後的 `3 Tr` UTF-16BE 文字串流。
      - 立即清除該頁文字與搜尋快取（`invalidate_page_text_cache`），使 `Ctrl+F` 與選取在存檔前就立刻反映新文字；每次修正皆為單一次可 `Ctrl+Z`／`Ctrl+Y` 復原的編輯，存檔走既有安全重寫流程。
 
 ## 相關限制與考量
@@ -36,5 +36,5 @@
 ## 測試與安全檢查
 
 - **契約與主行程**：`ipc_contract::validate` 測試空白／過長／控制字元／字數上限與 `RecognisedWordsPage` 雙模式序列化；`src-tauri/src/documents.rs` 測來回編輯、權限檢查與已簽章拒絕。
-- **Worker 單元與整合測試（`recognised_text.rs`、`crates/pdf_worker/tests/correct_recognised_text.rs`）**：包含語料庫 `benign/recognised-text-layer.pdf`、`qpdf --check`、像素完全不變檢查、存檔前立即搜尋生效、`0 Tr`／`7 Tr`／alpha 0 負向對照（`recognised_text.rs` 單元測試把 `(0..100_000)` 全部序號傳給 `remove_tr3_glyphs` 以守住移除步驟的 `render_mode() == Some(TextRenderMode::Invisible)` 檢查，並保留 `control_using_is_invisible_removes_alpha_zero_text` 驗證 `is_invisible()` 會誤刪 alpha-0 文字）、旋轉 90° 搭配非零 `/MediaBox`、Form XObject（`Do` 後接頁面字、`cm` 與 `/Matrix` 變換、同 Form 畫兩次、僅列字存檔保留共用 `/Fm0`、跨頁隔離）、列字不改動 Type 3 字型資源、頁外 `3 Tr` 字略過且保持 worker 可用、重用單一 `GlyphLessFont`、以及 `Undo`/`Redo`。
+- **Worker 單元與整合測試（`recognised_text.rs`、`crates/pdf_worker/tests/correct_recognised_text.rs`）**：包含語料庫 `benign/recognised-text-layer.pdf`、`qpdf --check`、像素完全不變檢查、存檔前立即搜尋生效、`0 Tr`／`7 Tr`／alpha 0 負向對照（`recognised_text.rs` 單元測試把 `(0..100_000)` 全部序號傳給 `remove_tr3_glyphs` 以守住移除步驟的 `render_mode() == Some(TextRenderMode::Invisible)` 檢查，並保留 `control_using_is_invisible_removes_alpha_zero_text` 驗證 `is_invisible()` 會誤刪 alpha-0 文字）、旋轉 90° 搭配非零 `/MediaBox`、Form XObject（`Do` 後接頁面字、`cm` 與 `/Matrix` 變換、同 Form 畫兩次、僅列字存檔保留共用 `/Fm0`、跨頁隔離）、繼承 `/Resources` 保留原字型與 `/XObject`、共用間接 `/Resources` 隔離另一頁直接 `/Font` 字典（含不先過濾內容的直接 helper 單元測試）、列字不改動 Type 3 字型資源、頁外 `3 Tr` 字略過且保持 worker 可用、重用單一 `GlyphLessFont`、以及 `Undo`/`Redo`。
 - **Fuzz 與 E2E**：納入 `fuzz/fuzz_targets/edit_document.rs` 覆蓋（36/36 `WorkerEdit`）；前端元件測試見 `src/features/ocr/CorrectRecognisedText.test.tsx`，E2E 見 `tests/e2e/correct-recognised-text.spec.ts`。

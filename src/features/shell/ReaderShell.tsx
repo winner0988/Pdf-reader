@@ -98,6 +98,7 @@ import { Toolbar } from "@/features/shell/Toolbar";
 import { useShortcuts } from "@/features/shortcuts/useShortcuts";
 import type { SystemApi } from "@/features/system/defaultApp";
 import { createTextSource, type TextApi } from "@/features/text/source";
+import type { EditableLinesSession, EditingLine } from "@/features/editText/PageEditableLines";
 import type { EditingApi } from "@/features/thumbnails/api";
 import type { PageEditing, SavePages } from "@/features/thumbnails/Thumbnails";
 import { ReplacePagesDialog } from "@/features/thumbnails/ReplacePagesDialog";
@@ -131,6 +132,10 @@ import type {
   InkWidth,
   DocumentId,
   Edit,
+  EditableLine,
+  EditableLineRefusal,
+  EditableLinesPage,
+  FontId,
   LinkPreview,
   LinkTarget,
   NewLinkTarget,
@@ -143,6 +148,7 @@ import type {
   RedactionSummary,
   SaveResult,
   StampName,
+  TextBoxModelId,
 } from "@/ipc/generated/contract";
 import { LIMITS } from "@/ipc/generated/contract";
 
@@ -412,6 +418,13 @@ export function ReaderShell({
     doc: DocumentId;
     statuses: ReadonlyMap<number, RecognisedWordsPage | null>;
   } | null>(null);
+  /** Whether "edit text" is on (B7-13, #750): a click on a line of a page edits it. */
+  const [editTextMode, setEditTextMode] = useState(false);
+  const [editingLine, setEditingLine] = useState<EditingLine | null>(null);
+  const [editableLinesStatus, setEditableLinesStatus] = useState<{
+    doc: DocumentId;
+    statuses: ReadonlyMap<number, EditableLinesPage | null>;
+  } | null>(null);
   /** Whether the document's file may be on the recent files list (#73); null until asked. */
   const [recorded, setRecorded] = useState<boolean | null>(null);
   /** Security redaction (B2-21, ADR 0016). */
@@ -488,6 +501,9 @@ export function ReaderShell({
     setCorrectRecognisedTextMode(false);
     setEditingRecognisedWord(null);
     setRecognisedPageStatus(null);
+    setEditTextMode(false);
+    setEditingLine(null);
+    setEditableLinesStatus(null);
     setHint(null);
     setRecorded(null);
     setRedactionSummary(null);
@@ -1072,6 +1088,14 @@ export function ReaderShell({
     if (!editingRecognisedWord) return;
     return edits.registerFlusher(() => recognisedEditorRef.current?.commit({ restoreFocus: false }) ?? Promise.resolve(true));
   }, [editingRecognisedWord, edits]);
+  const lineEditorRef = useRef<InlineTextEditorHandle | null>(null);
+  const setLineEditor = useCallback((handle: InlineTextEditorHandle | null) => {
+    lineEditorRef.current = handle;
+  }, []);
+  useEffect(() => {
+    if (!editingLine) return;
+    return edits.registerFlusher(() => lineEditorRef.current?.commit({ restoreFocus: false }) ?? Promise.resolve(true));
+  }, [editingLine, edits]);
   // Commit an active inline text box when switching away from this tab.
   const prevTabActiveRef = useRef(active);
   useEffect(() => {
@@ -1084,6 +1108,8 @@ export function ReaderShell({
     if (inlineTextBoxRef.current) void inlineTextBoxRef.current.commit({ restoreFocus: false });
     setCorrectRecognisedTextMode(false);
     setEditingRecognisedWord(null);
+    setEditTextMode(false);
+    setEditingLine(null);
   };
   // How the pen draws (B2-08).
   const [ink, setInk] = useState<{ color: InkColor; width: InkWidth }>({ color: "black", width: "medium" });
@@ -1394,6 +1420,19 @@ export function ReaderShell({
     return () => window.removeEventListener("keydown", onEscape);
   }, [correctRecognisedTextMode, editingRecognisedWord, active]);
 
+  // Esc turns "edit text" off (B7-13), when no line's editor is open: that one takes the Esc first.
+  useEffect(() => {
+    if (!editTextMode || editingLine !== null || !active) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      setEditTextMode(false);
+      setEditingLine(null);
+    };
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, [editTextMode, editingLine, active]);
+
   useEffect(() => {
     if (!fullscreen || presentation !== null || !active) return;
     const onEscape = (event: KeyboardEvent) => {
@@ -1407,6 +1446,7 @@ export function ReaderShell({
         readAloud.open ||
         tool !== null ||
         correctRecognisedTextMode ||
+        editTextMode ||
         annotations.textBox !== null
       ) {
         return;
@@ -1431,6 +1471,7 @@ export function ReaderShell({
     readAloud.open,
     tool,
     correctRecognisedTextMode,
+    editTextMode,
     annotations.textBox,
     windowApi,
   ]);
@@ -1701,6 +1742,17 @@ export function ReaderShell({
     editingApi !== undefined &&
     !isSigned &&
     permissions.modify;
+  /** "Edit text" (B7-13, #750) is offered where the main process lists and edits lines. */
+  const editTextOffered =
+    doc !== undefined && editingApi?.getEditableLines !== undefined && editingApi.prepareTextLine !== undefined;
+  const canEditText = editTextOffered && !isSigned && permissions.modify;
+  const editTextBlocked = !editTextOffered
+    ? undefined
+    : isSigned
+      ? strings.editText.signedBlocked
+      : !permissions.modify
+        ? strings.permissions.notAllowed
+        : undefined;
   const currentPageRef = useRef(currentPage);
   useEffect(() => {
     currentPageRef.current = currentPage;
@@ -1759,6 +1811,103 @@ export function ReaderShell({
     },
     [editingApi, doc, isSigned, permissions.modify, edits, latest, document_?.unsaved],
   );
+  const handleEditableLinesStatus = useCallback(
+    (pageDoc: DocumentId, pageIndex: number, result: EditableLinesPage | null) => {
+      setEditableLinesStatus((prev) => {
+        const next = new Map(prev?.doc === pageDoc ? prev.statuses : []);
+        next.set(pageIndex, result);
+        return { doc: pageDoc, statuses: next };
+      });
+      if (pageIndex === currentPageRef.current - 1 && (result === null || result.status === "unusable")) {
+        setHint((last) => ({
+          text: result === null ? strings.editText.loadFailed : strings.editText.unusable[result.reason],
+          id: (last?.id ?? 0) + 1,
+          done: false,
+        }));
+      }
+    },
+    [],
+  );
+  // The words of a line are got ready, and put in, in the document as it is now: the line's
+  // `expected` text tells the worker if that line is not what was listed any more.
+  const prepareLine = useCallback(
+    (pageIndex: number, line: EditableLine, text: string, font: FontId | null) => {
+      if (!editingApi?.prepareTextLine || doc === undefined) {
+        return Promise.reject({ code: "internal", message: "edit text is not offered" });
+      }
+      return editingApi.prepareTextLine({
+        doc: latest?.()?.doc ?? doc,
+        page: pageIndex,
+        line: line.id,
+        expected: line.text,
+        text,
+        font,
+      });
+    },
+    [editingApi, doc, latest],
+  );
+  const applyLine = useCallback(
+    async (pageIndex: number, line: EditableLine, text: string, model: TextBoxModelId | null) => {
+      if (!editingApi || doc === undefined) throw { code: "internal", message: "edit text is not offered" };
+      await edits.run(async () => {
+        const before = latest?.() ?? { doc, unsaved: document_?.unsaved === true };
+        await editingApi.applyEdit(before.doc, {
+          kind: "editTextLine",
+          page: pageIndex,
+          line: line.id,
+          expected: line.text,
+          text,
+          model,
+        });
+        if (latest) await until(() => latest()?.doc !== before.doc);
+      });
+    },
+    [editingApi, doc, edits, latest, document_?.unsaved],
+  );
+  const toggleEditText = () => {
+    if (!canEditText) return;
+    if (editTextMode) {
+      setEditTextMode(false);
+      setEditingLine(null);
+    } else {
+      commitActiveTextBox();
+      setTool(null);
+      setEditTextMode(true);
+      setEditingLine(null);
+      showHint(strings.editText.modeOn);
+    }
+  };
+  const activeLinesStatus =
+    doc !== undefined && editableLinesStatus?.doc === doc
+      ? editableLinesStatus.statuses.get(currentPage - 1)
+      : undefined;
+  const editTextBannerMessage =
+    activeLinesStatus === null
+      ? strings.editText.loadFailed
+      : activeLinesStatus?.status === "unusable"
+        ? strings.editText.unusable[activeLinesStatus.reason]
+        : activeLinesStatus?.status === "usable" && activeLinesStatus.lines.length === 0
+          ? strings.editText.noLines
+          : strings.editText.modeOn;
+  const editableLinesSession: EditableLinesSession | undefined =
+    editTextMode && canEditText && editingApi?.getEditableLines
+      ? {
+          getLines: editingApi.getEditableLines,
+          getFonts: annotationsApi?.getFonts ?? fontsApi?.getFonts,
+          onPageStatus: handleEditableLinesStatus,
+          prepare: prepareLine,
+          apply: applyLine,
+          onRefused: (line: EditableLine, reason: EditableLineRefusal) =>
+            showHint(strings.editText.refusedLabel(line.text, strings.editText.refusals[reason])),
+          editingLine,
+          onEditingLineChange: setEditingLine,
+          onEditingLineDone: (target: EditingLine) =>
+            setEditingLine((current) =>
+              current?.page === target.page && current.lineId === target.lineId ? null : current,
+            ),
+          onRegisterEditor: setLineEditor,
+        }
+      : undefined;
   const toggleCorrectRecognisedText = () => {
     if (!canCorrectRecognisedText) return;
     if (correctRecognisedTextMode) {
@@ -2020,6 +2169,9 @@ export function ReaderShell({
           : !permissions.modify
             ? strings.permissions.notAllowed
             : undefined,
+    onEditPageText: canEditText ? toggleEditText : undefined,
+    editPageTextActive: editTextMode && canEditText,
+    editPageTextBlocked: editTextBlocked,
     flatten:
       document_?.hasForm && editingApi !== undefined
         ? { onClick: fillForms ? () => setFlattenOpen(true) : undefined }
@@ -2278,6 +2430,27 @@ export function ReaderShell({
                   </Button>
                 </div>
               )}
+              {document_ && editTextMode && canEditText && (
+                <div
+                  role="region"
+                  aria-label={strings.editText.modeLabel}
+                  data-edit-text-band=""
+                  className="flex shrink-0 items-center justify-between gap-2 border-b bg-sky-500/10 px-3 py-1.5 text-xs text-foreground"
+                >
+                  <span>{editTextBannerMessage}</span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => {
+                      setEditTextMode(false);
+                      setEditingLine(null);
+                    }}
+                  >
+                    {strings.editText.exitMode}
+                  </Button>
+                </div>
+              )}
               <div
                 aria-hidden="true"
                 data-drop-indicator
@@ -2369,6 +2542,7 @@ export function ReaderShell({
                       onNewTextBox={annotations.newTextBox}
                       inlineTextBox={inlineTextBoxSession}
                       recognisedWords={recognisedWordsSession}
+                      editableLines={editableLinesSession}
                       onAnnotationProblem={showHint}
                       onNewLink={(page, rect) => setLinkEditDialogState({ mode: "add", page, rect })}
                       onEditLink={(link) => setLinkEditDialogState({ mode: "edit", link })}

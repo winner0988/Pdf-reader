@@ -512,7 +512,7 @@ app 在編輯途中當機、被強制結束或斷電時，下次開啟同一個�
   - 清空既有方塊以一次 `deleteAnnotation` 刪除；
   - 既有方塊的文字、樣式與自動延伸後的 `rect` 合併為單一次 `setTextBox` 編輯，一次 `Ctrl+Z` 完整復原；
   - 以 `Esc` 結束編輯後焦點回到該文字方塊輪廓（#402）。
-- **選取、移動、縮放與刪除**沿用註解的操作：`Tab` 或點一下選取，周圍有八個控制點可以自由縮放（文字重新斷行），拖曳本體移動；選取後方向鍵移動 1 點、加 `Shift` 移動 10 點；`Delete` 刪除。選取狀態的浮動工具列可直接改大小、顏色、對齊（送單一次 `setTextBox`，`model: null`，不重讀字型）或換字型（準備並送單一次 `setTextBox`），並附「編輯文字方塊」（`annotations.editTextBox`）與刪除按鈕。
+- **選取、移動、縮放、圖說與刪除**沿用註解的操作：`Tab` 或點一下選取（圖說點在引線上也選得到），周圍有八個控制點可以自由縮放（文字重新斷行；圖說自動重貼錨點），拖曳本體移動（圖說連同引線整組平移且限制於頁面內）；選取後方向鍵移動 1 點、加 `Shift` 移動 10 點；`Delete` 刪除。選取狀態的浮動工具列可直接改大小、顏色、對齊（送單一次 `setTextBox`，`model: null`，不重讀字型）、換字型（準備並送單一次 `setTextBox`）、切換「加上引線」／「拿掉引線」（`annotations.addCallout`／`annotations.removeCallout`，送 `setTextBoxCallout`）與「箭頭」（`annotations.calloutArrow`，僅圖說顯示），並附「編輯文字方塊」（`annotations.editTextBox`）與刪除按鈕。圖說另有起點與轉折點兩個可拖曳亦可用鍵盤聚焦微調（方向鍵 1 點、`Shift`+方向鍵 10 點、`Esc` 放開）的控制點按鈕（`annotations.calloutTip`／`annotations.calloutKnee`）。
 - **再次編輯**：點擊「編輯文字方塊」、選取後按 `Enter`、連按兩下文字方塊，或開著文字方塊工具點該方塊，皆進入頁面內編輯；滑鼠進入時游標盡量落在點擊處，鍵盤進入時落在文末。方塊的原字型這台電腦已經沒有時，選單顯示 `annotations.textBoxEditor.fontMissing`，移動、縮放、改大小、顏色與對齊照常；改文字或換字型必須先選另一個字型（`annotations.textBoxEditor.needFont`）。文字超出方塊時提醒 `annotations.textBoxEditor.overflow`。
 - **作者不允許註解**時，按鈕與右鍵項目停用並說明；已有的方塊仍然顯示，但沒有控制點，也不能改。
 - 復原與重做、存檔、崩潰後還原都和別的註解一樣。
@@ -1191,6 +1191,10 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | annotations.cloudy | 雲形邊框（矩形與多邊形） |
 | annotations.polygonOn(name) | 「<名稱>」已開啟：在頁面上點一下新增頂點（加 Shift 對齊 45°），點兩下或按 Enter 完成，按 Esc 取消。 |
 | annotations.movePolygonHint | 拖曳頂點調整位置；拖曳圖形移動；方向鍵移動 1 點，加 Shift 移動 10 點。 |
+| annotations.kind.callout／calloutSaying | 圖說／圖說：<內容>（圖說輪廓、清單與摘要名稱） |
+| annotations.addCallout／removeCallout／calloutArrow | 加上引線／拿掉引線／箭頭（選取文字方塊浮動工具列） |
+| annotations.calloutTip／calloutKnee／calloutHandleHint | 圖說引線起點／圖說引線轉折點／拖曳調整位置；方向鍵移動 1 點，加 Shift 移動 10 點；按 Esc 結束。 |
+| annotationsList.filter.callout | 圖說（註解清單篩選項目） |
 | annotations.stamp | 新增印章 |
 | annotations.stamps.* | 已核准、未核准、草稿、最終版、機密、供評論、照現狀、絕密 |
 | annotations.kind.ink／stamp | 手繪線條／印章（頁面上輪廓與工具列的名稱） |

@@ -33,8 +33,8 @@ use ipc_contract::types::{
     TextBoxInfo, UnlockOutcome,
 };
 use ipc_contract::validate::{
-    Validate, check_page_index, check_prepared_text_boxes_count, check_text_box_text,
-    stamp_png_size,
+    Validate, check_editable_line_text, check_page_index, check_prepared_text_boxes_count,
+    check_text_box_text, stamp_png_size,
 };
 use ipc_contract::worker::{
     ExportedAnnotations, FontData, InsertedTextBox, InspectedFont, NewSignature, OcrFinished,
@@ -2306,6 +2306,7 @@ impl Documents {
                     rect: item.stb.rect,
                     model,
                     style: item.stb.style,
+                    callout: item.stb.callout.clone(),
                 });
             }
         }
@@ -2686,6 +2687,128 @@ impl Documents {
                 });
             }
             Ok(result)
+        })
+    }
+
+    /// The lines of text of page `page_index` that "edit text" lists, or why none of the page can
+    /// be edited (B7-13, Issue #750, ADR 0036).
+    pub fn editable_lines(
+        &self,
+        doc: DocumentId,
+        page_index: u32,
+    ) -> Result<ipc_contract::types::EditableLinesPage, IpcError> {
+        self.with_document(doc, |document| {
+            let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+            check_page_index(page_index, page_count).map_err(invalid_argument)?;
+            let response = request(document, |request, doc| WorkerRequest::GetEditableLines {
+                request,
+                doc,
+                page_index,
+            })?;
+            let WorkerResponse::EditableLines {
+                page_index: answered,
+                result,
+                ..
+            } = response
+            else {
+                return Err(unexpected_on(document, "GetEditableLines"));
+            };
+            if answered != page_index {
+                return Err(IpcError {
+                    code: ErrorCode::ProtocolViolation,
+                    message: "editable lines do not match the requested page".to_owned(),
+                });
+            }
+            Ok(result)
+        })
+    }
+
+    /// Whether line `line` of page `page_index` still says `expected`, and whether the line's own
+    /// font can set `text` (B7-13, Issue #750, ADR 0036). The document does not change.
+    pub fn check_editable_line(
+        &self,
+        doc: DocumentId,
+        page_index: u32,
+        line: u32,
+        expected: &str,
+        text: &str,
+    ) -> Result<ipc_contract::worker::EditableLineCheck, IpcError> {
+        check_editable_line_text("expected line text", expected).map_err(invalid_argument)?;
+        check_editable_line_text("new line text", text).map_err(invalid_argument)?;
+        self.with_document(doc, |document| {
+            if !document.info.permissions.modify {
+                return Err(not_allowed());
+            }
+            let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+            check_page_index(page_index, page_count).map_err(invalid_argument)?;
+            let response = request(document, |request, doc| WorkerRequest::CheckEditableLine {
+                request,
+                doc,
+                page_index,
+                line,
+                expected: expected.to_owned(),
+                text: text.to_owned(),
+            })?;
+            let WorkerResponse::EditableLineChecked { check, .. } = response else {
+                return Err(unexpected_on(document, "CheckEditableLine"));
+            };
+            Ok(check)
+        })
+    }
+
+    /// Makes `text` in the installed font `font` (its name, and the bytes of its file, which the
+    /// caller read) into prepared words for an edit of a line of `doc` (B7-13, ADR 0036), kept as
+    /// a text box's are (ADR 0018): the worker reads the font, which is not trusted, and keeps a
+    /// subset of it. Changing the page's text needs the permission to change the document.
+    pub fn prepare_line_font(
+        &self,
+        doc: DocumentId,
+        text: &str,
+        font: (String, Vec<u8>, u32),
+    ) -> Result<PreparedLineFont, IpcError> {
+        check_editable_line_text("new line text", text).map_err(invalid_argument)?;
+        let (name, bytes, face) = font;
+        self.with_document(doc, |document| {
+            if !document.info.permissions.modify {
+                return Err(not_allowed());
+            }
+            let font = FontData { bytes, face, name };
+            let response = document
+                .host
+                .request(|request| WorkerRequest::PrepareTextBox {
+                    request,
+                    font,
+                    text: text.to_owned(),
+                })
+                .map_err(|error| lost_on(document, &error))?;
+            let WorkerResponse::TextBoxPrepared { model, .. } = response else {
+                return Err(unexpected("PrepareTextBox"));
+            };
+            // How long the words are, in thousandths of their size.
+            let advance: f32 = text
+                .chars()
+                .map(|c| {
+                    model
+                        .glyphs
+                        .iter()
+                        .find(|glyph| glyph.ch == c)
+                        .map_or(0.0, |glyph| f32::from(glyph.advance))
+                })
+                .sum();
+            let view_only = model.view_only;
+            let model = document
+                .text_boxes
+                .add(model, document.history.all())
+                .map_err(|TextBoxesFull| IpcError {
+                    code: ErrorCode::LimitExceeded,
+                    message: "too many prepared fonts in the unsaved changes: save first"
+                        .to_owned(),
+                })?;
+            Ok(PreparedLineFont {
+                model,
+                view_only,
+                advance,
+            })
         })
     }
 
@@ -3280,6 +3403,15 @@ fn request_long(
         .map_err(|error| lost_on(document, &error))
 }
 
+/// Prepared words for an edit of a line of text (B7-13): the model's number, whether its font
+/// may only be viewed and printed, and how long the words are in thousandths of their size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PreparedLineFont {
+    pub model: ipc_contract::types::TextBoxModelId,
+    pub view_only: bool,
+    pub advance: f32,
+}
+
 /// Whether `edit` takes the pages of a file: it carries the file, and may take long.
 fn takes_pages(edit: &WorkerEdit) -> bool {
     matches!(
@@ -3340,6 +3472,7 @@ fn pages_after(
         | Edit::AddImageStamp { page, .. }
         | Edit::AddTextBox { page, .. }
         | Edit::SetTextBox { page, .. }
+        | Edit::SetTextBoxCallout { page, .. }
         | Edit::SetAnnotationRect { page, .. }
         | Edit::SetPictureAngle { page, .. }
         | Edit::AddShape { page, .. }
@@ -3405,7 +3538,7 @@ fn pages_after(
             }
             return Ok(page_count);
         }
-        Edit::CorrectRecognisedText { page, .. } => {
+        Edit::CorrectRecognisedText { page, .. } | Edit::EditTextLine { page, .. } => {
             if !permissions.modify {
                 return Err(not_allowed());
             }
@@ -3549,6 +3682,7 @@ fn pages_after(
         | Edit::AddImageStamp { .. }
         | Edit::AddTextBox { .. }
         | Edit::SetTextBox { .. }
+        | Edit::SetTextBoxCallout { .. }
         | Edit::SetAnnotationRect { .. }
         | Edit::SetPictureAngle { .. }
         | Edit::AddShape { .. }
@@ -3570,7 +3704,8 @@ fn pages_after(
         | Edit::AddLink { .. }
         | Edit::SetLinkTarget { .. }
         | Edit::DeleteLink { .. }
-        | Edit::CorrectRecognisedText { .. } => Ok(page_count),
+        | Edit::CorrectRecognisedText { .. }
+        | Edit::EditTextLine { .. } => Ok(page_count),
     }
 }
 
@@ -9271,6 +9406,278 @@ mod with_worker {
         std::fs::remove_file(path).ok();
     }
 
+    /// One Letter page with the line "Hello World" in Helvetica above another line.
+    fn two_lines_pdf() -> Vec<u8> {
+        let text =
+            "BT /F1 12 Tf 72 700 Td (Hello World) Tj ET\nBT /F1 12 Tf 72 650 Td (Other Line) Tj ET";
+        pdf_objects(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+             /Resources << /Font << /F1 5 0 R >> >> >>"
+                .to_owned(),
+            format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+                .to_owned(),
+        ])
+    }
+
+    fn says(documents: &Documents, doc: DocumentId, words: &str) -> bool {
+        documents
+            .page_text(doc, 0)
+            .unwrap()
+            .lines
+            .iter()
+            .any(|line| line.text.contains(words))
+    }
+
+    fn editable_line(
+        documents: &Documents,
+        doc: DocumentId,
+        text: &str,
+    ) -> ipc_contract::types::EditableLine {
+        use ipc_contract::types::EditableLinesPage;
+        match documents.editable_lines(doc, 0).unwrap() {
+            EditableLinesPage::Usable { lines } => lines
+                .into_iter()
+                .find(|line| line.text == text)
+                .unwrap_or_else(|| panic!("no line {text:?}")),
+            other => panic!("expected usable lines, got {other:?}"),
+        }
+    }
+
+    fn edit_line(
+        line: &ipc_contract::types::EditableLine,
+        text: &str,
+        model: Option<ipc_contract::types::TextBoxModelId>,
+    ) -> Edit {
+        Edit::EditTextLine {
+            page: 0,
+            line: line.id,
+            expected: line.text.clone(),
+            text: text.to_owned(),
+            model,
+        }
+    }
+
+    #[test]
+    fn a_line_is_edited_in_its_own_font_or_a_prepared_one_undone_redone_and_recovered() {
+        let data = DataFolder::new("edit-line-journal");
+        let path = write_pdf("b713-edit-line", &two_lines_pdf());
+        let earlier = data.documents();
+        let mut doc = open_in(&earlier, &path).doc;
+
+        // Helvetica in WinAnsiEncoding sets these words itself.
+        let hello = editable_line(&earlier, doc, "Hello World");
+        let check = earlier
+            .check_editable_line(doc, 0, hello.id, "Hello World", "Hello Earth")
+            .unwrap();
+        assert!(check.original && check.width.is_some(), "{check:?}");
+        edited_pages(&earlier, &mut doc, edit_line(&hello, "Hello Earth", None));
+        assert!(says(&earlier, doc, "Hello Earth") && !says(&earlier, doc, "Hello World"));
+        assert!(says(&earlier, doc, "Other Line"));
+
+        // Not these: Windows-1252 has no Ł or ź. Arial has them.
+        let earth = editable_line(&earlier, doc, "Hello Earth");
+        let check = earlier
+            .check_editable_line(doc, 0, earth.id, "Hello Earth", "Hello Łódź")
+            .unwrap();
+        assert!(!check.original && check.width.is_none(), "{check:?}");
+        let prepared = earlier
+            .prepare_line_font(doc, "Hello Łódź", arial())
+            .unwrap();
+        assert!(!prepared.view_only && prepared.advance > 1_000.0);
+        edited_pages(
+            &earlier,
+            &mut doc,
+            edit_line(&earth, "Hello Łódź", Some(prepared.model)),
+        );
+        assert!(says(&earlier, doc, "Łódź"));
+
+        // Undo and redo make the edits again in a new worker, the prepared font with them.
+        stepped(&earlier, &mut doc, true);
+        assert!(says(&earlier, doc, "Hello Earth") && !says(&earlier, doc, "Łódź"));
+        stepped(&earlier, &mut doc, false);
+        assert!(says(&earlier, doc, "Hello Łódź"));
+
+        // The journal keeps the edits and the subset they name.
+        let file = std::fs::read_dir(data.recovery())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let journal = std::fs::read_to_string(&file).unwrap();
+        assert!(journal.contains("\"textBoxes\"") && journal.contains("editTextLine"));
+        assert!(journal.len() < 200_000, "{} bytes", journal.len());
+        drop(earlier);
+
+        // The run ended without saving: the next one offers the edits back and makes them.
+        let later = data.documents();
+        let reopened = open_in(&later, &path);
+        assert_eq!(reopened.recovery, Recovery::Available);
+        let recovered = opened_info(later.recover(reopened.doc).unwrap());
+        assert!(says(&later, recovered.doc, "Hello Łódź"));
+        assert!(says(&later, recovered.doc, "Other Line"));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_line_of_a_document_that_may_not_be_changed_is_neither_listed_nor_edited() {
+        use ipc_contract::types::{EditableLinesPage, EditableLinesUnusable};
+
+        let nomod = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/corpus/benign/restricted-no-modify.pdf");
+        let (documents, info, path) = open_bytes("edit-line-nomod", &std::fs::read(nomod).unwrap());
+        assert_eq!(
+            documents.editable_lines(info.doc, 0).unwrap(),
+            EditableLinesPage::Unusable {
+                reason: EditableLinesUnusable::NotAllowed
+            }
+        );
+        let edit = Edit::EditTextLine {
+            page: 0,
+            line: 0,
+            expected: "Words".to_owned(),
+            text: "Other words".to_owned(),
+            model: None,
+        };
+        assert_eq!(
+            documents
+                .apply_edit(&EditArgs {
+                    doc: info.doc,
+                    edit,
+                })
+                .unwrap_err(),
+            not_allowed()
+        );
+        assert_eq!(
+            documents
+                .check_editable_line(info.doc, 0, 0, "Words", "Other words")
+                .unwrap_err(),
+            not_allowed()
+        );
+        assert_eq!(
+            documents
+                .prepare_line_font(info.doc, "Other words", arial())
+                .unwrap_err(),
+            not_allowed()
+        );
+        std::fs::remove_file(path).ok();
+
+        let signed =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign/signed.pdf");
+        let (documents, info, path) =
+            open_bytes("edit-line-signed", &std::fs::read(signed).unwrap());
+        assert_eq!(
+            documents.editable_lines(info.doc, 0).unwrap(),
+            EditableLinesPage::Unusable {
+                reason: EditableLinesUnusable::Signed
+            }
+        );
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_line_that_changed_since_it_was_listed_is_refused_and_the_page_stays() {
+        let (documents, info, path) = open_bytes("edit-line-stale", &two_lines_pdf());
+        let hello = editable_line(&documents, info.doc, "Hello World");
+        let mut stale = hello.clone();
+        stale.text = "Hello There".to_owned();
+        let error = documents
+            .apply_edit(&EditArgs {
+                doc: info.doc,
+                edit: edit_line(&stale, "Hello Earth", None),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument, "{error:?}");
+        assert!(says(&documents, info.doc, "Hello World"));
+        // A model the document does not keep is refused before the worker is asked.
+        let error = documents
+            .apply_edit(&EditArgs {
+                doc: info.doc,
+                edit: edit_line(
+                    &hello,
+                    "Hello Earth",
+                    Some(ipc_contract::types::TextBoxModelId(77)),
+                ),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument, "{error:?}");
+        assert!(says(&documents, info.doc, "Hello World"));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_scanned_page_line_is_edited_undone_redone_and_recovered_without_storing_image_bytes() {
+        let data = DataFolder::new("edit-scanned-line-journal");
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/corpus/benign/scanned-text-layer-jpeg.pdf");
+        let path = write_pdf("b714-edit-scanned-line", &std::fs::read(sample).unwrap());
+        let earlier = data.documents();
+        let mut doc = open_in(&earlier, &path).doc;
+
+        let invoice = editable_line(&earlier, doc, "Invoice 2026");
+        assert!(invoice.scanned && invoice.font.name.is_empty());
+        let check = earlier
+            .check_editable_line(doc, 0, invoice.id, "Invoice 2026", "Invoice 2027")
+            .unwrap();
+        assert!(!check.original && check.width.is_none() && check.font.name.is_empty());
+
+        let prepared = earlier
+            .prepare_line_font(doc, "Invoice 2027", arial())
+            .unwrap();
+        edited_pages(
+            &earlier,
+            &mut doc,
+            edit_line(&invoice, "Invoice 2027", Some(prepared.model)),
+        );
+        assert!(says(&earlier, doc, "Invoice 2027") && !says(&earlier, doc, "Invoice 2026"));
+        assert!(says(&earlier, doc, "Total due 100"));
+
+        // Undo and redo recompute the scan pixels cleanly.
+        stepped(&earlier, &mut doc, true);
+        assert!(says(&earlier, doc, "Invoice 2026") && !says(&earlier, doc, "Invoice 2027"));
+        stepped(&earlier, &mut doc, false);
+        assert!(says(&earlier, doc, "Invoice 2027") && !says(&earlier, doc, "Invoice 2026"));
+
+        // Journal records parameters and font subset only (no scan image pixels).
+        let file = std::fs::read_dir(data.recovery())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let journal = std::fs::read_to_string(&file).unwrap();
+        assert!(journal.contains("\"textBoxes\"") && journal.contains("editTextLine"));
+        assert!(journal.len() < 100_000, "{} bytes", journal.len());
+        drop(earlier);
+
+        // Crash recovery replays the scanned edit deterministically.
+        let later = data.documents();
+        let reopened = open_in(&later, &path);
+        assert_eq!(reopened.recovery, Recovery::Available);
+        let recovered = opened_info(later.recover(reopened.doc).unwrap());
+        assert!(says(&later, recovered.doc, "Invoice 2027"));
+        assert!(!says(&later, recovered.doc, "Invoice 2026"));
+        assert!(says(&later, recovered.doc, "Total due 100"));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_pr768_edit_text_line_journal_still_deserializes_and_replays() {
+        // Verifies #768 journal entries (without any new fields) still parse and replay cleanly.
+        let edit: Edit = serde_json::from_str(
+            r#"{"kind":"editTextLine","page":0,"line":0,"expected":"Hello World","text":"Hello Earth","model":null}"#,
+        )
+        .expect("deserialize #768 Edit::EditTextLine");
+        let (documents, info, path) = open_bytes("edit-line-pr768-compat", &two_lines_pdf());
+        let mut doc = info.doc;
+        edited_pages(&documents, &mut doc, edit);
+        assert!(says(&documents, doc, "Hello Earth") && !says(&documents, doc, "Hello World"));
+        std::fs::remove_file(path).ok();
+    }
+
     /// A copy of the form sample in a file of its own, opened in a window of its own.
     fn open_form(name: &str) -> (Documents, DocumentInfo, PathBuf) {
         let source =
@@ -11234,6 +11641,7 @@ mod with_worker {
                             color: Rgb { r: 0, g: 0, b: 0 },
                             align: TextAlign::Left,
                         },
+                        callout: None,
                     },
                     // Fallback font: NonExistentFontFamilyXYZ falls back to Microsoft JhengHei / Segoe UI / Arial
                     SourceTextBox {
@@ -11251,6 +11659,7 @@ mod with_worker {
                             color: Rgb { r: 255, g: 0, b: 0 },
                             align: TextAlign::Center,
                         },
+                        callout: None,
                     },
                     // Skipped: unpermitted control character
                     SourceTextBox {
@@ -11268,6 +11677,7 @@ mod with_worker {
                             color: Rgb { r: 0, g: 0, b: 0 },
                             align: TextAlign::Left,
                         },
+                        callout: None,
                     },
                 ];
 
@@ -11372,6 +11782,7 @@ mod with_worker {
                             color: Rgb { r: 0, g: 0, b: 0 },
                             align: TextAlign::Left,
                         },
+                        callout: None,
                     },
                     SourceTextBox {
                         page: 0,
@@ -11388,6 +11799,7 @@ mod with_worker {
                             color: Rgb { r: 0, g: 0, b: 0 },
                             align: TextAlign::Left,
                         },
+                        callout: None,
                     },
                     SourceTextBox {
                         page: 0,
@@ -11404,6 +11816,7 @@ mod with_worker {
                             color: Rgb { r: 0, g: 0, b: 0 },
                             align: TextAlign::Left,
                         },
+                        callout: None,
                     },
                 ];
 
@@ -11438,6 +11851,7 @@ mod with_worker {
                             color: Rgb { r: 0, g: 0, b: 0 },
                             align: TextAlign::Left,
                         },
+                        callout: None,
                     },
                     SourceTextBox {
                         page: 0,
@@ -11454,6 +11868,7 @@ mod with_worker {
                             color: Rgb { r: 0, g: 0, b: 0 },
                             align: TextAlign::Left,
                         },
+                        callout: None,
                     },
                     SourceTextBox {
                         page: 0,
@@ -11470,6 +11885,7 @@ mod with_worker {
                             color: Rgb { r: 0, g: 0, b: 0 },
                             align: TextAlign::Left,
                         },
+                        callout: None,
                     },
                 ];
 
@@ -11525,6 +11941,7 @@ mod with_worker {
                 color: Rgb { r: 0, g: 0, b: 0 },
                 align: TextAlign::Left,
             },
+            callout: None,
         }];
 
         documents
@@ -11582,6 +11999,7 @@ mod with_worker {
                     color: Rgb { r: 0, g: 0, b: 0 },
                     align: TextAlign::Left,
                 },
+                callout: None,
             })
             .collect();
 
@@ -11644,6 +12062,7 @@ mod with_worker {
                 color: Rgb { r: 0, g: 0, b: 0 },
                 align: TextAlign::Left,
             },
+            callout: None,
         }
     }
 
@@ -11922,6 +12341,149 @@ mod with_worker {
         let recovered = opened_info(later.recover(reopened.doc).unwrap());
         let told = later.text_box(recovered.doc, 0, id).unwrap();
         assert_eq!((told.text.as_str(), told.style), ("Goodbye", red()));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn callout_supports_undo_redo_and_crash_recovery_journal() {
+        use ipc_contract::types::CalloutLine;
+
+        let data = DataFolder::new("callout-journal");
+        let path = write_pdf("callout-host", &letter_pdf(1));
+        let earlier = data.documents();
+        let mut doc = open_in(&earlier, &path).doc;
+
+        // 1. Place plain text box, then attach 3-point callout, update to 2-point without arrow,
+        //    and remove callout — verifying undo and redo through every step.
+        let prepared = earlier
+            .prepare_text_box(doc, "Callout box", arial())
+            .unwrap();
+        edited_pages(
+            &earlier,
+            &mut doc,
+            Edit::AddTextBox {
+                page: 0,
+                rect: Rect {
+                    x0: 260.0,
+                    y0: 140.0,
+                    x1: 420.0,
+                    y1: 190.0,
+                },
+                model: prepared.model,
+                style: TextBoxStyle {
+                    size: 14.0,
+                    color: Rgb { r: 0, g: 0, b: 0 },
+                    align: TextAlign::Left,
+                },
+                callout: None,
+            },
+        );
+        let id = earlier.page_annotations(doc, 0).unwrap()[0].id;
+        assert!(
+            earlier.page_annotations(doc, 0).unwrap()[0]
+                .callout
+                .is_none()
+        );
+
+        let three_pt = CalloutLine {
+            points: vec![
+                Point { x: 100.0, y: 220.0 },
+                Point { x: 220.0, y: 165.0 },
+                Point { x: 260.0, y: 165.0 },
+            ],
+            arrow: true,
+        };
+        edited_pages(
+            &earlier,
+            &mut doc,
+            Edit::SetTextBoxCallout {
+                page: 0,
+                annotation: id,
+                callout: Some(three_pt.clone()),
+            },
+        );
+        let annots = earlier.page_annotations(doc, 0).unwrap();
+        assert_eq!(annots[0].callout.as_ref().map(|c| c.points.len()), Some(3));
+        assert_eq!(annots[0].callout.as_ref().map(|c| c.arrow), Some(true));
+
+        let two_pt = CalloutLine {
+            points: vec![Point { x: 120.0, y: 165.0 }, Point { x: 260.0, y: 165.0 }],
+            arrow: false,
+        };
+        edited_pages(
+            &earlier,
+            &mut doc,
+            Edit::SetTextBoxCallout {
+                page: 0,
+                annotation: id,
+                callout: Some(two_pt.clone()),
+            },
+        );
+        let annots = earlier.page_annotations(doc, 0).unwrap();
+        assert_eq!(annots[0].callout.as_ref().map(|c| c.points.len()), Some(2));
+        assert_eq!(annots[0].callout.as_ref().map(|c| c.arrow), Some(false));
+
+        edited_pages(
+            &earlier,
+            &mut doc,
+            Edit::SetTextBoxCallout {
+                page: 0,
+                annotation: id,
+                callout: None,
+            },
+        );
+        assert!(
+            earlier.page_annotations(doc, 0).unwrap()[0]
+                .callout
+                .is_none()
+        );
+
+        // Undo remove -> 2-pt; undo 2-pt -> 3-pt; undo 3-pt -> plain; redo -> 3-pt.
+        doc = opened_info(earlier.undo(doc, None).unwrap()).doc;
+        assert_eq!(
+            earlier.page_annotations(doc, 0).unwrap()[0]
+                .callout
+                .as_ref()
+                .map(|c| (c.points.len(), c.arrow)),
+            Some((2, false))
+        );
+        doc = opened_info(earlier.undo(doc, None).unwrap()).doc;
+        assert_eq!(
+            earlier.page_annotations(doc, 0).unwrap()[0]
+                .callout
+                .as_ref()
+                .map(|c| (c.points.len(), c.arrow)),
+            Some((3, true))
+        );
+        doc = opened_info(earlier.undo(doc, None).unwrap()).doc;
+        assert!(
+            earlier.page_annotations(doc, 0).unwrap()[0]
+                .callout
+                .is_none()
+        );
+        doc = opened_info(earlier.redo(doc).unwrap()).doc;
+        assert_eq!(
+            earlier.page_annotations(doc, 0).unwrap()[0]
+                .callout
+                .as_ref()
+                .map(|c| (c.points.len(), c.arrow)),
+            Some((3, true))
+        );
+
+        // 2. Crash recovery replays SetTextBoxCallout from the journal.
+        drop(earlier);
+        let later = data.documents();
+        let reopened = open_in(&later, &path);
+        assert_eq!(reopened.recovery, Recovery::Available);
+        let recovered = opened_info(later.recover(reopened.doc).unwrap());
+        let recovered_annots = later.page_annotations(recovered.doc, 0).unwrap();
+        assert_eq!(recovered_annots.len(), 1);
+        let recovered_callout = recovered_annots[0]
+            .callout
+            .as_ref()
+            .expect("callout restored after crash");
+        assert_eq!(recovered_callout.points.len(), 3);
+        assert!(recovered_callout.arrow);
         std::fs::remove_file(path).ok();
     }
 

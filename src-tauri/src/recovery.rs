@@ -402,6 +402,9 @@ fn text_boxes_of(stored: &Stored) -> Option<ReadTextBoxes> {
         Edit::AddTextBox { model, .. } => models.iter().any(|(id, _)| id == model),
         Edit::SetTextBox {
             model: Some(model), ..
+        }
+        | Edit::EditTextLine {
+            model: Some(model), ..
         } => models.iter().any(|(id, _)| id == model),
         _ => true,
     });
@@ -1001,6 +1004,7 @@ mod tests {
                 color: ipc_contract::types::Rgb { r: 0, g: 0, b: 0 },
                 align: ipc_contract::types::TextAlign::Left,
             },
+            callout: None,
         }
     }
 

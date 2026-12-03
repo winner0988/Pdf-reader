@@ -6,7 +6,7 @@ import { strings } from "@/i18n";
 import { LIMITS, type DocumentId, type OcrProgress, type OpenEvent, type TabId } from "@/ipc/generated/contract";
 
 /** ASCII/C1 control characters and invisible bidi/format characters rejected by `ipc_contract::text::check_clean`. */
-function isDisallowedWordChar(char: string): boolean {
+export function isDisallowedWordChar(char: string): boolean {
   const code = char.codePointAt(0);
   if (code === undefined) return false;
   return (

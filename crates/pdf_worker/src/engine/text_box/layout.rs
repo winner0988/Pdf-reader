@@ -23,7 +23,7 @@ pub(super) struct Glyph {
 /// what changes the shape or the place of a letter by its neighbours (Arabic and Hebrew, the
 /// scripts of India and South-East Asia, marks that sit over a letter, Hangul jamo), and for the
 /// controls that change the direction of the text. Those are refused, not drawn wrongly.
-pub(super) fn needs_layout(ch: char) -> bool {
+pub(in crate::engine) fn needs_layout(ch: char) -> bool {
     matches!(u32::from(ch),
         0x0300..=0x036F        // combining marks
         | 0x0590..=0x109F      // Hebrew to Myanmar: Arabic, Syriac, India, Thai, Lao, Tibetan

@@ -497,55 +497,7 @@ fn ensure_page_font_resource(
     page_object: &mut PdfObject,
     font_obj: &PdfObject,
 ) -> Result<String, EngineError> {
-    let target_num = font_obj.as_indirect()?;
-
-    if let Some(res) = page_object.get_dict("Resources")?
-        && let Some(fonts) = res.get_dict("Font")?
-        && fonts.is_dict()?
-        && let Ok(iter) = fonts.dict_iter()
-    {
-        for item in iter.take(MAX_FONTS_PER_PAGE) {
-            if let Ok((key, val)) = item
-                && val.as_indirect().ok() == Some(target_num)
-                && let Ok(name) = key.as_name()
-                && let Ok(s) = std::str::from_utf8(&name)
-            {
-                return Ok(s.to_owned());
-            }
-        }
-    }
-
-    let mut resources = match page_object.get_dict("Resources")? {
-        Some(res) if res.is_dict()? => {
-            if res.is_indirect()? {
-                res.copy_dict()?
-            } else {
-                res
-            }
-        }
-        _ => doc.new_dict()?,
-    };
-    let mut fonts = match resources.get_dict("Font")? {
-        Some(f) if f.is_dict()? => {
-            if f.is_indirect()? {
-                f.copy_dict()?
-            } else {
-                f
-            }
-        }
-        _ => doc.new_dict()?,
-    };
-
-    let mut key = FONT_BASE_NAME.to_owned();
-    let mut suffix = 1u32;
-    while fonts.get_dict(key.as_str())?.is_some() {
-        key = format!("{FONT_BASE_NAME}{suffix}");
-        suffix += 1;
-    }
-    fonts.dict_put(key.as_str(), font_obj.clone())?;
-    resources.dict_put("Font", fonts)?;
-    page_object.dict_put("Resources", resources)?;
-    Ok(key)
+    super::edit_text::put_resource(doc, page_object, "Font", FONT_BASE_NAME, font_obj)
 }
 
 fn glyphless_metrics_and_widths(font: &PdfObject) -> (f32, f32, f32, BTreeMap<u16, f32>) {
@@ -667,7 +619,7 @@ fn build_replacement_stream_bytes(
     .into_bytes()
 }
 
-fn append_page_content_isolated(
+pub(super) fn append_page_content_isolated(
     doc: &mut MuPdfDocument,
     page_object: &mut PdfObject,
     overlay_bytes: &[u8],
@@ -862,5 +814,131 @@ mod tests {
                 "non-3 Tr control '{kept}' must remain searchable"
             );
         }
+    }
+
+    fn build_test_pdf(objects: &[&str]) -> Vec<u8> {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::with_capacity(objects.len());
+        for (idx, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", idx + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    fn font_keys(page_object: &PdfObject) -> Vec<String> {
+        let res = page_object
+            .get_dict("Resources")
+            .expect("get Resources")
+            .expect("page must have Resources");
+        let fonts = res
+            .get_dict("Font")
+            .expect("get Font")
+            .expect("Resources must have Font");
+        let mut keys: Vec<String> = fonts
+            .dict_iter()
+            .expect("dict_iter")
+            .filter_map(|item| item.ok())
+            .filter_map(|(k, _)| k.as_name().ok())
+            .filter_map(|bytes| String::from_utf8(bytes).ok())
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn ensure_page_font_resource_preserves_inherited_resources() {
+        let pdf = build_test_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 4 0 R >> /XObject << /Im0 5 0 R >> >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n0\nendstream",
+        ]);
+        let mut doc = MuPdfDocument::from_bytes(&pdf).expect("open MuPDF");
+        let mut page_object = doc.find_page(0).expect("page 0");
+        assert!(
+            page_object
+                .get_dict("Resources")
+                .expect("get Resources")
+                .is_none(),
+            "page should inherit /Resources from /Pages"
+        );
+
+        let font_obj = write_glyphless_font(&mut doc).expect("write_glyphless_font");
+        let key = ensure_page_font_resource(&mut doc, &mut page_object, &font_obj)
+            .expect("ensure_page_font_resource");
+
+        let res = page_object
+            .get_dict("Resources")
+            .expect("get Resources")
+            .expect("page must now have its own /Resources");
+        let xobjects = res
+            .get_dict("XObject")
+            .expect("get XObject")
+            .expect("page /Resources must keep inherited /XObject");
+        assert!(
+            xobjects.get_dict("Im0").expect("get Im0").is_some(),
+            "inherited /Im0 XObject must remain"
+        );
+        let fonts = res
+            .get_dict("Font")
+            .expect("get Font")
+            .expect("page /Resources must have /Font");
+        assert!(
+            fonts.get_dict("F1").expect("get F1").is_some(),
+            "inherited /F1 font key must remain"
+        );
+        let added = fonts
+            .get_dict(key.as_str())
+            .expect("get added font")
+            .expect("new font key must be present");
+        assert_eq!(
+            added.as_indirect().expect("added indirect"),
+            font_obj.as_indirect().expect("font indirect")
+        );
+    }
+
+    #[test]
+    fn ensure_page_font_resource_does_not_mutate_shared_direct_font_dict() {
+        let pdf = build_test_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources 5 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources 5 0 R >>",
+            "<< /Font << /F1 6 0 R >> >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ]);
+        let mut doc = MuPdfDocument::from_bytes(&pdf).expect("open MuPDF");
+        let mut page0 = doc.find_page(0).expect("page 0");
+        let font_obj = write_glyphless_font(&mut doc).expect("write_glyphless_font");
+
+        let key = ensure_page_font_resource(&mut doc, &mut page0, &font_obj)
+            .expect("ensure_page_font_resource");
+
+        let mut expected_p0 = vec!["F1".to_owned(), key.clone()];
+        expected_p0.sort();
+        assert_eq!(font_keys(&page0), expected_p0);
+
+        let page1 = doc.find_page(1).expect("page 1");
+        assert_eq!(
+            font_keys(&page1),
+            vec!["F1".to_owned()],
+            "second page's shared /Font dictionary must not receive {key}"
+        );
     }
 }

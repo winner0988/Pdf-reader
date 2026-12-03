@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use ipc_contract::limits::{MAX_TEXT_BOX_GLYPHS, MAX_TEXT_BOX_SUBSET_BYTES};
+use ipc_contract::limits::{MAX_PAGE_SIDE_PT, MAX_TEXT_BOX_GLYPHS, MAX_TEXT_BOX_SUBSET_BYTES};
 use ipc_contract::types::{Rgb, TextAlign, TextBoxStyle};
 use ipc_contract::validate::{Validate, check_text_box_text};
 use ipc_contract::worker::{ModelGlyph, TextBoxModel};
@@ -16,8 +16,21 @@ use super::EngineError;
 /// The entry of the annotation dictionary that says the app made it, and holds the model.
 pub(in crate::engine) const KEY: &str = "PdfReaderTextBox";
 
-/// Version of the private entry.
-const VERSION: i32 = 1;
+/// Oldest private entry version still supported (v1 = plain text box; v2 = optional callout).
+const MIN_VERSION: i32 = 1;
+/// Current private entry version when a callout is attached (B7-10).
+const VERSION_CALLOUT: i32 = 2;
+
+/// Callout geometry stored in the private entry in PDF user space (so page `/Rotate` stays exact).
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::engine) struct StoredCallout {
+    /// Inner text box rectangle `[x0, y0, x1, y1]` in PDF user space (`x0 < x1`, `y0 < y1`).
+    pub box_pdf: [f32; 4],
+    /// Callout leader points (2 or 3 `[x, y]` pairs) in PDF user space.
+    pub points_pdf: Vec<[f32; 2]>,
+    /// Whether the start point has an open arrowhead (`/LE /OpenArrow`).
+    pub arrow: bool,
+}
 
 pub(super) fn parse(doc: &mupdf::pdf::PdfDocument, source: &str) -> Result<PdfObject, EngineError> {
     Ok(doc.new_object_from_str(source)?)
@@ -147,23 +160,43 @@ fn quadding(align: TextAlign) -> i32 {
     }
 }
 
-/// The private entry that holds `model` and `style`, as dictionary source; `file` is the stream
-/// of the subset. `overflow`: the words do not fit the box.
+/// The private entry that holds `model`, `style`, and optional `callout`, as dictionary source;
+/// `file` is the stream of the subset. `overflow`: the words do not fit the box.
 pub(super) fn entry_source(
     model: &TextBoxModel,
     style: &TextBoxStyle,
     overflow: bool,
     file: &PdfObject,
+    callout: Option<&StoredCallout>,
 ) -> Result<String, EngineError> {
     let glyphs: String = model
         .glyphs
         .iter()
         .map(|glyph| format!("{} {} {} ", glyph.cid, glyph.advance, u32::from(glyph.ch)))
         .collect();
+    let version = if callout.is_some() {
+        VERSION_CALLOUT
+    } else {
+        MIN_VERSION
+    };
+    let callout_entry = match callout {
+        Some(co) => {
+            let pts: String = co
+                .points_pdf
+                .iter()
+                .map(|p| format!("{:.3} {:.3} ", p[0], p[1]))
+                .collect();
+            format!(
+                " /Callout << /Box [{:.3} {:.3} {:.3} {:.3}] /CL [{pts}] /Arrow {} >>",
+                co.box_pdf[0], co.box_pdf[1], co.box_pdf[2], co.box_pdf[3], co.arrow,
+            )
+        }
+        None => String::new(),
+    };
     Ok(format!(
-        "<< /V {VERSION} /Text {} /Font {} /Face {} /Base /{} \
+        "<< /V {version} /Text {} /Font {} /Face {} /Base /{} \
          /M [{} {} {} {} {} {} {} {}] /G [{glyphs}] /S {} /C [{} {} {}] /A {} \
-         /Over {overflow} /View {} /File {} 0 R >>",
+         /Over {overflow} /View {} /File {} 0 R{callout_entry} >>",
         utf16_hex(&model.text),
         utf16_hex(&model.font),
         model.face,
@@ -184,6 +217,83 @@ pub(super) fn entry_source(
         model.view_only,
         object_number(file)?,
     ))
+}
+
+fn check_version(entry: &PdfObject) -> Result<i32, EngineError> {
+    let v = int(entry, "V")?;
+    if !(MIN_VERSION..=VERSION_CALLOUT).contains(&v) {
+        return Err(EngineError::InvalidEdit("a text box that is not the app's"));
+    }
+    Ok(v)
+}
+
+/// Reads optional callout geometry stored in PDF user space from the private entry (B7-10).
+/// Version 1 entries (pre-1.2.0) have no `/Callout` key and return `Ok(None)`.
+pub(in crate::engine) fn read_stored_callout(
+    entry: &PdfObject,
+) -> Result<Option<StoredCallout>, EngineError> {
+    let foreign = || EngineError::InvalidEdit("a text box that is not the app's");
+    check_version(entry)?;
+    let Some(co) = entry.get_dict("Callout")? else {
+        return Ok(None);
+    };
+    let box_obj = field(&co, "Box")?;
+    if box_obj.len()? != 4 {
+        return Err(foreign());
+    }
+    let mut box_pdf = [0.0f32; 4];
+    for (i, slot) in box_pdf.iter_mut().enumerate() {
+        let v = box_obj
+            .get_array(i as i32)?
+            .ok_or_else(foreign)?
+            .as_float()?;
+        if !v.is_finite() || v.abs() > MAX_PAGE_SIDE_PT {
+            return Err(foreign());
+        }
+        *slot = v;
+    }
+    let box_pdf = [
+        box_pdf[0].min(box_pdf[2]),
+        box_pdf[1].min(box_pdf[3]),
+        box_pdf[0].max(box_pdf[2]),
+        box_pdf[1].max(box_pdf[3]),
+    ];
+    if box_pdf[2] <= box_pdf[0] || box_pdf[3] <= box_pdf[1] {
+        return Err(foreign());
+    }
+    let cl_obj = field(&co, "CL")?;
+    let cl_len = cl_obj.len()?;
+    if cl_len != 4 && cl_len != 6 {
+        return Err(foreign());
+    }
+    let mut points_pdf = Vec::with_capacity(cl_len / 2);
+    for i in 0..(cl_len / 2) {
+        let x = cl_obj
+            .get_array((i * 2) as i32)?
+            .ok_or_else(foreign)?
+            .as_float()?;
+        let y = cl_obj
+            .get_array((i * 2 + 1) as i32)?
+            .ok_or_else(foreign)?
+            .as_float()?;
+        if !x.is_finite()
+            || !y.is_finite()
+            || x.abs() > MAX_PAGE_SIDE_PT
+            || y.abs() > MAX_PAGE_SIDE_PT
+        {
+            return Err(foreign());
+        }
+        points_pdf.push([x, y]);
+    }
+    if points_pdf.windows(2).any(|w| w[0] == w[1]) {
+        return Err(foreign());
+    }
+    let arrow = field(&co, "Arrow")?.as_bool()?;
+    Ok(Some(StoredCallout {
+        box_pdf,
+        points_pdf,
+        arrow,
+    }))
 }
 
 /// The value of `key` in `entry`, which must be there.
@@ -244,9 +354,7 @@ pub(in crate::engine) fn read_source_text_box_info(
     entry: &PdfObject,
 ) -> Result<(String, String, TextBoxStyle), EngineError> {
     let foreign = || EngineError::InvalidEdit("a text box that is not the app's");
-    if int(entry, "V")? != VERSION {
-        return Err(foreign());
-    }
+    check_version(entry)?;
     let text = from_utf16(&field(entry, "Text")?.as_bytes()?).ok_or_else(foreign)?;
     check_text_box_text(&text).map_err(|_| foreign())?;
     let font = from_utf16(&field(entry, "Font")?.as_bytes()?).ok_or_else(foreign)?;
@@ -263,9 +371,7 @@ pub(super) fn read_for_layout(
     entry: &PdfObject,
 ) -> Result<(TextBoxModel, TextBoxStyle), EngineError> {
     let foreign = || EngineError::InvalidEdit("a text box that is not the app's");
-    if int(entry, "V")? != VERSION {
-        return Err(foreign());
-    }
+    check_version(entry)?;
     let text = from_utf16(&field(entry, "Text")?.as_bytes()?).ok_or_else(foreign)?;
     check_text_box_text(&text).map_err(|_| foreign())?;
     let metrics = ints(entry, "M", 8)?;
@@ -312,9 +418,7 @@ pub(super) fn read_entry(
     entry: &PdfObject,
 ) -> Result<(TextBoxModel, TextBoxStyle, bool), EngineError> {
     let foreign = || EngineError::InvalidEdit("a text box that is not the app's");
-    if int(entry, "V")? != VERSION {
-        return Err(foreign());
-    }
+    check_version(entry)?;
     let text = from_utf16(&field(entry, "Text")?.as_bytes()?).ok_or_else(foreign)?;
     let font = from_utf16(&field(entry, "Font")?.as_bytes()?).ok_or_else(foreign)?;
     let base = String::from_utf8(field(entry, "Base")?.as_name()?).map_err(|_| foreign())?;

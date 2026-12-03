@@ -19,6 +19,8 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { defaultCalloutForRect, keepCalloutMoveOnPage } from "@/features/annotations/callout";
+import { CalloutHandles } from "@/features/annotations/CalloutHandles";
 import {
   InlineTextEditor,
   type InlineTextDraft,
@@ -61,6 +63,7 @@ import { strings } from "@/i18n";
 import {
   LIMITS,
   type AnnotationId,
+  type CalloutLine,
   type DocumentId,
   type Edit,
   type FontId,
@@ -219,7 +222,11 @@ export function PageAnnotations({
   useEffect(() => {
     if (inlineTarget !== null) return;
     if (chosen !== null && chosenBtnRef.current && document.activeElement !== chosenBtnRef.current) {
-      if (!document.activeElement?.closest('[role="dialog"], [data-inline-text-editor], [data-text-box-toolbar]')) {
+      if (
+        !document.activeElement?.closest(
+          '[role="dialog"], [data-inline-text-editor], [data-text-box-toolbar], [data-callout-handles]',
+        )
+      ) {
         chosenBtnRef.current.focus();
       }
     }
@@ -249,6 +256,8 @@ export function PageAnnotations({
     change({ kind: "setShapeVertices", page: index, annotation: annotation.id, vertices });
   const setShapeCloudy = (annotation: PageAnnotation, cloudy: boolean) =>
     change({ kind: "setShapeCloudy", page: index, annotation: annotation.id, cloudy });
+  const setTextBoxCallout = (annotation: PageAnnotation, callout: CalloutLine | null) =>
+    change({ kind: "setTextBoxCallout", page: index, annotation: annotation.id, callout });
   // A picture is turned to an angle (B3-01), not by a step on top of what the page last heard.
   const turnTo = (annotation: PageAnnotation, degrees: number) =>
     change({ kind: "setPictureAngle", page: index, annotation: annotation.id, degrees: normalizeAngle(degrees) });
@@ -308,7 +317,17 @@ export function PageAnnotations({
           }
         }
       } else {
-        place(annotation, keptOnPage(rectOfBox(moved(area, dx * step, dy * step), page, rotation, box), page));
+        const movedRect = rectOfBox(moved(area, dx * step, dy * step), page, rotation, box);
+        const nextRect = annotation.callout
+          ? keepCalloutMoveOnPage(
+              annotation.rect,
+              annotation.callout,
+              movedRect.x0 - annotation.rect.x0,
+              movedRect.y0 - annotation.rect.y0,
+              page,
+            )
+          : keptOnPage(movedRect, page);
+        place(annotation, nextRect);
       }
     }
   };
@@ -359,6 +378,7 @@ export function PageAnnotations({
                   : undefined
               }
               data-annotation={annotation.kind}
+              data-callout={annotation.callout ? "true" : undefined}
               title={annotation.kind === "redaction" ? t.kind.redaction : undefined}
               // The pointer goes through: a click is found by position (DocumentView).
               // While inline-editing this text box, keep the outline button mounted (invisible) so
@@ -419,6 +439,18 @@ export function PageAnnotations({
                 onTurn={(degrees) => turnTo(annotation, degrees)}
               />
             )}
+            {isChosen && !isEditingThis && movable && annotation.callout && (
+              <CalloutHandles
+                annotation={annotation}
+                callout={annotation.callout}
+                page={page}
+                rotation={rotation}
+                box={box}
+                fresh={fresh}
+                onCallout={(callout) => setTextBoxCallout(annotation, callout)}
+                onRelease={onRelease}
+              />
+            )}
             {isChosen && !isEditingThis && annotation.kind === "textBox" && api?.getTextBox && api.getFonts ? (
               <SelectedTextBoxToolbar
                 annotation={annotation}
@@ -429,6 +461,21 @@ export function PageAnnotations({
                 api={api}
                 allowed={onEdit !== undefined && fresh}
                 onEditTextBox={editTextBox ? () => editTextBox(annotation) : undefined}
+                onToggleCallout={() =>
+                  setTextBoxCallout(
+                    annotation,
+                    annotation.callout ? null : defaultCalloutForRect(annotation.rect, page),
+                  )
+                }
+                onToggleCalloutArrow={
+                  annotation.callout
+                    ? () =>
+                        setTextBoxCallout(annotation, {
+                          ...annotation.callout!,
+                          arrow: !annotation.callout!.arrow,
+                        })
+                    : undefined
+                }
                 onDelete={() => remove(annotation)}
                 onApply={change}
                 onProblem={onProblem}
@@ -464,6 +511,24 @@ export function PageAnnotations({
                   }
                   onEditNote={() => editNote(annotation)}
                   onEditTextBox={editTextBox ? () => editTextBox(annotation) : undefined}
+                  onToggleCallout={
+                    annotation.kind === "textBox"
+                      ? () =>
+                          setTextBoxCallout(
+                            annotation,
+                            annotation.callout ? null : defaultCalloutForRect(annotation.rect, page),
+                          )
+                      : undefined
+                  }
+                  onToggleCalloutArrow={
+                    annotation.kind === "textBox" && annotation.callout
+                      ? () =>
+                          setTextBoxCallout(annotation, {
+                            ...annotation.callout!,
+                            arrow: !annotation.callout!.arrow,
+                          })
+                      : undefined
+                  }
                   onTurn={
                     annotation.picture
                       ? (by) => turnTo(annotation, (annotation.picture?.angle ?? 0) + by)
@@ -522,6 +587,8 @@ type SelectedTextBoxToolbarProps = {
   api: AnnotationsApi;
   allowed: boolean;
   onEditTextBox?: () => void;
+  onToggleCallout: () => void;
+  onToggleCalloutArrow?: () => void;
   onDelete: () => void;
   onApply: (edit: Edit) => void;
   onProblem?: (text: string) => void;
@@ -543,6 +610,8 @@ function SelectedTextBoxToolbar({
   api,
   allowed,
   onEditTextBox,
+  onToggleCallout,
+  onToggleCalloutArrow,
   onDelete,
   onApply,
   onProblem,
@@ -706,6 +775,10 @@ function SelectedTextBoxToolbar({
       onColorChange={(color: Rgb) => applyStyle({ ...style, color })}
       onAlignChange={(align: TextAlign) => applyStyle({ ...style, align })}
       onEdit={onEditTextBox}
+      hasCallout={Boolean(annotation.callout)}
+      calloutArrow={annotation.callout?.arrow ?? true}
+      onToggleCallout={onToggleCallout}
+      onToggleCalloutArrow={onToggleCalloutArrow}
       onDelete={onDelete}
       statusNotes={statusNotes}
       problem={problem}
@@ -739,6 +812,8 @@ type AnnotationToolbarProps = {
   onShapeCloudy?: (cloudy: boolean) => void;
   onEditNote: () => void;
   onEditTextBox?: () => void;
+  onToggleCallout?: () => void;
+  onToggleCalloutArrow?: () => void;
   /** Turns the picture by so many degrees (B3-01); given only for a picture stamp. */
   onTurn?: (by: number) => void;
   onDelete: () => void;
@@ -756,6 +831,8 @@ function AnnotationToolbar({
   onShapeCloudy,
   onEditNote,
   onEditTextBox,
+  onToggleCallout,
+  onToggleCalloutArrow,
   onTurn,
   onDelete,
   onKeyDown,
@@ -869,8 +946,36 @@ function AnnotationToolbar({
       {annotation.kind === "textBox" && (
         <>
           <span className="min-w-0 truncate px-1" title={annotation.text ?? undefined}>
-            {annotation.text ?? t.kind.textBox}
+            {annotation.text ?? (annotation.callout ? t.kind.callout : t.kind.textBox)}
           </span>
+          {onToggleCallout && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-pressed={Boolean(annotation.callout)}
+              title={why ?? (annotation.callout ? t.removeCallout : t.addCallout)}
+              disabled={!allowed}
+              onClick={onToggleCallout}
+              className="h-7 px-2 text-xs aria-pressed:bg-accent"
+            >
+              {annotation.callout ? t.removeCallout : t.addCallout}
+            </Button>
+          )}
+          {annotation.callout && onToggleCalloutArrow && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-pressed={annotation.callout.arrow}
+              title={why ?? t.calloutArrow}
+              disabled={!allowed}
+              onClick={onToggleCalloutArrow}
+              className="h-7 px-2 text-xs aria-pressed:bg-accent"
+            >
+              {t.calloutArrow}
+            </Button>
+          )}
           {onEditTextBox && (
             <Button
               variant="ghost"

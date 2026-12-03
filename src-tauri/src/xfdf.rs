@@ -228,6 +228,28 @@ fn format_annotation(out: &mut String, item: &ExportedAnnotation) {
                 };
                 attrs.push(format!("justification=\"{just}\""));
             }
+            if let Some(ref callout) = item.callout
+                && !callout.is_empty()
+            {
+                attrs.push("intent=\"FreeTextCallout\"".to_string());
+                let coords: Vec<String> = callout
+                    .iter()
+                    .flat_map(|p| [format_coord(p[0]), format_coord(p[1])])
+                    .collect();
+                attrs.push(format!("callout=\"{}\"", coords.join(",")));
+                if let Some([head, _]) = item.line_endings {
+                    attrs.push(format!("head=\"{}\"", line_ending_name(head)));
+                }
+                if let Some(fringe) = item.fringe {
+                    attrs.push(format!(
+                        "fringe=\"{},{},{},{}\"",
+                        format_coord(fringe[0]),
+                        format_coord(fringe[1]),
+                        format_coord(fringe[2]),
+                        format_coord(fringe[3])
+                    ));
+                }
+            }
         }
         ExportedAnnotationKind::Ink | ExportedAnnotationKind::Ellipse => {}
         ExportedAnnotationKind::Rectangle | ExportedAnnotationKind::Polygon => {
@@ -383,6 +405,8 @@ mod tests {
                     text_style: None,
                     vertices: vec![],
                     cloudy: false,
+                    callout: None,
+                    fringe: None,
                 },
                 ExportedAnnotation {
                     kind: ExportedAnnotationKind::Note,
@@ -405,6 +429,8 @@ mod tests {
                     text_style: None,
                     vertices: vec![],
                     cloudy: false,
+                    callout: None,
+                    fringe: None,
                 },
                 ExportedAnnotation {
                     kind: ExportedAnnotationKind::Line,
@@ -427,6 +453,8 @@ mod tests {
                     text_style: None,
                     vertices: vec![],
                     cloudy: false,
+                    callout: None,
+                    fringe: None,
                 },
                 ExportedAnnotation {
                     kind: ExportedAnnotationKind::Polygon,
@@ -449,6 +477,8 @@ mod tests {
                     text_style: None,
                     vertices: vec![[50.0, 642.0], [150.0, 642.0], [100.0, 742.0]],
                     cloudy: true,
+                    callout: None,
+                    fringe: None,
                 },
                 ExportedAnnotation {
                     kind: ExportedAnnotationKind::PolyLine,
@@ -471,6 +501,36 @@ mod tests {
                     text_style: None,
                     vertices: vec![[200.0, 732.0], [320.0, 712.0]],
                     cloudy: false,
+                    callout: None,
+                    fringe: None,
+                },
+                ExportedAnnotation {
+                    kind: ExportedAnnotationKind::TextBox,
+                    page: 1,
+                    rect: [98.5, 570.5, 420.0, 652.0],
+                    name: "pdf-reader-2-4".to_string(),
+                    in_reply_to: None,
+                    color: None,
+                    interior: None,
+                    opacity: None,
+                    width: Some(1.5),
+                    print: true,
+                    hidden: false,
+                    icon: None,
+                    contents: Some("Callout text".to_string()),
+                    quads: vec![],
+                    ink: vec![],
+                    line: None,
+                    line_endings: Some([ExportedLineEnding::OpenArrow, ExportedLineEnding::None]),
+                    text_style: Some(ipc_contract::worker::ExportedTextStyle {
+                        size: 14.0,
+                        color: [26, 51, 153],
+                        justification: 0,
+                    }),
+                    vertices: vec![],
+                    cloudy: false,
+                    callout: Some(vec![[100.0, 572.0], [220.0, 627.0], [260.0, 627.0]]),
+                    fringe: Some([161.5, 31.5, 0.0, 0.0]),
                 },
             ],
             skipped: 1,
@@ -488,6 +548,8 @@ mod tests {
         assert!(result.contains("<vertices>50,642;150,642;100,742</vertices>"));
         assert!(result.contains(r##"<polyline page="1" rect="200,600,320,734" flags="print" name="pdf-reader-2-3" color="#008000">"##));
         assert!(result.contains("<vertices>200,732;320,712</vertices>"));
+        assert!(result.contains(r##"<freetext page="1" rect="98.5,570.5,420,652" flags="print" name="pdf-reader-2-4" width="1.5" justification="left" intent="FreeTextCallout" callout="100,572,220,627,260,627" head="OpenArrow" fringe="161.5,31.5,0,0">"##));
+        assert!(result.contains("<contents>Callout text</contents>"));
         assert!(result.ends_with("</annots>\n<f href=\"sample.pdf\"/>\n</xfdf>\n"));
 
         // Privacy checks: no author, no dates, no subject, no IDs
