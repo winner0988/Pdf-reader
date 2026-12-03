@@ -273,6 +273,105 @@ pub struct SourceId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub struct MergeSourceId(pub u32);
 
+/// One prepared source PDF in the multi-file merge list (B5-03, ADR 0032): no paths, only
+/// display name, page count, outline stats, and warning flags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeSourceItem {
+    pub id: MergeSourceId,
+    /// File name for display only (never a path).
+    pub display_name: String,
+    /// Default bookmark title (file stem, cleaned).
+    pub default_title: String,
+    pub pages: u32,
+    pub outline_items: u32,
+    pub outline_max_depth: u16,
+    pub outline_truncated: bool,
+    pub encrypted: bool,
+    pub signed: bool,
+    pub sensitive: bool,
+    pub has_layers: bool,
+    /// True when the file is currently open in a tab with unsaved changes.
+    pub has_unsaved_changes: bool,
+}
+
+/// A file that could not be added to the multi-file merge list (B5-03, ADR 0032).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeSkippedSource {
+    /// File name for display only (never a path).
+    pub display_name: String,
+    pub code: ErrorCode,
+}
+
+/// An encrypted source waiting for its password before being added to the merge list (B5-03).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergePasswordPrompt {
+    /// File name for display only (never a path).
+    pub display_name: String,
+    /// True when the previous password attempt was wrong.
+    pub wrong_password: bool,
+}
+
+/// Outcome of adding files or unlocking a pending encrypted source for merge (B5-03, ADR 0032).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeAddOutcome {
+    pub added: Vec<MergeSourceItem>,
+    pub skipped: Vec<MergeSkippedSource>,
+    pub needs_password: Option<MergePasswordPrompt>,
+}
+
+/// Arguments of `unlock_merge_source` (B5-03, ADR 0032): `None` skips the pending encrypted file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MergeUnlockArgs {
+    pub password: Option<Password>,
+}
+
+/// Arguments of `remove_merge_source` (B5-03, ADR 0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MergeRemoveArgs {
+    pub source: MergeSourceId,
+}
+
+/// One source in the order chosen for merging, with its bookmark title (B5-03, ADR 0032).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MergeSourceOrder {
+    pub source: MergeSourceId,
+    pub title: String,
+}
+
+/// Arguments of `run_merge_pdfs` (B5-03, ADR 0032).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MergeRunArgs {
+    pub sources: Vec<MergeSourceOrder>,
+    pub include_source_bookmark: bool,
+    pub mark_sensitive: bool,
+}
+
+/// Progress updates sent on the `run_merge_pdfs` channel (B5-03, ADR 0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum MergeProgressEvent {
+    Appending { current: u32, total: u32 },
+    Writing,
+}
+
+/// Outcome of `run_merge_pdfs` when the merged file was written (B5-03, ADR 0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeResult {
+    pub pages: u32,
+    /// True when the user asked to mark the merged file as sensitive, but reading the new file
+    /// back did not find the expected identifier: the file was NOT added to `sensitive.json`.
+    pub sensitive_mark_failed: bool,
+}
+
 /// What `pick_pages_source` tells of the file the user chose (B2-06).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

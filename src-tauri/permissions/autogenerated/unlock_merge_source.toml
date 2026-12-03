@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-unlock-merge-source"
+description = "Enables the unlock_merge_source command without any pre-configured scope."
+commands.allow = ["unlock_merge_source"]
+
+[[permission]]
+identifier = "deny-unlock-merge-source"
+description = "Denies the unlock_merge_source command without any pre-configured scope."
+commands.deny = ["unlock_merge_source"]

@@ -960,6 +960,53 @@ impl Validate for WorkerResponse {
     }
 }
 
+impl Validate for crate::types::MergeUnlockArgs {
+    fn validate(&self) -> Result<(), ValidationError> {
+        if let Some(ref password) = self.password {
+            check_password(password)?;
+        }
+        Ok(())
+    }
+}
+
+impl Validate for crate::types::MergeRemoveArgs {
+    fn validate(&self) -> Result<(), ValidationError> {
+        Ok(())
+    }
+}
+
+impl Validate for crate::types::MergeRunArgs {
+    fn validate(&self) -> Result<(), ValidationError> {
+        if self.sources.len() < 2 || self.sources.len() > MAX_MERGE_SOURCES {
+            return Err(ValidationError::OutOfRange {
+                what: "merge sources",
+            });
+        }
+        let mut seen = HashSet::with_capacity(self.sources.len());
+        for item in &self.sources {
+            if !seen.insert(item.source) {
+                return Err(ValidationError::Invalid {
+                    what: "merge sources",
+                    reason: "a source appears twice",
+                });
+            }
+            if self.include_source_bookmark {
+                check_text("bookmark title", &item.title, MAX_TEXT_BYTES)?;
+                check_clean("bookmark title", &item.title)?;
+                if item.title.trim().is_empty() {
+                    return Err(ValidationError::Invalid {
+                        what: "bookmark title",
+                        reason: "is blank",
+                    });
+                }
+            } else {
+                check_text("bookmark title", &item.title, MAX_TEXT_BYTES)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Validate for crate::types::RecognisedWord {
     fn validate(&self) -> Result<(), ValidationError> {
         self.rect.validate()?;

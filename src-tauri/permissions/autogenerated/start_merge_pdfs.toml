@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-start-merge-pdfs"
+description = "Enables the start_merge_pdfs command without any pre-configured scope."
+commands.allow = ["start_merge_pdfs"]
+
+[[permission]]
+identifier = "deny-start-merge-pdfs"
+description = "Denies the start_merge_pdfs command without any pre-configured scope."
+commands.deny = ["start_merge_pdfs"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cancel-merge-pdfs"
+description = "Enables the cancel_merge_pdfs command without any pre-configured scope."
+commands.allow = ["cancel_merge_pdfs"]
+
+[[permission]]
+identifier = "deny-cancel-merge-pdfs"
+description = "Denies the cancel_merge_pdfs command without any pre-configured scope."
+commands.deny = ["cancel_merge_pdfs"]
