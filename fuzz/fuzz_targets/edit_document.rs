@@ -683,6 +683,7 @@ fuzz_target!(|data: &[u8]| {
                     expected,
                     text,
                     model: with_model.then_some(TextBoxModelId(1)),
+                    ocr_lines: None,
                 }
             }
         };

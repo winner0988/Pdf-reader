@@ -608,6 +608,17 @@ impl Documents {
     /// tab's new state: the document has a new id, its pages as they are now, and `unsaved`.
     /// Only `save` writes the file.
     pub fn apply_edit(&self, args: &EditArgs) -> Result<OpenEvent, IpcError> {
+        if matches!(
+            &args.edit,
+            Edit::EditTextLine {
+                ocr_lines: Some(_),
+                ..
+            }
+        ) {
+            return Err(invalid_argument(
+                "recognised text lines cannot be supplied by the caller",
+            ));
+        }
         args.validate().map_err(invalid_argument)?;
         let ((), event) = self.change_document(args.doc, |document| {
             let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
@@ -617,11 +628,47 @@ impl Documents {
                 document.info.permissions,
                 &|source| document.sources.pages(source),
             )?;
+            let mut recorded_edit = args.edit.clone();
+            if let Edit::EditTextLine {
+                page, ocr_lines, ..
+            } = &mut recorded_edit
+            {
+                let page_index = *page;
+                let response = request(document, |request, doc| WorkerRequest::GetOcrPageText {
+                    request,
+                    doc,
+                    page_index,
+                })?;
+                let WorkerResponse::OcrPageText {
+                    page_index: answered,
+                    text,
+                    ..
+                } = response
+                else {
+                    return Err(unexpected_on(document, "GetOcrPageText"));
+                };
+                if answered != page_index {
+                    return Err(IpcError {
+                        code: ErrorCode::ProtocolViolation,
+                        message: "OCR page text does not match the requested page".to_owned(),
+                    });
+                }
+                if let Some(page_text) = text {
+                    page_text
+                        .validate()
+                        .and_then(|()| ipc_contract::validate::check_ocr_edit_lines(&page_text.lines))
+                        .map_err(|error| IpcError {
+                            code: ErrorCode::ProtocolViolation,
+                            message: error.to_string(),
+                        })?;
+                    *ocr_lines = Some(page_text.lines);
+                }
+            }
             let edit = worker_edit(
                 &document.sources,
                 &document.pictures,
                 &document.text_boxes,
-                &args.edit,
+                &recorded_edit,
             )?;
             if !document.history.has_room() {
                 return Err(IpcError {
@@ -631,7 +678,7 @@ impl Documents {
             }
             // The crash recovery journal must be able to keep it too (B2-13).
             let mut edits = document.history.applied().to_vec();
-            edits.push(args.edit.clone());
+            edits.push(recorded_edit.clone());
             let (kept, lost) = journalled(&edits);
             let pictures = document.pictures.used_by(kept);
             let text_boxes = document.text_boxes.used_by(kept);
@@ -659,7 +706,7 @@ impl Documents {
             if pages.len() != expected_pages as usize {
                 return Err(unexpected_on(document, "Edit"));
             }
-            document.history.push(args.edit.clone());
+            document.history.push(recorded_edit);
             document.edit_count += 1;
             document.info.pages = pages;
             document.info.page_labels = page_labels;
@@ -9438,7 +9485,7 @@ mod with_worker {
     ) -> ipc_contract::types::EditableLine {
         use ipc_contract::types::EditableLinesPage;
         match documents.editable_lines(doc, 0).unwrap() {
-            EditableLinesPage::Usable { lines } => lines
+            EditableLinesPage::Usable { lines, .. } => lines
                 .into_iter()
                 .find(|line| line.text == text)
                 .unwrap_or_else(|| panic!("no line {text:?}")),
@@ -9457,6 +9504,7 @@ mod with_worker {
             expected: line.text.clone(),
             text: text.to_owned(),
             model,
+            ocr_lines: None,
         }
     }
 
@@ -9541,6 +9589,7 @@ mod with_worker {
             expected: "Words".to_owned(),
             text: "Other words".to_owned(),
             model: None,
+            ocr_lines: None,
         };
         assert_eq!(
             documents

@@ -69,7 +69,7 @@ fn lines_page(host: &mut WorkerHost, doc: DocumentId, page_index: u32) -> Editab
 
 fn lines(host: &mut WorkerHost, doc: DocumentId, page_index: u32) -> Vec<EditableLine> {
     match lines_page(host, doc, page_index) {
-        EditableLinesPage::Usable { lines } => lines,
+        EditableLinesPage::Usable { lines, .. } => lines,
         EditableLinesPage::Unusable { reason } => panic!("page {page_index}: {reason:?}"),
     }
 }
@@ -121,6 +121,7 @@ fn edit(
         expected: line.text.clone(),
         text: text.to_owned(),
         model,
+        ocr_lines: None,
     };
     match host.request(|request| WorkerRequest::Edit { request, doc, edit })? {
         WorkerResponse::Edited { .. } => Ok(()),
@@ -962,13 +963,19 @@ fn memory_ocr_only_page_reports_memory_ocr_only_without_scanned_lines() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 
-    // With only in-memory OCR text, GetEditableLines must report MemoryOcrOnly.
-    assert_eq!(
-        lines_page(&mut host, doc, 0),
-        EditableLinesPage::Unusable {
-            reason: EditableLinesUnusable::MemoryOcrOnly,
+    // With only in-memory OCR text, GetEditableLines lists scanned lines with memory_ocr = true (ADR 0037).
+    match lines_page(&mut host, doc, 0) {
+        EditableLinesPage::Usable { lines, memory_ocr } => {
+            assert!(memory_ocr, "expected memory_ocr = true");
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.scanned && l.refusal.is_none() && l.text.contains("PRIVACY")),
+                "expected editable scanned OCR line, got {lines:?}"
+            );
         }
-    );
+        other => panic!("expected Usable memory-OCR lines, got {other:?}"),
+    }
 
     // Saving as a searchable copy writes a GlyphLessFont 3 Tr text layer (per-char Tz);
     // opening that copy must expose unsplit editable scanned lines that can be edited.
@@ -1414,4 +1421,84 @@ trailer << /Size 6 /Root 1 0 R >>\nstartxref\n505\n%%EOF\n";
     let mad = sum as f64 / count as f64;
     eprintln!("200dpi realistic JPEG outside MAD = {mad:.5}");
     assert!(mad < 0.02, "outside MAD too high: {mad:.5}");
+}
+
+#[test]
+fn memory_ocr_page_lists_editable_scanned_lines_for_adr0037() {
+    let eng_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../src-tauri/resources/tessdata/eng.traineddata");
+    let eng_data = std::fs::read(&eng_path).expect("read eng.traineddata");
+
+    let (_, _, _, raw_1bit, w, h) = page_image(&corpus("benign/scanned-text.pdf"), 0);
+    let flate_1bit = flate_bytes(&raw_1bit);
+    let scan_only_pdf = single_scan_pdf(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode"
+        ),
+        &flate_1bit,
+        "q 612 0 0 792 0 0 cm /Im1 Do Q\n",
+        &[],
+        "",
+        "",
+    );
+    let scan_guard = common::temp_pdf("scanned-ocr-adr0037-red", &scan_only_pdf);
+
+    let mut host = new_host();
+    let doc = open(&mut host, &scan_guard);
+
+    match host
+        .request(|request| WorkerRequest::OcrLoad {
+            request,
+            language: "eng".to_owned(),
+            data: eng_data,
+        })
+        .expect("OcrLoad")
+    {
+        WorkerResponse::OcrLoaded { .. } => {}
+        other => panic!("unexpected OcrLoad response: {other:?}"),
+    }
+    match host
+        .request(|request| WorkerRequest::OcrPage {
+            request,
+            doc,
+            page_index: 0,
+            max_millis: 60_000,
+        })
+        .expect("OcrPage")
+    {
+        WorkerResponse::OcrChecked {
+            state: OcrPageState::Queued,
+            ..
+        } => {}
+        other => panic!("unexpected OcrPage response: {other:?}"),
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        match host
+            .request(|request| WorkerRequest::OcrPoll { request })
+            .expect("OcrPoll")
+        {
+            WorkerResponse::OcrPolled {
+                finished, waiting, ..
+            } => {
+                if !finished.is_empty() || waiting == 0 {
+                    break;
+                }
+            }
+            other => panic!("unexpected OcrPoll response: {other:?}"),
+        }
+        assert!(std::time::Instant::now() < deadline, "OCR timed out");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    let page = lines_page(&mut host, doc, 0);
+    let EditableLinesPage::Usable { lines, .. } = page else {
+        panic!("expected Usable scanned lines for memory-OCR page, got {page:?}");
+    };
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.scanned && l.refusal.is_none() && l.text.contains("PRIVACY")),
+        "expected editable PRIVACY line, got {lines:?}"
+    );
 }

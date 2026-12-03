@@ -19,7 +19,7 @@ use crate::types::{
     PdfDate, PersonalDataMatches, Point, RasterRegion, Rect, RedactionCheck, RedactionSummary,
     RequestId, Restrictions, Rgb, Rotation, SanitizeOptions, SanitizeReport, SearchHit,
     SearchableSkippedPage, SecurityReport, Shape, SignatureReport, SourceId, StampImageId,
-    StampName, TextBoxInfo, TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark,
+    StampName, TextBoxInfo, TextBoxModelId, TextBoxStyle, TextLine, TextMarkKind, Watermark,
     WatermarkContent, WatermarkPages, WatermarkPlace, format_bates_value, resolve_marked_pages,
 };
 
@@ -796,13 +796,17 @@ pub enum WorkerEdit {
         text: String,
     },
     /// As [`Edit::EditTextLine`], with the model itself when there is one: `None` sets the words
-    /// in the line's own font (B7-13, #750, ADR 0036).
+    /// in the line's own font (B7-13, #750, ADR 0036). When `ocr_lines` is `Some` (ADR 0037,
+    /// #751), the page has no text of its own and the worker edits the target OCR line while
+    /// writing the remaining horizontal OCR lines as an invisible `3 Tr` text layer.
     EditTextLine {
         page: u32,
         line: u32,
         expected: String,
         text: String,
         model: Option<TextBoxModel>,
+        #[serde(default)]
+        ocr_lines: Option<Vec<TextLine>>,
     },
 }
 
@@ -1128,6 +1132,7 @@ impl WorkerEdit {
                 expected,
                 text,
                 model,
+                ocr_lines,
             } => WorkerEdit::EditTextLine {
                 page: *page,
                 line: *line,
@@ -1137,6 +1142,7 @@ impl WorkerEdit {
                     Some(id) => Some(text_box(*id).ok_or(UnknownFile::TextBox)?),
                     None => None,
                 },
+                ocr_lines: ocr_lines.clone(),
             },
         })
     }
@@ -1570,6 +1576,13 @@ pub enum WorkerRequest {
         expected: String,
         text: String,
     },
+    /// Returns the in-memory OCR text of `page_index` only when the page has no text of its own
+    /// (ADR 0037, #751); never includes text-box annotations. Answered by `OcrPageText`.
+    GetOcrPageText {
+        request: RequestId,
+        doc: DocumentId,
+        page_index: u32,
+    },
     Shutdown,
 }
 
@@ -1818,6 +1831,13 @@ pub enum WorkerResponse {
     EditableLineChecked {
         request: RequestId,
         check: EditableLineCheck,
+    },
+    /// The answer to `GetOcrPageText` (ADR 0037, #751): `Some` when the page has no own text and
+    /// has non-empty in-memory OCR text, else `None`.
+    OcrPageText {
+        request: RequestId,
+        page_index: u32,
+        text: Option<PageText>,
     },
     Error {
         request: Option<RequestId>,
