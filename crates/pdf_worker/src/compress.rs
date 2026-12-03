@@ -27,7 +27,9 @@ use std::time::{Duration, Instant};
 
 use ipc_contract::limits::{MAX_COMPRESS_SIDE_PX, MIN_COMPRESS_SIDE_PX};
 use ipc_contract::types::ImageQuality;
-use jpeg_encoder::{ChromaSubsamplingMethod, ColorType, Encoder};
+use jpeg_encoder::{
+    ChromaSubsamplingMethod, ColorType, Encoder, QuantizationTableType, SamplingFactor,
+};
 use mupdf::pdf::{PdfDocument, PdfObject};
 use mupdf::{Buffer, Image};
 
@@ -35,10 +37,10 @@ use crate::engine::EngineError;
 
 /// A picture with more pixels than this stays as it is: decoding and shrinking one takes memory
 /// and time the worker has other uses for (36 megapixels are 108 MB as RGB).
-const MAX_PIXELS: u64 = 36_000_000;
+pub(crate) const MAX_PIXELS: u64 = 36_000_000;
 
 /// The longest side of a JPEG, in pixels.
-const MAX_SIDE: u64 = 65_535;
+pub(crate) const MAX_SIDE: u64 = 65_535;
 
 /// How long all the pictures may take. The request has 5 minutes (`worker_host::SAVE_TIMEOUT`) to
 /// write the copy as well; a picture not looked at by then is left as it is.
@@ -170,7 +172,7 @@ fn named(object: &PdfObject, key: &str) -> Option<Vec<u8>> {
 }
 
 /// The whole number under `key`, if there is one.
-fn whole_number(object: &PdfObject, key: &str) -> Result<Option<i64>, mupdf::Error> {
+pub(crate) fn whole_number(object: &PdfObject, key: &str) -> Result<Option<i64>, mupdf::Error> {
     match object.get_dict(key)? {
         Some(value) if value.is_int()? => Ok(Some(i64::from(value.as_int()?))),
         _ => Ok(None),
@@ -275,7 +277,7 @@ pub(crate) fn filters(object: &PdfObject) -> Result<Option<Vec<Vec<u8>>>, mupdf:
 
 /// How many samples a pixel of `object` has, when its colour space is one gray sample or three
 /// colour samples; none for a palette, for CMYK, for Lab and for the rest.
-fn components(object: &PdfObject) -> Result<Option<u64>, mupdf::Error> {
+pub(crate) fn components(object: &PdfObject) -> Result<Option<u64>, mupdf::Error> {
     let Some(space) = object.get_dict("ColorSpace")? else {
         return Ok(None);
     };
@@ -414,6 +416,167 @@ fn encode(
         ColorType::Luma
     };
     encoder.encode(samples, width, height, color).ok()?;
+    Some(jpeg)
+}
+
+/// Zigzag index order in a JPEG DQT segment (ITU-T T.81 Figure A.6).
+const JPEG_ZIGZAG: [usize; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
+    13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
+    52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+];
+
+/// Quantization tables (natural row-major order) and chroma sampling parsed from an existing JPEG.
+struct SourceJpegParams {
+    luma_q: [u16; 64],
+    chroma_q: Option<[u16; 64]>,
+    sampling: Option<SamplingFactor>,
+}
+
+/// Reads the quantization tables (`DQT`) and chroma sampling (`SOF0`–`SOF2`) of `jpeg`, if clean
+/// and well-formed, so re-encoding a locally edited scan matches the original quantization grid.
+fn parse_jpeg_params(jpeg: &[u8]) -> Option<SourceJpegParams> {
+    if jpeg.len() < 4 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
+        return None;
+    }
+    let mut tables: [Option<[u16; 64]>; 4] = [None; 4];
+    let mut comp_info: Vec<(u8, u8, u8)> = Vec::new();
+    let mut i = 2usize;
+    while i + 1 < jpeg.len() {
+        if jpeg[i] != 0xFF {
+            return None;
+        }
+        while i < jpeg.len() && jpeg[i] == 0xFF {
+            i += 1;
+        }
+        if i >= jpeg.len() {
+            break;
+        }
+        let marker = jpeg[i];
+        i += 1;
+        // Stop at EOI or SOS (entropy-coded scan data follows SOS).
+        if marker == 0xD9 || marker == 0xDA {
+            break;
+        }
+        // Standalone markers without length.
+        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+            continue;
+        }
+        if i + 2 > jpeg.len() {
+            break;
+        }
+        let seg_len = usize::from(u16::from_be_bytes([jpeg[i], jpeg[i + 1]]));
+        if seg_len < 2 || i + seg_len > jpeg.len() {
+            break;
+        }
+        let body = &jpeg[i + 2..i + seg_len];
+        i += seg_len;
+        if marker == 0xDB {
+            let mut pos = 0usize;
+            while pos < body.len() {
+                let pq_tq = body[pos];
+                pos += 1;
+                let pq = pq_tq >> 4;
+                let tq = usize::from(pq_tq & 0x0F);
+                if tq >= 4 {
+                    return None;
+                }
+                let mut natural = [1u16; 64];
+                if pq == 0 {
+                    if pos + 64 > body.len() {
+                        return None;
+                    }
+                    for (z, &dst) in JPEG_ZIGZAG.iter().enumerate() {
+                        natural[dst] = u16::from(body[pos + z]).clamp(1, 255);
+                    }
+                    pos += 64;
+                } else if pq == 1 {
+                    if pos + 128 > body.len() {
+                        return None;
+                    }
+                    for (z, &dst) in JPEG_ZIGZAG.iter().enumerate() {
+                        let val = u16::from_be_bytes([body[pos + 2 * z], body[pos + 2 * z + 1]]);
+                        natural[dst] = val.clamp(1, 255);
+                    }
+                    pos += 128;
+                } else {
+                    return None;
+                }
+                tables[tq] = Some(natural);
+            }
+        } else if matches!(marker, 0xC0..=0xC2) && body.len() >= 6 {
+            let nf = usize::from(body[5]);
+            if body.len() >= 6 + nf * 3 {
+                comp_info.clear();
+                for c in 0..nf {
+                    let hv = body[6 + c * 3 + 1];
+                    let tq = body[6 + c * 3 + 2];
+                    comp_info.push((hv >> 4, hv & 0x0F, tq));
+                }
+            }
+        }
+    }
+    let &(h0, v0, tq0) = comp_info.first()?;
+    let luma_q = tables.get(usize::from(tq0)).copied().flatten()?;
+    let chroma_q = comp_info
+        .get(1)
+        .and_then(|&(_, _, tq)| tables.get(usize::from(tq)).copied().flatten());
+    let sampling = if comp_info.len() == 3 {
+        let (h1, v1, _) = comp_info[1];
+        let (h2, v2, _) = comp_info[2];
+        if h1 == 1 && v1 == 1 && h2 == 1 && v2 == 1 {
+            SamplingFactor::from_factors(h0, v0)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Some(SourceJpegParams {
+        luma_q,
+        chroma_q,
+        sampling,
+    })
+}
+
+/// Encodes `samples` (`channels` bytes per pixel, rows without padding) as JPEG using the
+/// quantization tables and chroma sampling of `original_jpeg` when parseable, falling back to
+/// `fallback_quality` otherwise (B7-14, #751). Deterministic for identical input.
+pub(crate) fn encode_jpeg_preserving(
+    samples: &[u8],
+    width: usize,
+    height: usize,
+    channels: usize,
+    original_jpeg: &[u8],
+    fallback_quality: u8,
+) -> Option<Vec<u8>> {
+    let (w, h) = (u16::try_from(width).ok()?, u16::try_from(height).ok()?);
+    let mut jpeg = Vec::new();
+    let mut encoder = Encoder::new(&mut jpeg, fallback_quality);
+    encoder.set_optimized_huffman_tables(true);
+    encoder.set_chroma_subsampling_method(ChromaSubsamplingMethod::Average);
+    if let Some(params) = parse_jpeg_params(original_jpeg) {
+        let luma = QuantizationTableType::Custom(Box::new(params.luma_q));
+        let chroma =
+            QuantizationTableType::Custom(Box::new(params.chroma_q.unwrap_or(params.luma_q)));
+        encoder.set_quantization_tables(luma, chroma);
+        if let Some(sf) = params.sampling {
+            encoder.set_sampling_factor(sf);
+        }
+    }
+    let color = if channels == 3 {
+        ColorType::Rgb
+    } else {
+        ColorType::Luma
+    };
+    encoder.encode(samples, w, h, color).ok()?;
+    let check = Image::from_bytes(&jpeg).ok()?;
+    if usize::try_from(check.width()).ok() != Some(width)
+        || usize::try_from(check.height()).ok() != Some(height)
+        || usize::from(check.n()) != channels
+    {
+        return None;
+    }
     Some(jpeg)
 }
 
@@ -1192,5 +1355,70 @@ mod tests {
             Err(Failure::Signed)
         ));
         assert!(out.is_empty(), "nothing was written");
+    }
+
+    fn handmade_jpeg_with_sof(dqt_tq: u8, dqt_val: u8, components: &[(u8, u8, u8)]) -> Vec<u8> {
+        let mut jpeg = vec![0xFF, 0xD8];
+        // DQT (8-bit quantization table)
+        jpeg.extend_from_slice(&[0xFF, 0xDB, 0x00, 67, dqt_tq & 0x0F]);
+        jpeg.extend(std::iter::repeat_n(dqt_val, 64));
+        // SOF0
+        let sof_len = u16::try_from(8 + components.len() * 3).expect("short");
+        jpeg.extend_from_slice(&[0xFF, 0xC0]);
+        jpeg.extend_from_slice(&sof_len.to_be_bytes());
+        jpeg.push(8);
+        jpeg.extend_from_slice(&16u16.to_be_bytes());
+        jpeg.extend_from_slice(&16u16.to_be_bytes());
+        jpeg.push(u8::try_from(components.len()).expect("short"));
+        for &(id, hv, tq) in components {
+            jpeg.extend_from_slice(&[id, hv, tq]);
+        }
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        jpeg
+    }
+
+    #[test]
+    fn parse_jpeg_params_rejects_or_ignores_out_of_range_quantization_table_indices() {
+        let tq4 = handmade_jpeg_with_sof(0, 12, &[(1, 0x11, 4)]);
+        assert!(parse_jpeg_params(&tq4).is_none());
+
+        let tq255 = handmade_jpeg_with_sof(0, 12, &[(1, 0x11, 255)]);
+        assert!(parse_jpeg_params(&tq255).is_none());
+
+        let chroma_out_of_range =
+            handmade_jpeg_with_sof(0, 12, &[(1, 0x22, 0), (2, 0x11, 9), (3, 0x11, 9)]);
+        let params = parse_jpeg_params(&chroma_out_of_range).expect("luma table is valid");
+        assert_eq!(params.luma_q, [12u16; 64]);
+        assert!(params.chroma_q.is_none());
+        assert_eq!(params.sampling, Some(SamplingFactor::F_2_2));
+
+        let samples = vec![128u8; 16 * 16];
+        let encoded =
+            encode_jpeg_preserving(&samples, 16, 16, 1, &tq4, 90).expect("falls back to Q90");
+        let mut expected = Vec::new();
+        let mut encoder = Encoder::new(&mut expected, 90);
+        encoder.set_optimized_huffman_tables(true);
+        encoder.set_chroma_subsampling_method(ChromaSubsamplingMethod::Average);
+        encoder
+            .encode(&samples, 16, 16, ColorType::Luma)
+            .expect("expected Q90");
+        assert_eq!(encoded, expected);
+
+        let rgb = vec![128u8; 16 * 16 * 3];
+        let encoded_rgb = encode_jpeg_preserving(&rgb, 16, 16, 3, &chroma_out_of_range, 90)
+            .expect("uses luma table fallback for chroma");
+        let mut expected_rgb = Vec::new();
+        let mut encoder = Encoder::new(&mut expected_rgb, 90);
+        encoder.set_optimized_huffman_tables(true);
+        encoder.set_chroma_subsampling_method(ChromaSubsamplingMethod::Average);
+        encoder.set_quantization_tables(
+            QuantizationTableType::Custom(Box::new([12u16; 64])),
+            QuantizationTableType::Custom(Box::new([12u16; 64])),
+        );
+        encoder.set_sampling_factor(SamplingFactor::F_2_2);
+        encoder
+            .encode(&rgb, 16, 16, ColorType::Rgb)
+            .expect("expected luma fallback");
+        assert_eq!(encoded_rgb, expected_rgb);
     }
 }

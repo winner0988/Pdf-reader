@@ -695,33 +695,64 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             request,
             page_index: 0,
             result: EditableLinesPage::Usable {
-                lines: vec![EditableLine {
-                    id: 0,
-                    text: "Hello World".to_owned(),
-                    rect: Rect {
-                        x0: 72.0,
-                        y0: 79.1,
-                        x1: 135.4,
-                        y1: 95.6,
+                lines: vec![
+                    EditableLine {
+                        id: 0,
+                        text: "Hello World".to_owned(),
+                        rect: Rect {
+                            x0: 72.0,
+                            y0: 79.1,
+                            x1: 135.4,
+                            y1: 95.6,
+                        },
+                        quad: Quad {
+                            ul: Point { x: 72.0, y: 79.1 },
+                            ur: Point { x: 135.4, y: 79.1 },
+                            ll: Point { x: 72.0, y: 95.6 },
+                            lr: Point { x: 135.4, y: 95.6 },
+                        },
+                        size: 12.0,
+                        color: Rgb { r: 255, g: 0, b: 0 },
+                        font: EditableLineFont {
+                            name: "Helvetica".to_owned(),
+                            bold: false,
+                            italic: false,
+                            serif: false,
+                            monospaced: false,
+                        },
+                        room: 540.0,
+                        scanned: false,
+                        refusal: None,
                     },
-                    quad: Quad {
-                        ul: Point { x: 72.0, y: 79.1 },
-                        ur: Point { x: 135.4, y: 79.1 },
-                        ll: Point { x: 72.0, y: 95.6 },
-                        lr: Point { x: 135.4, y: 95.6 },
+                    EditableLine {
+                        id: 1,
+                        text: "Invoice 2026".to_owned(),
+                        rect: Rect {
+                            x0: 72.0,
+                            y0: 98.0,
+                            x1: 185.0,
+                            y1: 116.0,
+                        },
+                        quad: Quad {
+                            ul: Point { x: 72.0, y: 98.0 },
+                            ur: Point { x: 185.0, y: 98.0 },
+                            ll: Point { x: 72.0, y: 116.0 },
+                            lr: Point { x: 185.0, y: 116.0 },
+                        },
+                        size: 16.0,
+                        color: Rgb { r: 0, g: 0, b: 0 },
+                        font: EditableLineFont {
+                            name: String::new(),
+                            bold: false,
+                            italic: false,
+                            serif: false,
+                            monospaced: false,
+                        },
+                        room: 540.0,
+                        scanned: true,
+                        refusal: None,
                     },
-                    size: 12.0,
-                    color: Rgb { r: 255, g: 0, b: 0 },
-                    font: EditableLineFont {
-                        name: "Helvetica".to_owned(),
-                        bold: false,
-                        italic: false,
-                        serif: false,
-                        monospaced: false,
-                    },
-                    room: 540.0,
-                    refusal: None,
-                }],
+                ],
             },
         },
         WorkerResponse::EditableLines {
@@ -729,6 +760,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             page_index: 1,
             result: EditableLinesPage::Unusable {
                 reason: EditableLinesUnusable::Signed,
+            },
+        },
+        WorkerResponse::EditableLines {
+            request,
+            page_index: 2,
+            result: EditableLinesPage::Unusable {
+                reason: EditableLinesUnusable::MemoryOcrOnly,
             },
         },
         WorkerResponse::EditableLineChecked {

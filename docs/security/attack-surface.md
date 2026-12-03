@@ -137,7 +137,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `apply_edit` | 一個有型別的編輯，在文件的 worker 套用（ADR 0013） | `EditArgs`：每種編輯各自的檢查（`Edit::validate`，§2.4）；作者禁止註解時拒絕；undo ≤ `MAX_UNDO_EDITS`（1000） | `Edit`；寫復原日誌（§6） | `annotations.spec.ts`、`pages.spec.ts`、`forms.spec.ts`、`redaction.spec.ts`、`outline-edit.spec.ts` 等；`documents.rs`（`an_author_who_forbids_annotations_is_obeyed` 等） |
 | `undo_edit` | 復原上一個編輯：worker 從保留的位元組重新開啟，再做一次其餘的編輯 | `UndoArgs`：以密碼開啟的文件要再給密碼，過 `check_password` | `Revert` | `saving.spec.ts` 等；worker `saving.rs` |
 | `redo_edit` | 重做上一個復原的編輯 | 文件代號 | `Edit` | 同上 |
-| `get_editable_lines` | 「編輯文字」列出一頁的行（字、位置、字級、顏色、字型特徵、右邊的空間）與不能改的原因（B7-13，#750） | `check_page_index`；作者禁止修改或文件已簽章時整頁回答不能改；worker 的回答過 `EditableLinesPage::validate`（≤ `MAX_EDITABLE_LINES_PER_PAGE` 行、每行 ≤ `MAX_EDITABLE_LINE_BYTES`、座標在 `MAX_PAGE_SIDE_PT` 內） | `GetEditableLines` | `EditText.test.tsx`；`documents.rs`；worker `edit_text_line.rs` |
+| `get_editable_lines` | 「編輯文字」列出一頁的行（字、位置、字級、顏色、字型特徵、右邊的空間、是否為掃描行）與不能改的原因（B7-13 #750、B7-14 #751） | `check_page_index`；作者禁止修改、文件已簽章或僅有記憶體 OCR 文字時整頁回答不能改；worker 的回答過 `EditableLinesPage::validate`（≤ `MAX_EDITABLE_LINES_PER_PAGE` 行、每行 ≤ `MAX_EDITABLE_LINE_BYTES`、座標在 `MAX_PAGE_SIDE_PT` 內） | `GetEditableLines` | `EditText.test.tsx`、`edit-page-text.spec.ts`；`documents.rs`；worker `edit_text_line.rs`、`edit_scanned_text.rs` |
 | `recover_edits` | 套用上次執行留下的復原日誌（當機復原，B2-13） | 文件代號；日誌當成不可信的資料檢查（§3） | 讀 `recovery\` | `recovery.spec.ts`；`recovery.rs` 14 個 |
 | `discard_recovered_edits` | 刪除那份復原日誌 | 文件代號 | 刪除 `recovery\` 裡的檔案 | `recovery.spec.ts` |
 | `save_document` | 寫回文件自己的檔案 | 路徑只在主行程 | worker 以只能寫的代號寫到同一個資料夾的暫存檔，主行程檢查後取代；之後 `Rebase` | `saving.spec.ts`；`saving.rs` 11 個；worker `saving.rs` |
@@ -187,7 +187,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `get_fonts` | Windows 已安裝的字型與匯入的字型（代號與名稱，沒有路徑） | 沒有參數 | 讀字型清單 | `fonts.spec.ts`、`text-box.spec.ts`；`fonts.rs` 14 個 |
 | `prepare_text_box` | 把文字方塊的字做成字型的小子集（ADR 0018） | `PrepareTextBoxArgs`：`check_text_box_text`（不得空白、≤ 4096 bytes、`is_note_text`）；作者禁止註解時拒絕 | 主行程讀字型檔（≤ 64 MiB）送給 worker（`PrepareTextBox`） | `text-box.spec.ts`；worker `text_box_worker.rs`；fuzz `text_box_font` |
 | `get_text_box` | 文字方塊的字、字型名稱與樣式 | `check_page_index` | `GetTextBox` | `text-box.spec.ts`；worker `text_box_worker.rs` |
-| `prepare_text_line` | 「編輯文字」準備一行的新字：原字型寫得出就用原字型，否則把已安裝字型做成小子集（ADR 0018、ADR 0036，#750） | `PrepareTextLineArgs`：頁碼、行號、原文字與新文字過 `check_editable_line_text`（不得空白、≤ 4096 bytes、不含控制字元與隱藏格式字元），不認得的欄位拒絕；作者禁止修改時拒絕；字型以清單的代號指定，主行程依名稱與特徵挑最多 3 個 | `CheckEditableLine`；主行程讀字型檔（≤ 64 MiB）送給 worker（`PrepareTextBox`），子集留在主行程 | `EditText.test.tsx`；`documents.rs`、`text_lines.rs`；worker `edit_text_line.rs` |
+| `prepare_text_line` | 「編輯文字」準備一行的新字：原字型寫得出就用原字型，否則（含掃描頁）把已安裝字型做成小子集（ADR 0018、ADR 0036，#750、#751） | `PrepareTextLineArgs`：頁碼、行號、原文字與新文字過 `check_editable_line_text`（不得空白、≤ 4096 bytes、不含控制字元與隱藏格式字元），不認得的欄位拒絕；作者禁止修改時拒絕；字型以清單的代號指定，主行程依名稱與特徵挑最多 3 個 | `CheckEditableLine`；主行程讀字型檔（≤ 64 MiB）送給 worker（`PrepareTextBox`），子集留在主行程 | `EditText.test.tsx`、`edit-page-text.spec.ts`；`documents.rs`、`text_lines.rs`；worker `edit_text_line.rs`、`edit_scanned_text.rs` |
 | `import_font` | 匯入 `.ttf`、`.ttc`（B2-32） | 同時只開一個（`FONT_DIALOG_SHOWING`）；副檔名、大小（≤ 64 MiB）、檔頭（`check_import_header`）；再由新的 worker 檢查 TrueType（`InspectFont`）；匯入 ≤ `MAX_IMPORTED_FONTS`（50） | 開啟對話框；複製到 app 資料夾的 `fonts\`，更新 `metadata.json` | `fonts.spec.ts`；`fonts.rs`（`import_header_checks`、`import_refuses_bad_extension_unreadable_and_too_large`） |
 | `remove_font` | 以代號移除匯入的字型 | `RemoveFontArgs` | 刪除 `fonts\` 裡的檔案 | `fonts.rs` |
 | `remove_all_fonts` | 移除全部匯入的字型；Windows 的字型不動 | 沒有參數 | 同上 | `fonts.rs` |
@@ -289,8 +289,8 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `GetDocumentProperties` | 基本中繼資料、加密方式、簽章數量與附件數量 | `engine/properties.rs` | worker `properties.rs` | `read_document` |
 | `GetDocumentFonts` | 頁面與 Form XObject 裡的字型清單 | `engine/properties.rs` | worker `properties.rs` | `read_document` |
 | `GetRecognisedWords` | 頁面的 `3 Tr` 隱形辨識文字詞清單 | `engine/recognised_text.rs` | worker `correct_recognised_text.rs` | `read_document` |
-| `GetEditableLines` | 頁面內容的行：結構化文字對到內容過濾走訪的字形（`no_update`、不複製 Form），只讀不改 | `engine/edit_text.rs` | worker `edit_text_line.rs`（含只列行存檔位元組相同） | `edit_document`（`EditTextLine` 先列行） |
-| `CheckEditableLine` | 再列一次、比對原文字，判斷原字型能否寫新字（讀 `ToUnicode` ≤ 1 MiB、`CIDToGIDMap`） | `engine/edit_text.rs` | worker `edit_text_line.rs` | `worker_messages` |
+| `GetEditableLines` | 頁面內容的行：結構化文字（含圖片區塊）對到內容過濾走訪的字形（`no_update`、不複製 Form），掃描頁檢查單圖版面、格式與像素上限（≤ `MAX_PIXELS`、`MAX_SIDE`），只讀不改 | `engine/edit_text.rs` | worker `edit_text_line.rs`（含只列行存檔位元組相同）、`edit_scanned_text.rs` | `edit_document`（`EditTextLine` 先列行） |
+| `CheckEditableLine` | 再列一次、比對原文字，判斷原字型能否寫新字（讀 `ToUnicode` ≤ 1 MiB、`CIDToGIDMap`）；掃描行一律回報不用原字型 | `engine/edit_text.rs` | worker `edit_text_line.rs`、`edit_scanned_text.rs` | `worker_messages` |
 | `GetTextBox` | 文字方塊註解 | `engine/text_box.rs` | worker `text_box_worker.rs` | `read_document`（前兩頁，#426） |
 | `ExportDocx` | 頁面的文字與圖片，寫成 .docx | `engine/docx.rs` | worker `docx.rs` | `open_document` |
 | `Edit` | 40 種編輯（§2.5） | `engine.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs` | `edit_document`（40 種） |
@@ -343,7 +343,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `AddWatermark` | 頁面清單（`check_page_list`）；浮水印內容與選項（`Watermark::validate`）；圖片是 `PrepareStampImage` 做好的 PNG |
 | `AddLink`、`SetLinkTarget`、`DeleteLink` | 頁碼；矩形邊長 ≥ `MIN_LINK_SIDE_PT`（4.0 pt）；網址只允許 http、https、mailto 且 ≤ `MAX_TEXT_BYTES`（4096 位元組）、不含控制字元與空白字元（`NewLinkTarget::validate`） |
 | `CorrectRecognisedText` | 頁碼；詞索引；原文字與新文字不得空白、≤ `MAX_RECOGNISED_WORD_BYTES`（4096 位元組）、不含控制字元與隱藏格式字元（`check_recognised_word_text`） |
-| `EditTextLine` | 頁碼（`check_annotated_page`）；行號；原文字與新文字不得空白、≤ `MAX_EDITABLE_LINE_BYTES`（4096 位元組）、不含控制字元與隱藏格式字元（`check_editable_line_text`）；作者禁止修改時拒絕；字是 `PrepareTextBox` 做好、這份文件留著的模型，或沒有模型（用原字型）。worker 移除時每個字形都要是列出的那一個、數量相符，寫完再讀回；改動後的檢查失敗回報內部錯誤，主行程重新開啟文件（docs/architecture/edit-page-text.md） |
+| `EditTextLine` | 頁碼（`check_annotated_page`）；行號；原文字與新文字不得空白、≤ `MAX_EDITABLE_LINE_BYTES`（4096 位元組）、不含控制字元與隱藏格式字元（`check_editable_line_text`）；作者禁止修改時拒絕；字是 `PrepareTextBox` 做好、這份文件留著的模型，或沒有模型（用原字型；掃描行必須有模型）。掃描行在像素與尺寸上限（≤ `MAX_PIXELS`、`MAX_SIDE`）內解碼並重新編碼為新的間接圖片物件，不原地覆寫共用物件。worker 移除時每個字形都要是列出的那一個、數量相符，寫完再讀回；改動後的檢查失敗回報內部錯誤，主行程重新開啟文件（docs/architecture/edit-page-text.md） |
 
 測試：`documents.rs` 的編輯測試（`annotations_are_added_changed_removed_and_undone_like_any_edit`、`drawings_and_stamps_are_added_moved_removed_and_undone_like_any_annotation` 等）、`ipc_contract` 的驗證測試、worker 的整合測試與上面列的 E2E。fuzz：`edit_document`。
 

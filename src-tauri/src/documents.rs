@@ -9608,6 +9608,76 @@ mod with_worker {
         std::fs::remove_file(path).ok();
     }
 
+    #[test]
+    fn a_scanned_page_line_is_edited_undone_redone_and_recovered_without_storing_image_bytes() {
+        let data = DataFolder::new("edit-scanned-line-journal");
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/corpus/benign/scanned-text-layer-jpeg.pdf");
+        let path = write_pdf("b714-edit-scanned-line", &std::fs::read(sample).unwrap());
+        let earlier = data.documents();
+        let mut doc = open_in(&earlier, &path).doc;
+
+        let invoice = editable_line(&earlier, doc, "Invoice 2026");
+        assert!(invoice.scanned && invoice.font.name.is_empty());
+        let check = earlier
+            .check_editable_line(doc, 0, invoice.id, "Invoice 2026", "Invoice 2027")
+            .unwrap();
+        assert!(!check.original && check.width.is_none() && check.font.name.is_empty());
+
+        let prepared = earlier
+            .prepare_line_font(doc, "Invoice 2027", arial())
+            .unwrap();
+        edited_pages(
+            &earlier,
+            &mut doc,
+            edit_line(&invoice, "Invoice 2027", Some(prepared.model)),
+        );
+        assert!(says(&earlier, doc, "Invoice 2027") && !says(&earlier, doc, "Invoice 2026"));
+        assert!(says(&earlier, doc, "Total due 100"));
+
+        // Undo and redo recompute the scan pixels cleanly.
+        stepped(&earlier, &mut doc, true);
+        assert!(says(&earlier, doc, "Invoice 2026") && !says(&earlier, doc, "Invoice 2027"));
+        stepped(&earlier, &mut doc, false);
+        assert!(says(&earlier, doc, "Invoice 2027") && !says(&earlier, doc, "Invoice 2026"));
+
+        // Journal records parameters and font subset only (no scan image pixels).
+        let file = std::fs::read_dir(data.recovery())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let journal = std::fs::read_to_string(&file).unwrap();
+        assert!(journal.contains("\"textBoxes\"") && journal.contains("editTextLine"));
+        assert!(journal.len() < 100_000, "{} bytes", journal.len());
+        drop(earlier);
+
+        // Crash recovery replays the scanned edit deterministically.
+        let later = data.documents();
+        let reopened = open_in(&later, &path);
+        assert_eq!(reopened.recovery, Recovery::Available);
+        let recovered = opened_info(later.recover(reopened.doc).unwrap());
+        assert!(says(&later, recovered.doc, "Invoice 2027"));
+        assert!(!says(&later, recovered.doc, "Invoice 2026"));
+        assert!(says(&later, recovered.doc, "Total due 100"));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_pr768_edit_text_line_journal_still_deserializes_and_replays() {
+        // Verifies #768 journal entries (without any new fields) still parse and replay cleanly.
+        let edit: Edit = serde_json::from_str(
+            r#"{"kind":"editTextLine","page":0,"line":0,"expected":"Hello World","text":"Hello Earth","model":null}"#,
+        )
+        .expect("deserialize #768 Edit::EditTextLine");
+        let (documents, info, path) = open_bytes("edit-line-pr768-compat", &two_lines_pdf());
+        let mut doc = info.doc;
+        edited_pages(&documents, &mut doc, edit);
+        assert!(says(&documents, doc, "Hello Earth") && !says(&documents, doc, "Hello World"));
+        std::fs::remove_file(path).ok();
+    }
+
     /// A copy of the form sample in a file of its own, opened in a window of its own.
     fn open_form(name: &str) -> (Documents, DocumentInfo, PathBuf) {
         let source =

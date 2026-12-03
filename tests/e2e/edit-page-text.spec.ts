@@ -112,4 +112,52 @@ test.describe("editing page text (#750, B7-13)", () => {
     await expect(lineButton(reopened, NEW)).toBeVisible();
     await expect(lineButton(reopened, NEXT_LINE)).toBeVisible();
   });
+
+  test("replaces a line on a scanned page with a text layer and keeps it after saving a copy (#751)", async ({
+    launch,
+  }) => {
+    const page = await launch(corpus("benign/scanned-text-layer-jpeg.pdf"));
+    await expect(page.getByRole("img", { name: strings.canvas.page(1) })).toHaveAttribute(
+      "data-state",
+      "ready",
+    );
+
+    await openEditText(page);
+    await lineButton(page, "Invoice 2026").click();
+    await expect(page.getByText(t.scannedBackgroundHint)).toBeVisible();
+    await expect(page.getByRole("combobox", { name: t.font })).toBeVisible();
+
+    const editor = page.getByRole("textbox", { name: t.editorLabel });
+    await expect(editor).toHaveValue("Invoice 2026");
+    await editor.fill("Invoice 2027");
+
+    // First Enter prepares a substituted installed font and keeps the editor open.
+    await page.keyboard.press("Enter");
+    await expect(page.locator("[data-edit-text-notes]")).toContainText("已替代：");
+    await expect(editor).toBeEnabled();
+
+    // Second Enter applies the edit.
+    await page.keyboard.press("Enter");
+    await expect(editor).toHaveCount(0);
+    await expect(lineButton(page, "Invoice 2027")).toBeVisible();
+    await expect(lineButton(page, "Invoice 2026")).toHaveCount(0);
+
+    await page.getByRole("region", { name: t.modeLabel }).getByRole("button", { name: t.exitMode }).click();
+    await expectFound(page, { "Invoice 2027": true, "Invoice 2026": false, "Total due 100": true });
+
+    const copy = path.join(folder, "edited-scanned-text.pdf");
+    await page.keyboard.press("Control+Shift+S");
+    const report = await answerFileDialog(page, { path: copy });
+    expect(readFileSync(copy).subarray(0, 5).toString(), report).toBe("%PDF-");
+    await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
+
+    await quit(page);
+
+    const reopened = await launch(copy);
+    await expect(reopened.getByRole("img", { name: strings.canvas.page(1) })).toHaveAttribute(
+      "data-state",
+      "ready",
+    );
+    await expectFound(reopened, { "Invoice 2027": true, "Invoice 2026": false, "Total due 100": true });
+  });
 });

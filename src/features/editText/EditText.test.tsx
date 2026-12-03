@@ -38,6 +38,7 @@ const line = (id: number, text: string, y0: number, more: Partial<EditableLine> 
   color: { r: 0, g: 0, b: 0 },
   font: { name: "Helvetica", bold: false, italic: false, serif: false, monospaced: false },
   room: 400,
+  scanned: false,
   refusal: null,
   ...more,
 });
@@ -414,6 +415,7 @@ describe("editing a line of the page's text (B7-13, #750)", () => {
     const cases: [EditableLinesPage | Error, string][] = [
       [{ status: "unusable", reason: "signed" }, t.unusable.signed],
       [{ status: "unusable", reason: "notAllowed" }, t.unusable.notAllowed],
+      [{ status: "unusable", reason: "memoryOcrOnly" }, t.unusable.memoryOcrOnly],
       [{ status: "usable", lines: [] }, t.noLines],
       [new Error("worker gone"), t.loadFailed],
     ];
@@ -426,5 +428,76 @@ describe("editing a line of the page's text (B7-13, #750)", () => {
       expect(screen.queryByRole("button", { name: t.lineLabel("Hello World") })).toBeNull();
       unmount();
     }
+  });
+
+  it("shows the scanned-page background hint, font picker and substitution notice, and explains scanned refusals (#751)", async () => {
+    const scannedLines: EditableLine[] = [
+      line(0, "Invoice 2026", 100, {
+        scanned: true,
+        font: { name: "", bold: false, italic: false, serif: false, monospaced: false },
+      }),
+      line(1, "Bad format", 130, { refusal: "scanImageFormat" }),
+      line(2, "Bad layout", 160, { refusal: "scanImageLayout" }),
+      line(3, "Tilted line", 190, { refusal: "scanLineSkewed" }),
+      line(4, "Huge scan", 220, { refusal: "scanImageTooLarge" }),
+    ];
+    const prepare = vi.fn(
+      (args: PrepareTextLineArgs): Promise<PreparedTextLine> =>
+        Promise.resolve({
+          model: args.font === 8 ? 12 : 11,
+          fontName: args.font === 8 ? "Microsoft JhengHei" : "Arial",
+          substituted: true,
+          viewOnly: false,
+          width: 90,
+        }),
+    );
+    const { editing, fontsApi, user } = await setup({
+      getLines: (_doc, pageIndex) =>
+        Promise.resolve(pageIndex === 0 ? { status: "usable", lines: scannedLines } : { status: "usable", lines: [] }),
+      prepare,
+    });
+
+    await user.click(screen.getByRole("button", { name: t.tool }));
+
+    // Each scanned-page refusal explains why in the status bar.
+    for (const [text, reason] of [
+      ["Bad format", "scanImageFormat"],
+      ["Bad layout", "scanImageLayout"],
+      ["Tilted line", "scanLineSkewed"],
+      ["Huge scan", "scanImageTooLarge"],
+    ] as const) {
+      const refused = await screen.findByRole("button", { name: t.refusedLabel(text, t.refusals[reason]) });
+      expect(refused).toHaveAttribute("aria-disabled", "true");
+      await user.click(refused);
+      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(t.refusals[reason]));
+    }
+
+    // Opening a scanned line immediately shows the background hint and the font picker.
+    await user.click(screen.getByRole("button", { name: t.lineLabel("Invoice 2026") }));
+    const textbox = await screen.findByRole("textbox", { name: t.editorLabel });
+    expect(screen.getByText(t.scannedBackgroundHint)).toBeInTheDocument();
+    const select = await screen.findByRole("combobox", { name: t.font });
+    expect(fontsApi.getFonts).toHaveBeenCalled();
+    expect(select).toHaveValue("");
+
+    // Pressing Enter prepares a substituted font and holds open with "已替代：<font>".
+    await user.clear(textbox);
+    await user.type(textbox, "Invoice 2027{Enter}");
+    expect(await screen.findByText(t.substituted("Arial"))).toBeInTheDocument();
+    expect(screen.getByText(t.scannedBackgroundHint)).toBeInTheDocument();
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+
+    // Pressing Enter again applies the edit with the prepared model.
+    await heldOpen();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(editing.applyEdit).toHaveBeenCalledTimes(1));
+    expect(editing.applyEdit).toHaveBeenLastCalledWith(5, {
+      kind: "editTextLine",
+      page: 0,
+      line: 0,
+      expected: "Invoice 2026",
+      text: "Invoice 2027",
+      model: 11,
+    });
   });
 });

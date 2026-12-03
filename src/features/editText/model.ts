@@ -50,7 +50,7 @@ export function lineLength(line: EditableLine): number {
 export function notesOn(line: EditableLine, prepared: PreparedTextLine): string[] {
   const t = strings.editText;
   const notes: string[] = [];
-  if (prepared.substituted) notes.push(t.substituted(prepared.fontName));
+  if (prepared.substituted || line.scanned) notes.push(t.substituted(prepared.fontName));
   if (prepared.viewOnly) notes.push(t.viewOnly(prepared.fontName));
   // Words no longer than the line reach no further than it did, whatever lies beyond.
   const longer = prepared.width - lineLength(line);

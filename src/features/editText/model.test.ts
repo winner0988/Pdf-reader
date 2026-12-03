@@ -19,6 +19,7 @@ function line(degrees = 0, room = 300): EditableLine {
     color: { r: 0, g: 0, b: 0 },
     font: { name: "Helvetica", bold: false, italic: false, serif: false, monospaced: false },
     room,
+    scanned: false,
     refusal: null,
   };
 }
@@ -75,6 +76,10 @@ describe("the new words of a line (B7-13, #750)", () => {
     expect(
       notesOn(line(0, 110), prepared({ substituted: true, viewOnly: true, fontName: "Arial", width: 150 })),
     ).toEqual([t.substituted("Arial"), t.viewOnly("Arial"), t.overlaps(50)]);
+    // A scanned line always marks the font as substituted (#751).
+    expect(
+      notesOn({ ...line(), scanned: true }, prepared({ substituted: false, fontName: "Arial" })),
+    ).toEqual([t.substituted("Arial")]);
   });
 
   it("say why they could not be got ready or put in", () => {

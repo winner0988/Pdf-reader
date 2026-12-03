@@ -227,8 +227,8 @@ function LineEditor({ session, line, index, page, rotation, contractRotation, bo
   const [held, setHeld] = useState<Held | null>(null);
   /** The installed font the user chose; `null` lets the app choose. */
   const [font, setFont] = useState<FontId | null>(null);
-  /** Whether the editor offers the installed fonts: once another font stood in for the line's own. */
-  const [offerFonts, setOfferFonts] = useState(false);
+  /** Whether the editor offers the installed fonts: immediately on a scanned line, or once another font stood in for the line's own. */
+  const [offerFonts, setOfferFonts] = useState(line.scanned);
   const [fonts, setFonts] = useState<FontInfo[] | null>(null);
   const getFonts = session.getFonts;
   const fontSelectId = useId();
@@ -277,8 +277,13 @@ function LineEditor({ session, line, index, page, rotation, contractRotation, bo
   };
 
   const extra =
-    held !== null || (offerFonts && fonts !== null && fonts.length > 0) ? (
+    line.scanned || held !== null || (offerFonts && fonts !== null && fonts.length > 0) ? (
       <div className="flex flex-col gap-1.5 text-xs">
+        {line.scanned && (
+          <p data-edit-text-scanned-hint="" className="text-muted-foreground">
+            {t.scannedBackgroundHint}
+          </p>
+        )}
         {held !== null && (
           <div aria-live="polite" data-edit-text-notes="" className="flex flex-col gap-0.5 text-foreground">
             {held.notes.map((note) => (
