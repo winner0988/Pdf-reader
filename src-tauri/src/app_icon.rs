@@ -395,9 +395,17 @@ mod tests {
     }
 
     #[test]
-    fn an_exe_without_the_icons_has_no_picture() {
+    fn an_icon_the_exe_lacks_has_no_picture() {
         // Since tauri-build 2.8.0 the test's exe carries the app's icons too, so this asks for
         // an id none of the exe's icons has; the app then keeps the icon it has.
         assert!(icon_picture(u16::MAX, (32, 32)).is_none());
+    }
+
+    #[test]
+    fn each_mode_finds_its_icon_in_the_exe() {
+        // The test's exe has the same icon resources as the app's (tauri-build 2.8.0 links them
+        // into tests too): the ids the app asks for are there.
+        assert!(picture(WindowsMode::Light, (32, 32)).is_some());
+        assert!(picture(WindowsMode::Dark, (32, 32)).is_some());
     }
 }
