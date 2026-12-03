@@ -661,7 +661,7 @@ fuzz_target!(|data: &[u8]| {
                 // Edit text (B7-13, #750): a line the page lists, so that the edit gets past the
                 // check of what the line says; listing a fuzzed page is fuzzed with it.
                 let listed = match document.editable_lines(p) {
-                    Ok(EditableLinesPage::Usable { lines }) => lines,
+                    Ok(EditableLinesPage::Usable { lines, .. }) => lines,
                     _ => Vec::new(),
                 };
                 let pick = u.int_in_range(0..=20).unwrap_or(0);
