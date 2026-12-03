@@ -17,12 +17,13 @@ use std::time::{Duration, Instant};
 
 use ipc_contract::frame::{self, FrameError};
 use ipc_contract::types::{
-    AttachmentId, CreateKind, DocumentId, ErrorCode, ImageQuality, Password, RequestId,
-    Restrictions, SanitizeOptions, Watermark,
+    AttachmentId, CreateKind, DocumentId, ErrorCode, ImageQuality, MergeSourceId, Password,
+    RequestId, Restrictions, SanitizeOptions, Watermark,
 };
 use ipc_contract::validate::Validate;
 use ipc_contract::worker::{
-    CreateSource, FileHandle, NewSignature, WorkerError, WorkerRequest, WorkerResponse,
+    CreateSource, FileHandle, InsertedTextBox, NewSignature, WorkerError, WorkerRequest,
+    WorkerResponse,
 };
 use sandbox::{SandboxConfig, Sandboxed};
 use thiserror::Error;
@@ -419,6 +420,86 @@ impl WorkerHost {
             request,
             file: FileHandle(handle),
             password,
+        })
+    }
+
+    /// Has the worker prepare `file` (a read-only handle) for a multi-file merge and keep its
+    /// clean copy and outline in memory under `source` (B5-03, ADR 0032). Returns
+    /// `MergeSourceAdded`.
+    pub fn merge_add_source(
+        &mut self,
+        source: MergeSourceId,
+        file: &File,
+        password: Option<Password>,
+    ) -> Result<WorkerResponse, HostError> {
+        let size = file.metadata().map_err(HostError::Unreadable)?.len();
+        if size > ipc_contract::limits::MAX_SOURCE_BYTES as u64 {
+            return Err(HostError::TooLarge);
+        }
+        self.ensure_running()?;
+        let handle = self
+            .connection
+            .as_ref()
+            .expect("running")
+            .process
+            .duplicate_read_only(file)
+            .map_err(HostError::Spawn)?;
+        self.request_within(SAVE_TIMEOUT, |request| WorkerRequest::MergeAddSource {
+            request,
+            source,
+            file: FileHandle(handle),
+            password,
+        })
+    }
+
+    /// Drops `source` from the merge worker's memory (B5-03, ADR 0032). Returns
+    /// `MergeSourceRemoved`.
+    pub fn merge_remove_source(
+        &mut self,
+        source: MergeSourceId,
+    ) -> Result<WorkerResponse, HostError> {
+        self.request(|request| WorkerRequest::MergeRemoveSource { request, source })
+    }
+
+    /// Appends one prepared merge source's pages (and prepared text boxes) into the in-progress
+    /// merged document (B5-03, ADR 0032). Returns `MergeAppended`.
+    pub fn merge_append(
+        &mut self,
+        source: MergeSourceId,
+        first: bool,
+        text_boxes: Vec<InsertedTextBox>,
+    ) -> Result<WorkerResponse, HostError> {
+        self.request_within(SAVE_TIMEOUT, |request| WorkerRequest::MergeAppend {
+            request,
+            source,
+            first,
+            text_boxes,
+        })
+    }
+
+    /// Rebuilds the merged outline and writes the in-progress merged document to `file`
+    /// (write-only handle) (B5-03, ADR 0032). Returns `MergeWritten`.
+    pub fn merge_write(
+        &mut self,
+        titles: Option<Vec<String>>,
+        untitled: String,
+        identifier: Option<[u8; 16]>,
+        file: &File,
+    ) -> Result<WorkerResponse, HostError> {
+        self.ensure_running()?;
+        let handle = self
+            .connection
+            .as_ref()
+            .expect("running")
+            .process
+            .duplicate_write_only(file)
+            .map_err(HostError::Spawn)?;
+        self.request_within(SAVE_TIMEOUT, |request| WorkerRequest::MergeWrite {
+            request,
+            titles,
+            untitled,
+            identifier,
+            file: FileHandle(handle),
         })
     }
 
@@ -906,7 +987,11 @@ fn response_request(response: &WorkerResponse) -> Option<RequestId> {
         | WorkerResponse::RecognisedWords { request, .. }
         | WorkerResponse::EditableLines { request, .. }
         | WorkerResponse::EditableLineChecked { request, .. }
-        | WorkerResponse::AnnotationExport { request, .. } => Some(*request),
+        | WorkerResponse::AnnotationExport { request, .. }
+        | WorkerResponse::MergeSourceAdded { request, .. }
+        | WorkerResponse::MergeSourceRemoved { request, .. }
+        | WorkerResponse::MergeAppended { request, .. }
+        | WorkerResponse::MergeWritten { request, .. } => Some(*request),
         WorkerResponse::Error { request, .. } => *request,
     }
 }
@@ -1022,6 +1107,18 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         }
         WorkerRequest::CheckEditableLine { .. } => {
             matches!(response, WorkerResponse::EditableLineChecked { .. })
+        }
+        WorkerRequest::MergeAddSource { .. } => {
+            matches!(response, WorkerResponse::MergeSourceAdded { .. })
+        }
+        WorkerRequest::MergeRemoveSource { .. } => {
+            matches!(response, WorkerResponse::MergeSourceRemoved { .. })
+        }
+        WorkerRequest::MergeAppend { .. } => {
+            matches!(response, WorkerResponse::MergeAppended { .. })
+        }
+        WorkerRequest::MergeWrite { .. } => {
+            matches!(response, WorkerResponse::MergeWritten { .. })
         }
         WorkerRequest::Cancel { .. } | WorkerRequest::Close { .. } | WorkerRequest::Shutdown => {
             false

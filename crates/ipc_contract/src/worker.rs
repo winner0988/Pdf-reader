@@ -13,13 +13,13 @@ use crate::types::{
     AnnotationId, AnnotationSummary, AttachmentId, AttachmentSource, BatesMark, BookmarkId,
     CalloutLine, CreateKind, CropMargins, DocumentFonts, DocumentId, DocumentPermissions, Edit,
     ErrorCode, FieldId, FindPersonalDataQuery, FontRefusal, FormField, HeaderFooterMarks,
-    HighlightColor, HighlightMark, ImageQuality, InkColor, InkWidth, LinkId, NewLinkTarget,
-    OutlineResult, PageAnnotation, PageCorner, PageLink, PageMarkPages, PageMarkPosition,
-    PageMarks, PageMarksError, PageNumberFormat, PageNumberMark, PageSize, PageText, Password,
-    PdfDate, PersonalDataMatches, Point, RasterRegion, Rect, RedactionCheck, RedactionSummary,
-    RequestId, Restrictions, Rgb, Rotation, SanitizeOptions, SanitizeReport, SearchHit,
-    SearchableSkippedPage, SecurityReport, Shape, SignatureReport, SourceId, StampImageId,
-    StampName, TextBoxInfo, TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark,
+    HighlightColor, HighlightMark, ImageQuality, InkColor, InkWidth, LinkId, MergeSourceId,
+    NewLinkTarget, OutlineResult, PageAnnotation, PageCorner, PageLink, PageMarkPages,
+    PageMarkPosition, PageMarks, PageMarksError, PageNumberFormat, PageNumberMark, PageSize,
+    PageText, Password, PdfDate, PersonalDataMatches, Point, RasterRegion, Rect, RedactionCheck,
+    RedactionSummary, RequestId, Restrictions, Rgb, Rotation, SanitizeOptions, SanitizeReport,
+    SearchHit, SearchableSkippedPage, SecurityReport, Shape, SignatureReport, SourceId,
+    StampImageId, StampName, TextBoxInfo, TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark,
     WatermarkContent, WatermarkPages, WatermarkPlace, format_bates_value, resolve_marked_pages,
 };
 
@@ -1570,6 +1570,45 @@ pub enum WorkerRequest {
         expected: String,
         text: String,
     },
+    /// Prepares a source PDF for a multi-file merge and keeps its clean copy and outline in this
+    /// worker's memory (B5-03, ADR 0032). The clean copy never crosses IPC; `password` is wiped
+    /// once decoded. Answered by `MergeSourceAdded`.
+    MergeAddSource {
+        request: RequestId,
+        source: MergeSourceId,
+        file: FileHandle,
+        password: Option<Password>,
+    },
+    /// Drops a previously prepared merge source from this worker's memory (B5-03, ADR 0032).
+    /// Answered by `MergeSourceRemoved`.
+    MergeRemoveSource {
+        request: RequestId,
+        source: MergeSourceId,
+    },
+    /// Appends one prepared merge source's pages (and its prepared text boxes) into the
+    /// in-progress merged document (B5-03, ADR 0032). When `first` is true, starts a fresh blank
+    /// document, discarding any earlier incomplete merge. Answered by `MergeAppended`.
+    MergeAppend {
+        request: RequestId,
+        source: MergeSourceId,
+        first: bool,
+        text_boxes: Vec<InsertedTextBox>,
+    },
+    /// Rebuilds the outline and writes the in-progress merged document whole to `file`
+    /// (write-only handle), without `/Info` or XMP (except the sensitive `identifier` when set)
+    /// (B5-03, ADR 0032). Drops the in-progress merged document afterwards. Answered by
+    /// `MergeWritten`.
+    MergeWrite {
+        request: RequestId,
+        /// When `Some`, one top-level bookmark title per appended source in order.
+        /// When `None`, source outlines are placed directly at the top level.
+        titles: Option<Vec<String>>,
+        /// Localized fallback title for source bookmarks whose cleaned title is blank (ADR 0029).
+        untitled: String,
+        /// Random document identifier to mark the merged file as sensitive (ADR 0010), or `None`.
+        identifier: Option<[u8; 16]>,
+        file: FileHandle,
+    },
     Shutdown,
 }
 
@@ -1818,6 +1857,34 @@ pub enum WorkerResponse {
     EditableLineChecked {
         request: RequestId,
         check: EditableLineCheck,
+    },
+    /// The answer to `MergeAddSource` (B5-03, ADR 0032). The clean copy stays in the worker.
+    MergeSourceAdded {
+        request: RequestId,
+        pages: u32,
+        outline_items: u32,
+        outline_max_depth: u16,
+        outline_truncated: bool,
+        encrypted: bool,
+        signed: bool,
+        has_identifier: bool,
+        has_layers: bool,
+        text_boxes: Vec<SourceTextBox>,
+    },
+    /// `MergeRemoveSource` is done (B5-03, ADR 0032).
+    MergeSourceRemoved {
+        request: RequestId,
+    },
+    /// `MergeAppend` is done: the in-progress merged document now has `pages` pages (B5-03).
+    MergeAppended {
+        request: RequestId,
+        pages: u32,
+    },
+    /// `MergeWrite` is done: the merged PDF is `bytes` long and has `pages` pages (B5-03).
+    MergeWritten {
+        request: RequestId,
+        bytes: u64,
+        pages: u32,
     },
     Error {
         request: Option<RequestId>,

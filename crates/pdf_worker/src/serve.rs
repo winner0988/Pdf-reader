@@ -11,26 +11,29 @@ use std::time::Duration;
 use ipc_contract::frame::{self, FrameError};
 use ipc_contract::limits::{
     MAX_CREATE_SOURCES, MAX_DOCUMENT_BYTES, MAX_ERROR_MESSAGE_BYTES, MAX_LINKS_PER_PAGE,
-    MAX_OCR_PAGE_MILLIS, MAX_OUTLINE_DEPTH, MAX_OUTLINE_ITEMS, MAX_PAGE_COUNT, MAX_PAGE_SIDE_PT,
-    MAX_PAGE_TEXT_CHARS, MAX_SEARCH_HITS, MAX_SOURCE_BYTES, MAX_STAMP_PNG_BYTES,
-    MAX_STAMP_SOURCE_BYTES, MAX_TEXT_BYTES, MAX_UNDO_EDITS,
+    MAX_MERGE_SOURCES, MAX_OCR_PAGE_MILLIS, MAX_OUTLINE_DEPTH, MAX_OUTLINE_ITEMS, MAX_PAGE_COUNT,
+    MAX_PAGE_SIDE_PT, MAX_PAGE_TEXT_CHARS, MAX_SEARCH_HITS, MAX_SOURCE_BYTES,
+    MAX_SOURCE_TEXT_BOXES, MAX_SOURCES_BYTES, MAX_STAMP_PNG_BYTES, MAX_STAMP_SOURCE_BYTES,
+    MAX_TEXT_BYTES, MAX_UNDO_EDITS,
 };
 use ipc_contract::ocr::{check_language_data, is_language_name};
 use ipc_contract::text::clean_display_text;
 use ipc_contract::types::{
-    AttachmentId, DocumentId, ImageQuality, LinkId, OutlineItem, OutlineResult, PageLink, PageSize,
-    Password, Rect, RequestId, Restrictions, SanitizeOptions, TextBoxInfo, Watermark,
+    AttachmentId, DocumentId, ImageQuality, LinkId, MergeSourceId, OutlineItem, OutlineResult,
+    PageLink, PageSize, Password, Rect, RequestId, Restrictions, SanitizeOptions, TextBoxInfo,
+    Watermark,
 };
 use ipc_contract::validate::{Validate, check_prepare_text_boxes_request, stamp_png_size};
 use ipc_contract::worker::{
-    CreateSource, FileHandle, FontData, NewSignature, OcrFinished, OcrOutcome, OcrPageState,
-    OpenedDocument, Raster, WorkerEdit, WorkerError, WorkerErrorCode, WorkerRequest,
+    CreateSource, FileHandle, FontData, InsertedTextBox, NewSignature, OcrFinished, OcrOutcome,
+    OcrPageState, OpenedDocument, Raster, WorkerEdit, WorkerError, WorkerErrorCode, WorkerRequest,
     WorkerResponse,
 };
 
 use crate::engine::{
-    EngineError, OcrKnown, PdfBuilder, PdfDocument, TextBoxFont, inspect_font,
-    prepare_stamp_picture, prepare_text_box, prepare_text_boxes,
+    DocumentOutline, EngineError, OcrKnown, PdfBuilder, PdfDocument, SourceOutlineInput,
+    TextBoxFont, build_merged_outline, inspect_font, prepare_stamp_picture, prepare_text_box,
+    prepare_text_boxes,
 };
 use crate::handle;
 use crate::ocr::OcrError;
@@ -49,6 +52,9 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
     let mut originals: HashMap<DocumentId, Vec<u8>> = HashMap::new();
     // Recognises the text of scanned pages on a thread of its own (B2-10).
     let mut ocr = OcrWorker::default();
+    // Clean source copies and in-progress document for multi-file merge (B5-03, ADR 0032).
+    let mut merge_sources: HashMap<MergeSourceId, KeptMergeSource> = HashMap::new();
+    let mut merge_target: Option<MergeTarget> = None;
 
     // Wiped after decoding: an Open request may carry a password (MVP-16).
     while let Some(request) = frame::receive_wiped::<_, WorkerRequest>(&mut input)? {
@@ -787,6 +793,52 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                 originals.remove(&doc);
                 None
             }
+            WorkerRequest::MergeAddSource {
+                request,
+                source,
+                file,
+                password,
+            } => Some(merge_add_source(
+                &mut merge_sources,
+                request,
+                source,
+                file,
+                password,
+            )),
+            WorkerRequest::MergeRemoveSource { request, source } => Some(merge_remove_source(
+                &mut merge_sources,
+                &mut merge_target,
+                request,
+                source,
+            )),
+            WorkerRequest::MergeAppend {
+                request,
+                source,
+                first,
+                text_boxes,
+            } => Some(merge_append(
+                &merge_sources,
+                &mut merge_target,
+                request,
+                source,
+                first,
+                &text_boxes,
+            )),
+            WorkerRequest::MergeWrite {
+                request,
+                titles,
+                untitled,
+                identifier,
+                file,
+            } => Some(merge_write(
+                &merge_sources,
+                &mut merge_target,
+                request,
+                titles,
+                &untitled,
+                identifier,
+                file,
+            )),
             WorkerRequest::Shutdown => break,
         };
         if let Some(response) = response {
@@ -1626,6 +1678,305 @@ fn prepare_source(
             text_boxes: source.text_boxes,
         },
         Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+    }
+}
+
+/// One prepared source PDF kept in the merge worker's memory (B5-03, ADR 0032).
+struct KeptMergeSource {
+    bytes: Vec<u8>,
+    pages: u32,
+    outline: DocumentOutline,
+}
+
+/// One source already appended into the in-progress merged document.
+struct AppendedSource {
+    source: MergeSourceId,
+    start_page: u32,
+    pages: u32,
+}
+
+/// In-progress multi-file merge document held across `MergeAppend` requests until `MergeWrite`.
+struct MergeTarget {
+    doc: PdfDocument,
+    appended: Vec<AppendedSource>,
+}
+
+fn merge_add_source(
+    merge_sources: &mut HashMap<MergeSourceId, KeptMergeSource>,
+    request: RequestId,
+    source: MergeSourceId,
+    file: FileHandle,
+    password: Option<Password>,
+) -> WorkerResponse {
+    let file = handle::take_file(file);
+    if merge_sources.contains_key(&source) {
+        return error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "duplicate merge source id",
+        );
+    }
+    if merge_sources.len() >= MAX_MERGE_SOURCES {
+        return error(
+            request,
+            WorkerErrorCode::LimitExceeded,
+            "too many merge sources",
+        );
+    }
+    let bytes = match read_limited(file, MAX_SOURCE_BYTES as u64) {
+        Ok(bytes) => bytes,
+        Err(response) => return response(request),
+    };
+    let prepared =
+        match PdfDocument::prepare_merge_source(&bytes, password.as_ref().map(Password::as_str)) {
+            Ok(prepared) => prepared,
+            Err(engine) => return engine_error(request, &engine, WorkerErrorCode::Corrupted),
+        };
+    let kept_bytes: usize = merge_sources.values().map(|s| s.bytes.len()).sum();
+    if kept_bytes
+        .checked_add(prepared.source.bytes.len())
+        .is_none_or(|total| total > MAX_SOURCES_BYTES)
+    {
+        return error(
+            request,
+            WorkerErrorCode::LimitExceeded,
+            "total merge source copies exceed limit",
+        );
+    }
+    let outline_items = u32::try_from(prepared.outline.entries.len()).unwrap_or(MAX_OUTLINE_ITEMS);
+    let outline_max_depth = prepared
+        .outline
+        .entries
+        .iter()
+        .map(|entry| entry.depth)
+        .max()
+        .unwrap_or(0);
+    let outline_truncated = prepared.outline.truncated;
+    let pages = prepared.source.pages;
+    let has_layers = prepared.source.has_layers;
+    let text_boxes = prepared.source.text_boxes;
+    merge_sources.insert(
+        source,
+        KeptMergeSource {
+            bytes: prepared.source.bytes,
+            pages,
+            outline: prepared.outline,
+        },
+    );
+    WorkerResponse::MergeSourceAdded {
+        request,
+        pages,
+        outline_items,
+        outline_max_depth,
+        outline_truncated,
+        encrypted: prepared.encrypted,
+        signed: prepared.signed,
+        has_identifier: prepared.has_identifier,
+        has_layers,
+        text_boxes,
+    }
+}
+
+fn merge_remove_source(
+    merge_sources: &mut HashMap<MergeSourceId, KeptMergeSource>,
+    merge_target: &mut Option<MergeTarget>,
+    request: RequestId,
+    source: MergeSourceId,
+) -> WorkerResponse {
+    *merge_target = None;
+    if merge_sources.remove(&source).is_some() {
+        WorkerResponse::MergeSourceRemoved { request }
+    } else {
+        error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "unknown merge source",
+        )
+    }
+}
+
+fn merge_append(
+    merge_sources: &HashMap<MergeSourceId, KeptMergeSource>,
+    merge_target: &mut Option<MergeTarget>,
+    request: RequestId,
+    source: MergeSourceId,
+    first: bool,
+    text_boxes: &[InsertedTextBox],
+) -> WorkerResponse {
+    let Some(kept) = merge_sources.get(&source) else {
+        return error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "unknown merge source",
+        );
+    };
+    if text_boxes.len() > MAX_SOURCE_TEXT_BOXES as usize {
+        return error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "too many text boxes",
+        );
+    }
+    for tb in text_boxes {
+        if tb.validate().is_err() || tb.page >= kept.pages {
+            return error(
+                request,
+                WorkerErrorCode::InvalidRequest,
+                "invalid inserted text box",
+            );
+        }
+    }
+    if first {
+        match PdfDocument::new_blank() {
+            Ok(doc) => {
+                *merge_target = Some(MergeTarget {
+                    doc,
+                    appended: Vec::new(),
+                });
+            }
+            Err(engine) => return engine_error(request, &engine, WorkerErrorCode::Internal),
+        }
+    }
+    let Some(target) = merge_target.as_mut() else {
+        return error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "no merge in progress",
+        );
+    };
+    if target.appended.len() >= MAX_MERGE_SOURCES {
+        *merge_target = None;
+        return error(
+            request,
+            WorkerErrorCode::LimitExceeded,
+            "too many merge sources",
+        );
+    }
+    let start_page = match target.doc.page_count() {
+        Ok(pages) => pages,
+        Err(engine) => {
+            *merge_target = None;
+            return engine_error(request, &engine, WorkerErrorCode::Internal);
+        }
+    };
+    if let Err(engine) = target.doc.insert_pages(start_page, &kept.bytes, text_boxes) {
+        *merge_target = None;
+        return engine_error(request, &engine, WorkerErrorCode::Internal);
+    }
+    let total_pages = match target.doc.page_count() {
+        Ok(pages) => pages,
+        Err(engine) => {
+            *merge_target = None;
+            return engine_error(request, &engine, WorkerErrorCode::Internal);
+        }
+    };
+    target.appended.push(AppendedSource {
+        source,
+        start_page,
+        pages: kept.pages,
+    });
+    WorkerResponse::MergeAppended {
+        request,
+        pages: total_pages,
+    }
+}
+
+fn merge_write(
+    merge_sources: &HashMap<MergeSourceId, KeptMergeSource>,
+    merge_target: &mut Option<MergeTarget>,
+    request: RequestId,
+    titles: Option<Vec<String>>,
+    untitled: &str,
+    identifier: Option<[u8; 16]>,
+    file: FileHandle,
+) -> WorkerResponse {
+    let file = handle::take_file(file);
+    let Some(mut target) = merge_target.take() else {
+        return error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "no merge in progress",
+        );
+    };
+    if target.appended.is_empty() {
+        return error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "no pages appended to merge",
+        );
+    }
+    let untitled = clean_display_text(untitled, MAX_TEXT_BYTES as usize);
+    if untitled.is_empty() {
+        return error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "blank untitled fallback",
+        );
+    }
+    let include_source_bookmark = titles.is_some();
+    let cleaned_titles: Vec<String> = match titles {
+        Some(titles) => {
+            if titles.len() != target.appended.len() {
+                return error(
+                    request,
+                    WorkerErrorCode::InvalidRequest,
+                    "bookmark title count mismatch",
+                );
+            }
+            let mut out = Vec::with_capacity(titles.len());
+            for title in &titles {
+                let clean = clean_display_text(title, MAX_TEXT_BYTES as usize);
+                if clean.is_empty() {
+                    return error(
+                        request,
+                        WorkerErrorCode::InvalidRequest,
+                        "blank bookmark title",
+                    );
+                }
+                out.push(clean);
+            }
+            out
+        }
+        None => Vec::new(),
+    };
+    let mut outline_inputs = Vec::with_capacity(target.appended.len());
+    for (idx, appended) in target.appended.iter().enumerate() {
+        let Some(kept) = merge_sources.get(&appended.source) else {
+            return error(
+                request,
+                WorkerErrorCode::InvalidRequest,
+                "unknown merge source",
+            );
+        };
+        outline_inputs.push(SourceOutlineInput {
+            title: cleaned_titles.get(idx).map_or("", String::as_str),
+            start_page: appended.start_page,
+            page_count: appended.pages,
+            outline: &kept.outline,
+        });
+    }
+    let entries = build_merged_outline(&outline_inputs, include_source_bookmark, &untitled);
+    if let Err(engine) = target.doc.write_outline(&entries) {
+        return engine_error(request, &engine, WorkerErrorCode::Internal);
+    }
+    let Some(mut file) = file else {
+        return error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "invalid file handle",
+        );
+    };
+    let pages = match target.doc.page_count() {
+        Ok(pages) => pages,
+        Err(engine) => return engine_error(request, &engine, WorkerErrorCode::Internal),
+    };
+    match target.doc.write_merged(identifier.as_ref(), &mut file) {
+        Ok(bytes) => WorkerResponse::MergeWritten {
+            request,
+            bytes,
+            pages,
+        },
+        Err(engine) => engine_error(request, &engine, WorkerErrorCode::Internal),
     }
 }
 

@@ -269,6 +269,10 @@ pub struct UnlockSourceArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub struct SourceId(pub u32);
 
+/// One source PDF held in the dedicated merge worker during a multi-file merge (B5-03, ADR 0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+pub struct MergeSourceId(pub u32);
+
 /// What `pick_pages_source` tells of the file the user chose (B2-06).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

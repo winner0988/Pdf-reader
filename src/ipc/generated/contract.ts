@@ -76,6 +76,11 @@ export type UnlockSourceArgs = { doc: DocumentId, password: Password, };
 export type SourceId = number;
 
 /**
+ * One source PDF held in the dedicated merge worker during a multi-file merge (B5-03, ADR 0032).
+ */
+export type MergeSourceId = number;
+
+/**
  * What `pick_pages_source` tells of the file the user chose (B2-06).
  */
 export type PagesSource = { source: SourceId, 
@@ -2107,6 +2112,9 @@ width: number, };
 /** Limits enforced by the main process (crates/ipc_contract/src/limits.rs). */
 export const LIMITS = {
   maxPageCount: 100000,
+  maxSourceBytes: 67108864,
+  maxSourcesBytes: 134217728,
+  maxMergeSources: 100,
   maxPageSidePt: 1000000,
   minCroppedSidePt: 36,
   minRenderScale: 0.01,

@@ -896,6 +896,65 @@ impl Validate for WorkerResponse {
             WorkerResponse::RecognisedWords { result, .. } => result.validate(),
             WorkerResponse::EditableLines { result, .. } => result.validate(),
             WorkerResponse::EditableLineChecked { check, .. } => check.validate(),
+            WorkerResponse::MergeSourceAdded {
+                pages,
+                outline_items,
+                outline_max_depth,
+                text_boxes,
+                ..
+            } => {
+                if *pages == 0 || *pages > MAX_PAGE_COUNT {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merge source page count",
+                    });
+                }
+                if *outline_items > MAX_OUTLINE_ITEMS {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merge source outline items",
+                    });
+                }
+                if *outline_max_depth > MAX_OUTLINE_DEPTH {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merge source outline depth",
+                    });
+                }
+                check_count(
+                    "merge source text boxes",
+                    text_boxes.len(),
+                    MAX_SOURCE_TEXT_BOXES,
+                )?;
+                for text_box in text_boxes {
+                    text_box.validate()?;
+                    if text_box.page >= *pages {
+                        return Err(ValidationError::OutOfRange {
+                            what: "merge source text box page",
+                        });
+                    }
+                }
+                Ok(())
+            }
+            WorkerResponse::MergeSourceRemoved { .. } => Ok(()),
+            WorkerResponse::MergeAppended { pages, .. } => {
+                if *pages == 0 || *pages > MAX_PAGE_COUNT {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merged page count",
+                    });
+                }
+                Ok(())
+            }
+            WorkerResponse::MergeWritten { bytes, pages, .. } => {
+                if *bytes == 0 || *bytes > MAX_DOCUMENT_BYTES {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merged file size",
+                    });
+                }
+                if *pages == 0 || *pages > MAX_PAGE_COUNT {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merged page count",
+                    });
+                }
+                Ok(())
+            }
             WorkerResponse::Error { error, .. } => error.validate(),
         }
     }
@@ -7213,7 +7272,146 @@ mod tests {
                 pages: 10,
                 security: SecurityReport::default(),
                 has_layers: false,
-                text_boxes: vec![valid_box; MAX_SOURCE_TEXT_BOXES as usize + 1],
+                text_boxes: vec![valid_box.clone(); MAX_SOURCE_TEXT_BOXES as usize + 1],
+            }
+            .validate()
+            .is_err()
+        );
+
+        // MergeSourceAdded / MergeAppended / MergeWritten validation (B5-03, ADR 0032).
+        let merge_added = |pages: u32,
+                           outline_items: u32,
+                           outline_max_depth: u16,
+                           text_boxes: Vec<SourceTextBox>| {
+            WorkerResponse::MergeSourceAdded {
+                request: RequestId(1),
+                pages,
+                outline_items,
+                outline_max_depth,
+                outline_truncated: false,
+                encrypted: false,
+                signed: false,
+                has_identifier: false,
+                has_layers: false,
+                text_boxes,
+            }
+        };
+        assert!(
+            merge_added(3, 10, 2, vec![valid_box.clone()])
+                .validate()
+                .is_ok()
+        );
+        assert!(merge_added(0, 0, 0, vec![]).validate().is_err());
+        assert!(
+            merge_added(MAX_PAGE_COUNT + 1, 0, 0, vec![])
+                .validate()
+                .is_err()
+        );
+        assert!(
+            merge_added(1, MAX_OUTLINE_ITEMS + 1, 0, vec![])
+                .validate()
+                .is_err()
+        );
+        assert!(
+            merge_added(1, 1, MAX_OUTLINE_DEPTH + 1, vec![])
+                .validate()
+                .is_err()
+        );
+        assert!(
+            merge_added(
+                1,
+                0,
+                0,
+                vec![SourceTextBox {
+                    page: 1,
+                    ..valid_box.clone()
+                }]
+            )
+            .validate()
+            .is_err()
+        );
+        assert!(
+            merge_added(
+                10,
+                0,
+                0,
+                vec![valid_box; MAX_SOURCE_TEXT_BOXES as usize + 1]
+            )
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeSourceRemoved {
+                request: RequestId(1)
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            WorkerResponse::MergeAppended {
+                request: RequestId(1),
+                pages: 1
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            WorkerResponse::MergeAppended {
+                request: RequestId(1),
+                pages: 0
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeAppended {
+                request: RequestId(1),
+                pages: MAX_PAGE_COUNT + 1,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeWritten {
+                request: RequestId(1),
+                bytes: 500,
+                pages: 2,
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            WorkerResponse::MergeWritten {
+                request: RequestId(1),
+                bytes: 0,
+                pages: 2,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeWritten {
+                request: RequestId(1),
+                bytes: MAX_DOCUMENT_BYTES + 1,
+                pages: 2,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeWritten {
+                request: RequestId(1),
+                bytes: 500,
+                pages: 0,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeWritten {
+                request: RequestId(1),
+                bytes: 500,
+                pages: MAX_PAGE_COUNT + 1,
             }
             .validate()
             .is_err()
