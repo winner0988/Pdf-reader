@@ -1689,7 +1689,7 @@ fn mupdf_name(font: &PdfObject, number: i32) -> Vec<u8> {
 }
 
 /// The resources of a page: its own, or those it takes from the page tree.
-fn page_resources(page_object: &PdfObject) -> Result<Option<PdfObject>, EngineError> {
+pub(super) fn page_resources(page_object: &PdfObject) -> Result<Option<PdfObject>, EngineError> {
     if let Some(resources) = page_object.get_dict("Resources")? {
         return Ok(Some(resources));
     }
