@@ -134,10 +134,10 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 命令 | 做什麼 | 主行程的檢查與上限 | 對話框、寫入、行程 | 測試 |
 |---|---|---|---|---|
-| `apply_edit` | 一個有型別的編輯，在文件的 worker 套用（ADR 0013） | `EditArgs`：每種編輯各自的檢查（`Edit::validate`，§2.4）；作者禁止註解時拒絕；undo ≤ `MAX_UNDO_EDITS`（1000） | `Edit`；寫復原日誌（§6） | `annotations.spec.ts`、`pages.spec.ts`、`forms.spec.ts`、`redaction.spec.ts`、`outline-edit.spec.ts` 等；`documents.rs`（`an_author_who_forbids_annotations_is_obeyed` 等） |
+| `apply_edit` | 一個有型別的編輯，在文件的 worker 套用（ADR 0013） | `EditArgs`：每種編輯各自的檢查（`Edit::validate`，§2.4）；作者禁止註解或修改時拒絕；undo ≤ `MAX_UNDO_EDITS`（1000）；拒絕前端帶入 `EditTextLine.ocrLines`；對僅有記憶體 OCR 的掃描頁套用 `EditTextLine` 時，主行程先送 `GetOcrPageText` 驗證並填入 `ocr_lines`（ADR 0037），若復原日誌超過 4 MiB 先以 `LimitExceeded` 拒絕且不動文件 | `Edit`、`GetOcrPageText`；寫復原日誌（§6） | `annotations.spec.ts`、`pages.spec.ts`、`forms.spec.ts`、`redaction.spec.ts`、`outline-edit.spec.ts`、`edit-page-text.spec.ts` 等；`documents.rs`（`an_author_who_forbids_annotations_is_obeyed`、`frontend_supplied_ocr_lines_is_refused_by_apply_edit`、`a_memory_ocr_scanned_page_is_edited_journalled_undone_redone_and_recovered` 等） |
 | `undo_edit` | 復原上一個編輯：worker 從保留的位元組重新開啟，再做一次其餘的編輯 | `UndoArgs`：以密碼開啟的文件要再給密碼，過 `check_password` | `Revert` | `saving.spec.ts` 等；worker `saving.rs` |
 | `redo_edit` | 重做上一個復原的編輯 | 文件代號 | `Edit` | 同上 |
-| `get_editable_lines` | 「編輯文字」列出一頁的行（字、位置、字級、顏色、字型特徵、右邊的空間、是否為掃描行）與不能改的原因（B7-13 #750、B7-14 #751） | `check_page_index`；作者禁止修改、文件已簽章或僅有記憶體 OCR 文字時整頁回答不能改；worker 的回答過 `EditableLinesPage::validate`（≤ `MAX_EDITABLE_LINES_PER_PAGE` 行、每行 ≤ `MAX_EDITABLE_LINE_BYTES`、座標在 `MAX_PAGE_SIDE_PT` 內） | `GetEditableLines` | `EditText.test.tsx`、`edit-page-text.spec.ts`；`documents.rs`；worker `edit_text_line.rs`、`edit_scanned_text.rs` |
+| `get_editable_lines` | 「編輯文字」列出一頁的行（字、位置、字級、顏色、字型特徵、右邊的空間、是否為掃描行，以及是否為僅記憶體 OCR 頁）與不能改的原因（B7-13 #750、B7-14 #751、ADR 0037） | `check_page_index`；作者禁止修改、文件已簽章，或掃描頁等待 OCR／辨識失敗／辨識逾時時整頁回答不能改；worker 的回答過 `EditableLinesPage::validate`（≤ `MAX_EDITABLE_LINES_PER_PAGE` 行、每行 ≤ `MAX_EDITABLE_LINE_BYTES`、座標在 `MAX_PAGE_SIDE_PT` 內） | `GetEditableLines` | `EditText.test.tsx`、`edit-page-text.spec.ts`；`documents.rs`；worker `edit_text_line.rs`、`edit_scanned_text.rs` |
 | `recover_edits` | 套用上次執行留下的復原日誌（當機復原，B2-13） | 文件代號；日誌當成不可信的資料檢查（§3） | 讀 `recovery\` | `recovery.spec.ts`；`recovery.rs` 14 個 |
 | `discard_recovered_edits` | 刪除那份復原日誌 | 文件代號 | 刪除 `recovery\` 裡的檔案 | `recovery.spec.ts` |
 | `save_document` | 寫回文件自己的檔案 | 路徑只在主行程 | worker 以只能寫的代號寫到同一個資料夾的暫存檔，主行程檢查後取代；之後 `Rebase` | `saving.spec.ts`；`saving.rs` 11 個；worker `saving.rs` |
@@ -270,7 +270,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | Windows CryptoAPI（`crypt.rs`） | 簽章的 CMS 與憑證；憑證鏈只用本機的快取 | Windows | 沒有：Linux 的 fuzz 跑不到（#426 只 fuzz 讀簽章欄位） |
 | jpeg-encoder 0.7.1 | 只編碼 worker 自己渲染的像素，不解析輸入 | 純 Rust（不開 `simd`） | 不需要 |
 
-### 2.4 worker 的請求（58 個）
+### 2.4 worker 的請求（59 個）
 
 除了另外註明的，請求都送到那個分頁自己的 worker（ADR 0012）。用新的 worker 的有：驗證剛簽好的副本、批次的每個檔案、`CreatePdf`、`InspectFont`、批次的浮水印圖片，以及多份合併專用 worker（`MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite`）。
 
@@ -295,11 +295,12 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `GetDocumentProperties` | 基本中繼資料、加密方式、簽章數量與附件數量 | `engine/properties.rs` | worker `properties.rs` | `read_document` |
 | `GetDocumentFonts` | 頁面與 Form XObject 裡的字型清單 | `engine/properties.rs` | worker `properties.rs` | `read_document` |
 | `GetRecognisedWords` | 頁面的 `3 Tr` 隱形辨識文字詞清單 | `engine/recognised_text.rs` | worker `correct_recognised_text.rs` | `read_document` |
-| `GetEditableLines` | 頁面內容的行：結構化文字（含圖片區塊）對到內容過濾走訪的字形（`no_update`、不複製 Form），掃描頁檢查單圖版面、格式與像素上限（≤ `MAX_PIXELS`、`MAX_SIDE`），只讀不改 | `engine/edit_text.rs` | worker `edit_text_line.rs`（含只列行存檔位元組相同）、`edit_scanned_text.rs` | `edit_document`（`EditTextLine` 先列行） |
-| `CheckEditableLine` | 再列一次、比對原文字，判斷原字型能否寫新字（讀 `ToUnicode` ≤ 1 MiB、`CIDToGIDMap`）；掃描行一律回報不用原字型 | `engine/edit_text.rs` | worker `edit_text_line.rs`、`edit_scanned_text.rs` | `worker_messages` |
+| `GetEditableLines` | 頁面內容的行：結構化文字（含圖片區塊）對到內容過濾走訪的字形（`no_update`、不複製 Form），掃描頁檢查單圖版面、格式與像素上限（≤ `MAX_PIXELS`、`MAX_SIDE`）；無自有文字但有記憶體 OCR 的單圖掃描頁列出辨識行（`memory_ocr: true`，≤ `MAX_OCR_EDIT_LINES`），等待／失敗／逾時回報對應原因；只讀不改 | `engine/edit_text.rs` | worker `edit_text_line.rs`（含只列行存檔位元組相同）、`edit_scanned_text.rs` | `edit_document`（`EditTextLine` 先列行） |
+| `CheckEditableLine` | 再列一次、比對原文字，判斷原字型能否寫新字（讀 `ToUnicode` ≤ 1 MiB、`CIDToGIDMap`）；掃描行（含僅記憶體 OCR 頁）一律回報不用原字型 | `engine/edit_text.rs` | worker `edit_text_line.rs`、`edit_scanned_text.rs` | `worker_messages` |
+| `GetOcrPageText` | 僅由主行程在套用 `EditTextLine` 前查詢該頁是否為「無自有文字且有記憶體 OCR」並取回辨識文字（`recognised: true`、≤ `MAX_OCR_EDIT_LINES` 行、≤ `MAX_PAGE_TEXT_CHARS` 字元），只讀不改（ADR 0037） | `engine/edit_text.rs` | worker `edit_scanned_text.rs`；`documents.rs` | `worker_messages` |
 | `GetTextBox` | 文字方塊註解 | `engine/text_box.rs` | worker `text_box_worker.rs` | `read_document`（前兩頁，#426） |
 | `ExportDocx` | 頁面的文字與圖片，寫成 .docx | `engine/docx.rs` | worker `docx.rs` | `open_document` |
-| `Edit` | 40 種編輯（§2.5） | `engine.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs` | `edit_document`（40 種） |
+| `Edit` | 40 種編輯（§2.5） | `engine.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs` | `edit_document`（40 種） |
 | `Revert` | 從保留的位元組重新開啟，再做一次編輯 | `engine.rs` | worker `saving.rs`、`merge.rs` | `edit_document` |
 | `Rebase` | 把剛存的檔案當成 undo 的起點；只保留位元組，不解析 | `serve.rs` | worker `saving.rs` | 不需要 |
 | `Save` | 寫出整份文件；已簽章的文件以增量更新 | `engine.rs` | worker `saving.rs`、`save_poc.rs` | `text_box_font`、`edit_document` |
@@ -350,7 +351,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `AddWatermark` | 頁面清單（`check_page_list`）；浮水印內容與選項（`Watermark::validate`）；圖片是 `PrepareStampImage` 做好的 PNG |
 | `AddLink`、`SetLinkTarget`、`DeleteLink` | 頁碼；矩形邊長 ≥ `MIN_LINK_SIDE_PT`（4.0 pt）；網址只允許 http、https、mailto 且 ≤ `MAX_TEXT_BYTES`（4096 位元組）、不含控制字元與空白字元（`NewLinkTarget::validate`） |
 | `CorrectRecognisedText` | 頁碼；詞索引；原文字與新文字不得空白、≤ `MAX_RECOGNISED_WORD_BYTES`（4096 位元組）、不含控制字元與隱藏格式字元（`check_recognised_word_text`） |
-| `EditTextLine` | 頁碼（`check_annotated_page`）；行號；原文字與新文字不得空白、≤ `MAX_EDITABLE_LINE_BYTES`（4096 位元組）、不含控制字元與隱藏格式字元（`check_editable_line_text`）；作者禁止修改時拒絕；字是 `PrepareTextBox` 做好、這份文件留著的模型，或沒有模型（用原字型；掃描行必須有模型）。掃描行在像素與尺寸上限（≤ `MAX_PIXELS`、`MAX_SIDE`）內解碼並重新編碼為新的間接圖片物件，不原地覆寫共用物件。worker 移除時每個字形都要是列出的那一個、數量相符，寫完再讀回；改動後的檢查失敗回報內部錯誤，主行程重新開啟文件（docs/architecture/edit-page-text.md） |
+| `EditTextLine` | 頁碼（`check_annotated_page`）；行號；原文字與新文字不得空白、≤ `MAX_EDITABLE_LINE_BYTES`（4096 位元組）、不含控制字元與隱藏格式字元（`check_editable_line_text`）；作者禁止修改時拒絕；字是 `PrepareTextBox` 做好、這份文件留著的模型，或沒有模型（用原字型；掃描行必須有模型）；`ocr_lines` 禁止前端傳入（`InvalidArgument`），僅由主行程以 `GetOcrPageText` 填入並經 `check_ocr_edit_lines` 檢查（非空、≤ `MAX_OCR_EDIT_LINES` 5000 行、總字數 ≤ `MAX_PAGE_TEXT_CHARS`、每行有效座標）且隨編輯留存於歷史與復原日誌（ADR 0037）。掃描行在像素與尺寸上限（≤ `MAX_PIXELS`、`MAX_SIDE`）內解碼並重新編碼為新的間接圖片物件，不原地覆寫共用物件；帶 `ocr_lines` 時另將同頁其餘水平辨識行以共用 `GlyphLessFont` 寫為 `3 Tr` 隱形文字層（不重寫已改行，重播不依賴 worker 記憶體 OCR）並清除該頁記憶體 OCR 快取。worker 移除時每個字形都要是列出的那一個、數量相符，寫完再讀回；改動後的檢查失敗回報內部錯誤，主行程重新開啟文件（docs/architecture/edit-page-text.md） |
 
 測試：`documents.rs` 的編輯測試（`annotations_are_added_changed_removed_and_undone_like_any_edit`、`drawings_and_stamps_are_added_moved_removed_and_undone_like_any_annotation` 等）、`ipc_contract` 的驗證測試、worker 的整合測試與上面列的 E2E。fuzz：`edit_document`。
 
@@ -365,7 +366,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | 字型 | 使用者匯入（≤ 64 MiB） | 副檔名、大小、`check_import_header`；之後由新的 worker 檢查（`InspectFont`） | `fonts.rs` 15 個（含檔頭與中繼資料的截斷／變異測試） | 檔頭由單元變異測試驗證（#429）；`InspectFont` 有（`text_box_font`，#428） |
 | 檢查更新的回覆 | 網路（§5） | ≤ 1 MiB；serde_json；只讀版本號 | `update_check.rs` 7 個（含 `interpret` 的截斷／變異測試） | 由單元變異測試驗證（#429） |
 | `settings.json`、`recent.json`、`sensitive.json`、`fonts\metadata.json` | app 資料夾 | 先限制大小（`local_data.rs`：`settings.json` 64 KiB、`recent.json` 512 KiB、`sensitive.json` 2 MiB、`metadata.json` 512 KiB），不是 app 寫的內容就當成沒有 | `local_data.rs`、`settings.rs`、`recent.rs`、`sensitive.rs`、`fonts.rs`（各模組皆有截斷、變異與隨機輸入測試） | 由單元變異測試驗證（#429） |
-| 復原日誌 | app 資料夾的 `recovery\`（每個 ≤ 4 MiB） | 當成不可信的資料檢查 | `recovery.rs` 15 個（含截斷、變異與隨機輸入測試） | 由單元變異測試驗證（#429） |
+| 復原日誌 | app 資料夾的 `recovery\`（每個 ≤ 4 MiB） | 當成不可信的資料檢查（含 ADR 0037 例外下 `EditTextLine.ocrLines` 的 `check_ocr_edit_lines` 檢查） | `recovery.rs` 16 個（含截斷、變異、隨機輸入與 `ocrLines` 相容／上限測試） | 由單元變異測試驗證（#429） |
 | 文字索引 | app 資料夾的 `index\`（金鑰 ≤ 4 KiB，目錄與文件 ≤ 32 MiB） | AES-256-GCM；金鑰以 DPAPI 保護。不是 app 寫的檔案在解析前就被拒絕 | `text_index.rs` 24 個（`nothing_on_the_disk_can_be_read_without_the_key` 等）、`index_crypto.rs` 3 個 | 不需要（先驗證才解析） |
 | 認證管理員裡的密碼 | app 自己寫的項目（`PdfReader/password/v1/<key>`） | 鍵是 worker 從檔案的加密資訊算出的雜湊（`PasswordKey`，ADR 0017）；項目裡沒有檔名、路徑或內容 | `credentials.rs` 7 個 | 不需要 |
 | 命令列、第二次啟動的參數 | 其他程式（§8） | `--create-pdf-from` 之前只當成要開啟的檔案路徑；之後只當成建立 PDF 的圖片路徑，逐一檢查為存在的一般檔案與七種圖片副檔名、去重並受 `MAX_CREATE_SOURCES`（200）限制，路徑不傳到前端 | `cli.rs` 8 個、`explorer_create.rs` 5 個 | 不需要 |

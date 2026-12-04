@@ -987,6 +987,7 @@ fn response_request(response: &WorkerResponse) -> Option<RequestId> {
         | WorkerResponse::RecognisedWords { request, .. }
         | WorkerResponse::EditableLines { request, .. }
         | WorkerResponse::EditableLineChecked { request, .. }
+        | WorkerResponse::OcrPageText { request, .. }
         | WorkerResponse::AnnotationExport { request, .. }
         | WorkerResponse::MergeSourceAdded { request, .. }
         | WorkerResponse::MergeSourceRemoved { request, .. }
@@ -1107,6 +1108,9 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         }
         WorkerRequest::CheckEditableLine { .. } => {
             matches!(response, WorkerResponse::EditableLineChecked { .. })
+        }
+        WorkerRequest::GetOcrPageText { .. } => {
+            matches!(response, WorkerResponse::OcrPageText { .. })
         }
         WorkerRequest::MergeAddSource { .. } => {
             matches!(response, WorkerResponse::MergeSourceAdded { .. })

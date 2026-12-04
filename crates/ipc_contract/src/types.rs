@@ -1076,6 +1076,13 @@ pub enum Edit {
         expected: String,
         text: String,
         model: Option<TextBoxModelId>,
+        /// In-memory OCR lines of a scanned page without a text layer (ADR 0037, #751).
+        /// Filled in by the main process from `GetOcrPageText` and persisted in undo history and
+        /// the crash recovery journal so replay is deterministic without memory OCR. Never sent
+        /// by the frontend (`apply_edit` refuses it if present).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(skip)]
+        ocr_lines: Option<Vec<TextLine>>,
     },
 }
 
@@ -1149,7 +1156,7 @@ pub struct EditableLine {
     pub refusal: Option<EditableLineRefusal>,
 }
 
-/// Why no line of a page can be edited (B7-13, #750; B7-14, #751; ADR 0036).
+/// Why no line of a page can be edited (B7-13, #750; B7-14, #751; ADR 0036; ADR 0037).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum EditableLinesUnusable {
@@ -1157,18 +1164,30 @@ pub enum EditableLinesUnusable {
     Signed,
     /// The author's permissions (`/P`) forbid changing it.
     NotAllowed,
-    /// The page only has in-memory OCR text (ADR 0015), not an embedded text layer in the file;
-    /// the user must save a searchable copy first (B7-14, #751).
-    MemoryOcrOnly,
+    /// The scanned page is still queued or being recognised by OCR (ADR 0037, #751).
+    OcrWaiting,
+    /// OCR failed on this scanned page (ADR 0037, #751).
+    OcrFailed,
+    /// OCR timed out on this scanned page (ADR 0037, #751).
+    OcrTimedOut,
 }
 
 /// The lines of text of one page that "edit text" lists, or why none can be edited (B7-13,
-/// #750, ADR 0036).
+/// #750, ADR 0036; ADR 0037).
 #[derive(Debug, Clone, PartialEq, TS)]
 #[ts(tag = "status", rename_all = "camelCase")]
 pub enum EditableLinesPage {
-    Usable { lines: Vec<EditableLine> },
-    Unusable { reason: EditableLinesUnusable },
+    #[ts(rename_all = "camelCase")]
+    Usable {
+        lines: Vec<EditableLine>,
+        /// True when the listed lines come from in-memory OCR text (ADR 0037, #751): editing any
+        /// line also writes the page's other recognised lines into an invisible `3 Tr` text layer
+        /// in the same edit.
+        memory_ocr: bool,
+    },
+    Unusable {
+        reason: EditableLinesUnusable,
+    },
 }
 
 /// Chooses the representation of [`EditableLinesPage`] by format, as for [`RecognisedWordsPage`]:
@@ -1181,14 +1200,26 @@ mod editable_lines_page_serde {
     #[derive(Serialize, Deserialize)]
     #[serde(tag = "status", rename_all = "camelCase")]
     enum Tagged {
-        Usable { lines: Vec<EditableLine> },
-        Unusable { reason: EditableLinesUnusable },
+        #[serde(rename_all = "camelCase")]
+        Usable {
+            lines: Vec<EditableLine>,
+            #[serde(default)]
+            memory_ocr: bool,
+        },
+        Unusable {
+            reason: EditableLinesUnusable,
+        },
     }
 
     #[derive(Serialize, Deserialize)]
     enum Compact {
-        Usable { lines: Vec<EditableLine> },
-        Unusable { reason: EditableLinesUnusable },
+        Usable {
+            lines: Vec<EditableLine>,
+            memory_ocr: bool,
+        },
+        Unusable {
+            reason: EditableLinesUnusable,
+        },
     }
 
     macro_rules! convert {
@@ -1196,7 +1227,7 @@ mod editable_lines_page_serde {
             impl From<$from> for $to {
                 fn from(value: $from) -> Self {
                     match value {
-                        $from::Usable { lines } => $to::Usable { lines },
+                        $from::Usable { lines, memory_ocr } => $to::Usable { lines, memory_ocr },
                         $from::Unusable { reason } => $to::Unusable { reason },
                     }
                 }

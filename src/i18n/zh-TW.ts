@@ -1734,6 +1734,7 @@ export const strings = {
     editorLabel: "編輯文字",
     notice: "改這一行的字：頁面上的舊字會換成新字",
     scannedBackgroundHint: "底色有花紋或線條時，可能留下痕跡。",
+    memoryOcrHint: "這一頁辨識出的其他文字也會一起存進檔案（看不見，用於搜尋與複製）。",
     lineLabel: (text: string) => `編輯這一行：「${text}」`,
     refusedLabel: (text: string, why: string) => `不能編輯「${text}」：${why}`,
     save: "確定",
@@ -1768,7 +1769,9 @@ export const strings = {
     unusable: {
       signed: "這份文件有數位簽章，無法編輯文字。",
       notAllowed: "這份文件的作者禁止修改內容，無法編輯文字。",
-      memoryOcrOnly: "這一頁的字是辨識出來的，只在記憶體裡：先另存為可搜尋的 PDF，再打開副本編輯。",
+      ocrWaiting: "這一頁的文字還在辨識中，請稍候再編輯。",
+      ocrFailed: "這一頁的文字辨識失敗，無法編輯文字。",
+      ocrTimedOut: "這一頁的文字辨識逾時，無法編輯文字。",
     } satisfies Record<EditableLinesUnusable, string>,
   },
   settings: {

@@ -773,6 +773,25 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     }
                 }
             }),
+            WorkerRequest::GetOcrPageText {
+                request,
+                doc,
+                page_index,
+            } => Some(match documents.get(&doc) {
+                None => error(
+                    request,
+                    WorkerErrorCode::UnknownDocument,
+                    "unknown document",
+                ),
+                Some(document) => match document.ocr_page_text(page_index) {
+                    Ok(text) => WorkerResponse::OcrPageText {
+                        request,
+                        page_index,
+                        text,
+                    },
+                    Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                },
+            }),
             WorkerRequest::WriteAttachment {
                 request,
                 doc,
@@ -1175,8 +1194,16 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
             expected,
             text,
             model,
+            ocr_lines,
         } => {
-            document.edit_text_line(*page, *line, expected, text, model.as_ref())?;
+            document.edit_text_line(
+                *page,
+                *line,
+                expected,
+                text,
+                model.as_ref(),
+                ocr_lines.as_deref(),
+            )?;
         }
     }
     document.clear_text_cache();

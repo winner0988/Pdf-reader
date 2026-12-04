@@ -2140,15 +2140,21 @@ scanned: boolean,
 refusal: EditableLineRefusal | null, };
 
 /**
- * Why no line of a page can be edited (B7-13, #750; B7-14, #751; ADR 0036).
+ * Why no line of a page can be edited (B7-13, #750; B7-14, #751; ADR 0036; ADR 0037).
  */
-export type EditableLinesUnusable = "signed" | "notAllowed" | "memoryOcrOnly";
+export type EditableLinesUnusable = "signed" | "notAllowed" | "ocrWaiting" | "ocrFailed" | "ocrTimedOut";
 
 /**
  * The lines of text of one page that "edit text" lists, or why none can be edited (B7-13,
- * #750, ADR 0036).
+ * #750, ADR 0036; ADR 0037).
  */
-export type EditableLinesPage = { "status": "usable", lines: Array<EditableLine>, } | { "status": "unusable", reason: EditableLinesUnusable, };
+export type EditableLinesPage = { "status": "usable", lines: Array<EditableLine>, 
+/**
+ * True when the listed lines come from in-memory OCR text (ADR 0037, #751): editing any
+ * line also writes the page's other recognised lines into an invisible `3 Tr` text layer
+ * in the same edit.
+ */
+memoryOcr: boolean, } | { "status": "unusable", reason: EditableLinesUnusable, };
 
 /**
  * Arguments of `prepare_text_line` (B7-13, #750, ADR 0036): which line, what it says now, the

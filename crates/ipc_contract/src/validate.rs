@@ -896,6 +896,19 @@ impl Validate for WorkerResponse {
             WorkerResponse::RecognisedWords { result, .. } => result.validate(),
             WorkerResponse::EditableLines { result, .. } => result.validate(),
             WorkerResponse::EditableLineChecked { check, .. } => check.validate(),
+            WorkerResponse::OcrPageText { text, .. } => {
+                if let Some(text) = text {
+                    if !text.recognised {
+                        return Err(ValidationError::Invalid {
+                            what: "OCR page text",
+                            reason: "not marked as recognised",
+                        });
+                    }
+                    text.validate()?;
+                    check_ocr_edit_lines(&text.lines)?;
+                }
+                Ok(())
+            }
             WorkerResponse::MergeSourceAdded {
                 pages,
                 outline_items,
@@ -1090,7 +1103,7 @@ impl Validate for crate::types::EditableLine {
 impl Validate for crate::types::EditableLinesPage {
     fn validate(&self) -> Result<(), ValidationError> {
         match self {
-            crate::types::EditableLinesPage::Usable { lines } => {
+            crate::types::EditableLinesPage::Usable { lines, .. } => {
                 check_count("editable lines", lines.len(), MAX_EDITABLE_LINES_PER_PAGE)?;
                 let mut ids = HashSet::new();
                 for line in lines {
@@ -2589,10 +2602,15 @@ impl Validate for Edit {
                 expected,
                 text,
                 model: _,
+                ocr_lines,
             } => {
                 check_annotated_page(*page)?;
                 check_editable_line_text("expected line text", expected)?;
-                check_editable_line_text("new line text", text)
+                check_editable_line_text("new line text", text)?;
+                if let Some(lines) = ocr_lines {
+                    check_ocr_edit_lines(lines)?;
+                }
+                Ok(())
             }
         }
     }
@@ -2881,6 +2899,26 @@ pub fn check_editable_line_text(what: &'static str, text: &str) -> Result<(), Va
     }
     check_text(what, text, MAX_EDITABLE_LINE_BYTES)?;
     check_clean(what, text)
+}
+
+/// Validates OCR text lines carried by a memory-OCR `EditTextLine` edit or `OcrPageText` response
+/// (ADR 0037, #751): non-empty, bounded by [`MAX_OCR_EDIT_LINES`], each line valid as in
+/// [`PageText`], and total characters bounded by [`MAX_PAGE_TEXT_CHARS`].
+pub fn check_ocr_edit_lines(lines: &[TextLine]) -> Result<(), ValidationError> {
+    if lines.is_empty() {
+        return Err(ValidationError::Invalid {
+            what: "OCR edit lines",
+            reason: "empty",
+        });
+    }
+    check_count("OCR edit lines", lines.len(), MAX_OCR_EDIT_LINES)?;
+    let mut chars = 0usize;
+    for line in lines {
+        line.validate()?;
+        chars += line.edges.len() - 1;
+        check_count("page text characters", chars, MAX_PAGE_TEXT_CHARS)?;
+    }
+    Ok(())
 }
 
 /// Validates texts to be prepared in a `PrepareTextBoxes` batch request (Issue #381).

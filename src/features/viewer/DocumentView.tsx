@@ -766,6 +766,7 @@ export function DocumentView({
           session={editableLines}
           doc={doc}
           index={index}
+          textVersion={textVersions?.get(index) ?? 0}
           page={pages[index]!}
           rotation={rotation}
           contractRotation={contractRotation}
