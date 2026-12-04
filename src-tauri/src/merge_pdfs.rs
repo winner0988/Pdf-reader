@@ -944,7 +944,8 @@ mod tests {
         // Read-only destination fails without modifying it and leaves no temp file behind.
         let ro_dest = dir.join("readonly.pdf");
         fs::write(&ro_dest, b"untouched-content").unwrap();
-        let mut perms = fs::metadata(&ro_dest).unwrap().permissions();
+        let orig_perms = fs::metadata(&ro_dest).unwrap().permissions();
+        let mut perms = orig_perms.clone();
         perms.set_readonly(true);
         fs::set_permissions(&ro_dest, perms).unwrap();
         let err_ro = manager
@@ -954,9 +955,7 @@ mod tests {
         assert_eq!(fs::read(&ro_dest).unwrap(), b"untouched-content");
         let entries: Vec<_> = fs::read_dir(&dir).unwrap().collect();
         assert_eq!(entries.len(), 1, "no temporary files may remain on failure");
-        let mut perms = fs::metadata(&ro_dest).unwrap().permissions();
-        perms.set_readonly(false);
-        fs::set_permissions(&ro_dest, perms).unwrap();
+        fs::set_permissions(&ro_dest, orig_perms).unwrap();
 
         // Successful merge with sensitive mark writes the file, closes session, and verifies via fresh open.
         let dest = dir.join("merged.pdf");
@@ -989,7 +988,7 @@ mod tests {
 
         // Open merged file via Documents (its own fresh worker) and verify sensitive mark.
         let docs = Documents::new(worker_exe);
-        let tabs = docs.add(&[dest.clone()], &|_| {});
+        let tabs = docs.add(std::slice::from_ref(&dest), &|_| {});
         assert_eq!(tabs.len(), 1);
         docs.load(tabs[0], &|_| {});
         let actual_id = docs.tab_identifier(tabs[0]);

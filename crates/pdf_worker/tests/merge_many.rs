@@ -745,7 +745,7 @@ fn layers_detection_reports_every_layer_variant_and_output_drops_ocproperties() 
         assert!(!has_layers, "{sample} must report has_layers=false");
     }
 
-    let titles: Vec<&str> = with_layers.iter().copied().collect();
+    let titles: Vec<&str> = with_layers.to_vec();
     let (_, bytes, pages) = run_merge(&mut host, &ids, Some(&titles), None, "layers");
     assert_eq!(pages, with_layers.len() as u32);
     let qdf = expand_qdf(&bytes, "merge-many-layers");
