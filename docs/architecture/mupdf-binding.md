@@ -15,7 +15,7 @@
 | 項目 | 值 |
 |---|---|
 | Rust crate | `mupdf = "=0.8.0"`、`mupdf-sys 0.8.0`（精確固定） |
-| MuPDF | 1.28.6（原始碼隨 `mupdf-sys` fork 取得） |
+| MuPDF | 1.28.7（原始碼隨 `mupdf-sys` fork 取得） |
 | 取得方式 | `mupdf`、`mupdf-sys`：git（見下方「`mupdf-sys` 的來源」），`Cargo.lock` 記錄 commit。`mupdf-fonts-droid`：crates.io，`Cargo.lock` 記錄 SHA-256，cargo 下載時驗證 |
 | 授權 | `mupdf`、`mupdf-sys` 與 MuPDF 皆為 AGPL-3.0（或向 Artifex 購買商業授權），見 DEC-02（#2） |
 
@@ -34,8 +34,8 @@
 ### `mupdf-sys` 的來源
 
 - **為什麼用 fork**：crates.io 停在 0.8.0，內附的是 1.27.2。第一次建置時 cargo 要下載 MuPDF 與它所有第三方函式庫的 git 歷史（約 850 MB），之後存在 `~/.cargo/git`。
-- **分支與 commit**：來源是 <https://github.com/winner0988/mupdf-rs> 的分支 `v0.8.0-mupdf-1.28`，commit 為 `9797b41f7a4f487d5202ffd1c51035ccfee345bc`。它帶了：
-  - 子模組指到 MuPDF 1.28.6（`da5f5eb890d7b3fb76903160b5f7f48ba1301492`）；
+- **分支與 commit**：來源是 <https://github.com/winner0988/mupdf-rs> 的分支 `v0.8.0-mupdf-1.28`，commit 為 `2b53223230018d1145d202322b9b7bd571f2404a`。它帶了：
+  - 子模組指到 MuPDF 1.28.7（`7f219ad862f17bb33eb1f4f716a8c03c1b588d9e`，#799）；
   - `src/page.rs` 補上 `table_hunt_options`（`vertically_collapse_bordered_cells: 0`，行為與 1.27.2 相同）；
   - 根目錄 `Cargo.toml` 的字型 crate 拿掉 `path`，改從 crates.io 取；
   - `mupdf-sys/build.rs` 以 `FZ_ENABLE_MD=0` 關掉 1.28 新增的 Markdown 讀取器；
@@ -60,7 +60,7 @@
     - 測試在 fork 的 `tests/test_text_filter.rs`；這個 repo 的 `crates/pdf_worker/tests/text_filter.rs` 確認移除一行字之後同一區的連結還在，並以 `pdf_redact_page` 做負向對照。
 - **已移除的建置期修補**：OpenJPEG（#539）與 lcms2（#562）的修正已經在 1.28.6 內附的版本裡，建置期修補已經拿掉。
 - **舊分支保留**：`v0.8.0-bundled-fixes`（`1989036c0019c1b7f23ccf075024e3997a66c1bc`）保留不動。
-- 根目錄與 `fuzz/` 的 `Cargo.toml` 以 `[patch.crates-io]` 指向同一個 `rev`（`9797b41f7a4f487d5202ffd1c51035ccfee345bc`），`deny.toml` 的 `allow-git` 允許此 repository。
+- 根目錄與 `fuzz/` 的 `Cargo.toml` 以 `[patch.crates-io]` 指向同一個 `rev`（`2b53223230018d1145d202322b9b7bd571f2404a`），`deny.toml` 的 `allow-git` 允許此 repository。
 - **什麼時候可以拿掉 fork**：MuPDF 內附的 Tesseract 到 5.5.4 以上時，Tesseract 的修補與上面的檢查都拿掉；MuPDF 內附的 FreeType 到 2.15.0 以上時，FreeType 的修補拿掉；crates.io 上的 `mupdf`、`mupdf-sys` 也帶了這樣的 MuPDF 時，在升級的 PR 裡刪除兩個 `Cargo.toml` 的 `[patch.crates-io]` 與 `deny.toml` 的 `allow-git`，這一節改回 crates.io。
   - fork 也以 `FZ_ENABLE_MD=0` 關掉 Markdown 讀取器（#572）：crates.io 的 `mupdf-sys` 也要能關掉它，才能拿掉 fork，否則 `markdown_reader_is_compiled_out` 會失敗。
   - 文字擷取的修補（#628、#629、#638、#678）也要上游修好才能拿掉，否則 `crates/pdf_worker/tests/text.rs` 的 `text_that_is_drawn_and_clipped_comes_out_once`、`a_text_object_that_clips_and_then_draws_keeps_its_clip`、`a_clipped_glyph_that_stands_for_two_letters_gives_both` 與 `glyph_names_give_the_characters_they_stand_for` 會失敗。

@@ -244,6 +244,22 @@ impl Documents {
         self.fonts.get_or_init(crate::fonts::Fonts::default).clone()
     }
 
+    /// Path of the `pdf_worker` executable used for document and merge workers.
+    pub fn worker_path(&self) -> PathBuf {
+        self.worker.clone()
+    }
+
+    /// Whether `path` is currently open in any tab with unsaved changes (B5-03, ADR 0032).
+    pub fn has_unsaved_for_path(&self, path: &Path) -> bool {
+        let tabs = self.lock().tabs.clone();
+        tabs.iter().any(|tab| {
+            let guard = lock(&tab.document);
+            guard
+                .as_ref()
+                .is_some_and(|doc| same_file(&doc.path, path) && unsaved_anywhere(doc))
+        })
+    }
+
     /// Adds a tab for each of `paths`, in order, and reports `Opening` for each. Files beyond
     /// `MAX_TABS` tabs are not opened and reported once, as `TabLimit`. Each returned tab still
     /// has to be loaded with [`Self::load`].
@@ -608,6 +624,17 @@ impl Documents {
     /// tab's new state: the document has a new id, its pages as they are now, and `unsaved`.
     /// Only `save` writes the file.
     pub fn apply_edit(&self, args: &EditArgs) -> Result<OpenEvent, IpcError> {
+        if matches!(
+            &args.edit,
+            Edit::EditTextLine {
+                ocr_lines: Some(_),
+                ..
+            }
+        ) {
+            return Err(invalid_argument(
+                "recognised text lines cannot be supplied by the caller",
+            ));
+        }
         args.validate().map_err(invalid_argument)?;
         let ((), event) = self.change_document(args.doc, |document| {
             let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
@@ -617,11 +644,49 @@ impl Documents {
                 document.info.permissions,
                 &|source| document.sources.pages(source),
             )?;
+            let mut recorded_edit = args.edit.clone();
+            if let Edit::EditTextLine {
+                page, ocr_lines, ..
+            } = &mut recorded_edit
+            {
+                let page_index = *page;
+                let response = request(document, |request, doc| WorkerRequest::GetOcrPageText {
+                    request,
+                    doc,
+                    page_index,
+                })?;
+                let WorkerResponse::OcrPageText {
+                    page_index: answered,
+                    text,
+                    ..
+                } = response
+                else {
+                    return Err(unexpected_on(document, "GetOcrPageText"));
+                };
+                if answered != page_index {
+                    return Err(IpcError {
+                        code: ErrorCode::ProtocolViolation,
+                        message: "OCR page text does not match the requested page".to_owned(),
+                    });
+                }
+                if let Some(page_text) = text {
+                    page_text
+                        .validate()
+                        .and_then(|()| {
+                            ipc_contract::validate::check_ocr_edit_lines(&page_text.lines)
+                        })
+                        .map_err(|error| IpcError {
+                            code: ErrorCode::ProtocolViolation,
+                            message: error.to_string(),
+                        })?;
+                    *ocr_lines = Some(page_text.lines);
+                }
+            }
             let edit = worker_edit(
                 &document.sources,
                 &document.pictures,
                 &document.text_boxes,
-                &args.edit,
+                &recorded_edit,
             )?;
             if !document.history.has_room() {
                 return Err(IpcError {
@@ -631,7 +696,7 @@ impl Documents {
             }
             // The crash recovery journal must be able to keep it too (B2-13).
             let mut edits = document.history.applied().to_vec();
-            edits.push(args.edit.clone());
+            edits.push(recorded_edit.clone());
             let (kept, lost) = journalled(&edits);
             let pictures = document.pictures.used_by(kept);
             let text_boxes = document.text_boxes.used_by(kept);
@@ -659,7 +724,7 @@ impl Documents {
             if pages.len() != expected_pages as usize {
                 return Err(unexpected_on(document, "Edit"));
             }
-            document.history.push(args.edit.clone());
+            document.history.push(recorded_edit);
             document.edit_count += 1;
             document.info.pages = pages;
             document.info.page_labels = page_labels;
@@ -2142,175 +2207,11 @@ impl Documents {
         fonts: &crate::fonts::Fonts,
         source_boxes: &[SourceTextBox],
     ) -> Vec<InsertedTextBox> {
-        const FALLBACK_FAMILIES: &[&str] = &[
-            "Microsoft JhengHei",
-            "Microsoft YaHei",
-            "Yu Gothic",
-            "Segoe UI",
-            "Arial",
-        ];
-
-        let available_fonts = fonts.list();
-        let mut font_cache: std::collections::HashMap<
-            ipc_contract::types::FontId,
-            crate::fonts::FontFile,
-        > = std::collections::HashMap::new();
-
-        struct PendingItem<'a> {
-            stb: &'a SourceTextBox,
-            candidate_families: Vec<&'a str>,
-            current_candidate_idx: usize,
-            model: Option<TextBoxModel>,
+        let (inserted, fatal) =
+            prepare_text_boxes_with_host(&mut document.host, fonts, source_boxes);
+        if let Some(error) = fatal {
+            lost_on(document, &error);
         }
-
-        let mut pending: Vec<PendingItem> = source_boxes
-            .iter()
-            .take(ipc_contract::limits::MAX_SOURCE_TEXT_BOXES as usize)
-            .filter(|stb| check_text_box_text(&stb.text).is_ok())
-            .map(|stb| {
-                let mut candidates = Vec::with_capacity(1 + FALLBACK_FAMILIES.len());
-                candidates.push(stb.font_family.as_str());
-                for &fallback in FALLBACK_FAMILIES {
-                    if !candidates.iter().any(|&c| c.eq_ignore_ascii_case(fallback)) {
-                        candidates.push(fallback);
-                    }
-                }
-                PendingItem {
-                    stb,
-                    candidate_families: candidates,
-                    current_candidate_idx: 0,
-                    model: None,
-                }
-            })
-            .collect();
-
-        'font_loop: loop {
-            // Group unresolved items by their current candidate font family.
-            let mut groups: std::collections::BTreeMap<String, (String, Vec<usize>)> =
-                std::collections::BTreeMap::new();
-
-            for (idx, item) in pending.iter().enumerate() {
-                if item.model.is_none()
-                    && item.current_candidate_idx < item.candidate_families.len()
-                {
-                    let family = item.candidate_families[item.current_candidate_idx];
-                    let key = family.to_ascii_lowercase();
-                    groups
-                        .entry(key)
-                        .or_insert_with(|| (family.to_owned(), Vec::new()))
-                        .1
-                        .push(idx);
-                }
-            }
-
-            if groups.is_empty() {
-                break;
-            }
-
-            for (_, (family_name, item_indices)) in groups {
-                let mut family_fonts: Vec<&FontInfo> = available_fonts
-                    .iter()
-                    .filter(|f| f.family.eq_ignore_ascii_case(&family_name))
-                    .collect();
-                if family_fonts.is_empty() {
-                    for &idx in &item_indices {
-                        pending[idx].current_candidate_idx += 1;
-                    }
-                    continue;
-                }
-                family_fonts.sort_by_key(|f| (f.bold, f.italic));
-                let chosen_font = family_fonts[0];
-
-                let font_file = match font_cache.entry(chosen_font.id) {
-                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(e) => {
-                        let Ok(file) = fonts.read(chosen_font.id) else {
-                            for &idx in &item_indices {
-                                pending[idx].current_candidate_idx += 1;
-                            }
-                            continue;
-                        };
-                        e.insert(file)
-                    }
-                };
-
-                for chunk in item_indices.chunks(ipc_contract::limits::MAX_PREPARE_TEXT_BOXES) {
-                    let chunk_texts: Vec<String> =
-                        chunk.iter().map(|&i| pending[i].stb.text.clone()).collect();
-                    let font_data = FontData {
-                        bytes: font_file.bytes.clone(),
-                        face: font_file.face,
-                        name: chosen_font.name.clone(),
-                    };
-
-                    let response =
-                        document
-                            .host
-                            .request(|request| WorkerRequest::PrepareTextBoxes {
-                                request,
-                                font: font_data,
-                                texts: chunk_texts,
-                            });
-
-                    match response {
-                        Ok(WorkerResponse::TextBoxesPrepared { models, .. })
-                            if check_prepared_text_boxes_count(&models, chunk.len()).is_ok() =>
-                        {
-                            let mut had_deferred = false;
-                            for (&item_idx, outcome) in chunk.iter().zip(models) {
-                                match outcome {
-                                    PreparedTextBoxModel::Prepared(model) => {
-                                        pending[item_idx].model = Some(model);
-                                    }
-                                    PreparedTextBoxModel::Refused => {
-                                        pending[item_idx].current_candidate_idx += 1;
-                                    }
-                                    PreparedTextBoxModel::Deferred => {
-                                        had_deferred = true;
-                                    }
-                                }
-                            }
-                            if had_deferred {
-                                break;
-                            }
-                        }
-                        Ok(_) => {
-                            for &item_idx in chunk {
-                                pending[item_idx].current_candidate_idx += 1;
-                            }
-                        }
-                        Err(error) => {
-                            if matches!(
-                                error,
-                                HostError::Crashed
-                                    | HostError::Timeout
-                                    | HostError::ProtocolViolation(_)
-                            ) {
-                                lost_on(document, &error);
-                                break 'font_loop;
-                            }
-                            for &item_idx in chunk {
-                                pending[item_idx].current_candidate_idx += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut inserted = Vec::new();
-        for item in pending {
-            if let Some(model) = item.model {
-                inserted.push(InsertedTextBox {
-                    page: item.stb.page,
-                    rect: item.stb.rect,
-                    model,
-                    style: item.stb.style,
-                    callout: item.stb.callout.clone(),
-                });
-            }
-        }
-
         inserted
     }
 
@@ -4089,6 +3990,182 @@ pub fn check_file(path: &Path) -> Result<(), IpcError> {
         });
     }
     Ok(())
+}
+
+/// Prepares text box models for inserted or merged pages using `host` (ADR 0019 §3, ADR 0032).
+///
+/// Returns the prepared text boxes and any fatal worker error (`Crashed`, `Timeout`, or
+/// `ProtocolViolation`) that interrupted preparation.
+pub(crate) fn prepare_text_boxes_with_host(
+    host: &mut WorkerHost,
+    fonts: &crate::fonts::Fonts,
+    source_boxes: &[SourceTextBox],
+) -> (Vec<InsertedTextBox>, Option<HostError>) {
+    const FALLBACK_FAMILIES: &[&str] = &[
+        "Microsoft JhengHei",
+        "Microsoft YaHei",
+        "Yu Gothic",
+        "Segoe UI",
+        "Arial",
+    ];
+
+    let available_fonts = fonts.list();
+    let mut font_cache: std::collections::HashMap<
+        ipc_contract::types::FontId,
+        crate::fonts::FontFile,
+    > = std::collections::HashMap::new();
+
+    struct PendingItem<'a> {
+        stb: &'a SourceTextBox,
+        candidate_families: Vec<&'a str>,
+        current_candidate_idx: usize,
+        model: Option<TextBoxModel>,
+    }
+
+    let mut pending: Vec<PendingItem> = source_boxes
+        .iter()
+        .take(ipc_contract::limits::MAX_SOURCE_TEXT_BOXES as usize)
+        .filter(|stb| check_text_box_text(&stb.text).is_ok())
+        .map(|stb| {
+            let mut candidates = Vec::with_capacity(1 + FALLBACK_FAMILIES.len());
+            candidates.push(stb.font_family.as_str());
+            for &fallback in FALLBACK_FAMILIES {
+                if !candidates.iter().any(|&c| c.eq_ignore_ascii_case(fallback)) {
+                    candidates.push(fallback);
+                }
+            }
+            PendingItem {
+                stb,
+                candidate_families: candidates,
+                current_candidate_idx: 0,
+                model: None,
+            }
+        })
+        .collect();
+
+    let mut fatal = None;
+    'font_loop: loop {
+        let mut groups: std::collections::BTreeMap<String, (String, Vec<usize>)> =
+            std::collections::BTreeMap::new();
+
+        for (idx, item) in pending.iter().enumerate() {
+            if item.model.is_none() && item.current_candidate_idx < item.candidate_families.len() {
+                let family = item.candidate_families[item.current_candidate_idx];
+                let key = family.to_ascii_lowercase();
+                groups
+                    .entry(key)
+                    .or_insert_with(|| (family.to_owned(), Vec::new()))
+                    .1
+                    .push(idx);
+            }
+        }
+
+        if groups.is_empty() {
+            break;
+        }
+
+        for (_, (family_name, item_indices)) in groups {
+            let mut family_fonts: Vec<&FontInfo> = available_fonts
+                .iter()
+                .filter(|f| f.family.eq_ignore_ascii_case(&family_name))
+                .collect();
+            if family_fonts.is_empty() {
+                for &idx in &item_indices {
+                    pending[idx].current_candidate_idx += 1;
+                }
+                continue;
+            }
+            family_fonts.sort_by_key(|f| (f.bold, f.italic));
+            let chosen_font = family_fonts[0];
+
+            let font_file = match font_cache.entry(chosen_font.id) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let Ok(file) = fonts.read(chosen_font.id) else {
+                        for &idx in &item_indices {
+                            pending[idx].current_candidate_idx += 1;
+                        }
+                        continue;
+                    };
+                    e.insert(file)
+                }
+            };
+
+            for chunk in item_indices.chunks(ipc_contract::limits::MAX_PREPARE_TEXT_BOXES) {
+                let chunk_texts: Vec<String> =
+                    chunk.iter().map(|&i| pending[i].stb.text.clone()).collect();
+                let font_data = FontData {
+                    bytes: font_file.bytes.clone(),
+                    face: font_file.face,
+                    name: chosen_font.name.clone(),
+                };
+
+                let response = host.request(|request| WorkerRequest::PrepareTextBoxes {
+                    request,
+                    font: font_data,
+                    texts: chunk_texts,
+                });
+
+                match response {
+                    Ok(WorkerResponse::TextBoxesPrepared { models, .. })
+                        if check_prepared_text_boxes_count(&models, chunk.len()).is_ok() =>
+                    {
+                        let mut had_deferred = false;
+                        for (&item_idx, outcome) in chunk.iter().zip(models) {
+                            match outcome {
+                                PreparedTextBoxModel::Prepared(model) => {
+                                    pending[item_idx].model = Some(model);
+                                }
+                                PreparedTextBoxModel::Refused => {
+                                    pending[item_idx].current_candidate_idx += 1;
+                                }
+                                PreparedTextBoxModel::Deferred => {
+                                    had_deferred = true;
+                                }
+                            }
+                        }
+                        if had_deferred {
+                            break;
+                        }
+                    }
+                    Ok(_) => {
+                        for &item_idx in chunk {
+                            pending[item_idx].current_candidate_idx += 1;
+                        }
+                    }
+                    Err(error) => {
+                        if matches!(
+                            error,
+                            HostError::Crashed
+                                | HostError::Timeout
+                                | HostError::ProtocolViolation(_)
+                        ) {
+                            fatal = Some(error);
+                            break 'font_loop;
+                        }
+                        for &item_idx in chunk {
+                            pending[item_idx].current_candidate_idx += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut inserted = Vec::new();
+    for item in pending {
+        if let Some(model) = item.model {
+            inserted.push(InsertedTextBox {
+                page: item.stb.page,
+                rect: item.stb.rect,
+                model,
+                style: item.stb.style,
+                callout: item.stb.callout.clone(),
+            });
+        }
+    }
+
+    (inserted, fatal)
 }
 
 /// Opens a PDF file the user chose to take pages from (B2-06), read-only, for the worker: it
@@ -9438,7 +9515,7 @@ mod with_worker {
     ) -> ipc_contract::types::EditableLine {
         use ipc_contract::types::EditableLinesPage;
         match documents.editable_lines(doc, 0).unwrap() {
-            EditableLinesPage::Usable { lines } => lines
+            EditableLinesPage::Usable { lines, .. } => lines
                 .into_iter()
                 .find(|line| line.text == text)
                 .unwrap_or_else(|| panic!("no line {text:?}")),
@@ -9457,6 +9534,7 @@ mod with_worker {
             expected: line.text.clone(),
             text: text.to_owned(),
             model,
+            ocr_lines: None,
         }
     }
 
@@ -9541,6 +9619,7 @@ mod with_worker {
             expected: "Words".to_owned(),
             text: "Other words".to_owned(),
             model: None,
+            ocr_lines: None,
         };
         assert_eq!(
             documents
@@ -9675,6 +9754,287 @@ mod with_worker {
         let mut doc = info.doc;
         edited_pages(&documents, &mut doc, edit);
         assert!(says(&documents, doc, "Hello Earth") && !says(&documents, doc, "Hello World"));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn frontend_supplied_ocr_lines_is_refused_by_apply_edit() {
+        use ipc_contract::types::{Point, Quad, TextLine};
+
+        let (documents, info, path) = open_bytes("edit-line-reject-ocr", &two_lines_pdf());
+        let bad = Edit::EditTextLine {
+            page: 0,
+            line: 0,
+            expected: "Hello World".to_owned(),
+            text: "Hello Earth".to_owned(),
+            model: None,
+            ocr_lines: Some(vec![TextLine {
+                text: "Hello World".to_owned(),
+                quad: Quad {
+                    ul: Point { x: 72.0, y: 100.0 },
+                    ur: Point { x: 140.0, y: 100.0 },
+                    ll: Point { x: 72.0, y: 114.0 },
+                    lr: Point { x: 140.0, y: 114.0 },
+                },
+                edges: (0..=11).map(|i| i as f32 * 6.0).collect(),
+            }]),
+        };
+        let error = documents
+            .apply_edit(&EditArgs {
+                doc: info.doc,
+                edit: bad,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument, "{error:?}");
+        assert!(says(&documents, info.doc, "Hello World"));
+        assert!(!says(&documents, info.doc, "Hello Earth"));
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Strips the two `BT ... ET` lines from `benign/scanned-text-layer-1bit.pdf` with same-length
+    /// ASCII spaces (keeping xref offsets and stream `/Length` intact), giving a 1-bit Flate scan
+    /// page with NO embedded text layer so OCR recognises it into worker memory.
+    fn scan_only_1bit_flate_pdf() -> Vec<u8> {
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/corpus/benign/scanned-text-layer-1bit.pdf");
+        let mut bytes = std::fs::read(sample).expect("read scanned-text-layer-1bit.pdf");
+        for needle in [
+            b"BT /F1 21 Tf 3 Tr 72 678 Td (PRIVACY FIRST) Tj ET".as_slice(),
+            b"BT /F1 21 Tf 3 Tr 72 598 Td (SECRET PAPER) Tj ET".as_slice(),
+        ] {
+            let at = bytes
+                .windows(needle.len())
+                .position(|w| w == needle)
+                .expect("expected 3 Tr line in scanned-text-layer-1bit.pdf");
+            bytes[at..at + needle.len()].fill(b' ');
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_memory_ocr_scanned_page_is_edited_journalled_undone_redone_and_recovered() {
+        use ipc_contract::types::EditableLinesPage;
+        use ipc_contract::worker::OcrPageState;
+
+        let data = DataFolder::new("edit-memory-ocr-journal");
+        let path = write_pdf("b714-edit-memory-ocr", &scan_only_1bit_flate_pdf());
+        let earlier = data.documents();
+        let mut doc = open_in(&earlier, &path).doc;
+
+        // Run OCR on page 0 via the worker OcrLink.
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/tessdata");
+        let eng_data = std::fs::read(bundled.join("eng.traineddata")).unwrap();
+        let tab = earlier.tab_of(doc).expect("tab");
+        assert!(earlier.with_link(tab, &mut |link| {
+            link.load_language("eng", eng_data.clone()).unwrap();
+            assert_eq!(link.check_page(0).unwrap(), OcrPageState::Queued);
+        }));
+        let started = std::time::Instant::now();
+        let mut finished = false;
+        while !finished && started.elapsed() < std::time::Duration::from_secs(60) {
+            earlier.with_link(tab, &mut |link| {
+                let (done, _) = link.poll().unwrap();
+                if !done.is_empty() {
+                    finished = true;
+                }
+            });
+            if !finished {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+        assert!(finished, "OCR did not finish in time");
+
+        let privacy = match earlier.editable_lines(doc, 0).unwrap() {
+            EditableLinesPage::Usable { lines, memory_ocr } => {
+                assert!(memory_ocr, "expected memory_ocr = true");
+                lines
+                    .into_iter()
+                    .find(|line| line.text.contains("PRIVACY"))
+                    .expect("PRIVACY line")
+            }
+            other => panic!("expected usable memory-OCR lines, got {other:?}"),
+        };
+        assert!(privacy.scanned && privacy.refusal.is_none());
+
+        let check = earlier
+            .check_editable_line(doc, 0, privacy.id, &privacy.text, "PRIVACY NOTICE")
+            .unwrap();
+        assert!(!check.original && check.width.is_none());
+        let prepared = earlier
+            .prepare_line_font(doc, "PRIVACY NOTICE", arial())
+            .unwrap();
+
+        // Frontend sends ocr_lines: None; main process fetches and records them.
+        edited_pages(
+            &earlier,
+            &mut doc,
+            edit_line(&privacy, "PRIVACY NOTICE", Some(prepared.model)),
+        );
+        assert!(says(&earlier, doc, "PRIVACY NOTICE"));
+        assert!(!says(&earlier, doc, &privacy.text));
+        assert!(says(&earlier, doc, "SECRET PAPER"));
+        assert_eq!(
+            earlier
+                .search_page(doc, 0, "PRIVACY", false, 10)
+                .unwrap()
+                .hits
+                .len(),
+            1
+        );
+
+        // Journal contains the recorded ocrLines.
+        let file = std::fs::read_dir(data.recovery())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let journal = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            journal.contains("\"ocrLines\"") && journal.contains("SECRET PAPER"),
+            "journal must record OCR lines: {journal}"
+        );
+
+        // Undo returns the page to having no text of its own.
+        stepped(&earlier, &mut doc, true);
+        assert!(!says(&earlier, doc, "PRIVACY NOTICE"));
+        assert!(!says(&earlier, doc, "SECRET PAPER"));
+        assert!(earlier.page_text(doc, 0).unwrap().lines.is_empty());
+
+        // Redo replays directly from recorded edit without memory OCR.
+        stepped(&earlier, &mut doc, false);
+        assert!(says(&earlier, doc, "PRIVACY NOTICE"));
+        assert!(!says(&earlier, doc, &privacy.text));
+        assert!(says(&earlier, doc, "SECRET PAPER"));
+        drop(earlier);
+
+        // Crash recovery in a brand-new Documents instance (no memory OCR) restores both lines.
+        let later = data.documents();
+        let reopened = open_in(&later, &path);
+        assert_eq!(reopened.recovery, Recovery::Available);
+        let recovered = opened_info(later.recover(reopened.doc).unwrap());
+        assert!(says(&later, recovered.doc, "PRIVACY NOTICE"));
+        assert!(!says(&later, recovered.doc, &privacy.text));
+        assert!(says(&later, recovered.doc, "SECRET PAPER"));
+        assert_eq!(
+            later
+                .search_page(recovered.doc, 0, "PRIVACY", false, 10)
+                .unwrap()
+                .hits
+                .len(),
+            1
+        );
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn memory_ocr_edit_refused_with_limit_exceeded_when_journal_is_full() {
+        use ipc_contract::types::{EditableLinesPage, InkColor, InkWidth, Point};
+        use ipc_contract::worker::OcrPageState;
+
+        let data = DataFolder::new("edit-memory-ocr-journal-full");
+        let path = write_pdf("b714-edit-memory-ocr-full", &scan_only_1bit_flate_pdf());
+        let documents = data.documents();
+        let mut doc = open_in(&documents, &path).doc;
+
+        // Fill the recovery journal close to MAX_JOURNAL_BYTES (4 MiB) with ~10 large ink edits
+        // so adding a memory-OCR edit trips Journals::check with LimitExceeded in under a second.
+        let stroke = |n: usize| -> Vec<Point> {
+            (0..n)
+                .map(|i| Point {
+                    x: 100.123 + (i % 400) as f32 * 0.25,
+                    y: 400.456 + (i / 400) as f32 * 0.25,
+                })
+                .collect()
+        };
+        let journal_len = || -> u64 {
+            std::fs::read_dir(data.recovery())
+                .ok()
+                .and_then(|mut it| it.next())
+                .and_then(Result::ok)
+                .and_then(|e| e.metadata().ok())
+                .map(|m| m.len())
+                .unwrap_or(0)
+        };
+        while journal_len() < (crate::recovery::MAX_JOURNAL_BYTES as u64).saturating_sub(500_000) {
+            let event = documents
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: Edit::AddInk {
+                        page: 0,
+                        strokes: vec![stroke(16_000)],
+                        color: InkColor::Black,
+                        width: InkWidth::Thin,
+                    },
+                })
+                .expect("add large ink");
+            doc = opened_info(event).doc;
+        }
+        while journal_len() < (crate::recovery::MAX_JOURNAL_BYTES as u64).saturating_sub(10_000) {
+            let remaining = (crate::recovery::MAX_JOURNAL_BYTES as u64)
+                .saturating_sub(journal_len())
+                .saturating_sub(5_000);
+            let pts = ((remaining / 30) as usize).clamp(10, 10_000);
+            let event = documents
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: Edit::AddInk {
+                        page: 0,
+                        strokes: vec![stroke(pts)],
+                        color: InkColor::Black,
+                        width: InkWidth::Thin,
+                    },
+                })
+                .expect("top up ink");
+            doc = opened_info(event).doc;
+        }
+
+        // Now run OCR on page 0.
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/tessdata");
+        let eng_data = std::fs::read(bundled.join("eng.traineddata")).unwrap();
+        let tab = documents.tab_of(doc).expect("tab");
+        assert!(documents.with_link(tab, &mut |link| {
+            link.load_language("eng", eng_data.clone()).unwrap();
+            assert_eq!(link.check_page(0).unwrap(), OcrPageState::Queued);
+        }));
+        let started = std::time::Instant::now();
+        let mut finished = false;
+        while !finished && started.elapsed() < std::time::Duration::from_secs(60) {
+            documents.with_link(tab, &mut |link| {
+                let (done, _) = link.poll().unwrap();
+                if !done.is_empty() {
+                    finished = true;
+                }
+            });
+            if !finished {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+        assert!(finished, "OCR did not finish in time");
+
+        let privacy = match documents.editable_lines(doc, 0).unwrap() {
+            EditableLinesPage::Usable { lines, memory_ocr } => {
+                assert!(memory_ocr);
+                lines
+                    .into_iter()
+                    .find(|line| line.text.contains("PRIVACY"))
+                    .expect("PRIVACY line")
+            }
+            other => panic!("expected usable memory-OCR lines, got {other:?}"),
+        };
+        let prepared = documents
+            .prepare_line_font(doc, "PRIVACY NOTICE", arial())
+            .unwrap();
+        let error = documents
+            .apply_edit(&EditArgs {
+                doc,
+                edit: edit_line(&privacy, "PRIVACY NOTICE", Some(prepared.model)),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::LimitExceeded, "{error:?}");
+        // Document stayed unchanged: memory OCR is still intact and new text was not written.
+        assert!(!says(&documents, doc, "PRIVACY NOTICE"));
+        assert!(says(&documents, doc, "PRIVACY FIRST"));
         std::fs::remove_file(path).ok();
     }
 

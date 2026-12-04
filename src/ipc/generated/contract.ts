@@ -76,6 +76,91 @@ export type UnlockSourceArgs = { doc: DocumentId, password: Password, };
 export type SourceId = number;
 
 /**
+ * One source PDF held in the dedicated merge worker during a multi-file merge (B5-03, ADR 0032).
+ */
+export type MergeSourceId = number;
+
+/**
+ * One prepared source PDF in the multi-file merge list (B5-03, ADR 0032): no paths, only
+ * display name, page count, outline stats, and warning flags.
+ */
+export type MergeSourceItem = { id: MergeSourceId, 
+/**
+ * File name for display only (never a path).
+ */
+displayName: string, 
+/**
+ * Default bookmark title (file stem, cleaned).
+ */
+defaultTitle: string, pages: number, outlineItems: number, outlineMaxDepth: number, outlineTruncated: boolean, encrypted: boolean, signed: boolean, sensitive: boolean, hasLayers: boolean, 
+/**
+ * True when the file is currently open in a tab with unsaved changes.
+ */
+hasUnsavedChanges: boolean, };
+
+/**
+ * A file that could not be added to the multi-file merge list (B5-03, ADR 0032).
+ */
+export type MergeSkippedSource = { 
+/**
+ * File name for display only (never a path).
+ */
+displayName: string, code: ErrorCode, };
+
+/**
+ * An encrypted source waiting for its password before being added to the merge list (B5-03).
+ */
+export type MergePasswordPrompt = { 
+/**
+ * File name for display only (never a path).
+ */
+displayName: string, 
+/**
+ * True when the previous password attempt was wrong.
+ */
+wrongPassword: boolean, };
+
+/**
+ * Outcome of adding files or unlocking a pending encrypted source for merge (B5-03, ADR 0032).
+ */
+export type MergeAddOutcome = { added: Array<MergeSourceItem>, skipped: Array<MergeSkippedSource>, needsPassword: MergePasswordPrompt | null, };
+
+/**
+ * Arguments of `unlock_merge_source` (B5-03, ADR 0032): `None` skips the pending encrypted file.
+ */
+export type MergeUnlockArgs = { password: Password | null, };
+
+/**
+ * Arguments of `remove_merge_source` (B5-03, ADR 0032).
+ */
+export type MergeRemoveArgs = { source: MergeSourceId, };
+
+/**
+ * One source in the order chosen for merging, with its bookmark title (B5-03, ADR 0032).
+ */
+export type MergeSourceOrder = { source: MergeSourceId, title: string, };
+
+/**
+ * Arguments of `run_merge_pdfs` (B5-03, ADR 0032).
+ */
+export type MergeRunArgs = { sources: Array<MergeSourceOrder>, includeSourceBookmark: boolean, markSensitive: boolean, };
+
+/**
+ * Progress updates sent on the `run_merge_pdfs` channel (B5-03, ADR 0032).
+ */
+export type MergeProgressEvent = { "kind": "appending", current: number, total: number, } | { "kind": "writing" };
+
+/**
+ * Outcome of `run_merge_pdfs` when the merged file was written (B5-03, ADR 0032).
+ */
+export type MergeResult = { pages: number, 
+/**
+ * True when the user asked to mark the merged file as sensitive, but reading the new file
+ * back did not find the expected identifier: the file was NOT added to `sensitive.json`.
+ */
+sensitiveMarkFailed: boolean, };
+
+/**
  * What `pick_pages_source` tells of the file the user chose (B2-06).
  */
 export type PagesSource = { source: SourceId, 
@@ -2055,15 +2140,21 @@ scanned: boolean,
 refusal: EditableLineRefusal | null, };
 
 /**
- * Why no line of a page can be edited (B7-13, #750; B7-14, #751; ADR 0036).
+ * Why no line of a page can be edited (B7-13, #750; B7-14, #751; ADR 0036; ADR 0037).
  */
-export type EditableLinesUnusable = "signed" | "notAllowed" | "memoryOcrOnly";
+export type EditableLinesUnusable = "signed" | "notAllowed" | "ocrWaiting" | "ocrFailed" | "ocrTimedOut";
 
 /**
  * The lines of text of one page that "edit text" lists, or why none can be edited (B7-13,
- * #750, ADR 0036).
+ * #750, ADR 0036; ADR 0037).
  */
-export type EditableLinesPage = { "status": "usable", lines: Array<EditableLine>, } | { "status": "unusable", reason: EditableLinesUnusable, };
+export type EditableLinesPage = { "status": "usable", lines: Array<EditableLine>, 
+/**
+ * True when the listed lines come from in-memory OCR text (ADR 0037, #751): editing any
+ * line also writes the page's other recognised lines into an invisible `3 Tr` text layer
+ * in the same edit.
+ */
+memoryOcr: boolean, } | { "status": "unusable", reason: EditableLinesUnusable, };
 
 /**
  * Arguments of `prepare_text_line` (B7-13, #750, ADR 0036): which line, what it says now, the
@@ -2107,6 +2198,9 @@ width: number, };
 /** Limits enforced by the main process (crates/ipc_contract/src/limits.rs). */
 export const LIMITS = {
   maxPageCount: 100000,
+  maxSourceBytes: 67108864,
+  maxSourcesBytes: 134217728,
+  maxMergeSources: 100,
   maxPageSidePt: 1000000,
   minCroppedSidePt: 36,
   minRenderScale: 0.01,

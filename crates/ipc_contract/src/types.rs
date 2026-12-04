@@ -269,6 +269,109 @@ pub struct UnlockSourceArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub struct SourceId(pub u32);
 
+/// One source PDF held in the dedicated merge worker during a multi-file merge (B5-03, ADR 0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+pub struct MergeSourceId(pub u32);
+
+/// One prepared source PDF in the multi-file merge list (B5-03, ADR 0032): no paths, only
+/// display name, page count, outline stats, and warning flags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeSourceItem {
+    pub id: MergeSourceId,
+    /// File name for display only (never a path).
+    pub display_name: String,
+    /// Default bookmark title (file stem, cleaned).
+    pub default_title: String,
+    pub pages: u32,
+    pub outline_items: u32,
+    pub outline_max_depth: u16,
+    pub outline_truncated: bool,
+    pub encrypted: bool,
+    pub signed: bool,
+    pub sensitive: bool,
+    pub has_layers: bool,
+    /// True when the file is currently open in a tab with unsaved changes.
+    pub has_unsaved_changes: bool,
+}
+
+/// A file that could not be added to the multi-file merge list (B5-03, ADR 0032).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeSkippedSource {
+    /// File name for display only (never a path).
+    pub display_name: String,
+    pub code: ErrorCode,
+}
+
+/// An encrypted source waiting for its password before being added to the merge list (B5-03).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergePasswordPrompt {
+    /// File name for display only (never a path).
+    pub display_name: String,
+    /// True when the previous password attempt was wrong.
+    pub wrong_password: bool,
+}
+
+/// Outcome of adding files or unlocking a pending encrypted source for merge (B5-03, ADR 0032).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeAddOutcome {
+    pub added: Vec<MergeSourceItem>,
+    pub skipped: Vec<MergeSkippedSource>,
+    pub needs_password: Option<MergePasswordPrompt>,
+}
+
+/// Arguments of `unlock_merge_source` (B5-03, ADR 0032): `None` skips the pending encrypted file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MergeUnlockArgs {
+    pub password: Option<Password>,
+}
+
+/// Arguments of `remove_merge_source` (B5-03, ADR 0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MergeRemoveArgs {
+    pub source: MergeSourceId,
+}
+
+/// One source in the order chosen for merging, with its bookmark title (B5-03, ADR 0032).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MergeSourceOrder {
+    pub source: MergeSourceId,
+    pub title: String,
+}
+
+/// Arguments of `run_merge_pdfs` (B5-03, ADR 0032).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MergeRunArgs {
+    pub sources: Vec<MergeSourceOrder>,
+    pub include_source_bookmark: bool,
+    pub mark_sensitive: bool,
+}
+
+/// Progress updates sent on the `run_merge_pdfs` channel (B5-03, ADR 0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum MergeProgressEvent {
+    Appending { current: u32, total: u32 },
+    Writing,
+}
+
+/// Outcome of `run_merge_pdfs` when the merged file was written (B5-03, ADR 0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeResult {
+    pub pages: u32,
+    /// True when the user asked to mark the merged file as sensitive, but reading the new file
+    /// back did not find the expected identifier: the file was NOT added to `sensitive.json`.
+    pub sensitive_mark_failed: bool,
+}
+
 /// What `pick_pages_source` tells of the file the user chose (B2-06).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -973,6 +1076,13 @@ pub enum Edit {
         expected: String,
         text: String,
         model: Option<TextBoxModelId>,
+        /// In-memory OCR lines of a scanned page without a text layer (ADR 0037, #751).
+        /// Filled in by the main process from `GetOcrPageText` and persisted in undo history and
+        /// the crash recovery journal so replay is deterministic without memory OCR. Never sent
+        /// by the frontend (`apply_edit` refuses it if present).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(skip)]
+        ocr_lines: Option<Vec<TextLine>>,
     },
 }
 
@@ -1046,7 +1156,7 @@ pub struct EditableLine {
     pub refusal: Option<EditableLineRefusal>,
 }
 
-/// Why no line of a page can be edited (B7-13, #750; B7-14, #751; ADR 0036).
+/// Why no line of a page can be edited (B7-13, #750; B7-14, #751; ADR 0036; ADR 0037).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum EditableLinesUnusable {
@@ -1054,18 +1164,30 @@ pub enum EditableLinesUnusable {
     Signed,
     /// The author's permissions (`/P`) forbid changing it.
     NotAllowed,
-    /// The page only has in-memory OCR text (ADR 0015), not an embedded text layer in the file;
-    /// the user must save a searchable copy first (B7-14, #751).
-    MemoryOcrOnly,
+    /// The scanned page is still queued or being recognised by OCR (ADR 0037, #751).
+    OcrWaiting,
+    /// OCR failed on this scanned page (ADR 0037, #751).
+    OcrFailed,
+    /// OCR timed out on this scanned page (ADR 0037, #751).
+    OcrTimedOut,
 }
 
 /// The lines of text of one page that "edit text" lists, or why none can be edited (B7-13,
-/// #750, ADR 0036).
+/// #750, ADR 0036; ADR 0037).
 #[derive(Debug, Clone, PartialEq, TS)]
 #[ts(tag = "status", rename_all = "camelCase")]
 pub enum EditableLinesPage {
-    Usable { lines: Vec<EditableLine> },
-    Unusable { reason: EditableLinesUnusable },
+    #[ts(rename_all = "camelCase")]
+    Usable {
+        lines: Vec<EditableLine>,
+        /// True when the listed lines come from in-memory OCR text (ADR 0037, #751): editing any
+        /// line also writes the page's other recognised lines into an invisible `3 Tr` text layer
+        /// in the same edit.
+        memory_ocr: bool,
+    },
+    Unusable {
+        reason: EditableLinesUnusable,
+    },
 }
 
 /// Chooses the representation of [`EditableLinesPage`] by format, as for [`RecognisedWordsPage`]:
@@ -1078,14 +1200,26 @@ mod editable_lines_page_serde {
     #[derive(Serialize, Deserialize)]
     #[serde(tag = "status", rename_all = "camelCase")]
     enum Tagged {
-        Usable { lines: Vec<EditableLine> },
-        Unusable { reason: EditableLinesUnusable },
+        #[serde(rename_all = "camelCase")]
+        Usable {
+            lines: Vec<EditableLine>,
+            #[serde(default)]
+            memory_ocr: bool,
+        },
+        Unusable {
+            reason: EditableLinesUnusable,
+        },
     }
 
     #[derive(Serialize, Deserialize)]
     enum Compact {
-        Usable { lines: Vec<EditableLine> },
-        Unusable { reason: EditableLinesUnusable },
+        Usable {
+            lines: Vec<EditableLine>,
+            memory_ocr: bool,
+        },
+        Unusable {
+            reason: EditableLinesUnusable,
+        },
     }
 
     macro_rules! convert {
@@ -1093,7 +1227,7 @@ mod editable_lines_page_serde {
             impl From<$from> for $to {
                 fn from(value: $from) -> Self {
                     match value {
-                        $from::Usable { lines } => $to::Usable { lines },
+                        $from::Usable { lines, memory_ocr } => $to::Usable { lines, memory_ocr },
                         $from::Unusable { reason } => $to::Unusable { reason },
                     }
                 }

@@ -24,6 +24,11 @@ fn unbuffered_stdin() -> io::Result<File> {
     Ok(File::from(handle))
 }
 
+/// Stack size for the worker thread: Windows gives the main thread only 1 MiB, which MuPDF's
+/// recursive garbage collector can exhaust on valid PDFs with up to `MAX_OUTLINE_ITEMS` (10,000)
+/// sibling bookmarks linked via `/Next` (#440).
+const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
 fn main() -> ExitCode {
     let input = match unbuffered_stdin() {
         Ok(input) => input,
@@ -32,10 +37,25 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match pdf_worker::serve::serve(input, io::stdout().lock()) {
-        Ok(()) => ExitCode::SUCCESS,
+    let handle = match std::thread::Builder::new()
+        .name("pdf_worker".to_owned())
+        .stack_size(WORKER_STACK_BYTES)
+        .spawn(move || pdf_worker::serve::serve(input, io::stdout().lock()))
+    {
+        Ok(handle) => handle,
         Err(error) => {
+            eprintln!("pdf_worker: thread: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match handle.join() {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(error)) => {
             eprintln!("pdf_worker: {error}");
+            ExitCode::FAILURE
+        }
+        Err(_) => {
+            eprintln!("pdf_worker: worker thread panicked");
             ExitCode::FAILURE
         }
     }

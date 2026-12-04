@@ -6,6 +6,7 @@ import { tauriCompareApi, type CompareApi } from "@/features/compare/api";
 import type { CompareTabOption } from "@/features/compare/CompareDialog";
 import { tauriCreateApi, type CreateApi } from "@/features/create/api";
 import { ExplorerCreateNotice } from "@/features/create/ExplorerCreateNotice";
+import { tauriMergeApi, type MergeApi } from "@/features/merge/api";
 import { tauriExportApi, type ExportApi } from "@/features/export/api";
 import { tauriOpenApi, type OpenApi } from "@/features/open/api";
 import { OpenNotice } from "@/features/open/OpenNotice";
@@ -37,6 +38,7 @@ import { ReaderShell } from "@/features/shell/ReaderShell";
 import { useShortcuts } from "@/features/shortcuts/useShortcuts";
 import { tauriSystemApi, type SystemApi } from "@/features/system/defaultApp";
 import { tauriTextApi, type TextApi } from "@/features/text/source";
+import { strings } from "@/i18n";
 import { tauriTextIndexApi, type TextIndexApi } from "@/features/textIndex/api";
 import { TextIndexHost } from "@/features/textIndex/TextIndexHost";
 import { docOf, isUnsaved, shellState, tabElementId, tabPanelId, type Tab } from "@/features/tabs/model";
@@ -67,6 +69,7 @@ type AppProps = {
   savingApi?: SavingApi;
   batchApi?: BatchApi;
   createApi?: CreateApi;
+  mergeApi?: MergeApi;
   sensitiveApi?: SensitiveApi;
   signingApi?: SigningApi;
   editingApi?: EditingApi;
@@ -98,6 +101,7 @@ export default function App({
   savingApi = tauriSavingApi,
   batchApi = tauriBatchApi,
   createApi = tauriCreateApi,
+  mergeApi = tauriMergeApi,
   sensitiveApi = tauriSensitiveApi,
   signingApi = tauriSigningApi,
   editingApi = tauriEditingApi,
@@ -146,6 +150,8 @@ export default function App({
   const [demo, setDemo] = useState<ShellState | null>(null);
   // A result of the search of every document opened in a new tab (B3-21): the page it is to show.
   const [jump, setJump] = useState<{ tab: TabId; page: number } | null>(null);
+  // Error notice when verifying a merged file's sensitive mark failed (B5-03, ADR 0032).
+  const [mergeSensitiveError, setMergeSensitiveError] = useState<string | null>(null);
 
   useShortcuts({
     nextTab: () => tabs.step(1),
@@ -218,6 +224,8 @@ export default function App({
                 ocrApi={demo ? undefined : ocrApi}
                 passwordsApi={demo ? undefined : api}
                 createApi={demo ? undefined : createApi}
+                mergeApi={demo ? undefined : mergeApi}
+                onMergeSensitiveFailed={setMergeSensitiveError}
                 sensitiveApi={demo ? undefined : sensitiveApi}
                 propertiesApi={demo ? undefined : propertiesApi}
                 windowApi={windowApi}
@@ -247,6 +255,8 @@ export default function App({
                   otherTabs={openTabs.filter((t) => t.tab !== tab.tab)}
                   savingApi={savingApi}
                   createApi={createApi}
+                  mergeApi={mergeApi}
+                  onMergeSensitiveFailed={setMergeSensitiveError}
                   sensitiveApi={sensitiveApi}
                   signingApi={signingApi}
                   editingApi={editingApi}
@@ -280,6 +290,21 @@ export default function App({
               onDismiss={tabs.dismissExplorerCreate}
               stacked={state.notice !== null}
             />
+          )}
+          {mergeSensitiveError && (
+            <div
+              role="alert"
+              className="fixed bottom-4 right-4 z-50 flex max-w-md items-start gap-3 rounded-lg border border-destructive/40 bg-background p-3 text-sm text-destructive shadow-lg"
+            >
+              <span className="flex-1">{mergeSensitiveError}</span>
+              <button
+                type="button"
+                onClick={() => setMergeSensitiveError(null)}
+                className="shrink-0 text-xs underline"
+              >
+                {strings.open.dismissNotice}
+              </button>
+            </div>
           )}
           <UnsavedDialog
             names={closingTab ? [closingTab.displayName] : null}
@@ -334,6 +359,8 @@ type TabPaneProps = {
   otherTabs?: CompareTabOption[];
   savingApi: SavingApi;
   createApi: CreateApi;
+  mergeApi: MergeApi;
+  onMergeSensitiveFailed?: (message: string) => void;
   sensitiveApi: SensitiveApi;
   signingApi: SigningApi;
   editingApi: EditingApi;

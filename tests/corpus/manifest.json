@@ -900,6 +900,21 @@
       "sha256": "701bba6a189be1f4a6eb4bddb9ff5b0a82e888115dc1f2a7f8ae6499f14bf2dd"
     },
     {
+      "path": "malicious/outline-actions.pdf",
+      "category": "malicious",
+      "purpose": "Outline items carrying JavaScript, Launch, GoToR, URI, chained /Next, /C and /F (#440).",
+      "expected": "Merged outline strips all actions, colors and styles while keeping titles and page jumps; findings reported.",
+      "pages": 2,
+      "findings": [
+        "javaScript",
+        "launch",
+        "remoteGoTo"
+      ],
+      "text": [],
+      "bytes": 2278,
+      "sha256": "eb7ed2706aef04f5bd678eb21c625cbb1fe4c63a788b8dbae97ba7d8dea1a454"
+    },
+    {
       "path": "malicious/attachment-exe.pdf",
       "category": "malicious",
       "purpose": "An embedded file with executable name (payload.exe).",
@@ -1086,6 +1101,20 @@
       "text": [],
       "bytes": 20902,
       "sha256": "c6f4b4c4c74ed47a83851d2a53d075150b88e45deaf58db5d0ec6d527b02a9ac"
+    },
+    {
+      "path": "malicious/link-uri-next.pdf",
+      "category": "malicious",
+      "purpose": "Allowed https URI link annotations whose /Next carries Launch (dict) or [JavaScript, GoTo] (array) (#795).",
+      "expected": "Sanitizing keeps both web links, drops /Launch and /JavaScript from /Next, and keeps /GoTo; findings reported.",
+      "pages": 1,
+      "findings": [
+        "javaScript",
+        "launch"
+      ],
+      "text": [],
+      "bytes": 1404,
+      "sha256": "713e5c22bf5cf981e3f6571dba89bcb4f0d1c48f7204fb803a04dfe3258de4c2"
     },
     {
       "path": "malformed/truncated.pdf",

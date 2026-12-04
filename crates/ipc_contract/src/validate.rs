@@ -896,8 +896,127 @@ impl Validate for WorkerResponse {
             WorkerResponse::RecognisedWords { result, .. } => result.validate(),
             WorkerResponse::EditableLines { result, .. } => result.validate(),
             WorkerResponse::EditableLineChecked { check, .. } => check.validate(),
+            WorkerResponse::OcrPageText { text, .. } => {
+                if let Some(text) = text {
+                    if !text.recognised {
+                        return Err(ValidationError::Invalid {
+                            what: "OCR page text",
+                            reason: "not marked as recognised",
+                        });
+                    }
+                    text.validate()?;
+                    check_ocr_edit_lines(&text.lines)?;
+                }
+                Ok(())
+            }
+            WorkerResponse::MergeSourceAdded {
+                pages,
+                outline_items,
+                outline_max_depth,
+                text_boxes,
+                ..
+            } => {
+                if *pages == 0 || *pages > MAX_PAGE_COUNT {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merge source page count",
+                    });
+                }
+                if *outline_items > MAX_OUTLINE_ITEMS {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merge source outline items",
+                    });
+                }
+                if *outline_max_depth > MAX_OUTLINE_DEPTH {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merge source outline depth",
+                    });
+                }
+                check_count(
+                    "merge source text boxes",
+                    text_boxes.len(),
+                    MAX_SOURCE_TEXT_BOXES,
+                )?;
+                for text_box in text_boxes {
+                    text_box.validate()?;
+                    if text_box.page >= *pages {
+                        return Err(ValidationError::OutOfRange {
+                            what: "merge source text box page",
+                        });
+                    }
+                }
+                Ok(())
+            }
+            WorkerResponse::MergeSourceRemoved { .. } => Ok(()),
+            WorkerResponse::MergeAppended { pages, .. } => {
+                if *pages == 0 || *pages > MAX_PAGE_COUNT {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merged page count",
+                    });
+                }
+                Ok(())
+            }
+            WorkerResponse::MergeWritten { bytes, pages, .. } => {
+                if *bytes == 0 || *bytes > MAX_DOCUMENT_BYTES {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merged file size",
+                    });
+                }
+                if *pages == 0 || *pages > MAX_PAGE_COUNT {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merged page count",
+                    });
+                }
+                Ok(())
+            }
             WorkerResponse::Error { error, .. } => error.validate(),
         }
+    }
+}
+
+impl Validate for crate::types::MergeUnlockArgs {
+    fn validate(&self) -> Result<(), ValidationError> {
+        if let Some(ref password) = self.password {
+            check_password(password)?;
+        }
+        Ok(())
+    }
+}
+
+impl Validate for crate::types::MergeRemoveArgs {
+    fn validate(&self) -> Result<(), ValidationError> {
+        Ok(())
+    }
+}
+
+impl Validate for crate::types::MergeRunArgs {
+    fn validate(&self) -> Result<(), ValidationError> {
+        if self.sources.len() < 2 || self.sources.len() > MAX_MERGE_SOURCES {
+            return Err(ValidationError::OutOfRange {
+                what: "merge sources",
+            });
+        }
+        let mut seen = HashSet::with_capacity(self.sources.len());
+        for item in &self.sources {
+            if !seen.insert(item.source) {
+                return Err(ValidationError::Invalid {
+                    what: "merge sources",
+                    reason: "a source appears twice",
+                });
+            }
+            if self.include_source_bookmark {
+                check_text("bookmark title", &item.title, MAX_TEXT_BYTES)?;
+                check_clean("bookmark title", &item.title)?;
+                if item.title.trim().is_empty() {
+                    return Err(ValidationError::Invalid {
+                        what: "bookmark title",
+                        reason: "is blank",
+                    });
+                }
+            } else {
+                check_text("bookmark title", &item.title, MAX_TEXT_BYTES)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -984,7 +1103,7 @@ impl Validate for crate::types::EditableLine {
 impl Validate for crate::types::EditableLinesPage {
     fn validate(&self) -> Result<(), ValidationError> {
         match self {
-            crate::types::EditableLinesPage::Usable { lines } => {
+            crate::types::EditableLinesPage::Usable { lines, .. } => {
                 check_count("editable lines", lines.len(), MAX_EDITABLE_LINES_PER_PAGE)?;
                 let mut ids = HashSet::new();
                 for line in lines {
@@ -2483,10 +2602,15 @@ impl Validate for Edit {
                 expected,
                 text,
                 model: _,
+                ocr_lines,
             } => {
                 check_annotated_page(*page)?;
                 check_editable_line_text("expected line text", expected)?;
-                check_editable_line_text("new line text", text)
+                check_editable_line_text("new line text", text)?;
+                if let Some(lines) = ocr_lines {
+                    check_ocr_edit_lines(lines)?;
+                }
+                Ok(())
             }
         }
     }
@@ -2775,6 +2899,26 @@ pub fn check_editable_line_text(what: &'static str, text: &str) -> Result<(), Va
     }
     check_text(what, text, MAX_EDITABLE_LINE_BYTES)?;
     check_clean(what, text)
+}
+
+/// Validates OCR text lines carried by a memory-OCR `EditTextLine` edit or `OcrPageText` response
+/// (ADR 0037, #751): non-empty, bounded by [`MAX_OCR_EDIT_LINES`], each line valid as in
+/// [`PageText`], and total characters bounded by [`MAX_PAGE_TEXT_CHARS`].
+pub fn check_ocr_edit_lines(lines: &[TextLine]) -> Result<(), ValidationError> {
+    if lines.is_empty() {
+        return Err(ValidationError::Invalid {
+            what: "OCR edit lines",
+            reason: "empty",
+        });
+    }
+    check_count("OCR edit lines", lines.len(), MAX_OCR_EDIT_LINES)?;
+    let mut chars = 0usize;
+    for line in lines {
+        line.validate()?;
+        chars += line.edges.len() - 1;
+        check_count("page text characters", chars, MAX_PAGE_TEXT_CHARS)?;
+    }
+    Ok(())
 }
 
 /// Validates texts to be prepared in a `PrepareTextBoxes` batch request (Issue #381).
@@ -7213,7 +7357,146 @@ mod tests {
                 pages: 10,
                 security: SecurityReport::default(),
                 has_layers: false,
-                text_boxes: vec![valid_box; MAX_SOURCE_TEXT_BOXES as usize + 1],
+                text_boxes: vec![valid_box.clone(); MAX_SOURCE_TEXT_BOXES as usize + 1],
+            }
+            .validate()
+            .is_err()
+        );
+
+        // MergeSourceAdded / MergeAppended / MergeWritten validation (B5-03, ADR 0032).
+        let merge_added = |pages: u32,
+                           outline_items: u32,
+                           outline_max_depth: u16,
+                           text_boxes: Vec<SourceTextBox>| {
+            WorkerResponse::MergeSourceAdded {
+                request: RequestId(1),
+                pages,
+                outline_items,
+                outline_max_depth,
+                outline_truncated: false,
+                encrypted: false,
+                signed: false,
+                has_identifier: false,
+                has_layers: false,
+                text_boxes,
+            }
+        };
+        assert!(
+            merge_added(3, 10, 2, vec![valid_box.clone()])
+                .validate()
+                .is_ok()
+        );
+        assert!(merge_added(0, 0, 0, vec![]).validate().is_err());
+        assert!(
+            merge_added(MAX_PAGE_COUNT + 1, 0, 0, vec![])
+                .validate()
+                .is_err()
+        );
+        assert!(
+            merge_added(1, MAX_OUTLINE_ITEMS + 1, 0, vec![])
+                .validate()
+                .is_err()
+        );
+        assert!(
+            merge_added(1, 1, MAX_OUTLINE_DEPTH + 1, vec![])
+                .validate()
+                .is_err()
+        );
+        assert!(
+            merge_added(
+                1,
+                0,
+                0,
+                vec![SourceTextBox {
+                    page: 1,
+                    ..valid_box.clone()
+                }]
+            )
+            .validate()
+            .is_err()
+        );
+        assert!(
+            merge_added(
+                10,
+                0,
+                0,
+                vec![valid_box; MAX_SOURCE_TEXT_BOXES as usize + 1]
+            )
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeSourceRemoved {
+                request: RequestId(1)
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            WorkerResponse::MergeAppended {
+                request: RequestId(1),
+                pages: 1
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            WorkerResponse::MergeAppended {
+                request: RequestId(1),
+                pages: 0
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeAppended {
+                request: RequestId(1),
+                pages: MAX_PAGE_COUNT + 1,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeWritten {
+                request: RequestId(1),
+                bytes: 500,
+                pages: 2,
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            WorkerResponse::MergeWritten {
+                request: RequestId(1),
+                bytes: 0,
+                pages: 2,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeWritten {
+                request: RequestId(1),
+                bytes: MAX_DOCUMENT_BYTES + 1,
+                pages: 2,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeWritten {
+                request: RequestId(1),
+                bytes: 500,
+                pages: 0,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeWritten {
+                request: RequestId(1),
+                bytes: 500,
+                pages: MAX_PAGE_COUNT + 1,
             }
             .validate()
             .is_err()

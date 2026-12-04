@@ -783,4 +783,119 @@ describe("PageAnnotations", () => {
       cloudy: true,
     });
   });
+
+  it("moves a single polygon vertex with Tab and arrow keys, preserves focus across edits, and returns to shape on Esc (#785)", async () => {
+    const polyAnnot: PageAnnotation = {
+      id: 26,
+      kind: "polygon",
+      rect: { x0: 98, y0: 98, x1: 202, y1: 182 },
+      color: null,
+      text: null,
+      picture: null,
+      lineEnds: null,
+      shapeColor: "blue",
+      shapeWidth: "medium",
+      shapeCloudy: false,
+      vertices: [
+        { x: 100, y: 100 },
+        { x: 200, y: 100 },
+        { x: 150, y: 180 },
+      ],
+    };
+
+    const { editing, user } = await setup(ALL_PERMISSIONS, [polyAnnot]);
+    const outline = await screen.findByRole("button", { name: t.kind.polygon });
+    act(() => outline.focus());
+    expect(outline).toHaveFocus();
+
+    // Tab to vertex 1, then Tab to vertex 2
+    await user.tab();
+    const v1 = screen.getByRole("button", { name: t.polygonVertex(1, 3) });
+    expect(v1).toHaveFocus();
+    await user.tab();
+    const v2 = screen.getByRole("button", { name: t.polygonVertex(2, 3) });
+    expect(v2).toHaveFocus();
+
+    // ArrowRight moves only vertex 2 by 1 pt
+    await user.keyboard("{ArrowRight}");
+    expect(lastEdit(editing)).toEqual({
+      kind: "setShapeVertices",
+      page: 0,
+      annotation: 26,
+      vertices: [
+        { x: 100, y: 100 },
+        { x: 201, y: 100 },
+        { x: 150, y: 180 },
+      ],
+    });
+
+    // Shift+ArrowDown moves only vertex 2 by 10 pt
+    await user.keyboard("{Shift>}{ArrowDown}{/Shift}");
+    expect(lastEdit(editing)).toEqual({
+      kind: "setShapeVertices",
+      page: 0,
+      annotation: 26,
+      vertices: [
+        { x: 100, y: 100 },
+        { x: 200, y: 110 },
+        { x: 150, y: 180 },
+      ],
+    });
+
+    // Esc returns focus to the polygon shape itself
+    await user.keyboard("{Escape}");
+    expect(outline).toHaveFocus();
+  });
+
+  it("keeps focus on a polygon vertex handle while waiting for the edited document list (#785)", async () => {
+    const polyAnnot: PageAnnotation = {
+      id: 27,
+      kind: "polyLine",
+      rect: { x0: 98, y0: 98, x1: 202, y1: 182 },
+      color: null,
+      text: null,
+      picture: null,
+      lineEnds: null,
+      shapeColor: "black",
+      shapeWidth: "thin",
+      shapeCloudy: false,
+      vertices: [
+        { x: 100, y: 100 },
+        { x: 200, y: 100 },
+        { x: 150, y: 180 },
+      ],
+    };
+
+    const { onEdit, edit, answer } = mountEdited([polyAnnot], 27);
+    await screen.findByRole("button", { name: t.kind.polyLine });
+    const v2 = await screen.findByRole("button", { name: t.polygonVertex(2, 3) });
+    act(() => v2.focus());
+    expect(v2).toHaveFocus();
+
+    fireEvent.keyDown(v2, { key: "ArrowRight" });
+    expect(onEdit).toHaveBeenCalledWith({
+      kind: "setShapeVertices",
+      page: 0,
+      annotation: 27,
+      vertices: [
+        { x: 100, y: 100 },
+        { x: 201, y: 100 },
+        { x: 150, y: 180 },
+      ],
+    });
+
+    edit();
+    expect(screen.getByRole("button", { name: t.polygonVertex(2, 3) })).toHaveFocus();
+
+    const updated = {
+      ...polyAnnot,
+      vertices: [
+        { x: 100, y: 100 },
+        { x: 201, y: 100 },
+        { x: 150, y: 180 },
+      ],
+    };
+    await answer([updated]);
+    expect(screen.getByRole("button", { name: t.polygonVertex(2, 3) })).toHaveFocus();
+  });
 });

@@ -622,4 +622,34 @@ describe("editing and formatting an existing text box (#719, B2-30)", () => {
     fireEvent.doubleClick(moveArea, { clientX: 200, clientY: 220 });
     expect(await editor()).toHaveValue("Hello 你好");
   });
+
+  it("closes the inline editor with Escape after saving a size change and re-opening with Enter (#779)", async () => {
+    const { annotationsApi, editing, editor, toolbar, user } = await setup();
+    const outline = await choose();
+
+    await user.keyboard("{Enter}");
+    const firstInput = await editor();
+    await waitFor(() => expect(firstInput).toHaveFocus());
+    const firstBar = within(await toolbar());
+    const firstSize = firstBar.getByLabelText(e.size);
+    await user.clear(firstSize);
+    await user.type(firstSize, "30");
+    expect(firstSize).toHaveFocus();
+    annotationsApi.getTextBox.mockResolvedValue({ ...INFO, style: { ...INFO.style, size: 30 } });
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(editing.applyEdit).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: e.label })).toBeNull());
+    await waitFor(() => expect(outline).toHaveFocus());
+
+    await user.keyboard("{Enter}");
+    const secondBar = within(await toolbar());
+    expect(secondBar.getByLabelText(e.size)).toHaveValue(30);
+    const secondInput = await editor();
+    await waitFor(() => expect(secondInput).toHaveFocus());
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: e.label })).toBeNull());
+    await waitFor(() => expect(outline).toHaveFocus());
+  });
 });

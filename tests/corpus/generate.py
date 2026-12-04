@@ -1746,6 +1746,80 @@ def malicious_annotations_action() -> bytes:
     return doc.build()
 
 
+def malicious_outline_actions() -> bytes:
+    """Outline items carrying JavaScript, Launch, GoToR, URI, chained /Next, /C and /F (#440)."""
+    doc = Document("outline-actions")
+    doc.reserve_pages(2)
+    doc.set_page(0, Page(lines=[(72, 720, 16, "Outline actions sample - Page 1")]))
+    doc.set_page(1, Page(lines=[(72, 720, 16, "Outline actions sample - Page 2")]))
+
+    root = doc.pdf.reserve()
+    items = [
+        (pdf_string("JS Bookmark"),
+         "/A << /S /JavaScript /JS (app.alert\\(1\\)) >>"),
+        (pdf_string("Launch Bookmark"),
+         "/A << /S /Launch /F (nonexistent-program-for-test.exe) >>"),
+        (pdf_string("GoToR Bookmark"),
+         "/A << /S /GoToR /F (other.pdf) /D [0 /Fit] >>"),
+        (pdf_string("URI Bookmark"),
+         "/A << /S /URI /URI (https://example.invalid/outline) >>"),
+        (pdf_string("Chained URI Next JS"),
+         "/A << /S /URI /URI (https://example.invalid/chain) "
+         "/Next << /S /JavaScript /JS (app.alert\\(2\\)) >> >> /C [1 0 0] /F 2"),
+        (pdf_string("Chained GoTo Next JS"),
+         f"/A << /S /GoTo /D [{doc.page_nums[1]} 0 R /Fit] "
+         "/Next << /S /JavaScript /JS (app.alert\\(3\\)) >> >>"),
+        (pdf_string("Valid Jump"),
+         f"/Dest [{doc.page_nums[1]} 0 R /Fit]"),
+    ]
+    nums = [doc.pdf.reserve() for _ in items]
+    for i, (title, extra) in enumerate(items):
+        parts = [f"/Title {title}", f"/Parent {root} 0 R"]
+        if i > 0:
+            parts.append(f"/Prev {nums[i - 1]} 0 R")
+        if i + 1 < len(items):
+            parts.append(f"/Next {nums[i + 1]} 0 R")
+        parts.append(extra)
+        doc.pdf.set(nums[i], f"<< {' '.join(parts)} >>")
+    doc.pdf.set(
+        root,
+        f"<< /Type /Outlines /First {nums[0]} 0 R /Last {nums[-1]} 0 R /Count {len(nums)} >>",
+    )
+    doc.catalog_extra = f" /Outlines {root} 0 R /PageMode /UseOutlines"
+    return doc.build()
+
+
+def malicious_link_uri_next() -> bytes:
+    """Page links with allowed https URIs whose /Next chains dangerous actions (#795)."""
+    doc = Document("link-uri-next")
+    doc.reserve_pages(1)
+    single_next = link(
+        doc,
+        (72, 690, 540, 712),
+        f"{uri_action(b'https://example.invalid/one')} "
+        "/Next << /S /Launch /F (does-not-exist.example.exe) >>",
+    )
+    array_next = link(
+        doc,
+        (72, 650, 540, 672),
+        f"{uri_action(b'https://example.invalid/two')} "
+        "/Next [ << /S /JavaScript /JS (app.alert\\(1\\)) >> "
+        f"<< /S /GoTo /D [{doc.page_nums[0]} 0 R /Fit] >> ]",
+    )
+    doc.set_page(
+        0,
+        Page(
+            lines=[
+                (72, 740, 14, "link-uri-next"),
+                (72, 696, 12, "https://example.invalid/one (/Next Launch dict)"),
+                (72, 656, 12, "https://example.invalid/two (/Next [JavaScript, GoTo])"),
+            ],
+            annots=[single_next, array_next],
+        ),
+    )
+    return doc.build()
+
+
 def attachment_sample(name: str, filename_spec: str, data_bytes: bytes,
                       claimed_size: int | None = None,
                       desc: str | None = None,
@@ -3178,6 +3252,10 @@ SAMPLES = [
            "Source file with five app annotations and an additional highlight carrying a malicious action.",
            "Carried annotations are recreated cleanly without the malicious action; finding reported.", 1,
            ["javaScript"]),
+    Sample("malicious/outline-actions.pdf", malicious_outline_actions,
+           "Outline items carrying JavaScript, Launch, GoToR, URI, chained /Next, /C and /F (#440).",
+           "Merged outline strips all actions, colors and styles while keeping titles and page jumps; findings reported.", 2,
+           ["javaScript", "launch", "remoteGoTo"]),
     Sample("malicious/attachment-exe.pdf", malicious_attachment_exe,
            "An embedded file with executable name (payload.exe).",
            "App flags as dangerous type (.exe); asks extra confirmation before saving; finding reported.", 1,
@@ -3236,6 +3314,10 @@ SAMPLES = [
     Sample("malicious/link-long-url.pdf",
            lambda: link_scheme_sample("link-long-url", LONG_URL, "10,000-character URL"),
            "https link with a 10,000-character URL.", "Confirmation dialog shows the whole URL (scrollable).", 1),
+    Sample("malicious/link-uri-next.pdf", malicious_link_uri_next,
+           "Allowed https URI link annotations whose /Next carries Launch (dict) or [JavaScript, GoTo] (array) (#795).",
+           "Sanitizing keeps both web links, drops /Launch and /JavaScript from /Next, and keeps /GoTo; findings reported.", 1,
+           ["javaScript", "launch"]),
     # malformed
     Sample("malformed/truncated.pdf", malformed_truncated, "multi-page-10.pdf cut at 60%.",
            "Opens with repair or reports corrupted; never crashes."),

@@ -100,6 +100,7 @@ export type ToolbarProps = {
   onSaveAs?: () => void;
   /** Makes a PDF of files (B3-03); without it (demo data, tests) the menu item is disabled. */
   onCreatePdf?: () => void;
+  onMergePdfs?: () => void;
   /** Undoes the last edit, or makes the last undone one again (B2-05); without them the items are disabled. */
   onUndo?: () => void;
   onRedo?: () => void;
@@ -288,201 +289,205 @@ export function Toolbar(props: ToolbarProps) {
         role="toolbar"
         aria-label={strings.appName}
         data-region="toolbar"
-        className="flex h-12 shrink-0 items-center gap-1 border-b bg-background px-2"
+        className="flex min-h-12 shrink-0 flex-wrap items-center gap-1 border-b bg-background px-2 py-2"
       >
-        <IconButton label={t.toggleSidebar} shortcut="F4" pressed={props.sidebarOpen} onClick={props.onToggleSidebar}>
-          {props.sidebarOpen ? <ChevronLeft /> : <PanelLeft />}
-        </IconButton>
-        <IconButton label={t.open} shortcut="Ctrl+O" onClick={props.onOpen}>
-          <FolderOpen />
-        </IconButton>
+        <div data-toolbar-group="left" className="flex min-w-0 flex-wrap items-center gap-1">
+          <IconButton label={t.toggleSidebar} shortcut="F4" pressed={props.sidebarOpen} onClick={props.onToggleSidebar}>
+            {props.sidebarOpen ? <ChevronLeft /> : <PanelLeft />}
+          </IconButton>
+          <IconButton label={t.open} shortcut="Ctrl+O" onClick={props.onOpen}>
+            <FolderOpen />
+          </IconButton>
 
-        {document && (
-          <>
-            <IconButton
-              label={t.historyBack}
-              shortcut="Alt+←"
-              disabled={!props.canGoBack}
-              onClick={props.onGoBack}
-            >
-              <ArrowLeft />
-            </IconButton>
-            <IconButton
-              label={t.historyForward}
-              shortcut="Alt+→"
-              disabled={!props.canGoForward}
-              onClick={props.onGoForward}
-            >
-              <ArrowRight />
-            </IconButton>
-            <PageInput
-              key={`${document.currentPage}:${document.pageCount}:${document.pageLabels?.[document.currentPage - 1] ?? ""}`}
-              pageCount={document.pageCount}
-              currentPage={document.currentPage}
-              pageLabels={document.pageLabels}
-              inputRef={props.pageInputRef}
-              onGoToPage={props.onGoToPage}
-              onHint={props.onHint}
-            />
-            <div className="mx-1 h-6 w-px bg-border" aria-hidden />
-            <IconButton label={t.zoomOut} shortcut="Ctrl+-" onClick={props.onZoomOut}>
-              <Minus />
-            </IconButton>
-            <select
-              aria-label={t.zoomLevel}
-              className="h-8 rounded-md border bg-background px-2 text-sm"
-              value={String(document.zoom)}
-              onChange={(event) => {
-                const value = event.target.value;
-                props.onZoomChange(value === "fitWidth" || value === "fitPage" ? value : Number(value));
-              }}
-            >
-              <option value="fitWidth">{t.fitWidth}</option>
-              <option value="fitPage">{t.fitPage}</option>
-              {typeof document.zoom === "number" && !ZOOM_LEVELS.includes(document.zoom) && (
-                <option value={document.zoom}>{t.zoomPercent(document.zoom)}</option>
-              )}
-              {ZOOM_LEVELS.map((level) => (
-                <option key={level} value={level}>
-                  {t.zoomPercent(level)}
-                </option>
-              ))}
-            </select>
-            <IconButton label={t.zoomIn} shortcut="Ctrl+=" onClick={props.onZoomIn}>
-              <Plus />
-            </IconButton>
-            <div className="mx-1 h-6 w-px bg-border" aria-hidden />
-            <IconButton label={t.rotateCcw} shortcut="Ctrl+[" onClick={() => props.onRotate(-1)}>
-              <RotateCcw />
-            </IconButton>
-            <IconButton label={t.rotateCw} shortcut="Ctrl+]" onClick={() => props.onRotate(1)}>
-              <RotateCw />
-            </IconButton>
-          </>
-        )}
+          {document && (
+            <>
+              <IconButton
+                label={t.historyBack}
+                shortcut="Alt+←"
+                disabled={!props.canGoBack}
+                onClick={props.onGoBack}
+              >
+                <ArrowLeft />
+              </IconButton>
+              <IconButton
+                label={t.historyForward}
+                shortcut="Alt+→"
+                disabled={!props.canGoForward}
+                onClick={props.onGoForward}
+              >
+                <ArrowRight />
+              </IconButton>
+              <PageInput
+                key={`${document.currentPage}:${document.pageCount}:${document.pageLabels?.[document.currentPage - 1] ?? ""}`}
+                pageCount={document.pageCount}
+                currentPage={document.currentPage}
+                pageLabels={document.pageLabels}
+                inputRef={props.pageInputRef}
+                onGoToPage={props.onGoToPage}
+                onHint={props.onHint}
+              />
+              <div className="mx-1 h-6 w-px bg-border" aria-hidden />
+              <IconButton label={t.zoomOut} shortcut="Ctrl+-" onClick={props.onZoomOut}>
+                <Minus />
+              </IconButton>
+              <select
+                aria-label={t.zoomLevel}
+                className="h-8 rounded-md border bg-background px-2 text-sm"
+                value={String(document.zoom)}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  props.onZoomChange(value === "fitWidth" || value === "fitPage" ? value : Number(value));
+                }}
+              >
+                <option value="fitWidth">{t.fitWidth}</option>
+                <option value="fitPage">{t.fitPage}</option>
+                {typeof document.zoom === "number" && !ZOOM_LEVELS.includes(document.zoom) && (
+                  <option value={document.zoom}>{t.zoomPercent(document.zoom)}</option>
+                )}
+                {ZOOM_LEVELS.map((level) => (
+                  <option key={level} value={level}>
+                    {t.zoomPercent(level)}
+                  </option>
+                ))}
+              </select>
+              <IconButton label={t.zoomIn} shortcut="Ctrl+=" onClick={props.onZoomIn}>
+                <Plus />
+              </IconButton>
+              <div className="mx-1 h-6 w-px bg-border" aria-hidden />
+              <IconButton label={t.rotateCcw} shortcut="Ctrl+[" onClick={() => props.onRotate(-1)}>
+                <RotateCcw />
+              </IconButton>
+              <IconButton label={t.rotateCw} shortcut="Ctrl+]" onClick={() => props.onRotate(1)}>
+                <RotateCw />
+              </IconButton>
+            </>
+          )}
+        </div>
 
         <div className="flex-1" />
-        {document && props.highlight && (
-          <IconButton
-            label={
-              props.highlight.onClick
-                ? t.highlight(strings.annotations.colors[props.highlight.color])
-                : t.highlightNeedsText
-            }
-            disabled={!props.highlight.onClick}
-            onClick={props.highlight.onClick}
-          >
-            <Highlighter />
-          </IconButton>
-        )}
-        {document && props.underline && (
-          <IconButton
-            label={
-              props.underline.onClick
-                ? t.underline(strings.annotations.colors[props.underline.color])
-                : t.underlineNeedsText
-            }
-            disabled={!props.underline.onClick}
-            onClick={props.underline.onClick}
-          >
-            <Underline />
-          </IconButton>
-        )}
-        {document && props.strikeOut && (
-          <IconButton
-            label={
-              props.strikeOut.onClick
-                ? t.strikeOut(strings.annotations.colors[props.strikeOut.color])
-                : t.strikeOutNeedsText
-            }
-            disabled={!props.strikeOut.onClick}
-            onClick={props.strikeOut.onClick}
-          >
-            <Strikethrough />
-          </IconButton>
-        )}
-        {document && props.squiggly && (
-          <IconButton
-            label={
-              props.squiggly.onClick
-                ? t.squiggly(strings.annotations.colors[props.squiggly.color])
-                : t.squigglyNeedsText
-            }
-            disabled={!props.squiggly.onClick}
-            onClick={props.squiggly.onClick}
-          >
-            <LineSquiggle />
-          </IconButton>
-        )}
-        {document && props.pen && <PenControls pen={props.pen} />}
-        {document && props.shape && <ShapeControls shape={props.shape} />}
-        {document && props.stamp && <StampMenu stamp={props.stamp} />}
-        {document && props.textBox && (
-          <IconButton
-            label={strings.annotations.textBox}
-            // The reason, when it is disabled, is in the tooltip.
-            shortcut={props.textBox.onToggle ? undefined : strings.annotations.notAllowed}
-            pressed={props.textBox.active}
-            disabled={!props.textBox.onToggle}
-            onClick={props.textBox.onToggle}
-            data-text-box-button=""
-          >
-            <Type />
-          </IconButton>
-        )}
-        {document && (props.onEditPageText || props.editPageTextBlocked) && (
-          <IconButton
-            label={strings.editText.tool}
-            // The reason, when it is disabled, is in the tooltip.
-            shortcut={props.editPageTextBlocked}
-            pressed={props.editPageTextActive === true}
-            disabled={!props.onEditPageText}
-            onClick={props.onEditPageText}
-            data-edit-text-button=""
-          >
-            <TextCursorInput />
-          </IconButton>
-        )}
-        {document && props.link && (
-          <IconButton
-            label={strings.links.tool}
-            shortcut={props.link.onToggle ? undefined : strings.annotations.notAllowed}
-            pressed={props.link.active}
-            disabled={!props.link.onToggle}
-            onClick={props.link.onToggle}
-            data-link-button=""
-          >
-            <Link2 />
-          </IconButton>
-        )}
-        {document && props.redact && (
-          <IconButton
-            label={strings.redaction.tool}
-            shortcut={props.redact.onToggle ? undefined : props.redact.disabledReason}
-            pressed={props.redact.active}
-            disabled={!props.redact.onToggle}
-            onClick={props.redact.onToggle}
-            data-redact-button=""
-          >
-            <Eraser />
-          </IconButton>
-        )}
-        {document && props.onReadAloud && (
-          <IconButton
-            label={t.readAloud}
-            shortcut="Ctrl+Shift+U"
-            pressed={props.readAloudOpen}
-            onClick={props.onReadAloud}
-          >
-            <Volume2 />
-          </IconButton>
-        )}
-        {document && (
-          <IconButton label={t.search} shortcut="Ctrl+F" pressed={props.searchOpen} onClick={props.onSearch}>
-            <Search />
-          </IconButton>
-        )}
-        <MoreMenu {...props} />
+        <div data-toolbar-group="right" className="flex min-w-0 flex-wrap items-center gap-1">
+          {document && props.highlight && (
+            <IconButton
+              label={
+                props.highlight.onClick
+                  ? t.highlight(strings.annotations.colors[props.highlight.color])
+                  : t.highlightNeedsText
+              }
+              disabled={!props.highlight.onClick}
+              onClick={props.highlight.onClick}
+            >
+              <Highlighter />
+            </IconButton>
+          )}
+          {document && props.underline && (
+            <IconButton
+              label={
+                props.underline.onClick
+                  ? t.underline(strings.annotations.colors[props.underline.color])
+                  : t.underlineNeedsText
+              }
+              disabled={!props.underline.onClick}
+              onClick={props.underline.onClick}
+            >
+              <Underline />
+            </IconButton>
+          )}
+          {document && props.strikeOut && (
+            <IconButton
+              label={
+                props.strikeOut.onClick
+                  ? t.strikeOut(strings.annotations.colors[props.strikeOut.color])
+                  : t.strikeOutNeedsText
+              }
+              disabled={!props.strikeOut.onClick}
+              onClick={props.strikeOut.onClick}
+            >
+              <Strikethrough />
+            </IconButton>
+          )}
+          {document && props.squiggly && (
+            <IconButton
+              label={
+                props.squiggly.onClick
+                  ? t.squiggly(strings.annotations.colors[props.squiggly.color])
+                  : t.squigglyNeedsText
+              }
+              disabled={!props.squiggly.onClick}
+              onClick={props.squiggly.onClick}
+            >
+              <LineSquiggle />
+            </IconButton>
+          )}
+          {document && props.pen && <PenControls pen={props.pen} />}
+          {document && props.shape && <ShapeControls shape={props.shape} />}
+          {document && props.stamp && <StampMenu stamp={props.stamp} />}
+          {document && props.textBox && (
+            <IconButton
+              label={strings.annotations.textBox}
+              // The reason, when it is disabled, is in the tooltip.
+              shortcut={props.textBox.onToggle ? undefined : strings.annotations.notAllowed}
+              pressed={props.textBox.active}
+              disabled={!props.textBox.onToggle}
+              onClick={props.textBox.onToggle}
+              data-text-box-button=""
+            >
+              <Type />
+            </IconButton>
+          )}
+          {document && (props.onEditPageText || props.editPageTextBlocked) && (
+            <IconButton
+              label={strings.editText.tool}
+              // The reason, when it is disabled, is in the tooltip.
+              shortcut={props.editPageTextBlocked}
+              pressed={props.editPageTextActive === true}
+              disabled={!props.onEditPageText}
+              onClick={props.onEditPageText}
+              data-edit-text-button=""
+            >
+              <TextCursorInput />
+            </IconButton>
+          )}
+          {document && props.link && (
+            <IconButton
+              label={strings.links.tool}
+              shortcut={props.link.onToggle ? undefined : strings.annotations.notAllowed}
+              pressed={props.link.active}
+              disabled={!props.link.onToggle}
+              onClick={props.link.onToggle}
+              data-link-button=""
+            >
+              <Link2 />
+            </IconButton>
+          )}
+          {document && props.redact && (
+            <IconButton
+              label={strings.redaction.tool}
+              shortcut={props.redact.onToggle ? undefined : props.redact.disabledReason}
+              pressed={props.redact.active}
+              disabled={!props.redact.onToggle}
+              onClick={props.redact.onToggle}
+              data-redact-button=""
+            >
+              <Eraser />
+            </IconButton>
+          )}
+          {document && props.onReadAloud && (
+            <IconButton
+              label={t.readAloud}
+              shortcut="Ctrl+Shift+U"
+              pressed={props.readAloudOpen}
+              onClick={props.onReadAloud}
+            >
+              <Volume2 />
+            </IconButton>
+          )}
+          {document && (
+            <IconButton label={t.search} shortcut="Ctrl+F" pressed={props.searchOpen} onClick={props.onSearch}>
+              <Search />
+            </IconButton>
+          )}
+          <MoreMenu {...props} />
+        </div>
       </div>
     </header>
   );
@@ -841,6 +846,7 @@ function MoreMenu(props: ToolbarProps) {
         {renderItem("save")}
         {renderItem("saveAs")}
         {renderItem("createPdf")}
+        {renderItem("mergePdfs")}
         {props.ocr && renderItem("ocr")}
         {renderItem("searchableCopy")}
         {renderItem("correctRecognisedText")}

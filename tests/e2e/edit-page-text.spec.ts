@@ -1,7 +1,7 @@
 // Editing a line of existing page text in place (B7-13, Issue #750, ADR 0036).
 // Changes "Alpha Corp" to "Delta Corp" in a clause of `benign/contract-v1.pdf`, checks search, undo
 // and redo before saving, saves a copy, reopens it, and checks that the other lines are still there.
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -159,5 +159,77 @@ test.describe("editing page text (#750, B7-13)", () => {
       "ready",
     );
     await expectFound(reopened, { "Invoice 2027": true, "Invoice 2026": false, "Total due 100": true });
+  });
+
+  test("recognises a scanned page, edits one line, and saves the other recognised line as searchable text (#751)", async ({
+    launch,
+  }) => {
+    // Strip the 3 Tr lines from benign/scanned-text-layer-1bit.pdf with same-length ASCII spaces
+    // (preserving xref offsets and stream /Length) to get a 1-bit Flate scan with NO text layer.
+    const scanBytes = Buffer.from(readFileSync(corpus("benign/scanned-text-layer-1bit.pdf")));
+    for (const needle of [
+      "BT /F1 21 Tf 3 Tr 72 678 Td (PRIVACY FIRST) Tj ET",
+      "BT /F1 21 Tf 3 Tr 72 598 Td (SECRET PAPER) Tj ET",
+    ]) {
+      const idx = scanBytes.indexOf(needle);
+      expect(idx).toBeGreaterThan(-1);
+      scanBytes.fill(0x20, idx, idx + needle.length);
+    }
+    const scanOnly = path.join(folder, "scan-only-1bit.pdf");
+    writeFileSync(scanOnly, scanBytes);
+
+    const ocrDataDir = path.join(folder, "ocr-data");
+    mkdirSync(ocrDataDir, { recursive: true });
+    writeFileSync(
+      path.join(ocrDataDir, "settings.json"),
+      JSON.stringify({ version: 1, theme: "system", recordRecentFiles: true, ocrAuto: true, ocrLanguage: "eng" }),
+    );
+
+    const page = await launch(scanOnly, { dataDir: ocrDataDir });
+    await expect(page.getByRole("img", { name: strings.canvas.page(1) })).toHaveAttribute("data-state", "ready");
+    await expect(page.getByTestId("ocr-note")).toHaveText(strings.ocr.pageNote, { timeout: 60_000 });
+
+    await openEditText(page);
+    await lineButton(page, "PRIVACY FIRST").click();
+    await expect(page.getByText(t.scannedBackgroundHint)).toBeVisible();
+    await expect(page.getByText(t.memoryOcrHint)).toBeVisible();
+
+    const editor = page.getByRole("textbox", { name: t.editorLabel });
+    await expect(editor).toHaveValue("PRIVACY FIRST");
+    await editor.fill("PUBLIC NOTICE");
+
+    // First Enter prepares a substituted installed font and keeps the editor open.
+    await page.keyboard.press("Enter");
+    await expect(page.locator("[data-edit-text-notes]")).toContainText("已替代：");
+    await expect(editor).toBeEnabled();
+
+    // Second Enter applies the edit and writes the other recognised line as an invisible 3 Tr layer.
+    await page.keyboard.press("Enter");
+    await expect(editor).toHaveCount(0);
+    await expect(lineButton(page, "PUBLIC NOTICE")).toBeVisible();
+    await expect(lineButton(page, "PRIVACY FIRST")).toHaveCount(0);
+
+    await page.getByRole("region", { name: t.modeLabel }).getByRole("button", { name: t.exitMode }).click();
+    await expectFound(page, { "PUBLIC NOTICE": true, "PRIVACY FIRST": false, "SECRET PAPER": true });
+
+    const copy = path.join(folder, "edited-ocr-scan.pdf");
+    await page.keyboard.press("Control+Shift+S");
+    const report = await answerFileDialog(page, { path: copy });
+    expect(readFileSync(copy).subarray(0, 5).toString(), report).toBe("%PDF-");
+    await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
+
+    await quit(page);
+
+    // Reopen with automatic OCR disabled to prove the other line was saved in the file's text layer.
+    const manualDataDir = path.join(folder, "manual-data");
+    mkdirSync(manualDataDir, { recursive: true });
+    writeFileSync(
+      path.join(manualDataDir, "settings.json"),
+      JSON.stringify({ version: 1, theme: "system", recordRecentFiles: true, ocrAuto: false, ocrLanguage: "eng" }),
+    );
+    const reopened = await launch(copy, { dataDir: manualDataDir });
+    await expect(reopened.getByRole("img", { name: strings.canvas.page(1) })).toHaveAttribute("data-state", "ready");
+    await expect(reopened.getByTestId("ocr-note")).toHaveCount(0);
+    await expectFound(reopened, { "PUBLIC NOTICE": true, "PRIVACY FIRST": false, "SECRET PAPER": true });
   });
 });

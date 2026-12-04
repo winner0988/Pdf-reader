@@ -126,3 +126,71 @@ sequenceDiagram
 - 測試：`Thumbnails.test.tsx`（選單項目與位置、插入後的選取、關閉對話框、三種失敗的說明、沒有 `insertFrom` 時不顯示）；`Merge.test.tsx`（`ReaderShell`：選檔案後套用編輯、關閉對話框不套用、加密檔案的密碼：不對的說明、再試、取消、作者不允許的說明；有圖層時的提醒對話框、確認才套用、取消或 `Esc` 不套用且無錯誤；橫幅的重新顯示）。
 - E2E（`tests/e2e/merge.spec.ts`，真正的 app 與真正的系統對話框）：從多頁文件的第 3 頁之後插入 `mixed-page-sizes.pdf`，14 頁、依序（以搜尋與狀態列確認每一頁在哪裡）、插入的頁面被選取，復原與重做，另存新檔重新開啟仍是 14 頁、依序；插入含 `/OpenAction` 與 JavaScript 的檔案：橫幅出現（關閉後復原再重做仍是關閉的；再插入另一種內容的檔案才又出現）、存檔後橫幅消失，檔案中找不到 `/S /JavaScript`、`/JS`、`/OpenAction` 的字典；加密的檔案：密碼不對的說明、正確的密碼，作者不允許取出頁面的檔案被拒絕；插入後 app 結束，下次開啟提示列說明無法還原（`recovery.lost`，沒有「還原變更」），捨棄後文件仍是 10 頁。
 - 相關功能：以其他檔案的頁面取代選取頁面，見 [page-management.md](page-management.md)「取代頁面（B6-05，#590）」。
+
+---
+
+# 合併多個 PDF 成新檔（B5-03，#440，ADR 0032）
+
+依 [ADR 0032](../adr/0032-merge-many-pdfs.md) 實作：從起始頁「合併多個 PDF…」或「⋯」選單／命令面板「合併多個 PDF…」開啟對話框，一次挑兩份以上的 PDF 排好順序，合併成一份**新的 PDF** 並在新分頁開啟，原本的檔案都不會改變。
+
+## 流程
+
+```mermaid
+sequenceDiagram
+  participant UI as 前端（MergePdfsDialog）
+  participant M as 主行程（MergeManager）
+  participant W as 專屬合併 worker
+  UI->>M: start_merge_pdfs
+  M->>W: 啟動單一沙盒 worker（不共用任何已開分頁）
+  UI->>M: add_merge_sources
+  M->>UI: 系統多選開啟對話框（*.pdf）
+  loop 每個選取的檔案
+    M->>M: 開啟唯讀 handle，檢查一般檔案與大小上限（64 MiB / 合計 128 MiB）
+    M->>W: MergeAddSource { source, file, password? }
+    W-->>M: MergeSourceAdded { pages, outline_items, outline_max_depth, outline_truncated, encrypted, signed, has_identifier, has_layers, text_boxes }
+  end
+  M-->>UI: MergeAddOutcome { added, skipped, needsPassword? }
+  opt 需要密碼
+    UI->>M: unlock_merge_source { password? }
+  end
+  UI->>M: run_merge_pdfs { sources, includeSourceBookmark, markSensitive }
+  M->>UI: 系統另存新檔對話框（*.pdf）
+  M->>M: 檢查目的地不可為任一來源檔（same_file）
+  loop 依使用者排序逐份放入
+    M->>M: 若未取消，準備該份來源的文字方塊字型模型並發出 merge-progress
+    M->>W: MergeAppend { source, first, text_boxes }
+    W-->>M: MergeAppended { pages }
+  end
+  M->>W: MergeWrite { titles?, untitled, identifier?, file: Temporary }
+  W-->>M: MergeWritten { pages, bytes }
+  M->>M: 原子取代目的地檔案、若勾選機敏則重讀驗證 /PdfReaderDocumentId 再寫入清單
+  M->>W: 關閉專屬 worker
+  M-->>UI: MergeResult { pages, sensitiveMarkFailed }（同時以新分頁開啟結果檔）
+```
+
+- **專屬單一 worker**：合併期間只開一個沙盒 worker，乾淨副本只留在該 worker 記憶體中（受 `MAX_MERGE_SOURCES` = 100 與 `MAX_SOURCES_BYTES` = 128 MiB 限制），關閉對話框、取消或合併完成即結束該 worker。
+- **不把來源 PDF 傳進主行程記憶體**：與單檔「插入其他檔案的頁面」不同，來源的乾淨副本留在 worker 裡；主行程只保存來源清單、路徑（驗證覆蓋保護用）與 `SourceTextBox` 清單。
+- **路徑不進前端**：6 個新命令（`start_merge_pdfs`、`add_merge_sources`、`unlock_merge_source`、`remove_merge_source`、`run_merge_pdfs`、`cancel_merge_pdfs`）皆不接受或回傳檔案路徑。
+- **同一份檔不可覆蓋來源**：主行程以 `same_file::is_same_file` 檢查另存的目的地是否為任一來源檔（含大小寫、符號連結或不同路徑寫法），命中時以系統訊息框提醒並回到另存新檔對話框；寫入使用 `Temporary` 暫存檔寫完再原子取代。
+
+## 目錄重建（`crates/pdf_worker/src/engine/outline.rs`：`build_merged_outline`、`PdfDocument::write_outline`）
+
+- 勾選「每份加一個書籤」（預設開啟）時，每份來源產生一個頂層書籤（`depth = 0`，折疊狀態 `/Count -n`）指向該來源第一頁頂端，來源原有書籤全部退一層放在它底下（來源上限深度 63）；不勾選時，來源原有書籤直接留在頂層（上限深度 64）。
+- **只保留標題與同文件跳頁**（ADR 0032 決定 2）：每筆書籤只寫 `/Title`（經 `clean_display_text` 清理控制與雙向字元，空白退回語言對應的「（沒有標題）」／`"(Untitled)"`）與明確的 `/Dest [page 0 R /XYZ x y null]`（換算旋轉與 CropBox 的頁面頂端），絕不複製來源書籤的 `/A`、`/C`、`/F`、`/SE` 或外部連結。
+- **數量與深度上限**（`MAX_OUTLINE_ITEMS` = 10,000、`MAX_OUTLINE_DEPTH` = 64）：依目前排列順序分配剩餘名額（開啟「每份加一個書籤」時先為後面的來源各保留 1 格）。若某份來源的書籤讀取時已截斷、超過深度或超出剩餘名額，**整份來源的書籤都不帶**（但該來源的頂層書籤仍保留），且前端在每次加入、移除、調順序或切換勾選時即時重算提醒。
+- Windows 主執行緒預設堆疊僅 1 MiB，MuPDF 的 `pdf_write_document`（開啟 GC）遞迴走訪 10,000 個同層 `/Next` 書籤會溢位；`crates/pdf_worker/src/main.rs` 改以 8 MiB 堆疊的工作執行緒執行 `serve::serve`。
+
+## 中繼資料、圖層與機敏標記
+
+- **中繼資料**：`PdfDocument::write_merged` 清除 Catalog 的 `/Metadata`（XMP）與 trailer 的 `/Info`；不勾選機敏時完全不寫 `/Info`，勾選機敏時只在 `/Info` 寫入新的 `/PdfReaderDocumentId`（不含任何來源的作者、標題或日期）。
+- **機敏驗證**（ADR 0032 決定 3）：任一來源在機敏清單內或自身帶有 `/PdfReaderDocumentId` 且符合本機清單時，對話框自動顯示並預設勾選「合併的文件標記為機敏」；寫檔後主行程另以 worker 重讀結果檔確認寫出的識別碼相符才加入本機機敏清單，驗證失敗時不標記也不加入清單，並明確告知使用者。
+- **圖層提醒**（ADR 0032 決定 4-A）：沿用 #703 的 `has_layers()`，任一來源有圖層時於「合併前提醒」列出檔名，說明合併後所有圖層（含原本隱藏的）都會顯示。
+- **已開啟且有未儲存變更的來源**：提示「合併的是存檔的版本」，不讀取編輯中的記憶體狀態。
+
+## 測試與 Fuzz
+
+- **Worker 測試**（`crates/pdf_worker/tests/merge_many.rs`）：3 份不同頁數合併、目錄階層與跳頁座標（含旋轉與 CropBox）、惡意書籤動作清除（`malicious/outline-actions.pdf`）、不勾選頂層書籤、深度 64/65 邊界、10,000 書籤上限與順序相關的整份略過、未標機敏無 `/Info`、有標機敏僅有 `/PdfReaderDocumentId`、五種 app 註解攜帶、圖層偵測、加密與權限檢查，以及 `qpdf --check`。
+- **主行程測試**（`src-tauri/src/merge_pdfs.rs`）：64 MiB／128 MiB／100 份上限、非一般檔案拒絕、密碼佇列與取消、合併中取消不留暫存檔與不建結果檔、合併後原檔 SHA-256 不變、機敏標記與重讀驗證。
+- **前端測試**（`src/features/merge/MergeMany.test.tsx`）：起始頁與「⋯」選單入口、可編輯書籤標題與空白驗證、按鈕／`Alt+↑`／`Alt+↓`／拖曳排序、移除與焦點轉移、動態重算提醒（含調順序與切換書籤勾選）、密碼詢問與略過、進度與取消、axe 無障礙檢查。
+- **Fuzz 目標**：`fuzz/fuzz_targets/merge_pdfs.rs`（見 [fuzzing.md](../security/fuzzing.md)）。
+- **E2E 測試**：`tests/e2e/merge-many.spec.ts`（見 CI）。

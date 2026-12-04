@@ -2,10 +2,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent, { PointerEventsCheckLevel } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import { PageDrawing } from "@/features/annotations/PageDrawing";
 import { type AnnotationsApi } from "@/features/annotations/source";
 import type { SignaturesApi } from "@/features/annotations/signaturesApi";
 import type { LinksApi } from "@/features/links/source";
-import { STAMP_HEIGHT_PT, STAMP_WIDTH_PT } from "@/features/annotations/tools";
+import { STAMP_HEIGHT_PT, STAMP_WIDTH_PT, type Tool } from "@/features/annotations/tools";
 import { ALL_PERMISSIONS } from "@/features/permissions/permissions";
 import { demoDocument } from "@/features/shell/demo";
 import type { DocumentPermissions } from "@/features/shell/model";
@@ -636,6 +637,211 @@ describe("the shape tool (B4-05)", () => {
     expect(edit.shape.vertices).toHaveLength(2);
     expect(edit.shape.vertices[0]).toEqual({ x: 100, y: 100 });
     expect(edit.shape.vertices[1]!.y).toBeCloseTo(100, 1);
+  });
+
+  it("draws a 3-vertex polygon with the keyboard and announces placed vertices (#785)", async () => {
+    const { editing, layer, user } = await setup(ALL_PERMISSIONS, []);
+    await user.click(screen.getByRole("button", { name: t.shapeStyle }));
+    await user.click(await screen.findByRole("menuitemradio", { name: t.shapeKinds.polygon }));
+    await user.keyboard("{Escape}");
+
+    expect(layer()).not.toBeNull();
+    // Enter starts keyboard cursor at page center (306, 396 on Letter 612x792)
+    await user.keyboard("{Enter}");
+    expect(layer()!.querySelector("[data-poly-cursor]")).not.toBeNull();
+
+    // Place vertex 1 at center
+    await user.keyboard(" ");
+    expect(screen.getByRole("contentinfo")).toHaveTextContent(t.polygonVertexPlaced(1));
+
+    // Move +21 pt right (2x Shift+ArrowRight + 1x ArrowRight), place vertex 2
+    await user.keyboard("{Shift>}{ArrowRight}{ArrowRight}{/Shift}{ArrowRight}");
+    await user.keyboard(" ");
+    expect(screen.getByRole("contentinfo")).toHaveTextContent(t.polygonVertexPlaced(2));
+
+    // Move +20 pt down and -1 pt left (Shift does NOT snap to 45° for keyboard), place vertex 3
+    await user.keyboard("{Shift>}{ArrowDown}{ArrowDown}{/Shift}{ArrowLeft}");
+    await user.keyboard(" ");
+    expect(screen.getByRole("contentinfo")).toHaveTextContent(t.polygonVertexPlaced(3));
+
+    // Enter finishes and emits addShape with exact coordinates
+    await user.keyboard("{Enter}");
+    expect(editing.applyEdit).toHaveBeenCalledTimes(1);
+    expect(lastEdit(editing)).toEqual({
+      kind: "addShape",
+      page: 0,
+      color: "black",
+      width: "medium",
+      shape: {
+        kind: "polygon",
+        cloudy: false,
+        vertices: [
+          { x: 306, y: 396 },
+          { x: 327, y: 396 },
+          { x: 326, y: 416 },
+        ],
+      },
+    });
+    expect(layer()).not.toBeNull();
+    expect(layer()!.querySelector("[data-poly-cursor]")).toBeNull();
+  });
+
+  it("removes the last vertex with Backspace and cancels keyboard drawing with Esc (#785)", async () => {
+    const { editing, layer, user } = await setup(ALL_PERMISSIONS, []);
+    await user.click(screen.getByRole("button", { name: t.shapeStyle }));
+    await user.click(await screen.findByRole("menuitemradio", { name: t.shapeKinds.polygon }));
+    await user.keyboard("{Escape}");
+
+    // Backspace removes the last vertex before finishing
+    await user.keyboard("{Enter}");
+    await user.keyboard(" ");
+    await user.keyboard("{Shift>}{ArrowRight}{/Shift}");
+    await user.keyboard(" ");
+    await user.keyboard("{Shift>}{ArrowDown}{/Shift}");
+    await user.keyboard(" ");
+    await user.keyboard("{Backspace}");
+    expect(screen.getByRole("contentinfo")).toHaveTextContent(t.polygonVertexRemoved(2));
+    await user.keyboard("{Shift>}{ArrowLeft}{ArrowLeft}{/Shift}");
+    await user.keyboard(" ");
+    await user.keyboard("{Enter}");
+    expect(editing.applyEdit).toHaveBeenCalledTimes(1);
+    expect(lastEdit(editing)).toMatchObject({
+      kind: "addShape",
+      shape: {
+        kind: "polygon",
+        vertices: [
+          { x: 306, y: 396 },
+          { x: 316, y: 396 },
+          { x: 296, y: 406 },
+        ],
+      },
+    });
+
+    // Esc cancels in-progress drawing without submitting; tool stays open until second Esc
+    editing.applyEdit.mockClear();
+    await user.keyboard("{Enter}");
+    await user.keyboard(" ");
+    await user.keyboard("{Shift>}{ArrowRight}{/Shift}");
+    await user.keyboard(" ");
+    await user.keyboard("{Escape}");
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+    expect(layer()).not.toBeNull();
+    expect(layer()!.querySelector("[data-poly-cursor]")).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(layer()).toBeNull();
+  });
+
+  it("draws a polyline with the keyboard and clamps the cursor within page bounds (#785)", async () => {
+    const { editing, layer, user } = await setup(ALL_PERMISSIONS, []);
+    await user.click(screen.getByRole("button", { name: t.shapeStyle }));
+    await user.click(await screen.findByRole("menuitemradio", { name: t.shapeKinds.polyLine }));
+    await user.keyboard("{Escape}");
+
+    expect(layer()).not.toBeNull();
+    await user.keyboard("{Enter}");
+    await user.keyboard(" ");
+    await user.keyboard(`{Shift>}${"{ArrowLeft}".repeat(35)}{/Shift}`);
+    await user.keyboard(" ");
+    await user.keyboard("{Enter}");
+    expect(lastEdit(editing)).toEqual({
+      kind: "addShape",
+      page: 0,
+      color: "black",
+      width: "medium",
+      shape: {
+        kind: "polyLine",
+        vertices: [
+          { x: 306, y: 396 },
+          { x: 0, y: 396 },
+        ],
+      },
+    });
+  });
+
+  it("does not open a keyboard cursor on the current page when finishing a mouse polygon on another page (#797)", async () => {
+    const tool: Tool = {
+      kind: "shape",
+      shapeKind: "polygon",
+      color: "black",
+      width: "medium",
+      cloudy: false,
+    };
+    const pageSize = { widthPt: 612, heightPt: 792 };
+    const box = { top: 0, width: 816, height: 1056 };
+    const onShape = vi.fn();
+    const onStatus = vi.fn();
+    const onStroke = vi.fn();
+    const onPlace = vi.fn();
+
+    render(
+      <div data-region="canvas" tabIndex={-1}>
+        <PageDrawing
+          tool={tool}
+          index={0}
+          page={pageSize}
+          rotation={0}
+          box={box}
+          left={0}
+          isCurrentPage={false}
+          onStatus={onStatus}
+          onStroke={onStroke}
+          onPlace={onPlace}
+          onShape={onShape}
+        />
+        <PageDrawing
+          tool={tool}
+          index={1}
+          page={pageSize}
+          rotation={0}
+          box={box}
+          left={0}
+          isCurrentPage={true}
+          onStatus={onStatus}
+          onStroke={onStroke}
+          onPlace={onPlace}
+          onShape={onShape}
+        />
+      </div>,
+    );
+
+    const user = userEvent.setup({ pointerEventsCheck: PointerEventsCheckLevel.Never });
+    const page1 = document.querySelector<HTMLElement>('[data-page-drawing="1"]')!;
+    const page2 = document.querySelector<HTMLElement>('[data-page-drawing="2"]')!;
+
+    for (const [x, y] of [
+      [100, 100],
+      [200, 100],
+      [150, 180],
+    ] as const) {
+      fireEvent.pointerDown(page1, pointer(x, y));
+      fireEvent.pointerUp(page1, pointer(x, y));
+      fireEvent.click(page1, pointer(x, y));
+    }
+
+    await user.keyboard("{Enter}");
+
+    expect(onShape).toHaveBeenCalledTimes(1);
+    expect(onShape).toHaveBeenCalledWith(
+      0,
+      {
+        kind: "polygon",
+        cloudy: false,
+        vertices: [
+          { x: 100, y: 100 },
+          { x: 200, y: 100 },
+          { x: 150, y: 180 },
+        ],
+      },
+      "black",
+      "medium",
+    );
+    expect(page2.querySelector("[data-poly-cursor]")).toBeNull();
+    expect(onStatus).not.toHaveBeenCalledWith(t.polygonCursorStarted);
+
+    // Once page 1 finishes, Enter starts the keyboard cursor on the current page again.
+    await user.keyboard("{Enter}");
+    expect(page2.querySelector("[data-poly-cursor]")).not.toBeNull();
+    expect(onStatus).toHaveBeenCalledWith(t.polygonCursorStarted);
   });
 
   it("offers cloudy border toggle only for rectangle and polygon before drawing", async () => {

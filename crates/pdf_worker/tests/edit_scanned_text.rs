@@ -9,13 +9,14 @@ use std::path::{Path, PathBuf};
 
 use ipc_contract::types::{
     DocumentId, EditableLine, EditableLineFont, EditableLineRefusal, EditableLinesPage,
-    EditableLinesUnusable, Rotation, SearchHit,
+    EditableLinesUnusable, PageText, RecognisedWordsPage, Rotation, SearchHit, TextLine,
 };
 use ipc_contract::worker::{
     EditableLineCheck, FontData, OcrPageState, TextBoxModel, WorkerEdit, WorkerErrorCode,
     WorkerRequest, WorkerResponse,
 };
 use mupdf::pdf::PdfDocument as MuPdfDocument;
+use pdf_worker::engine::is_app_glyphless_font;
 use worker_host::{HostConfig, HostError, WorkerHost};
 
 fn corpus(name: &str) -> PathBuf {
@@ -69,7 +70,7 @@ fn lines_page(host: &mut WorkerHost, doc: DocumentId, page_index: u32) -> Editab
 
 fn lines(host: &mut WorkerHost, doc: DocumentId, page_index: u32) -> Vec<EditableLine> {
     match lines_page(host, doc, page_index) {
-        EditableLinesPage::Usable { lines } => lines,
+        EditableLinesPage::Usable { lines, .. } => lines,
         EditableLinesPage::Unusable { reason } => panic!("page {page_index}: {reason:?}"),
     }
 }
@@ -115,16 +116,103 @@ fn edit(
     text: &str,
     model: Option<TextBoxModel>,
 ) -> Result<(), HostError> {
+    edit_with_ocr(host, doc, page, line, text, model, None)
+}
+
+fn edit_with_ocr(
+    host: &mut WorkerHost,
+    doc: DocumentId,
+    page: u32,
+    line: &EditableLine,
+    text: &str,
+    model: Option<TextBoxModel>,
+    ocr_lines: Option<Vec<TextLine>>,
+) -> Result<(), HostError> {
     let edit = WorkerEdit::EditTextLine {
         page,
         line: line.id,
         expected: line.text.clone(),
         text: text.to_owned(),
         model,
+        ocr_lines,
     };
     match host.request(|request| WorkerRequest::Edit { request, doc, edit })? {
         WorkerResponse::Edited { .. } => Ok(()),
         other => panic!("unexpected response: {other:?}"),
+    }
+}
+
+fn ocr_page_text(host: &mut WorkerHost, doc: DocumentId, page_index: u32) -> Option<PageText> {
+    match host
+        .request(|request| WorkerRequest::GetOcrPageText {
+            request,
+            doc,
+            page_index,
+        })
+        .expect("GetOcrPageText")
+    {
+        WorkerResponse::OcrPageText {
+            page_index: answered,
+            text,
+            ..
+        } => {
+            assert_eq!(answered, page_index);
+            text
+        }
+        other => panic!("unexpected GetOcrPageText response: {other:?}"),
+    }
+}
+
+fn load_eng_ocr(host: &mut WorkerHost) {
+    let eng_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../src-tauri/resources/tessdata/eng.traineddata");
+    let eng_data = std::fs::read(&eng_path).expect("read eng.traineddata");
+    match host
+        .request(|request| WorkerRequest::OcrLoad {
+            request,
+            language: "eng".to_owned(),
+            data: eng_data,
+        })
+        .expect("OcrLoad")
+    {
+        WorkerResponse::OcrLoaded { .. } => {}
+        other => panic!("unexpected OcrLoad response: {other:?}"),
+    }
+}
+
+fn recognise_page(host: &mut WorkerHost, doc: DocumentId, page_index: u32, max_millis: u32) {
+    match host
+        .request(|request| WorkerRequest::OcrPage {
+            request,
+            doc,
+            page_index,
+            max_millis,
+        })
+        .expect("OcrPage")
+    {
+        WorkerResponse::OcrChecked {
+            state: OcrPageState::Queued,
+            ..
+        } => {}
+        other => panic!("unexpected OcrPage response: {other:?}"),
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        match host
+            .request(|request| WorkerRequest::OcrPoll { request })
+            .expect("OcrPoll")
+        {
+            WorkerResponse::OcrPolled {
+                finished, waiting, ..
+            } => {
+                if !finished.is_empty() || waiting == 0 {
+                    break;
+                }
+            }
+            other => panic!("unexpected OcrPoll response: {other:?}"),
+        }
+        assert!(std::time::Instant::now() < deadline, "OCR timed out");
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
@@ -892,7 +980,7 @@ fn refuses_unsupported_scan_formats_layouts_skew_and_oversized_images() {
 }
 
 #[test]
-fn memory_ocr_only_page_reports_memory_ocr_only_without_scanned_lines() {
+fn searchable_copy_page_exposes_unsplit_editable_scanned_lines() {
     let eng_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../src-tauri/resources/tessdata/eng.traineddata");
     let eng_data = std::fs::read(&eng_path).expect("read eng.traineddata");
@@ -962,13 +1050,19 @@ fn memory_ocr_only_page_reports_memory_ocr_only_without_scanned_lines() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 
-    // With only in-memory OCR text, GetEditableLines must report MemoryOcrOnly.
-    assert_eq!(
-        lines_page(&mut host, doc, 0),
-        EditableLinesPage::Unusable {
-            reason: EditableLinesUnusable::MemoryOcrOnly,
+    // With only in-memory OCR text, GetEditableLines lists scanned lines with memory_ocr = true (ADR 0037).
+    match lines_page(&mut host, doc, 0) {
+        EditableLinesPage::Usable { lines, memory_ocr } => {
+            assert!(memory_ocr, "expected memory_ocr = true");
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.scanned && l.refusal.is_none() && l.text.contains("PRIVACY")),
+                "expected editable scanned OCR line, got {lines:?}"
+            );
         }
-    );
+        other => panic!("expected Usable memory-OCR lines, got {other:?}"),
+    }
 
     // Saving as a searchable copy writes a GlyphLessFont 3 Tr text layer (per-char Tz);
     // opening that copy must expose unsplit editable scanned lines that can be edited.
@@ -1414,4 +1508,765 @@ trailer << /Size 6 /Root 1 0 R >>\nstartxref\n505\n%%EOF\n";
     let mad = sum as f64 / count as f64;
     eprintln!("200dpi realistic JPEG outside MAD = {mad:.5}");
     assert!(mad < 0.02, "outside MAD too high: {mad:.5}");
+}
+
+#[test]
+fn refuses_inline_image_even_with_unused_xobject() {
+    let valid_1bit = vec![0xFFu8; 77 * 792];
+    let inline_8x8 = vec![b'~'; 8 * 8];
+    let inline_body = String::from_utf8(inline_8x8).expect("ascii");
+
+    // 1. Page draws an 8x8 inline image (BI ... EI) scaled to 612x792, while /Resources /XObject
+    // holds an undrawn 612x792 /Im1 image. Must be refused as ScanImageLayout.
+    let content_inline_with_diff_xobj = format!(
+        "q 612 0 0 792 0 0 cm BI /W 8 /H 8 /CS /G /BPC 8 ID {inline_body}\nEI Q\n\
+         BT /F1 18 Tf 3 Tr 72 680 Td (Scan Line) Tj ET\n"
+    );
+    let pdf_diff = single_scan_pdf(
+        "/Type /XObject /Subtype /Image /Width 612 /Height 792 /ColorSpace /DeviceGray /BitsPerComponent 1",
+        &valid_1bit,
+        &content_inline_with_diff_xobj,
+        &[],
+        "",
+        "",
+    );
+
+    // 2. Same setup, except the undrawn /Im1 XObject happens to have the same 8x8 dimensions as
+    // the inline image. Must still be refused as ScanImageLayout.
+    let pdf_same = single_scan_pdf(
+        "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8",
+        &[0xF0u8; 8 * 8],
+        &content_inline_with_diff_xobj,
+        &[],
+        "",
+        "",
+    );
+
+    let mut host = new_host();
+    let model = prepared(&mut host, "Replaced");
+    for (tag, pdf) in [
+        ("inline-with-different-xobj", pdf_diff),
+        ("inline-with-same-size-xobj", pdf_same),
+    ] {
+        let guard = common::temp_pdf(tag, &pdf);
+        let doc = open(&mut host, &guard);
+        let listed = lines(&mut host, doc, 0);
+        let l = line(&listed, "Scan Line");
+        assert_eq!(
+            l.refusal,
+            Some(EditableLineRefusal::ScanImageLayout),
+            "{tag}: {l:?}"
+        );
+        assert!(!l.scanned, "{tag}: inline image line must not be scanned");
+        assert_eq!(
+            refused(edit(&mut host, doc, 0, &l, "Replaced", Some(model.clone()))),
+            WorkerErrorCode::InvalidRequest,
+            "{tag}: editing refused line must fail"
+        );
+    }
+
+    // 3. Positive control: a normal /Im1 Do scan whose text contains "(BI)" must still work.
+    let pdf_literal_bi = single_scan_pdf(
+        "/Type /XObject /Subtype /Image /Width 612 /Height 792 /ColorSpace /DeviceGray /BitsPerComponent 1",
+        &valid_1bit,
+        "q 612 0 0 792 0 0 cm /Im1 Do Q\nBT /F1 18 Tf 3 Tr 72 680 Td (BI Report) Tj ET\n",
+        &[],
+        "",
+        "",
+    );
+    let guard_ok = common::temp_pdf("literal-bi-text", &pdf_literal_bi);
+    let doc_ok = open(&mut host, &guard_ok);
+    let listed_ok = lines(&mut host, doc_ok, 0);
+    let l_ok = line(&listed_ok, "BI Report");
+    assert!(
+        l_ok.scanned,
+        "literal '(BI)' in text must not trigger inline-image refusal"
+    );
+    assert_eq!(l_ok.refusal, None);
+}
+
+#[test]
+fn edits_full_image_sized_scan_line_and_preserves_outside_pixels() {
+    let mut host = new_host();
+
+    // Case 1: Large box (~1150 x 1060 > 1.2M px, ring > 17k px) on a 1200x1200 8-bit Gray Flate
+    // scan with a distinct outer border outside the box. Both inside and ring exceed the sample
+    // cap; outside pixels must stay byte-identical.
+    let (w, h) = (1200usize, 1200usize);
+    let mut gray = vec![235u8; w * h];
+    // Distinct border pixels in the outermost 4 px (outside any line box & its 4px ring).
+    for x in 0..w {
+        gray[x] = 180;
+        gray[(h - 1) * w + x] = 180;
+    }
+    for y in 0..h {
+        gray[y * w] = 180;
+        gray[y * w + (w - 1)] = 180;
+    }
+    // Dark ink in the middle of the box so ink sampling picks dark ink.
+    for y in 500..700 {
+        for x in 400..800 {
+            if (x / 8) % 2 == 0 {
+                gray[y * w + x] = 20;
+            }
+        }
+    }
+    let content_large =
+        "q 1200 0 0 1200 0 0 cm /Im1 Do Q\nBT /F1 850 Tf 82 Tz 3 Tr 18 280 Td (MM) Tj ET\n";
+    let objs_large: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1200 1200] \
+           /Resources << /Font << /F1 4 0 R >> /XObject << /Im1 6 0 R >> >> \
+           /Contents 5 0 R >>"
+            .to_vec(),
+        HELVETICA.to_vec(),
+        bin_stream("", content_large.as_bytes()),
+        bin_stream(
+            "/Type /XObject /Subtype /Image /Width 1200 /Height 1200 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+            &flate_bytes(&gray),
+        ),
+    ];
+    let guard_large = common::temp_pdf("scanned-large-box", &build_pdf_bytes(&objs_large));
+    let doc_large = open(&mut host, &guard_large);
+    let listed_large = lines(&mut host, doc_large, 0);
+    let target_large = line(&listed_large, "MM");
+    assert!(target_large.scanned, "{target_large:?}");
+    let box_w = target_large.rect.x1 - target_large.rect.x0;
+    let box_h = target_large.rect.y1 - target_large.rect.y0;
+    assert!(
+        box_w > 1000.0 && box_h > 900.0,
+        "expected full-page-scale box, got {box_w}x{box_h}"
+    );
+    let model_large = prepared(&mut host, "OK");
+    edit(
+        &mut host,
+        doc_large,
+        0,
+        &target_large,
+        "OK",
+        Some(model_large),
+    )
+    .expect("edit large box");
+    assert_eq!(search(&mut host, doc_large, 0, "OK").len(), 1);
+    assert!(search(&mut host, doc_large, 0, "MM").is_empty());
+
+    let out_large = saved(&mut host, doc_large, "scanned-large-box-saved");
+    let (_, _, _, after_large, _, _) = page_image(&out_large, 0);
+    // Outermost border pixels must be completely unchanged.
+    for x in 0..w {
+        assert_eq!(after_large[x], 180, "top border changed at x={x}");
+        assert_eq!(
+            after_large[(h - 1) * w + x],
+            180,
+            "bottom border changed at x={x}"
+        );
+    }
+    for y in 0..h {
+        assert_eq!(after_large[y * w], 180, "left border changed at y={y}");
+        assert_eq!(
+            after_large[y * w + (w - 1)],
+            180,
+            "right border changed at y={y}"
+        );
+    }
+    // Ink inside the box must be replaced with the sampled paper colour (235).
+    for y in 500..700 {
+        for x in 400..800 {
+            assert_eq!(after_large[y * w + x], 235, "ink left at ({x}, {y})");
+        }
+    }
+
+    // Case 2: Box spanning the entire image [0..w, 0..h] (empty ring).
+    let (fw, fh) = (612usize, 792usize);
+    let mut full_rgb = vec![240u8; fw * fh * 3];
+    for y in 300..400 {
+        for x in 200..400 {
+            let at = (y * fw + x) * 3;
+            full_rgb[at..at + 3].copy_from_slice(&[20, 20, 20]);
+        }
+    }
+    let pdf_full = single_scan_pdf(
+        "/Type /XObject /Subtype /Image /Width 612 /Height 792 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
+        &flate_bytes(&full_rgb),
+        "q 612 0 0 792 0 0 cm /Im1 Do Q\nBT /F1 570 Tf 63.6 Tz 3 Tr 1 173 Td (MM) Tj ET\n",
+        &[],
+        "",
+        "",
+    );
+    let guard_full = common::temp_pdf("scanned-edge-to-edge-box", &pdf_full);
+    let doc_full = open(&mut host, &guard_full);
+    let target_full = line(&lines(&mut host, doc_full, 0), "MM");
+    assert!(target_full.scanned, "{target_full:?}");
+    let model_full = prepared(&mut host, "Full");
+    edit(
+        &mut host,
+        doc_full,
+        0,
+        &target_full,
+        "Full",
+        Some(model_full),
+    )
+    .expect("edit edge-to-edge box");
+    assert_eq!(search(&mut host, doc_full, 0, "Full").len(), 1);
+    let _out_full = saved(&mut host, doc_full, "scanned-edge-to-edge-saved");
+}
+
+/// Builds a 1-bit Flate single-image scan PDF (no text layer) copied from `benign/scanned-text.pdf`.
+fn scanned_text_flate_pdf() -> Vec<u8> {
+    let (_, _, _, raw_1bit, w, h) = page_image(&corpus("benign/scanned-text.pdf"), 0);
+    let flate_1bit = flate_bytes(&raw_1bit);
+    single_scan_pdf(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode"
+        ),
+        &flate_1bit,
+        "q 612 0 0 792 0 0 cm /Im1 Do Q\n",
+        &[],
+        "",
+        "",
+    )
+}
+
+/// Builds a 2-page PDF where both pages have their own 1-bit Flate scan image and NO text layer.
+fn two_page_scan_only_pdf() -> Vec<u8> {
+    let (_, _, _, raw_1bit, w, h) = page_image(&corpus("benign/scanned-text.pdf"), 0);
+    let flate_1bit = flate_bytes(&raw_1bit);
+    let img_dict = format!(
+        "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode"
+    );
+    let content = b"q 612 0 0 792 0 0 cm /Im1 Do Q\n";
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 7 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im1 6 0 R >> >> /Contents 8 0 R >>".to_vec(),
+        bin_stream(&img_dict, &flate_1bit),
+        bin_stream(&img_dict, &flate_1bit),
+        bin_stream("", content),
+        bin_stream("", content),
+    ];
+    build_pdf_bytes(&objects)
+}
+
+/// Collects the indirect object number of every `GlyphLessFont` referenced by each page in `path`.
+fn glyphless_font_objects(path: &Path) -> Vec<i32> {
+    let bytes = std::fs::read(path).expect("read pdf");
+    let doc = MuPdfDocument::from_bytes(&bytes).expect("open mupdf");
+    let count = doc.page_count().expect("page count");
+    let mut nums = Vec::new();
+    for p in 0..count {
+        let page = doc.find_page(p).expect("page");
+        let Some(res) = page.get_dict("Resources").expect("res") else {
+            continue;
+        };
+        let Some(fonts) = res.get_dict("Font").expect("fonts") else {
+            continue;
+        };
+        for item in fonts.dict_iter().expect("iter") {
+            let (_, obj) = item.expect("entry");
+            let is_glyphless = obj
+                .get_dict("BaseFont")
+                .ok()
+                .flatten()
+                .and_then(|v| v.as_name().ok())
+                .as_deref()
+                == Some(b"GlyphLessFont");
+            if is_glyphless {
+                nums.push(obj.as_indirect().expect("indirect"));
+            }
+        }
+    }
+    nums
+}
+
+#[test]
+fn memory_ocr_page_edits_one_line_writes_other_lines_as_tr3_without_duplicating_edited_line() {
+    let scan_guard = common::temp_pdf("scanned-ocr-adr0037-edit", &scanned_text_flate_pdf());
+    let mut host = new_host();
+    let doc = open(&mut host, &scan_guard);
+
+    load_eng_ocr(&mut host);
+    recognise_page(&mut host, doc, 0, 60_000);
+
+    // 1. Listing returns scanned lines in ocr_text order with memory_ocr = true.
+    let ocr = ocr_page_text(&mut host, doc, 0).expect("GetOcrPageText returns OCR lines");
+    assert!(ocr.recognised);
+    assert!(
+        ocr.lines.len() >= 2,
+        "expected >= 2 OCR lines, got {:?}",
+        ocr.lines
+    );
+
+    let listed = match lines_page(&mut host, doc, 0) {
+        EditableLinesPage::Usable { lines, memory_ocr } => {
+            assert!(memory_ocr, "expected memory_ocr = true");
+            lines
+        }
+        other => panic!("expected Usable memory-OCR lines, got {other:?}"),
+    };
+    assert_eq!(listed.len(), ocr.lines.len());
+    for (idx, (el, tl)) in listed.iter().zip(ocr.lines.iter()).enumerate() {
+        assert_eq!(el.id, idx as u32);
+        assert_eq!(el.text, tl.text);
+        assert!(el.scanned && el.refusal.is_none(), "{el:?}");
+    }
+
+    // 2. CheckEditableLine reports substituted font (original = false).
+    let privacy = listed
+        .iter()
+        .find(|l| l.text.contains("PRIVACY"))
+        .expect("PRIVACY line")
+        .clone();
+    let checked = check(&mut host, doc, 0, &privacy, "PRIVACY NOTICE").expect("check");
+    assert!(!checked.original && checked.width.is_none() && checked.font == blank_font());
+
+    // 3. Edit "PRIVACY FIRST" -> "PRIVACY NOTICE" (keeps the word "PRIVACY" so any duplicate
+    //    3 Tr write of the edited line would make searching "PRIVACY" return 2 hits instead of 1).
+    let model = prepared(&mut host, "PRIVACY NOTICE");
+    edit_with_ocr(
+        &mut host,
+        doc,
+        0,
+        &privacy,
+        "PRIVACY NOTICE",
+        Some(model),
+        Some(ocr.lines.clone()),
+    )
+    .expect("edit memory-OCR line");
+
+    // 4. Same session: new text found once, shared word "PRIVACY" found ONCE (no 3 Tr duplicate!),
+    //    old text gone, other OCR line ("SECRET PAPER") still searchable, memory OCR forgotten.
+    assert_eq!(search(&mut host, doc, 0, "PRIVACY NOTICE").len(), 1);
+    assert_eq!(
+        search(&mut host, doc, 0, "PRIVACY").len(),
+        1,
+        "edited line must not also be written into the 3 Tr layer"
+    );
+    assert!(search(&mut host, doc, 0, &privacy.text).is_empty());
+    assert_eq!(search(&mut host, doc, 0, "SECRET PAPER").len(), 1);
+    assert!(
+        ocr_page_text(&mut host, doc, 0).is_none(),
+        "page now has its own text and memory OCR was forgotten"
+    );
+
+    // Recognised words (3 Tr, #749) must contain only the other line, never the edited line.
+    match host
+        .request(|request| WorkerRequest::GetRecognisedWords {
+            request,
+            doc,
+            page_index: 0,
+        })
+        .expect("GetRecognisedWords")
+    {
+        WorkerResponse::RecognisedWords {
+            result: RecognisedWordsPage::Usable { words },
+            ..
+        } => {
+            let joined: String = words.iter().map(|w| w.text.as_str()).collect();
+            assert!(
+                joined.contains("SECRET") && joined.contains("PAPER"),
+                "expected SECRET PAPER in 3 Tr words, got {words:?}"
+            );
+            assert!(
+                !joined.contains("PRIVACY") && !joined.contains("FIRST"),
+                "edited line leaked into 3 Tr words: {words:?}"
+            );
+        }
+        other => panic!("expected usable 3 Tr words after ADR 0037 edit, got {other:?}"),
+    }
+
+    // Re-listing now reports memory_ocr = false with the edited line as normal text and the other
+    // line as a 3 Tr scanned line.
+    match lines_page(&mut host, doc, 0) {
+        EditableLinesPage::Usable { lines, memory_ocr } => {
+            assert!(!memory_ocr);
+            let edited = line(&lines, "PRIVACY NOTICE");
+            assert!(!edited.scanned && edited.refusal.is_none());
+            let other = lines
+                .iter()
+                .find(|l| l.text.contains("SECRET"))
+                .expect("SECRET line");
+            assert!(other.scanned && other.refusal.is_none());
+        }
+        other => panic!("expected Usable after edit, got {other:?}"),
+    }
+
+    // 5. Save (runs qpdf --check) and reopen in a fresh host without OCR.
+    let saved_guard = saved(&mut host, doc, "scanned-ocr-adr0037-saved");
+    let mut fresh = new_host();
+    let reopened = open(&mut fresh, &saved_guard);
+    assert_eq!(search(&mut fresh, reopened, 0, "PRIVACY NOTICE").len(), 1);
+    assert_eq!(search(&mut fresh, reopened, 0, "PRIVACY").len(), 1);
+    assert!(search(&mut fresh, reopened, 0, &privacy.text).is_empty());
+    assert_eq!(search(&mut fresh, reopened, 0, "SECRET PAPER").len(), 1);
+}
+
+#[test]
+fn two_memory_ocr_pages_share_one_glyphless_font_object() {
+    let guard = common::temp_pdf("scanned-ocr-two-pages", &two_page_scan_only_pdf());
+    let mut host = new_host();
+    let doc = open(&mut host, &guard);
+
+    load_eng_ocr(&mut host);
+    recognise_page(&mut host, doc, 0, 60_000);
+    recognise_page(&mut host, doc, 1, 60_000);
+
+    for (page_idx, replacement) in [(0u32, "PAGE ONE EDITED"), (1u32, "PAGE TWO EDITED")] {
+        let ocr = ocr_page_text(&mut host, doc, page_idx).expect("ocr lines");
+        let listed = lines(&mut host, doc, page_idx);
+        let target = listed
+            .iter()
+            .find(|l| l.text.contains("PRIVACY"))
+            .expect("PRIVACY line")
+            .clone();
+        let model = prepared(&mut host, replacement);
+        edit_with_ocr(
+            &mut host,
+            doc,
+            page_idx,
+            &target,
+            replacement,
+            Some(model),
+            Some(ocr.lines),
+        )
+        .expect("edit page");
+    }
+
+    let out = saved(&mut host, doc, "scanned-ocr-two-pages-saved");
+    let font_objs = glyphless_font_objects(&out);
+    assert_eq!(
+        font_objs.len(),
+        2,
+        "both pages should reference GlyphLessFont, got {font_objs:?}"
+    );
+    assert_eq!(
+        font_objs[0], font_objs[1],
+        "both pages must share a single GlyphLessFont indirect object"
+    );
+
+    let mut fresh = new_host();
+    let reopened = open(&mut fresh, &out);
+    assert_eq!(search(&mut fresh, reopened, 0, "PAGE ONE EDITED").len(), 1);
+    assert_eq!(search(&mut fresh, reopened, 0, "SECRET PAPER").len(), 1);
+    assert_eq!(search(&mut fresh, reopened, 1, "PAGE TWO EDITED").len(), 1);
+    assert_eq!(search(&mut fresh, reopened, 1, "SECRET PAPER").len(), 1);
+}
+
+#[test]
+fn memory_ocr_edit_replays_deterministically_without_memory_ocr_and_reverts_to_no_text() {
+    let guard = common::temp_pdf("scanned-ocr-replay", &scanned_text_flate_pdf());
+
+    // Capture the OCR lines and prepared model from one session.
+    let (privacy, ocr_lines, model) = {
+        let mut host = new_host();
+        let doc = open(&mut host, &guard);
+        load_eng_ocr(&mut host);
+        recognise_page(&mut host, doc, 0, 60_000);
+        let ocr = ocr_page_text(&mut host, doc, 0).expect("ocr lines");
+        let privacy = lines(&mut host, doc, 0)
+            .into_iter()
+            .find(|l| l.text.contains("PRIVACY"))
+            .expect("PRIVACY line");
+        let model = prepared(&mut host, "PUBLIC NOTICE");
+        (privacy, ocr.lines, model)
+    };
+
+    // Replay twice in fresh workers with NO memory OCR at all: must succeed, write the 3 Tr layer,
+    // and produce byte-identical PDFs.
+    let run_replay = |tag: &str| -> (Vec<u8>, WorkerHost, DocumentId) {
+        let mut host = new_host();
+        let doc = open(&mut host, &guard);
+        assert!(
+            ocr_page_text(&mut host, doc, 0).is_none(),
+            "fresh worker must have no memory OCR"
+        );
+        edit_with_ocr(
+            &mut host,
+            doc,
+            0,
+            &privacy,
+            "PUBLIC NOTICE",
+            Some(model.clone()),
+            Some(ocr_lines.clone()),
+        )
+        .expect("replay edit without memory OCR");
+        assert_eq!(search(&mut host, doc, 0, "PUBLIC NOTICE").len(), 1);
+        assert!(search(&mut host, doc, 0, &privacy.text).is_empty());
+        assert_eq!(search(&mut host, doc, 0, "SECRET PAPER").len(), 1);
+        let out = saved(&mut host, doc, tag);
+        let bytes = std::fs::read(&out).expect("read saved");
+        (bytes, host, doc)
+    };
+
+    let (bytes_a, mut host_a, doc_a) = run_replay("scanned-ocr-replay-a");
+    let (bytes_b, _host_b, _doc_b) = run_replay("scanned-ocr-replay-b");
+    assert_eq!(
+        bytes_a, bytes_b,
+        "replaying the same memory-OCR edit twice must produce identical bytes"
+    );
+
+    // Reverting to 0 edits returns the page to having no text at all.
+    match host_a
+        .request(|request| WorkerRequest::Revert {
+            request,
+            doc: doc_a,
+            edits: Vec::new(),
+            password: None,
+        })
+        .expect("Revert")
+    {
+        WorkerResponse::Edited { .. } => {}
+        other => panic!("unexpected Revert response: {other:?}"),
+    }
+    assert!(search(&mut host_a, doc_a, 0, "PUBLIC NOTICE").is_empty());
+    assert!(search(&mut host_a, doc_a, 0, "SECRET PAPER").is_empty());
+    match host_a
+        .request(|request| WorkerRequest::GetPageText {
+            request,
+            doc: doc_a,
+            page_index: 0,
+        })
+        .expect("GetPageText")
+    {
+        WorkerResponse::PageText { text, .. } => {
+            assert!(
+                text.lines.is_empty(),
+                "reverted page should have no text, got {text:?}"
+            );
+        }
+        other => panic!("unexpected GetPageText response: {other:?}"),
+    }
+}
+
+#[test]
+fn memory_ocr_timed_out_page_reports_ocr_timed_out_and_get_ocr_page_text_excludes_text_boxes() {
+    let guard = common::temp_pdf("scanned-ocr-timeout", &scanned_text_flate_pdf());
+    let mut host = new_host();
+    let doc = open(&mut host, &guard);
+    load_eng_ocr(&mut host);
+
+    // 1 ms deadline forces Tesseract to time out on the 200 dpi scan.
+    recognise_page(&mut host, doc, 0, 1);
+    assert_eq!(
+        lines_page(&mut host, doc, 0),
+        EditableLinesPage::Unusable {
+            reason: EditableLinesUnusable::OcrTimedOut,
+        }
+    );
+
+    // On a fresh doc, recognise properly, place a text box annotation on the same page, and
+    // confirm GetOcrPageText returns only OCR lines and NEVER includes the text box's text.
+    let doc2 = open(&mut host, &guard);
+    recognise_page(&mut host, doc2, 0, 60_000);
+    let tb_model = prepared(&mut host, "ANNOTATION ONLY");
+    match host
+        .request(|request| WorkerRequest::Edit {
+            request,
+            doc: doc2,
+            edit: WorkerEdit::PlaceTextBox {
+                page: 0,
+                rect: ipc_contract::types::Rect {
+                    x0: 72.0,
+                    y0: 500.0,
+                    x1: 250.0,
+                    y1: 540.0,
+                },
+                model: tb_model,
+                style: ipc_contract::types::TextBoxStyle {
+                    size: 14.0,
+                    color: ipc_contract::types::Rgb { r: 0, g: 0, b: 0 },
+                    align: ipc_contract::types::TextAlign::Left,
+                },
+                callout: None,
+            },
+        })
+        .expect("PlaceTextBox")
+    {
+        WorkerResponse::Edited { .. } => {}
+        other => panic!("unexpected PlaceTextBox response: {other:?}"),
+    }
+    let ocr = ocr_page_text(&mut host, doc2, 0).expect("OCR lines still available");
+    assert!(
+        ocr.lines
+            .iter()
+            .all(|l| !l.text.contains("ANNOTATION ONLY")),
+        "GetOcrPageText must not include text-box annotations: {:?}",
+        ocr.lines
+    );
+}
+
+#[test]
+fn refuses_inline_image_on_memory_ocr_scanned_page() {
+    use std::fmt::Write as _;
+
+    let (_, _, _, raw_1bit, w, h) = page_image(&corpus("benign/scanned-text.pdf"), 0);
+    let flate_1bit = flate_bytes(&raw_1bit);
+    let mut hex = String::with_capacity(flate_1bit.len() * 2 + 1);
+    for byte in &flate_1bit {
+        let _ = write!(&mut hex, "{byte:02X}");
+    }
+    hex.push('>');
+
+    // Page draws the real scanned image as an inline image (BI ... ID ... EI) while /Resources
+    // /XObject holds an undrawn /Im1 of the exact same (w, h) dimensions.
+    let content = format!(
+        "q 612 0 0 792 0 0 cm BI /W {w} /H {h} /CS /G /BPC 1 /F [/AHx /Fl] ID {hex}\nEI Q\n"
+    );
+    let pdf = single_scan_pdf(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode"
+        ),
+        &flate_1bit,
+        &content,
+        &[],
+        "",
+        "",
+    );
+    let guard = common::temp_pdf("scanned-ocr-inline-image", &pdf);
+    let mut host = new_host();
+    let doc = open(&mut host, &guard);
+
+    load_eng_ocr(&mut host);
+    recognise_page(&mut host, doc, 0, 60_000);
+
+    let ocr = ocr_page_text(&mut host, doc, 0).expect("GetOcrPageText returns OCR lines");
+    assert!(ocr.recognised && !ocr.lines.is_empty());
+
+    let listed = match lines_page(&mut host, doc, 0) {
+        EditableLinesPage::Usable { lines, memory_ocr } => {
+            assert!(memory_ocr, "expected memory_ocr = true");
+            lines
+        }
+        other => panic!("expected Usable memory-OCR lines, got {other:?}"),
+    };
+    let target = listed
+        .iter()
+        .find(|l| l.text.contains("PRIVACY"))
+        .expect("PRIVACY line")
+        .clone();
+    assert_eq!(
+        target.refusal,
+        Some(EditableLineRefusal::ScanImageLayout),
+        "memory-OCR line over inline image must be refused as ScanImageLayout: {target:?}"
+    );
+    assert!(
+        !target.scanned,
+        "inline image memory-OCR line must not be marked scanned"
+    );
+
+    let before_save = saved(&mut host, doc, "scanned-ocr-inline-before");
+    let model = prepared(&mut host, "PRIVACY NOTICE");
+    assert_eq!(
+        refused(edit_with_ocr(
+            &mut host,
+            doc,
+            0,
+            &target,
+            "PRIVACY NOTICE",
+            Some(model),
+            Some(ocr.lines),
+        )),
+        WorkerErrorCode::InvalidRequest,
+        "editing refused memory-OCR inline-image line must fail"
+    );
+
+    // Document and memory OCR state remain unchanged.
+    assert!(ocr_page_text(&mut host, doc, 0).is_some());
+    assert!(search(&mut host, doc, 0, "PRIVACY NOTICE").is_empty());
+    let after_save = saved(&mut host, doc, "scanned-ocr-inline-after");
+    assert_eq!(
+        std::fs::read(&*before_save).expect("read before"),
+        std::fs::read(&*after_save).expect("read after"),
+        "refused edit must leave the saved PDF byte-identical"
+    );
+}
+
+fn count_app_glyphless_fonts(doc: &MuPdfDocument) -> usize {
+    (1..doc.xref_len().expect("xref_len"))
+        .filter(|&number| {
+            let number = i32::try_from(number).expect("object number");
+            doc.new_indirect(number, 0)
+                .is_ok_and(|object| is_app_glyphless_font(&object))
+        })
+        .count()
+}
+
+/// Builds a 1-page scan-only PDF (no text layer) whose `/Resources` — including `/Im1` and the
+/// app's `GlyphLessFont` — live only on `/Pages` so the page has no `/Resources` of its own.
+fn inherited_glyphless_font_scan_pdf() -> Vec<u8> {
+    let (_, _, _, raw_1bit, w, h) = page_image(&corpus("benign/scanned-text.pdf"), 0);
+    let flate_1bit = flate_bytes(&raw_1bit);
+    let img_dict = format!(
+        "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode"
+    );
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /PdfReaderOcrFont 4 0 R >> /XObject << /Im1 9 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 10 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /GlyphLessFont /Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /GlyphLessFont /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 5 0 R /CIDToGIDMap 6 0 R /DW 500 >>] /ToUnicode 7 0 R >>".to_vec(),
+        b"<< /Type /FontDescriptor /FontName /GlyphLessFont /Flags 5 /FontBBox [0 0 500 1000] /ItalicAngle 0 /Ascent 1000 /Descent 0 /CapHeight 1000 /StemV 80 /FontFile2 8 0 R >>".to_vec(),
+        bin_stream("", b"0"),
+        bin_stream("", b"0"),
+        bin_stream("", b"0"),
+        bin_stream(&img_dict, &flate_1bit),
+        bin_stream("", b"q 612 0 0 792 0 0 cm /Im1 Do Q\n"),
+    ];
+    build_pdf_bytes(&objects)
+}
+
+#[test]
+fn memory_ocr_edit_reuses_glyphless_font_from_inherited_pages_resources() {
+    let pdf_bytes = inherited_glyphless_font_scan_pdf();
+    {
+        let doc = MuPdfDocument::from_bytes(&pdf_bytes).expect("open mupdf");
+        assert!(
+            doc.find_page(0)
+                .expect("page 0")
+                .get_dict("Resources")
+                .expect("get Resources")
+                .is_none(),
+            "the page must start with no /Resources of its own"
+        );
+        assert_eq!(
+            count_app_glyphless_fonts(&doc),
+            1,
+            "the document starts with one app GlyphLessFont in /Pages /Resources"
+        );
+    }
+
+    let guard = common::temp_pdf("scanned-ocr-inherited-glyphless", &pdf_bytes);
+    let mut host = new_host();
+    let doc = open(&mut host, &guard);
+
+    load_eng_ocr(&mut host);
+    recognise_page(&mut host, doc, 0, 60_000);
+
+    let ocr = ocr_page_text(&mut host, doc, 0).expect("GetOcrPageText returns OCR lines");
+    let listed = lines(&mut host, doc, 0);
+    let privacy = listed
+        .iter()
+        .find(|l| l.text.contains("PRIVACY"))
+        .expect("PRIVACY line")
+        .clone();
+    let model = prepared(&mut host, "PRIVACY NOTICE");
+    edit_with_ocr(
+        &mut host,
+        doc,
+        0,
+        &privacy,
+        "PRIVACY NOTICE",
+        Some(model),
+        Some(ocr.lines),
+    )
+    .expect("edit memory-OCR line");
+
+    let out = saved(&mut host, doc, "scanned-ocr-inherited-glyphless-saved");
+    let saved_bytes = std::fs::read(&out).expect("read saved pdf");
+    let saved_doc = MuPdfDocument::from_bytes(&saved_bytes).expect("open saved mupdf");
+    assert_eq!(
+        count_app_glyphless_fonts(&saved_doc),
+        1,
+        "the inherited GlyphLessFont must be reused without writing a second copy"
+    );
 }
