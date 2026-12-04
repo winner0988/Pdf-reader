@@ -1622,6 +1622,7 @@ export const strings: Strings = {
     editorLabel: "Edit text",
     notice: "Changes this line: the old words on the page are replaced",
     scannedBackgroundHint: "If the background has patterns or lines, marks may remain.",
+    memoryOcrHint: "Other recognised text on this page will also be saved to the file (invisible, for searching and copying).",
     lineLabel: (text: string) => `Edit this line: "${text}"`,
     refusedLabel: (text: string, why: string) => `Cannot edit "${text}": ${why}`,
     save: "Apply",
@@ -1661,8 +1662,9 @@ export const strings: Strings = {
     unusable: {
       signed: "This document has digital signatures; its text cannot be edited.",
       notAllowed: "The author disallowed modifying this document; its text cannot be edited.",
-      memoryOcrOnly:
-        "This page's text was recognized in memory only: save as a searchable PDF first, then open the saved copy to edit.",
+      ocrWaiting: "This page is still being recognised; please wait until recognition finishes to edit text.",
+      ocrFailed: "Text recognition failed on this page; its text cannot be edited.",
+      ocrTimedOut: "Text recognition timed out on this page; its text cannot be edited.",
     } satisfies Record<EditableLinesUnusable, string>,
   },
   settings: {

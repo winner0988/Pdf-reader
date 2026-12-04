@@ -73,7 +73,7 @@ fn lines_page(host: &mut WorkerHost, doc: DocumentId, page_index: u32) -> Editab
 
 fn lines(host: &mut WorkerHost, doc: DocumentId, page_index: u32) -> Vec<EditableLine> {
     match lines_page(host, doc, page_index) {
-        EditableLinesPage::Usable { lines } => lines,
+        EditableLinesPage::Usable { lines, .. } => lines,
         EditableLinesPage::Unusable { reason } => panic!("page {page_index}: {reason:?}"),
     }
 }
@@ -125,6 +125,7 @@ fn edit(
         expected: line.text.clone(),
         text: text.to_owned(),
         model,
+        ocr_lines: None,
     };
     match host.request(|request| WorkerRequest::Edit { request, doc, edit })? {
         WorkerResponse::Edited { .. } => Ok(()),

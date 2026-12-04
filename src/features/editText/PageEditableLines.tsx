@@ -69,6 +69,8 @@ export type PageEditableLinesProps = {
   session: EditableLinesSession;
   doc: DocumentId;
   index: number;
+  /** Increments when in-memory OCR finishes for this page so lines reload automatically. */
+  textVersion?: number;
   page: PageSize;
   rotation: Rotation;
   contractRotation: ContractRotation;
@@ -82,6 +84,7 @@ export function PageEditableLines({
   session,
   doc,
   index,
+  textVersion = 0,
   page,
   rotation,
   contractRotation,
@@ -93,6 +96,7 @@ export function PageEditableLines({
   const [loaded, setLoaded] = useState<{
     doc: DocumentId;
     index: number;
+    textVersion: number;
     result: EditableLinesPage | null;
   } | null>(null);
   const statusRef = useRef(session.onPageStatus);
@@ -108,22 +112,24 @@ export function PageEditableLines({
     getLines(doc, index).then(
       (result) => {
         if (!current) return;
-        setLoaded({ doc, index, result });
+        setLoaded({ doc, index, textVersion, result });
         statusRef.current(doc, index, result);
       },
       () => {
         if (!current) return;
-        setLoaded({ doc, index, result: null });
+        setLoaded({ doc, index, textVersion, result: null });
         statusRef.current(doc, index, null);
       },
     );
     return () => {
       current = false;
     };
-  }, [getLines, doc, index]);
+  }, [getLines, doc, index, textVersion]);
 
-  const result = loaded?.doc === doc && loaded.index === index ? loaded.result : undefined;
+  const result =
+    loaded?.doc === doc && loaded.index === index && loaded.textVersion === textVersion ? loaded.result : undefined;
   const lines = result?.status === "usable" ? result.lines : null;
+  const memoryOcr = result?.status === "usable" && result.memoryOcr;
   const editingId = editingLine?.page === index ? editingLine.lineId : null;
 
   // The line's button gets the focus back once its editor is gone (Esc, Enter or the buttons).
@@ -191,6 +197,7 @@ export function PageEditableLines({
                 key={`${doc}-${line.id}`}
                 session={session}
                 line={line}
+                memoryOcr={memoryOcr}
                 index={index}
                 page={page}
                 rotation={rotation}
@@ -210,6 +217,7 @@ export function PageEditableLines({
 type LineEditorProps = {
   session: EditableLinesSession;
   line: EditableLine;
+  memoryOcr: boolean;
   index: number;
   page: PageSize;
   rotation: Rotation;
@@ -223,7 +231,18 @@ type LineEditorProps = {
 type Held = { text: string; font: FontId | null; prepared: PreparedTextLine; notes: string[] };
 
 /** The editor over one line, and what it says before it puts the words in. */
-function LineEditor({ session, line, index, page, rotation, contractRotation, box, scale, onFinish }: LineEditorProps) {
+function LineEditor({
+  session,
+  line,
+  memoryOcr,
+  index,
+  page,
+  rotation,
+  contractRotation,
+  box,
+  scale,
+  onFinish,
+}: LineEditorProps) {
   const [held, setHeld] = useState<Held | null>(null);
   /** The installed font the user chose; `null` lets the app choose. */
   const [font, setFont] = useState<FontId | null>(null);
@@ -277,11 +296,16 @@ function LineEditor({ session, line, index, page, rotation, contractRotation, bo
   };
 
   const extra =
-    line.scanned || held !== null || (offerFonts && fonts !== null && fonts.length > 0) ? (
+    line.scanned || memoryOcr || held !== null || (offerFonts && fonts !== null && fonts.length > 0) ? (
       <div className="flex flex-col gap-1.5 text-xs">
         {line.scanned && (
           <p data-edit-text-scanned-hint="" className="text-muted-foreground">
             {t.scannedBackgroundHint}
+          </p>
+        )}
+        {memoryOcr && (
+          <p data-edit-text-memory-ocr-hint="" className="text-muted-foreground">
+            {t.memoryOcrHint}
           </p>
         )}
         {held !== null && (
