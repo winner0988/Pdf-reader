@@ -390,29 +390,58 @@ fn snap_callout_to_rect(
     Ok(updated)
 }
 
+/// Tolerance (in points) when comparing stored `/PdfReaderTextBox /Callout` geometry against the
+/// annotation's `/Rect`, `/RD`, and `/CL` entries (Issue #784).
+const CALLOUT_SYNC_TOLERANCE_PT: f32 = 0.5;
+
+fn stored_matches_file(stored: &pdf::StoredCallout, file: &pdf::StoredCallout) -> bool {
+    let boxes_match = stored
+        .box_pdf
+        .iter()
+        .zip(file.box_pdf.iter())
+        .all(|(a, b)| (a - b).abs() <= CALLOUT_SYNC_TOLERANCE_PT);
+    let points_match = stored.points_pdf.len() == file.points_pdf.len()
+        && stored
+            .points_pdf
+            .iter()
+            .zip(file.points_pdf.iter())
+            .all(|(a, b)| {
+                (a[0] - b[0]).abs() <= CALLOUT_SYNC_TOLERANCE_PT
+                    && (a[1] - b[1]).abs() <= CALLOUT_SYNC_TOLERANCE_PT
+            });
+    boxes_match && points_match
+}
+
 /// Reads the inner text box rectangle and optional callout geometry of an app text box in MuPDF
 /// page space (handling `/Rotate` via `page_ctm`).
 pub(super) fn read_annotation_geometry(
     annotation: &PdfAnnotation,
     page: &PdfPage,
 ) -> Option<(Rect, Option<CalloutLine>)> {
-    let entry = annotation.object().get_dict(pdf::KEY).ok()??;
+    let object = annotation.object();
+    let entry = object.get_dict(pdf::KEY).ok()??;
     match pdf::read_stored_callout(&entry) {
         Ok(Some(stored)) => {
+            let file = pdf::read_file_callout(&object, stored.arrow).ok()?;
+            let active = if stored_matches_file(&stored, &file) {
+                stored
+            } else {
+                file
+            };
             let ctm = page.object().page_ctm().ok()?;
-            let inner = transform_rect(stored.box_pdf, &ctm);
+            let inner = transform_rect(active.box_pdf, &ctm);
             let inner_bounds = binding_rect(inner);
             if !valid_bounds(&inner_bounds) {
                 return None;
             }
-            let points: Vec<Point> = stored
+            let points: Vec<Point> = active
                 .points_pdf
                 .iter()
                 .map(|&[x, y]| transform_point(Point { x, y }, &ctm))
                 .collect();
             let callout = CalloutLine {
                 points,
-                arrow: stored.arrow,
+                arrow: active.arrow,
             };
             callout.validate().ok()?;
             Some((inner, Some(callout)))
