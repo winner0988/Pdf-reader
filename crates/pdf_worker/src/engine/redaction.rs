@@ -588,6 +588,31 @@ mod tests {
                 content.len()
             ));
         }
+        pdf(&objects)
+    }
+
+    /// The first page of `pages(&[SECRET])`, tagged: the secret line is marked content 0, and its
+    /// structure element has `element_entries` too.
+    fn tagged_page(element_entries: &str) -> Vec<u8> {
+        let content = format!(
+            "BT /F1 18 Tf 72 700 Td (Public line 0) Tj ET\n/Span << /MCID 0 >> BDC BT /F1 18 Tf 72 650 Td ({SECRET}) Tj ET EMC\n"
+        );
+        pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>"
+                .to_owned(),
+            "<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> /StructParents 0 >>".to_owned(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+            "<< /Type /StructTreeRoot /K [7 0 R] /ParentTree 8 0 R /ParentTreeNextKey 1 >>"
+                .to_owned(),
+            format!("<< /Type /StructElem /S /Span /P 6 0 R /Pg 4 0 R /K 0 {element_entries} >>"),
+            "<< /Nums [0 [7 0 R]] >>".to_owned(),
+        ])
+    }
+
+    /// A PDF file of `objects`, numbered from 1; the first is the catalog.
+    fn pdf(objects: &[String]) -> Vec<u8> {
         let mut out = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
         for (index, body) in objects.iter().enumerate() {
@@ -702,6 +727,43 @@ mod tests {
         // The area still has text, and its words are in the document: two places.
         assert_eq!(check.map(|check| check.places), Some(2));
         assert!(has(&bytes, "SECRET-ALPHA-123"));
+    }
+
+    /// The `/ActualText` of a structure element that gives its line word for word loses the words
+    /// removed from the line (MuPDF 1.28.7, upstream e26e97e2). This only holds MuPDF to what it
+    /// does: ADR 0016 still leaves `ActualText` alone, and the apply dialog still says so.
+    #[test]
+    fn a_structure_elements_actual_text_loses_the_removed_line() {
+        let mut doc = PdfDocument::from_bytes(&tagged_page(&format!("/ActualText ({SECRET})")))
+            .expect("open");
+        doc.add_redaction(0, AREA).expect("mark");
+        doc.apply_redactions().expect("apply");
+        let (bytes, check) = saved_check(&doc);
+        assert_eq!(check.map(|check| check.places), Some(0));
+        let saved = mupdf::pdf::PdfDocument::from_bytes(&bytes).expect("reopen");
+        let element = saved
+            .catalog()
+            .expect("catalog")
+            .get_dict("StructTreeRoot")
+            .expect("structure tree")
+            .expect("structure tree")
+            .get_dict("K")
+            .expect("kids")
+            .expect("kids")
+            .get_array(0)
+            .expect("element")
+            .expect("element");
+        let actual_text = element
+            .get_dict("ActualText")
+            .expect("ActualText")
+            .map(|text| text.as_string().expect("text"));
+        // The whole line went, so nothing of it is left to stand for.
+        assert_eq!(
+            actual_text.as_deref().unwrap_or_default(),
+            "",
+            "the element's /ActualText"
+        );
+        assert!(!has(&bytes, "SECRET-ALPHA-123"));
     }
 
     #[test]
