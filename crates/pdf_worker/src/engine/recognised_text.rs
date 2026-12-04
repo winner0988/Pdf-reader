@@ -455,7 +455,7 @@ fn is_app_glyphless_font(font: &PdfObject) -> bool {
             .is_some_and(|v| !v.is_null().unwrap_or(true))
 }
 
-fn find_existing_glyphless_font(doc: &MuPdfDocument) -> Result<Option<PdfObject>, EngineError> {
+pub(super) fn find_existing_glyphless_font(doc: &MuPdfDocument) -> Result<Option<PdfObject>, EngineError> {
     let page_count = doc.page_count()?.max(0);
     for p in 0..page_count {
         let page = doc.find_page(p)?;
@@ -489,7 +489,7 @@ fn find_existing_glyphless_font(doc: &MuPdfDocument) -> Result<Option<PdfObject>
 /// The font `find_existing_glyphless_font` found, or a new one. The search has to come before
 /// the content filter: that leaves the page with `/Resources` of its own, without the inherited
 /// ones the font may only be in (#782).
-fn resolve_glyphless_font(
+pub(super) fn resolve_glyphless_font(
     doc: &mut MuPdfDocument,
     existing: Option<PdfObject>,
 ) -> Result<PdfObject, EngineError> {
@@ -499,7 +499,7 @@ fn resolve_glyphless_font(
     }
 }
 
-fn ensure_page_font_resource(
+pub(super) fn ensure_page_font_resource(
     doc: &mut MuPdfDocument,
     page_object: &mut PdfObject,
     font_obj: &PdfObject,

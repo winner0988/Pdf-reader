@@ -499,3 +499,9 @@ pub const MAX_EDITABLE_LINES_PER_PAGE: u32 = 20_000;
 /// Longest line of page text listed, expected or written by "edit text", in UTF-8 bytes (B7-13,
 /// #750). A longer line is not listed.
 pub const MAX_EDITABLE_LINE_BYTES: u32 = 4_096;
+
+/// Most OCR text lines carried in a memory-OCR `EditTextLine` edit and crash recovery journal
+/// (ADR 0037, #751). Covers dense multi-column scans (50x a typical A4 page) while bounding
+/// allocation and journal serialization well below `MAX_JOURNAL_BYTES` (4 MiB). Total characters
+/// are additionally capped at `MAX_PAGE_TEXT_CHARS` (100,000).
+pub const MAX_OCR_EDIT_LINES: u32 = 5_000;
