@@ -403,9 +403,15 @@ export const strings: Strings = {
     cloudy: "Cloudy border",
     shapeOn: (name: string) => `"${name}" active: drag on page to draw shape (hold Shift for 1:1 or 45°), press Esc to exit.`,
     polygonOn: (name: string) =>
-      `"${name}" active: click on page to add vertices (hold Shift for 45°), double-click or press Enter to finish, press Esc to cancel.`,
+      `"${name}" active: click on page to add vertices (hold Shift for 45°), or press Enter to start at page center with arrow keys, Space to place vertex, Backspace to remove; double-click or press Enter to finish, press Esc to cancel.`,
+    polygonCursorStarted: "Cursor placed at page center: use arrow keys (Shift for 10 pt), Space to place vertex, Backspace to remove, Enter to finish, Esc to cancel.",
+    polygonVertexPlaced: (count: number) => `Placed vertex ${count}`,
+    polygonVertexRemoved: (count: number) =>
+      count > 0 ? `Removed last vertex, ${count} remaining` : "Removed last vertex",
+    polygonVertex: (index: number, total: number) => `Vertex ${index} of ${total}`,
+    polygonVertexHint: "Drag to adjust position; arrow keys move 1 pt, hold Shift to move 10 pt; press Esc to return to shape.",
     moveLineHint: "Drag endpoints to adjust position; drag line to move; arrow keys move 1 pt, hold Shift to move 10 pt.",
-    movePolygonHint: "Drag vertices to adjust position; drag shape to move; arrow keys move 1 pt, hold Shift to move 10 pt.",
+    movePolygonHint: "Drag vertices or press Tab to move a single vertex; drag shape to move; arrow keys move 1 pt, hold Shift to move 10 pt.",
     pen: "Pen",
     penStyle: "Pen color and width",
     inkColors: { black: "Black", red: "Red", blue: "Blue", green: "Green" },

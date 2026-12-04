@@ -787,6 +787,9 @@ export function DocumentView({
           rotation={rotation}
           box={box}
           left={left}
+          active={active}
+          isCurrentPage={index === currentPage - 1}
+          onStatus={onAnnotationProblem}
           onStroke={(page, points) => {
             if (tool.kind === "pen") {
               onAnnotationEdit?.({ kind: "addInk", page, strokes: [points], color: tool.color, width: tool.width });

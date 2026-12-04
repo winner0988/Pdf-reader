@@ -554,3 +554,82 @@ test("a text box can become a callout, adjust its pointer, save with standard PD
     rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test("a polygon can be drawn, its single vertex moved, saved, and reopened using only the keyboard (#785)", async ({
+  launch,
+}) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-poly-kbd-"));
+  try {
+    const page = await launch(corpus("benign/mixed-text-zh-en.pdf"));
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+    await page.keyboard.press("Control+0");
+    await expect.poll(async () => (await firstPage(page).boundingBox())?.height ?? Infinity).toBeLessThan(700);
+
+    // 1. Choose polygon shape tool and close menu with Esc
+    await page.getByRole("button", { name: t.shapeStyle }).click();
+    await page.getByRole("menuitemradio", { name: t.shapeKinds.polygon }).click();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(page.locator("[data-page-drawing='1']")).toBeVisible();
+
+    // 2. Press Enter to place cursor at page center, move with arrow keys, place 3 vertices with Space, finish with Enter
+    await page.keyboard.press("Enter");
+    await expect(page.locator("[data-poly-cursor]")).toBeVisible();
+
+    await page.keyboard.press("Space");
+    await expect(page.getByRole("contentinfo")).toContainText(t.polygonVertexPlaced(1));
+
+    for (let i = 0; i < 5; i++) await page.keyboard.press("Shift+ArrowRight");
+    await page.keyboard.press("Space");
+    await expect(page.getByRole("contentinfo")).toContainText(t.polygonVertexPlaced(2));
+
+    for (let i = 0; i < 5; i++) await page.keyboard.press("Shift+ArrowDown");
+    for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+ArrowLeft");
+    await page.keyboard.press("Space");
+    await expect(page.getByRole("contentinfo")).toContainText(t.polygonVertexPlaced(3));
+
+    await page.keyboard.press("Enter");
+    const polygons = page.locator("[data-page-annotations] [data-annotation=polygon]");
+    await expect(polygons).toHaveCount(1);
+
+    // 3. Exit shape tool, select polygon, Tab to vertex 2, move it with Shift+ArrowRight, Esc back to shape
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-page-drawing]")).toHaveCount(0);
+
+    await polygons.first().focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    const vertex2 = page.getByRole("button", { name: t.polygonVertex(2, 3) });
+    await expect(vertex2).toBeFocused();
+    const v2Before = await vertex2.boundingBox();
+    if (!v2Before) throw new Error("vertex 2 handle missing");
+
+    await page.keyboard.press("Shift+ArrowRight");
+    await expect(page.locator("[data-page-annotations][aria-busy]")).toHaveCount(0);
+    await expect.poll(async () => (await vertex2.boundingBox())?.x ?? v2Before.x).toBeGreaterThan(v2Before.x + 3);
+    await expect(vertex2).toBeFocused();
+
+    await page.keyboard.press("Escape");
+    await expect(polygons.first()).toBeFocused();
+
+    // 4. Save copy, inspect PDF, reopen, and verify polygon persists
+    const copy = path.join(folder, "poly-keyboard.pdf");
+    await page.keyboard.press("Control+Shift+S");
+    await answerFileDialog(page, { path: copy });
+    await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
+    await quit(page);
+
+    const saved = readFileSync(copy).toString("latin1");
+    expect(saved).toMatch(/\/Subtype\s*\/Polygon/);
+    expect(saved).toMatch(/\/Vertices\s*\[/);
+    expect(saved).not.toMatch(/\/T\s*[(<]/);
+    expect(saved).not.toMatch(/\/M\s*[(<]/);
+    expect(saved).not.toMatch(/\/(NM|CreationDate)\b/);
+
+    const reopened = await launch(copy);
+    await expect(firstPage(reopened)).toHaveAttribute("data-state", "ready");
+    await expect(reopened.locator("[data-page-annotations] [data-annotation=polygon]")).toHaveCount(1);
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
