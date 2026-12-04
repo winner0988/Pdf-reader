@@ -224,7 +224,7 @@ export function PageAnnotations({
     if (chosen !== null && chosenBtnRef.current && document.activeElement !== chosenBtnRef.current) {
       if (
         !document.activeElement?.closest(
-          '[role="dialog"], [data-inline-text-editor], [data-text-box-toolbar], [data-callout-handles]',
+          '[role="dialog"], [data-inline-text-editor], [data-text-box-toolbar], [data-callout-handles], [data-polygon-handles]',
         )
       ) {
         chosenBtnRef.current.focus();
@@ -404,14 +404,16 @@ export function PageAnnotations({
                 onPlaceLine={(from, to) => placeLine(annotation, from, to)}
               />
             )}
-            {isChosen && !isEditingThis && movable && fresh && isPoly && (
+            {isChosen && !isEditingThis && movable && isPoly && (
               <PolygonHandles
                 annotation={annotation}
                 page={page}
                 rotation={rotation}
                 box={box}
+                fresh={fresh}
                 onVertices={(vertices) => setShapeVertices(annotation, vertices)}
                 onMove={(rect) => place(annotation, rect)}
+                onReturnToShape={() => chosenBtnRef.current?.focus()}
               />
             )}
             {isChosen && !isEditingThis && movable && fresh && !isLine && !isPoly && (

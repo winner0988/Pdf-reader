@@ -415,9 +415,15 @@ export const strings = {
     cloudy: "雲形邊框",
     shapeOn: (name: string) => `「${name}」已開啟：在頁面上按住並拖曳畫出圖形（加 Shift 保持等比或 45°），按 Esc 結束。`,
     polygonOn: (name: string) =>
-      `「${name}」已開啟：在頁面上點一下新增頂點（加 Shift 對齊 45°），點兩下或按 Enter 完成，按 Esc 取消。`,
+      `「${name}」已開啟：在頁面上點一下新增頂點（加 Shift 對齊 45°），或按 Enter 從頁面中央開始以方向鍵移動、空白鍵放頂點、Backspace 移除；點兩下或按 Enter 完成，按 Esc 取消。`,
+    polygonCursorStarted: "已在頁面中央開啟游標：用方向鍵移動（加 Shift 移動 10 點）、空白鍵放頂點、Backspace 移除、Enter 完成、Esc 取消。",
+    polygonVertexPlaced: (count: number) => `已放下第 ${count} 個頂點`,
+    polygonVertexRemoved: (count: number) =>
+      count > 0 ? `已移除最後一個頂點，目前共 ${count} 個頂點` : "已移除最後一個頂點",
+    polygonVertex: (index: number, total: number) => `頂點 ${index}，共 ${total} 個`,
+    polygonVertexHint: "拖曳調整位置；方向鍵移動 1 點，加 Shift 移動 10 點；按 Esc 回到圖形。",
     moveLineHint: "拖曳端點調整位置；拖曳線段移動；方向鍵移動 1 點，加 Shift 移動 10 點。",
-    movePolygonHint: "拖曳頂點調整位置；拖曳圖形移動；方向鍵移動 1 點，加 Shift 移動 10 點。",
+    movePolygonHint: "拖曳頂點調整位置，或按 Tab 移動單一頂點；拖曳圖形移動；方向鍵移動 1 點，加 Shift 移動 10 點。",
     /** The pen and the stamps (B2-08). */
     pen: "畫筆",
     penStyle: "畫筆的顏色與粗細",
