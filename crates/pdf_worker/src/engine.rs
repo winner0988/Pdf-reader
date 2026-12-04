@@ -98,6 +98,7 @@ pub use create::{Created, PdfBuilder};
 pub use identifier::write_identifier;
 pub use ocr::OcrKnown;
 pub use outline::{MergedOutlineEntry, SourceOutlineInput, build_merged_outline};
+pub use recognised_text::is_app_glyphless_font;
 pub use searchable_copy::SearchableCopy;
 
 pub mod links;
