@@ -16,6 +16,7 @@ use ipc_contract::worker::{
     WorkerRequest, WorkerResponse,
 };
 use mupdf::pdf::PdfDocument as MuPdfDocument;
+use pdf_worker::engine::is_app_glyphless_font;
 use worker_host::{HostConfig, HostError, WorkerHost};
 
 fn corpus(name: &str) -> PathBuf {
@@ -1890,5 +1891,94 @@ fn memory_ocr_timed_out_page_reports_ocr_timed_out_and_get_ocr_page_text_exclude
             .all(|l| !l.text.contains("ANNOTATION ONLY")),
         "GetOcrPageText must not include text-box annotations: {:?}",
         ocr.lines
+    );
+}
+
+fn count_app_glyphless_fonts(doc: &MuPdfDocument) -> usize {
+    (1..doc.xref_len().expect("xref_len"))
+        .filter(|&number| {
+            let number = i32::try_from(number).expect("object number");
+            doc.new_indirect(number, 0)
+                .is_ok_and(|object| is_app_glyphless_font(&object))
+        })
+        .count()
+}
+
+/// Builds a 1-page scan-only PDF (no text layer) whose `/Resources` — including `/Im1` and the
+/// app's `GlyphLessFont` — live only on `/Pages` so the page has no `/Resources` of its own.
+fn inherited_glyphless_font_scan_pdf() -> Vec<u8> {
+    let (_, _, _, raw_1bit, w, h) = page_image(&corpus("benign/scanned-text.pdf"), 0);
+    let flate_1bit = flate_bytes(&raw_1bit);
+    let img_dict = format!(
+        "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode"
+    );
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /PdfReaderOcrFont 4 0 R >> /XObject << /Im1 9 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 10 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /GlyphLessFont /Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /GlyphLessFont /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 5 0 R /CIDToGIDMap 6 0 R /DW 500 >>] /ToUnicode 7 0 R >>".to_vec(),
+        b"<< /Type /FontDescriptor /FontName /GlyphLessFont /Flags 5 /FontBBox [0 0 500 1000] /ItalicAngle 0 /Ascent 1000 /Descent 0 /CapHeight 1000 /StemV 80 /FontFile2 8 0 R >>".to_vec(),
+        bin_stream("", b"0"),
+        bin_stream("", b"0"),
+        bin_stream("", b"0"),
+        bin_stream(&img_dict, &flate_1bit),
+        bin_stream("", b"q 612 0 0 792 0 0 cm /Im1 Do Q\n"),
+    ];
+    build_pdf_bytes(&objects)
+}
+
+#[test]
+fn memory_ocr_edit_reuses_glyphless_font_from_inherited_pages_resources() {
+    let pdf_bytes = inherited_glyphless_font_scan_pdf();
+    {
+        let doc = MuPdfDocument::from_bytes(&pdf_bytes).expect("open mupdf");
+        assert!(
+            doc.find_page(0)
+                .expect("page 0")
+                .get_dict("Resources")
+                .expect("get Resources")
+                .is_none(),
+            "the page must start with no /Resources of its own"
+        );
+        assert_eq!(
+            count_app_glyphless_fonts(&doc),
+            1,
+            "the document starts with one app GlyphLessFont in /Pages /Resources"
+        );
+    }
+
+    let guard = common::temp_pdf("scanned-ocr-inherited-glyphless", &pdf_bytes);
+    let mut host = new_host();
+    let doc = open(&mut host, &guard);
+
+    load_eng_ocr(&mut host);
+    recognise_page(&mut host, doc, 0, 60_000);
+
+    let ocr = ocr_page_text(&mut host, doc, 0).expect("GetOcrPageText returns OCR lines");
+    let listed = lines(&mut host, doc, 0);
+    let privacy = listed
+        .iter()
+        .find(|l| l.text.contains("PRIVACY"))
+        .expect("PRIVACY line")
+        .clone();
+    let model = prepared(&mut host, "PRIVACY NOTICE");
+    edit_with_ocr(
+        &mut host,
+        doc,
+        0,
+        &privacy,
+        "PRIVACY NOTICE",
+        Some(model),
+        Some(ocr.lines),
+    )
+    .expect("edit memory-OCR line");
+
+    let out = saved(&mut host, doc, "scanned-ocr-inherited-glyphless-saved");
+    let saved_bytes = std::fs::read(&out).expect("read saved pdf");
+    let saved_doc = MuPdfDocument::from_bytes(&saved_bytes).expect("open saved mupdf");
+    assert_eq!(
+        count_app_glyphless_fonts(&saved_doc),
+        1,
+        "the inherited GlyphLessFont must be reused without writing a second copy"
     );
 }

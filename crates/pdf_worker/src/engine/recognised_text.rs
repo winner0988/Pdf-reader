@@ -407,7 +407,8 @@ fn scan_tr3_page(page: &mut PdfPage) -> Result<ScanOutcome, EngineError> {
     Ok(ScanOutcome::Words(words))
 }
 
-fn is_app_glyphless_font(font: &PdfObject) -> bool {
+/// Reports whether `font` is an indirect `GlyphLessFont` resource written by this app.
+pub fn is_app_glyphless_font(font: &PdfObject) -> bool {
     let Ok(true) = font.is_indirect() else {
         return false;
     };
@@ -455,7 +456,9 @@ fn is_app_glyphless_font(font: &PdfObject) -> bool {
             .is_some_and(|v| !v.is_null().unwrap_or(true))
 }
 
-pub(super) fn find_existing_glyphless_font(doc: &MuPdfDocument) -> Result<Option<PdfObject>, EngineError> {
+pub(super) fn find_existing_glyphless_font(
+    doc: &MuPdfDocument,
+) -> Result<Option<PdfObject>, EngineError> {
     let page_count = doc.page_count()?.max(0);
     for p in 0..page_count {
         let page = doc.find_page(p)?;

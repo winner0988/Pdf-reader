@@ -3026,6 +3026,13 @@ impl PdfDocument {
         let has_other_ocr_stream =
             super::searchable_copy::build_page_text_stream(&other_lines, &inv_page_ctm, "F")
                 .is_some();
+        // Look up any existing GlyphLessFont before put_resource / replace_page_xobject mutate
+        // the page's resources (#782).
+        let existing_glyphless = if has_other_ocr_stream {
+            super::recognised_text::find_existing_glyphless_font(&self.doc)?
+        } else {
+            None
+        };
 
         // All checks passed: apply image replacement, invisible text layer, and visible line.
         let (mut page_object, inv_page_ctm) = self.page_to_pdf(index)?;
@@ -3051,12 +3058,8 @@ impl PdfDocument {
 
         let mut content = Vec::new();
         if has_other_ocr_stream {
-            let existing_glyphless =
-                super::recognised_text::find_existing_glyphless_font(&self.doc)?;
-            let glyphless_font = super::recognised_text::resolve_glyphless_font(
-                &mut self.doc,
-                existing_glyphless,
-            )?;
+            let glyphless_font =
+                super::recognised_text::resolve_glyphless_font(&mut self.doc, existing_glyphless)?;
             let glyphless_key = super::recognised_text::ensure_page_font_resource(
                 &mut self.doc,
                 &mut page_object,
