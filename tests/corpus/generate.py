@@ -1789,6 +1789,37 @@ def malicious_outline_actions() -> bytes:
     return doc.build()
 
 
+def malicious_link_uri_next() -> bytes:
+    """Page links with allowed https URIs whose /Next chains dangerous actions (#795)."""
+    doc = Document("link-uri-next")
+    doc.reserve_pages(1)
+    single_next = link(
+        doc,
+        (72, 690, 540, 712),
+        f"{uri_action(b'https://example.invalid/one')} "
+        "/Next << /S /Launch /F (does-not-exist.example.exe) >>",
+    )
+    array_next = link(
+        doc,
+        (72, 650, 540, 672),
+        f"{uri_action(b'https://example.invalid/two')} "
+        "/Next [ << /S /JavaScript /JS (app.alert\\(1\\)) >> "
+        f"<< /S /GoTo /D [{doc.page_nums[0]} 0 R /Fit] >> ]",
+    )
+    doc.set_page(
+        0,
+        Page(
+            lines=[
+                (72, 740, 14, "link-uri-next"),
+                (72, 696, 12, "https://example.invalid/one (/Next Launch dict)"),
+                (72, 656, 12, "https://example.invalid/two (/Next [JavaScript, GoTo])"),
+            ],
+            annots=[single_next, array_next],
+        ),
+    )
+    return doc.build()
+
+
 def attachment_sample(name: str, filename_spec: str, data_bytes: bytes,
                       claimed_size: int | None = None,
                       desc: str | None = None,
@@ -3283,6 +3314,10 @@ SAMPLES = [
     Sample("malicious/link-long-url.pdf",
            lambda: link_scheme_sample("link-long-url", LONG_URL, "10,000-character URL"),
            "https link with a 10,000-character URL.", "Confirmation dialog shows the whole URL (scrollable).", 1),
+    Sample("malicious/link-uri-next.pdf", malicious_link_uri_next,
+           "Allowed https URI link annotations whose /Next carries Launch (dict) or [JavaScript, GoTo] (array) (#795).",
+           "Sanitizing keeps both web links, drops /Launch and /JavaScript from /Next, and keeps /GoTo; findings reported.", 1,
+           ["javaScript", "launch"]),
     # malformed
     Sample("malformed/truncated.pdf", malformed_truncated, "multi-page-10.pdf cut at 60%.",
            "Opens with repair or reports corrupted; never crashes."),

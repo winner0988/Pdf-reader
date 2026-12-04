@@ -1103,6 +1103,20 @@
       "sha256": "c6f4b4c4c74ed47a83851d2a53d075150b88e45deaf58db5d0ec6d527b02a9ac"
     },
     {
+      "path": "malicious/link-uri-next.pdf",
+      "category": "malicious",
+      "purpose": "Allowed https URI link annotations whose /Next carries Launch (dict) or [JavaScript, GoTo] (array) (#795).",
+      "expected": "Sanitizing keeps both web links, drops /Launch and /JavaScript from /Next, and keeps /GoTo; findings reported.",
+      "pages": 1,
+      "findings": [
+        "javaScript",
+        "launch"
+      ],
+      "text": [],
+      "bytes": 1404,
+      "sha256": "713e5c22bf5cf981e3f6571dba89bcb4f0d1c48f7204fb803a04dfe3258de4c2"
+    },
+    {
       "path": "malformed/truncated.pdf",
       "category": "malformed",
       "purpose": "multi-page-10.pdf cut at 60%.",
