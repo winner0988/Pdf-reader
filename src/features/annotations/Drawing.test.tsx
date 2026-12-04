@@ -2,10 +2,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent, { PointerEventsCheckLevel } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import { PageDrawing } from "@/features/annotations/PageDrawing";
 import { type AnnotationsApi } from "@/features/annotations/source";
 import type { SignaturesApi } from "@/features/annotations/signaturesApi";
 import type { LinksApi } from "@/features/links/source";
-import { STAMP_HEIGHT_PT, STAMP_WIDTH_PT } from "@/features/annotations/tools";
+import { STAMP_HEIGHT_PT, STAMP_WIDTH_PT, type Tool } from "@/features/annotations/tools";
 import { ALL_PERMISSIONS } from "@/features/permissions/permissions";
 import { demoDocument } from "@/features/shell/demo";
 import type { DocumentPermissions } from "@/features/shell/model";
@@ -755,6 +756,92 @@ describe("the shape tool (B4-05)", () => {
         ],
       },
     });
+  });
+
+  it("does not open a keyboard cursor on the current page when finishing a mouse polygon on another page (#797)", async () => {
+    const tool: Tool = {
+      kind: "shape",
+      shapeKind: "polygon",
+      color: "black",
+      width: "medium",
+      cloudy: false,
+    };
+    const pageSize = { widthPt: 612, heightPt: 792 };
+    const box = { top: 0, width: 816, height: 1056 };
+    const onShape = vi.fn();
+    const onStatus = vi.fn();
+    const onStroke = vi.fn();
+    const onPlace = vi.fn();
+
+    render(
+      <div data-region="canvas" tabIndex={-1}>
+        <PageDrawing
+          tool={tool}
+          index={0}
+          page={pageSize}
+          rotation={0}
+          box={box}
+          left={0}
+          isCurrentPage={false}
+          onStatus={onStatus}
+          onStroke={onStroke}
+          onPlace={onPlace}
+          onShape={onShape}
+        />
+        <PageDrawing
+          tool={tool}
+          index={1}
+          page={pageSize}
+          rotation={0}
+          box={box}
+          left={0}
+          isCurrentPage={true}
+          onStatus={onStatus}
+          onStroke={onStroke}
+          onPlace={onPlace}
+          onShape={onShape}
+        />
+      </div>,
+    );
+
+    const user = userEvent.setup({ pointerEventsCheck: PointerEventsCheckLevel.Never });
+    const page1 = document.querySelector<HTMLElement>('[data-page-drawing="1"]')!;
+    const page2 = document.querySelector<HTMLElement>('[data-page-drawing="2"]')!;
+
+    for (const [x, y] of [
+      [100, 100],
+      [200, 100],
+      [150, 180],
+    ] as const) {
+      fireEvent.pointerDown(page1, pointer(x, y));
+      fireEvent.pointerUp(page1, pointer(x, y));
+      fireEvent.click(page1, pointer(x, y));
+    }
+
+    await user.keyboard("{Enter}");
+
+    expect(onShape).toHaveBeenCalledTimes(1);
+    expect(onShape).toHaveBeenCalledWith(
+      0,
+      {
+        kind: "polygon",
+        cloudy: false,
+        vertices: [
+          { x: 100, y: 100 },
+          { x: 200, y: 100 },
+          { x: 150, y: 180 },
+        ],
+      },
+      "black",
+      "medium",
+    );
+    expect(page2.querySelector("[data-poly-cursor]")).toBeNull();
+    expect(onStatus).not.toHaveBeenCalledWith(t.polygonCursorStarted);
+
+    // Once page 1 finishes, Enter starts the keyboard cursor on the current page again.
+    await user.keyboard("{Enter}");
+    expect(page2.querySelector("[data-poly-cursor]")).not.toBeNull();
+    expect(onStatus).toHaveBeenCalledWith(t.polygonCursorStarted);
   });
 
   it("offers cloudy border toggle only for rectangle and polygon before drawing", async () => {
