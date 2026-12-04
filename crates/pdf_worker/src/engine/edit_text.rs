@@ -95,6 +95,9 @@ const STATE_KEY: &str = "PdfReaderEditState";
 const SCAN_FILL_PAD_PX: usize = 2;
 /// Width (in pixels) of the border ring outside the fill box sampled for median paper colour.
 const SCAN_RING_PX: usize = 4;
+/// Maximum pixels sampled for paper (`ring`) and ink (`inside`) colour estimation so memory
+/// stays bounded even when a line box covers the whole image (#783).
+const SCAN_MAX_COLOR_SAMPLES: usize = 16_384;
 /// Ratio from a scanned line's quad height to the visible replacement font size (measured between
 /// standard 3 Tr font quad height ~0.73x and tight OCR GlyphLessFont height ~1.04x).
 const SCAN_FONT_SIZE_RATIO: f32 = 0.80;
@@ -298,6 +301,7 @@ fn content_text(page: &PdfPage) -> Result<TextPage, EngineError> {
 struct PageImageBlock {
     bounds: mupdf::Rect,
     ctm: Option<Matrix>,
+    dimensions: Option<(usize, usize)>,
 }
 
 fn page_images(text: &TextPage) -> Vec<PageImageBlock> {
@@ -306,6 +310,9 @@ fn page_images(text: &TextPage) -> Vec<PageImageBlock> {
         .map(|block| PageImageBlock {
             bounds: block.bounds(),
             ctm: block.ctm(),
+            dimensions: block
+                .image()
+                .map(|image| (image.width() as usize, image.height() as usize)),
         })
         .collect()
 }
@@ -1019,6 +1026,123 @@ fn classify_scan_image(
     Ok(Ok((width, height, encoding)))
 }
 
+fn is_pdf_whitespace(b: u8) -> bool {
+    matches!(b, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
+}
+
+fn is_pdf_delimiter(b: u8) -> bool {
+    matches!(
+        b,
+        b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+    )
+}
+
+/// Returns whether a decoded PDF content stream invokes the `BI` (begin inline image) operator
+/// outside literal/hex strings, names and comments.
+fn content_stream_has_inline_image(stream: &[u8]) -> bool {
+    let mut i = 0;
+    while i < stream.len() {
+        let b = stream[i];
+        if is_pdf_whitespace(b) {
+            i += 1;
+            continue;
+        }
+        match b {
+            b'%' => {
+                i += 1;
+                while i < stream.len() && !matches!(stream[i], b'\n' | b'\r') {
+                    i += 1;
+                }
+            }
+            b'(' => {
+                i += 1;
+                let mut depth = 1usize;
+                while i < stream.len() && depth > 0 {
+                    match stream[i] {
+                        b'\\' => i = (i + 2).min(stream.len()),
+                        b'(' => {
+                            depth += 1;
+                            i += 1;
+                        }
+                        b')' => {
+                            depth -= 1;
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    }
+                }
+            }
+            b'<' => {
+                if stream[i..].starts_with(b"<<") {
+                    i += 2;
+                } else {
+                    i += 1;
+                    while i < stream.len() && stream[i] != b'>' {
+                        i += 1;
+                    }
+                    if i < stream.len() {
+                        i += 1;
+                    }
+                }
+            }
+            b'>' => {
+                i += if stream[i..].starts_with(b">>") { 2 } else { 1 };
+            }
+            b'[' | b']' | b'{' | b'}' | b')' => {
+                i += 1;
+            }
+            b'/' => {
+                i += 1;
+                while i < stream.len()
+                    && !is_pdf_whitespace(stream[i])
+                    && !is_pdf_delimiter(stream[i])
+                {
+                    i += 1;
+                }
+            }
+            _ => {
+                let start = i;
+                i += 1;
+                while i < stream.len()
+                    && !is_pdf_whitespace(stream[i])
+                    && !is_pdf_delimiter(stream[i])
+                {
+                    i += 1;
+                }
+                if &stream[start..i] == b"BI" {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Returns whether the page's own `/Contents` stream(s) draw an inline image.
+fn page_content_has_inline_image(page_object: &PdfObject) -> Result<bool, EngineError> {
+    let Some(contents) = page_object.get_dict("Contents")? else {
+        return Ok(false);
+    };
+    if contents.is_stream()? {
+        return Ok(content_stream_has_inline_image(&contents.read_stream()?));
+    }
+    if contents.is_array()? {
+        let len = contents.len()?;
+        if len > MAX_RESOURCE_NODES {
+            return Ok(true);
+        }
+        for i in 0..len {
+            let Some(part) = contents.get_array(i as i32)? else {
+                continue;
+            };
+            if part.is_stream()? && content_stream_has_inline_image(&part.read_stream()?) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Inspects a page's image blocks and `/Resources /XObject` (including inherited resources) to
 /// decide whether `3 Tr` lines on the page's image can be edited as scanned-page lines.
 fn inspect_scan_page(
@@ -1028,7 +1152,7 @@ fn inspect_scan_page(
     if blocks.is_empty() {
         return Ok(ScanPageImage::None);
     }
-    if blocks.len() != 1 {
+    if blocks.len() != 1 || page_content_has_inline_image(page_object)? {
         return Ok(ScanPageImage::Refused {
             reason: EditableLineRefusal::ScanImageLayout,
             blocks,
@@ -1132,15 +1256,23 @@ fn inspect_scan_page(
         });
     }
     match classify_scan_image(&img_obj)? {
-        Ok((width, height, encoding)) => Ok(ScanPageImage::Usable(ScanImage {
-            name,
-            obj_num,
-            width,
-            height,
-            encoding,
-            ctm,
-            bounds: blocks[0].bounds,
-        })),
+        Ok((width, height, encoding)) => {
+            if blocks[0].dimensions != Some((width, height)) {
+                return Ok(ScanPageImage::Refused {
+                    reason: EditableLineRefusal::ScanImageLayout,
+                    blocks,
+                });
+            }
+            Ok(ScanPageImage::Usable(ScanImage {
+                name,
+                obj_num,
+                width,
+                height,
+                encoding,
+                ctm,
+                bounds: blocks[0].bounds,
+            }))
+        }
         Err(reason) => Ok(ScanPageImage::Refused { reason, blocks }),
     }
 }
@@ -1234,22 +1366,99 @@ fn median_u8(values: &mut [u8]) -> u8 {
     values[values.len() / 2]
 }
 
+/// Visits at most `max_samples` pixels in the `SCAN_RING_PX`-wide ring around `[px0..px1,
+/// py0..py1]` (clamped to `w x h`), visiting every ring pixel when `ring_count <= max_samples`.
+#[allow(clippy::too_many_arguments)]
+fn for_each_ring_pixel(
+    px0: usize,
+    py0: usize,
+    px1: usize,
+    py1: usize,
+    w: usize,
+    h: usize,
+    max_samples: usize,
+    mut visit: impl FnMut(usize, usize),
+) {
+    let rx0 = px0.saturating_sub(SCAN_RING_PX);
+    let ry0 = py0.saturating_sub(SCAN_RING_PX);
+    let rx1 = (px1 + SCAN_RING_PX).min(w);
+    let ry1 = (py1 + SCAN_RING_PX).min(h);
+    let outer_area = (rx1 - rx0).saturating_mul(ry1 - ry0);
+    let inner_area = (px1 - px0).saturating_mul(py1 - py0);
+    let ring_count = outer_area.saturating_sub(inner_area);
+    if ring_count == 0 || max_samples == 0 {
+        return;
+    }
+    let step = ring_count.div_ceil(max_samples).max(1);
+    let mut seen = 0usize;
+    let mut push = |x: usize, y: usize| {
+        if seen.is_multiple_of(step) {
+            visit(x, y);
+        }
+        seen += 1;
+    };
+    for y in ry0..py0 {
+        for x in rx0..rx1 {
+            push(x, y);
+        }
+    }
+    for y in py0..py1 {
+        for x in rx0..px0 {
+            push(x, y);
+        }
+        for x in px1..rx1 {
+            push(x, y);
+        }
+    }
+    for y in py1..ry1 {
+        for x in rx0..rx1 {
+            push(x, y);
+        }
+    }
+}
+
+/// Chooses sample grid dimensions `(nx, ny)` within `bw x bh` such that `nx * ny <= max_samples`,
+/// returning `(bw, bh)` unchanged when `bw * bh <= max_samples`.
+fn box_sample_grid(bw: usize, bh: usize, max_samples: usize) -> (usize, usize) {
+    let total = bw.saturating_mul(bh);
+    if total <= max_samples || max_samples == 0 {
+        return (bw, bh);
+    }
+    let scale = (max_samples as f64 / total as f64).sqrt();
+    if bw >= bh {
+        let ny = ((bh as f64 * scale).floor() as usize).clamp(1, bh.min(max_samples));
+        let nx = (max_samples / ny).clamp(1, bw);
+        (nx, ny)
+    } else {
+        let nx = ((bw as f64 * scale).floor() as usize).clamp(1, bw.min(max_samples));
+        let ny = (max_samples / nx).clamp(1, bh);
+        (nx, ny)
+    }
+}
+
 /// Deflates `raw` into PDF `/FlateDecode` stream bytes using MuPDF's own writer on a scratch
 /// document, so saved Flate/1-bit scans stay compressed without changing global save options.
-fn flate_compress(raw: &[u8]) -> Result<Option<Vec<u8>>, EngineError> {
+/// Takes ownership of `raw` so the uncompressed buffer can be freed before reopening the output.
+fn flate_compress(raw: Vec<u8>) -> Result<(Vec<u8>, bool), EngineError> {
     let mut scratch = MuPdfDocument::new();
-    let stream = scratch.add_stream(&Buffer::from_bytes(raw)?, None, false)?;
+    let buf = Buffer::from_bytes(&raw)?;
+    drop(raw);
+    let stream = scratch.add_stream(&buf, None, false)?;
+    drop(buf);
     let num = stream.as_indirect()?;
+    drop(stream);
     let mut opts = mupdf::pdf::PdfWriteOptions::default();
     opts.set_compress(true);
     let mut pdf = Vec::new();
     scratch.write_to_with_options(&mut pdf, opts)?;
+    drop(scratch);
     let reopened = MuPdfDocument::try_from(mupdf::Document::from_bytes(&pdf, "application/pdf")?)?;
+    drop(pdf);
     let obj = reopened.new_indirect(num, 0)?;
     if is_name(&obj, "Filter", b"FlateDecode") {
-        Ok(Some(obj.read_raw_stream()?))
+        Ok((obj.read_raw_stream()?, true))
     } else {
-        Ok(None)
+        Ok((obj.read_stream()?, false))
     }
 }
 
@@ -1296,19 +1505,10 @@ fn prepare_scan_image_edit(
                 }
             };
             // Sample outer ring for paper colour (0 or 255).
-            let rx0 = px0.saturating_sub(SCAN_RING_PX);
-            let ry0 = py0.saturating_sub(SCAN_RING_PX);
-            let rx1 = (px1 + SCAN_RING_PX).min(w);
-            let ry1 = (py1 + SCAN_RING_PX).min(h);
             let mut ring = Vec::new();
-            for y in ry0..ry1 {
-                for x in rx0..rx1 {
-                    if x >= px0 && x < px1 && y >= py0 && y < py1 {
-                        continue;
-                    }
-                    ring.push(get_bit(&decoded, x, y));
-                }
-            }
+            for_each_ring_pixel(px0, py0, px1, py1, w, h, SCAN_MAX_COLOR_SAMPLES, |x, y| {
+                ring.push(get_bit(&decoded, x, y));
+            });
             let paper = median_u8(&mut ring);
             let paper_bit = paper >= 128;
             // 1-bit has only two values: ink is the opposite of paper.
@@ -1342,22 +1542,13 @@ fn prepare_scan_image_edit(
                 ));
             }
             let mut pixels = decoded;
-            let rx0 = px0.saturating_sub(SCAN_RING_PX);
-            let ry0 = py0.saturating_sub(SCAN_RING_PX);
-            let rx1 = (px1 + SCAN_RING_PX).min(w);
-            let ry1 = (py1 + SCAN_RING_PX).min(h);
             let mut ch_samples: [Vec<u8>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-            for y in ry0..ry1 {
-                for x in rx0..rx1 {
-                    if x >= px0 && x < px1 && y >= py0 && y < py1 {
-                        continue;
-                    }
-                    let at = (y * w + x) * channels;
-                    for (c, bucket) in ch_samples.iter_mut().enumerate().take(channels) {
-                        bucket.push(pixels[at + c]);
-                    }
+            for_each_ring_pixel(px0, py0, px1, py1, w, h, SCAN_MAX_COLOR_SAMPLES, |x, y| {
+                let at = (y * w + x) * channels;
+                for (c, bucket) in ch_samples.iter_mut().enumerate().take(channels) {
+                    bucket.push(pixels[at + c]);
                 }
-            }
+            });
             let bg = if channels == 1 {
                 let g = median_u8(&mut ch_samples[0]);
                 [g, g, g]
@@ -1369,10 +1560,15 @@ fn prepare_scan_image_edit(
                 ]
             };
 
-            // Sample ink colour before filling: median of the darkest 5% of pixels in the box.
-            let mut inside: Vec<(u32, [u8; 3])> = Vec::with_capacity((px1 - px0) * (py1 - py0));
-            for y in py0..py1 {
-                for x in px0..px1 {
+            // Sample ink colour before filling: median of the darkest 5% of sampled pixels in
+            // the box (every pixel for normal lines; uniform grid for large boxes).
+            let (bw, bh) = (px1 - px0, py1 - py0);
+            let (nx, ny) = box_sample_grid(bw, bh, SCAN_MAX_COLOR_SAMPLES);
+            let mut inside: Vec<(u32, [u8; 3])> = Vec::with_capacity(nx * ny);
+            for j in 0..ny {
+                let y = py0 + ((j as u64 * bh as u64 + (bh as u64) / 2) / ny as u64) as usize;
+                for i in 0..nx {
+                    let x = px0 + ((i as u64 * bw as u64 + (bw as u64) / 2) / nx as u64) as usize;
                     let at = (y * w + x) * channels;
                     let rgb = if channels == 1 {
                         let g = pixels[at];
@@ -1436,12 +1632,14 @@ fn prepare_scan_image_edit(
         dict.dict_put("Filter", PdfObject::new_name("DCTDecode")?)?;
         dict.dict_put("BitsPerComponent", PdfObject::new_int(8)?)?;
         (stream_bytes, true)
-    } else if let Some(deflated) = flate_compress(&stream_bytes)? {
-        dict.dict_put("Filter", PdfObject::new_name("FlateDecode")?)?;
-        (deflated, true)
     } else {
-        dict.dict_delete("Filter")?;
-        (stream_bytes, false)
+        let (bytes, deflated) = flate_compress(stream_bytes)?;
+        if deflated {
+            dict.dict_put("Filter", PdfObject::new_name("FlateDecode")?)?;
+        } else {
+            dict.dict_delete("Filter")?;
+        }
+        (bytes, deflated)
     };
 
     Ok(PreparedScanImage {
@@ -1592,6 +1790,7 @@ fn scan_lines(page: &mut PdfPage) -> Result<PageLines, EngineError> {
                     let single = [PageImageBlock {
                         bounds: img.bounds,
                         ctm: Some(img.ctm.clone()),
+                        dimensions: Some((img.width, img.height)),
                     }];
                     if line_on_image(line, &single) {
                         if is_skewed_line(line) {
@@ -2592,6 +2791,7 @@ fn ocr_scanned_lines(
                     let single = [PageImageBlock {
                         bounds: img.bounds,
                         ctm: Some(img.ctm.clone()),
+                        dimensions: Some((img.width, img.height)),
                     }];
                     if !line_on_image(&line, &single) {
                         line.refusal = Some(EditableLineRefusal::ScanImageLayout);
@@ -3588,6 +3788,61 @@ mod tests {
         assert_eq!(without_subset_tag("ABCDEF+Calibri"), "Calibri");
         assert_eq!(without_subset_tag("Calibri"), "Calibri");
         assert_eq!(without_subset_tag("ABCDEf+Calibri"), "ABCDEf+Calibri");
+    }
+
+    #[test]
+    fn inline_image_operator_detection_ignores_strings_names_and_comments() {
+        assert!(!content_stream_has_inline_image(
+            b"q 612 0 0 792 0 0 cm /Im1 Do Q\nBT /F1 12 Tf (BI \\) BI) Tj <4249> Tj ET % BI\n/BI Do\nBIT"
+        ));
+        assert!(content_stream_has_inline_image(
+            b"q 100 0 0 100 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID ~ EI Q"
+        ));
+        assert!(content_stream_has_inline_image(
+            b"q 100 0 0 100 0 0 cm BI/W 1/H 1/CS/G/BPC 8 ID~EI Q"
+        ));
+        assert!(content_stream_has_inline_image(
+            b"[1 2]BI /W 1 /H 1 ID ~ EI"
+        ));
+    }
+
+    #[test]
+    fn pixel_sampling_helpers_are_exact_when_small_and_bounded_when_large() {
+        assert_eq!(box_sample_grid(100, 80, SCAN_MAX_COLOR_SAMPLES), (100, 80));
+        let (nx, ny) = box_sample_grid(6000, 6000, SCAN_MAX_COLOR_SAMPLES);
+        assert!(nx * ny <= SCAN_MAX_COLOR_SAMPLES);
+        assert!(nx >= 64 && ny >= 64);
+
+        let (nx_wide, ny_wide) = box_sample_grid(65_000, 1, SCAN_MAX_COLOR_SAMPLES);
+        assert!(nx_wide * ny_wide <= SCAN_MAX_COLOR_SAMPLES);
+        assert_eq!(ny_wide, 1);
+
+        let mut small_ring = Vec::new();
+        for_each_ring_pixel(10, 10, 20, 20, 40, 40, SCAN_MAX_COLOR_SAMPLES, |x, y| {
+            small_ring.push((x, y));
+        });
+        assert_eq!(small_ring.len(), 18 * 18 - 10 * 10);
+
+        let mut large_ring_count = 0usize;
+        for_each_ring_pixel(
+            4,
+            4,
+            5996,
+            5996,
+            6000,
+            6000,
+            SCAN_MAX_COLOR_SAMPLES,
+            |_, _| {
+                large_ring_count += 1;
+            },
+        );
+        assert!(large_ring_count > 0 && large_ring_count <= SCAN_MAX_COLOR_SAMPLES);
+
+        let mut empty_ring_count = 0usize;
+        for_each_ring_pixel(0, 0, 612, 792, 612, 792, SCAN_MAX_COLOR_SAMPLES, |_, _| {
+            empty_ring_count += 1;
+        });
+        assert_eq!(empty_ring_count, 0);
     }
 
     #[test]

@@ -120,7 +120,7 @@ pdf_worker（engine/edit_text.rs）
 掃描頁在符合安全與無損條件下，不論是原本就帶有 `3 Tr` 隱形文字層（例如經本 app 的「另存為可搜尋的 PDF」或其他 OCR 工具產生），或是只有工作階段記憶體裡的 OCR 辨識文字（ADR 0037），都可以直接用「編輯文字」改其中一行：
 
 - **偵測與版面／格式檢查**：
-  - `content_text` 開啟 `PRESERVE_IMAGES` 讀出頁面的圖片區塊（`TextBlockType::Image`）。一頁（含繼承的 `/Resources`）必須恰有 1 個 Image XObject、0 個 Form XObject、該圖只畫一次，且影像變換矩陣為軸對齊或 90°／180°／270° 旋轉（可含翻轉，不可歪斜）；否則落在圖片上的掃描行以 `scanImageLayout` 拒絕。
+  - `content_text` 開啟 `PRESERVE_IMAGES` 讀出頁面的圖片區塊（`TextBlockType::Image`）。一頁（含繼承的 `/Resources`）必須恰有 1 個 Image XObject、0 個 Form XObject、該圖只畫一次、頁面內容未繪製行內圖片（`BI … EI`）且該圖區塊的像素寬高與 `/XObject` 的 `/Width`、`/Height` 一致，且影像變換矩陣為軸對齊或 90°／180°／270° 旋轉（可含翻轉，不可歪斜）；否則落在圖片上的掃描行（`3 Tr` 頁與僅有記憶體 OCR 的頁皆適用）以 `scanImageLayout` 拒絕。
   - 圖片先檢查尺寸上限（`compress::MAX_PIXELS = 36_000_000`、`compress::MAX_SIDE = 65_535`），超過以 `scanImageTooLarge` 拒絕。
   - 支援的格式：8 位元灰階／RGB（含 `N = 1` 或 `3` 且 `/Range` 為預設 `[0 1 …]` 的 `ICCBased`）的 `DCTDecode`（JPEG）或 `FlateDecode`，以及 1 位元灰階無壓縮或 `FlateDecode`。有 `/SMask`、`/Mask`、`/ImageMask`、非預設 `/Decode`、Indexed／CMYK／Lab、16 位元，或 JBIG2／CCITT／JPEG 2000／RunLength 等壓縮的圖片一律以 `scanImageFormat` 拒絕。
   - 已有 `3 Tr` 文字層的頁面：只有四個角都落在圖片內（容許 1 pt 邊界誤差）且水平／垂直對齊的 `3 Tr` 行才標記為 `scanned: true`；有傾斜或歪斜的掃描行以 `scanLineSkewed` 拒絕；落在圖片外的 `3 Tr` 維持 `renderMode`。
@@ -134,7 +134,7 @@ pdf_worker（engine/edit_text.rs）
 - **字型與畫面**：`CheckEditableLine` 對掃描行（含僅記憶體 OCR 頁）一律回傳 `original: false` 與空白字型特徵，由主行程依後備清單挑本機字型做成子集；前端一律顯示「已替代：<字型名稱>」並開放字型選單，另附上「底色有花紋或線條時，可能留下痕跡。」。若 `memoryOcr` 為真，頁面工具列說明區與編輯器提示另顯示「這一頁辨識出的其他文字也會一起存進檔案（看不見，用於搜尋與複製）。」。
 - **像素覆蓋與新物件寫回**：
   - 透過 MuPDF 影像區塊的 `ctm.invert()`（已含 PDF 下到上轉上到下的 Y 翻轉，對任意 `/Rotate`、水平／垂直翻轉與 90°／180°／270° 圖片旋轉皆一致）把行的四邊形轉回影像像素座標，四邊各外擴 `2 px`（`SCAN_FILL_PAD_PX`）。
-  - 紙張底色取外圍 `4 px`（`SCAN_RING_PX`）環狀區域各色版的中位數；墨色在填色前取框內最暗 5% 像素的中位數（1 位元圖則直接取紙色的反色）。
+  - 已有 `3 Tr` 文字層的頁與僅記憶體 OCR 頁皆經 `prepare_scan_image_edit` 處理像素覆蓋：紙張底色取外圍 `4 px`（`SCAN_RING_PX`）環狀區域各色版的中位數；墨色在填色前取框內最暗 5% 像素的中位數（1 位元圖則直接取紙色的反色）。兩者皆以 `SCAN_MAX_COLOR_SAMPLES`（`16_384`）為抽樣上限：不超過上限時逐像素全採，超出上限時等間隔均勻抽樣，避免與整張圖同大的框佔用大量記憶體。
   - 以紙色填平框內像素後重新編碼：JPEG 以 `compress::encode_jpeg_preserving` 讀取原串流 DQT 量化表與 SOF 取樣倍率重新編碼（表的編號不在 0–3 或讀不到時，改用品質 90），使箱外區域在實測 200 dpi 掃描件上的平均絕對誤差（MAD）僅約 `0.0016`；Flate 與 1 位元圖只動框內位元組／位元並以 `/FlateDecode` 重新壓縮，箱外逐像素完全不變。
   - 一律呼叫 `add_stream` 建立新的間接圖片物件，並在複製頁面自己的 `/Resources` 與 `/XObject` 字典後替換該頁引用（`replace_page_xobject`），絕不原地修改原圖片物件，確保兩頁共用同一張圖時另一頁不受影響。
   - 已有 `3 Tr` 文字層的掃描頁以 `filter_text` 確認並移除原本的 `3 Tr` 字形；僅記憶體 OCR 的掃描頁則直接省略被改行的 `3 Tr` 輸出。兩者皆依行高 × `0.80`（`SCAN_FONT_SIZE_RATIO`）與所選字型子集的 ascent／descent 定位基線，在頁面內容末尾加上隔離的 `q … Q` 可見字（以取樣墨色填色），最後再讀回驗證新字確實出現在原位置。
@@ -176,7 +176,7 @@ pdf_worker（engine/edit_text.rs）
     - 旋轉的字母；
     - 同起點的大字與小行；
     - 外框在起點上方的字母。
-  - 掃描頁整合測試在 `crates/pdf_worker/tests/edit_scanned_text.rs`，共 12 項，存檔後都過 `qpdf --check`：
+  - 掃描頁整合測試在 `crates/pdf_worker/tests/edit_scanned_text.rs`，共 15 項，存檔後都過 `qpdf --check`：
     - 米色紙 JPEG 語料（`benign/scanned-text-layer-jpeg.pdf`）修改、箱外近似無損、舊字像素清除、搜尋更新、重播逐位元組相同；
     - 1 位元 Flate 語料（`benign/scanned-text-layer-1bit.pdf`）修改、箱外逐像素相同、舊字清除、維持 `/FlateDecode`、重開後已改行成為一般字且其餘掃描行仍可改；
     - 兩頁共用同圖時只改當頁（新間接物件）、另一頁逐位元組不變，且連結與註解保留；
@@ -185,6 +185,8 @@ pdf_worker（engine/edit_text.rs）
     - 8 位元 Flate RGB／Gray 與 `ICCBased`（N=1）箱外逐像素不變；
     - `/Rotate 90`、垂直翻轉圖與旋轉 90° 的圖片皆正確對應像素；
     - 200 dpi 擬真雜訊 JPEG 掃描頁箱外 MAD < 0.02（實測 `0.00159`）；
+    - 行內圖片（`BI … EI`）搭配未繪製的 `/XObject`（含寬高相同與不同）一律以 `ScanImageLayout` 拒絕，含 `"(BI)"` 字串的一般掃描頁不受誤判（已有文字層與僅記憶體 OCR 掃描頁皆測）；
+    - 與整張圖同尺度及滿版無邊框（環狀區域為空）的掃描行可正常編輯且框外逐像素不變；
     - 僅記憶體 OCR 掃描頁編輯一行後：新字可見且可搜尋、其餘行寫入 `3 Tr` 且 `GetRecognisedWords` 不重複出現被改行、該頁 `recognised` 轉為 `false` 且編輯後可繼續改其餘行、存檔重開無需 OCR 仍可搜尋與編輯；
     - 兩頁僅記憶體 OCR 掃描頁各改一行後，跨頁共用同一個 `GlyphLessFont` 間接物件；
     - 復原／重播不依賴 worker 記憶體 OCR：在未跑 OCR 的新 worker 上以 `ocr_lines` 重播產生逐位元組相同的結果，且 `Revert` 還原為無文字頁；
