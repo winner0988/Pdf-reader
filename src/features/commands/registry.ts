@@ -199,6 +199,18 @@ export function createCommands(opts: CommandOptions): Command[] {
       run: () => opts.onCreatePdf?.(),
     },
     {
+      id: "mergePdfs",
+      name: menu.mergePdfs,
+      aliases: [...aliases.mergePdfs],
+      fromMenu: true,
+      menuSection: "actions",
+      menuKind: "item",
+      visibleInMenu: true,
+      menuDisabled: !opts.onMergePdfs,
+      enabled: Boolean(opts.onMergePdfs),
+      run: () => opts.onMergePdfs?.(),
+    },
+    {
       id: "ocr",
       name: opts.ocr?.running ? strings.ocr.menuRunning : strings.ocr.menu,
       aliases: [...aliases.ocr],

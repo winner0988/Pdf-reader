@@ -111,3 +111,10 @@ path = "fuzz_targets/edit_document.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "merge_pdfs"
+path = "fuzz_targets/merge_pdfs.rs"
+test = false
+doc = false
+bench = false

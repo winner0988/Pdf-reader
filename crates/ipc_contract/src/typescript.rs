@@ -50,6 +50,17 @@ pub fn bindings() -> String {
         RememberedPasswords,
         UnlockSourceArgs,
         SourceId,
+        MergeSourceId,
+        MergeSourceItem,
+        MergeSkippedSource,
+        MergePasswordPrompt,
+        MergeAddOutcome,
+        MergeUnlockArgs,
+        MergeRemoveArgs,
+        MergeSourceOrder,
+        MergeRunArgs,
+        MergeProgressEvent,
+        MergeResult,
         PagesSource,
         Restrictions,
         EncryptArgs,
@@ -253,8 +264,11 @@ pub fn bindings() -> String {
         PreparedTextLine,
     );
 
-    let limits: [(&str, String); 95] = [
+    let limits: [(&str, String); 98] = [
         ("maxPageCount", MAX_PAGE_COUNT.to_string()),
+        ("maxSourceBytes", MAX_SOURCE_BYTES.to_string()),
+        ("maxSourcesBytes", MAX_SOURCES_BYTES.to_string()),
+        ("maxMergeSources", MAX_MERGE_SOURCES.to_string()),
         ("maxPageSidePt", MAX_PAGE_SIDE_PT.to_string()),
         ("minCroppedSidePt", MIN_CROPPED_SIDE_PT.to_string()),
         ("minRenderScale", MIN_RENDER_SCALE.to_string()),

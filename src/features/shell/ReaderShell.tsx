@@ -37,6 +37,8 @@ import { SearchableCopyDialog } from "@/features/ocr/SearchableCopyDialog";
 import { useOcrView } from "@/features/ocr/useOcrView";
 import type { CreateApi } from "@/features/create/api";
 import { CreatePdfDialog } from "@/features/create/CreatePdfDialog";
+import type { MergeApi } from "@/features/merge/api";
+import { MergePdfsDialog } from "@/features/merge/MergePdfsDialog";
 import { fitsClipboard, type SensitiveApi } from "@/features/sensitive/api";
 import { SensitiveDialog } from "@/features/sensitive/SensitiveDialog";
 import type { SigningApi } from "@/features/signing/api";
@@ -205,6 +207,10 @@ type ReaderShellProps = {
   /** Does one thing to many files (B3-04); without it (demo data, tests) nothing can be. */
   /** Makes a PDF of files (B3-03); without it (demo data, tests) nothing can be. */
   createApi?: CreateApi;
+  /** Merges multiple PDFs into a new file with bookmarks (B5-03, #440); without it, not offered. */
+  mergeApi?: MergeApi;
+  /** Optional app-level callback when sensitive-mark verification fails after a merge. */
+  onMergeSensitiveFailed?: (message: string) => void;
   /**
    * Sensitive documents (B3-05): the mark in the file, the settings' list, and the clipboard that
    * keeps their copied text out of Windows' clipboard history. Without it (demo data, tests) there
@@ -310,6 +316,8 @@ export function ReaderShell({
   otherTabs,
   savingApi,
   createApi,
+  mergeApi,
+  onMergeSensitiveFailed,
   sensitiveApi,
   signingApi,
   editingApi,
@@ -364,6 +372,7 @@ export function ReaderShell({
   >(null);
   /** A passing message in the status bar; `id` counts them, so the same one shows anew each time. */
   const [hint, setHint] = useState<{ text: string; id: number; done: boolean } | null>(null);
+  const [mergeErrorNotice, setMergeErrorNotice] = useState<string | null>(null);
   const [zoom, setZoom] = useState<Zoom>("fitWidth");
   const [layoutMode, setLayoutMode] = useState<PageLayoutMode>("single");
   /** What a fit mode currently shows, so zoom steps continue from there. */
@@ -396,6 +405,7 @@ export function ReaderShell({
     | "compress"
     | "searchableCopy"
     | "create"
+    | "merge"
     | "sensitive"
     | "sign"
     | "signatures"
@@ -2053,6 +2063,7 @@ export function ReaderShell({
     onSave: savable && document_?.unsaved ? save : undefined,
     onSaveAs: savable ? saveAs : undefined,
     onCreatePdf: createApi ? () => setDialog("create") : undefined,
+    onMergePdfs: mergeApi ? () => setDialog("merge") : undefined,
     onUndo: undoable ? () => undo() : undefined,
     onRedo: redoable ? redo : undefined,
     onExport:
@@ -2480,6 +2491,7 @@ export function ReaderShell({
                 <EmptyState
                   onOpen={onOpen}
                   onCreate={createApi ? () => setDialog("create") : undefined}
+                  onMerge={mergeApi ? () => setDialog("merge") : undefined}
                   onSearchAll={textIndexOn ? textIndex?.openSearchAll : undefined}
                   recent={recentApi}
                 />
@@ -2858,6 +2870,36 @@ export function ReaderShell({
           api={createApi}
           onFinished={showHint}
         />
+      )}
+      {mergeApi && (
+        <MergePdfsDialog
+          open={dialog === "merge"}
+          onOpenChange={(open) => setDialog(open ? "merge" : null)}
+          api={mergeApi}
+          onFinished={(message, sensitiveMarkFailed) => {
+            if (sensitiveMarkFailed) {
+              if (onMergeSensitiveFailed) onMergeSensitiveFailed(message);
+              else setMergeErrorNotice(message);
+            } else {
+              showHint(message);
+            }
+          }}
+        />
+      )}
+      {mergeErrorNotice && (
+        <div
+          role="alert"
+          className="fixed bottom-4 right-4 z-50 flex max-w-md items-start gap-3 rounded-lg border border-destructive/40 bg-background p-3 text-sm text-destructive shadow-lg"
+        >
+          <span className="flex-1">{mergeErrorNotice}</span>
+          <button
+            type="button"
+            onClick={() => setMergeErrorNotice(null)}
+            className="shrink-0 text-xs underline"
+          >
+            {strings.open.dismissNotice}
+          </button>
+        </div>
       )}
       {signingApi && doc !== undefined && (
         <SignDialog

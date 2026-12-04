@@ -13,12 +13,15 @@ import { strings } from "@/i18n";
 export function EmptyState({
   onOpen,
   onCreate,
+  onMerge,
   onSearchAll,
   recent,
 }: {
   onOpen: () => void;
   /** Makes a PDF of files (B3-03); without it (demo data, tests) it is not offered. */
   onCreate?: () => void;
+  /** Combines multiple PDFs into a new file (B5-03, #440); without it, not offered. */
+  onMerge?: () => void;
   /** Searches every document opened before (B3-21); offered only while the text index is on. */
   onSearchAll?: () => void;
   recent?: RecentApi;
@@ -32,11 +35,16 @@ export function EmptyState({
         {t.openButton}
       </Button>
       <p className="text-sm text-muted-foreground">{t.dropHint}</p>
-      {(onCreate || onSearchAll) && (
+      {(onCreate || onMerge || onSearchAll) && (
         <div className="flex flex-wrap justify-center gap-2">
           {onCreate && (
             <Button variant="outline" onClick={onCreate}>
               {t.createButton}
+            </Button>
+          )}
+          {onMerge && (
+            <Button variant="outline" onClick={onMerge}>
+              {t.mergeButton}
             </Button>
           )}
           {onSearchAll && (
