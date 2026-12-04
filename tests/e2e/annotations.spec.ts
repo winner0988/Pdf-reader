@@ -429,8 +429,17 @@ test("the sidebar annotation list shows annotations, selects them on click/enter
   await page.getByRole("menuitem", { name: t.colors.yellow }).click();
   await expect(highlights).toHaveCount(1);
 
-  // 3. Add third annotation: a second note
-  await page.mouse.click(box.x + box.width / 2, box.y + (box.height * 2) / 3, { button: "right" });
+  // 3. Add third annotation: a second note (scroll down so 2/3 down the page stays inside the shorter canvas)
+  await page.locator('[data-region="canvas"]').evaluate((el) => {
+    el.scrollTop = el.scrollHeight / 3;
+  });
+  const scrolledBox = await firstPage(page).boundingBox();
+  if (!scrolledBox) throw new Error("the page is not on screen");
+  await page.mouse.click(
+    scrolledBox.x + scrolledBox.width / 2,
+    scrolledBox.y + (scrolledBox.height * 2) / 3,
+    { button: "right" },
+  );
   await page.getByRole("menuitem", { name: new RegExp(t.addNote.replace("…", "")) }).click();
   const noteDialog2 = page.getByRole("dialog", { name: t.noteDialog.addTitle });
   await noteDialog2.getByLabel(t.noteDialog.label).fill("Note two");
