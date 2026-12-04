@@ -168,7 +168,7 @@ pdf_worker（engine/edit_text.rs）
     - 旋轉的字母；
     - 同起點的大字與小行；
     - 外框在起點上方的字母。
-  - 掃描頁整合測試在 `crates/pdf_worker/tests/edit_scanned_text.rs`，共 10 項（另含 1 項手動 release 記憶體峰值量測），存檔後都過 `qpdf --check`：
+  - 掃描頁整合測試在 `crates/pdf_worker/tests/edit_scanned_text.rs`，共 10 項，存檔後都過 `qpdf --check`：
     - 米色紙 JPEG 語料（`benign/scanned-text-layer-jpeg.pdf`）修改、箱外近似無損、舊字像素清除、搜尋更新、重播逐位元組相同；
     - 1 位元 Flate 語料（`benign/scanned-text-layer-1bit.pdf`）修改、箱外逐像素相同、舊字清除、維持 `/FlateDecode`、重開後已改行成為一般字且其餘掃描行仍可改；
     - 兩頁共用同圖時只改當頁（新間接物件）、另一頁逐位元組不變，且連結與註解保留；
