@@ -485,14 +485,14 @@ fn find_existing_glyphless_font(doc: &MuPdfDocument) -> Result<Option<PdfObject>
     Ok(None)
 }
 
-fn resolve_glyphless_font(doc: &mut MuPdfDocument) -> Result<PdfObject, EngineError> {
+pub(super) fn resolve_glyphless_font(doc: &mut MuPdfDocument) -> Result<PdfObject, EngineError> {
     if let Some(existing) = find_existing_glyphless_font(doc)? {
         return Ok(existing);
     }
     write_glyphless_font(doc)
 }
 
-fn ensure_page_font_resource(
+pub(super) fn ensure_page_font_resource(
     doc: &mut MuPdfDocument,
     page_object: &mut PdfObject,
     font_obj: &PdfObject,
