@@ -33,6 +33,7 @@ PDF Reader 的每個版本。格式依 [Keep a Changelog](https://keepachangelog
 - `tauri` 與 `wry` 用的 `cookie` 套件更新到 0.18.3，包含上游的安全性修正（#709）。
 ### 修正
 
+- 編輯掃描頁文字時，改以固定上限（16,384 像素）均勻抽樣估計紙色與墨色，避免整張圖大小的文字框佔用過多記憶體；並拒絕繪製了行內圖片（`BI … EI`）或區塊尺寸與 `/XObject` 不符的頁面（#783）。
 - 修正辨識的文字掛載 `GlyphLessFont` 字型資源時共用 `edit_text::put_resource`：頁面從頁面樹繼承 `/Resources` 時先複製保留既有資源，共用間接 `/Resources` 內的直接 `/Font` 字典也先複製後再寫入而不改動其他頁面（#769）。
 - 有數位簽章的文件停用「加密並另存新檔…」與「壓縮圖片並另存新檔…」選單項目及命令面板命令並說明原因；若在簽章狀態載入前送出或於批次處理執行，worker 改回傳 `Signed` 並在對話框與批次報告說明原因（[#746](https://github.com/winner0988/Pdf-reader/issues/746)）。
 - 有數位簽章的加密文件停用「另存沒有密碼的副本…」選單項目並說明原因；若在簽章狀態載入前送出，worker 回傳簽章錯誤並在對話框說明原因（[#716](https://github.com/winner0988/Pdf-reader/issues/716)）。
