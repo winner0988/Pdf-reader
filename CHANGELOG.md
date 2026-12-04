@@ -33,6 +33,8 @@ PDF Reader 的每個版本。格式依 [Keep a Changelog](https://keepachangelog
 
 - 主機是 localhost 但路徑多了斜線（例如 `file://localhost///…`）、或路徑開頭有編碼斜線（例如 `file://localhost/%5C…`、`file:%5C%5C…`）的 `file:` 網址，與 Windows 一致判定為網路共用路徑（#668）。
 - `tauri` 與 `wry` 用的 `cookie` 套件更新到 0.18.3，包含上游的安全性修正（#709）。
+- 清理時保留的網址連結（書籤與頁面上的連結），後面用 `/Next` 串的危險動作也會一併清掉（#795）。
+
 ### 修正
 
 - 工具列分為左右兩組，在窄視窗放不下時自動換到第二列，避免整個視窗出現橫向捲軸（#781）。
