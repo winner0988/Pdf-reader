@@ -3,7 +3,7 @@
 // sent when the pointer is released; a stamp is put down where the pointer is released. The layer
 // is above the page's other layers, so that nothing under it (text, links, fields) gets the press.
 
-import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type PointerEvent, type ReactNode } from "react";
 
 import {
   INK_SWATCH,
@@ -29,6 +29,13 @@ const ARROWS: Record<string, [number, number] | undefined> = {
   ArrowUp: [0, -1],
   ArrowDown: [0, 1],
 };
+
+/**
+ * Active `PageDrawing` instances mid-polygon/polyline (`active` and drawing). Prevents another
+ * page's capture-phase `Enter` listener from opening a keyboard cursor when a non-current page is
+ * actively being drawn on (and therefore re-registered its `window` listener later, #797).
+ */
+const activePolyDrawings = new Set<string>();
 
 type PageDrawingProps = {
   tool: Tool;
@@ -140,9 +147,18 @@ export function PageDrawing({
   // The line is as thick on the screen as it will be on the page.
   const pixelsPerPoint = box.width / displayedSize(page, rotation).widthPt;
 
+  const instanceId = useId();
+  const drawing = isPolyTool && active && (poly.vertices.length > 0 || poly.cursor !== null);
+  useEffect(() => {
+    if (!drawing) return;
+    activePolyDrawings.add(instanceId);
+    return () => {
+      activePolyDrawings.delete(instanceId);
+    };
+  }, [instanceId, drawing]);
+
   useEffect(() => {
     if (!isPolyTool || !active) return;
-    const drawing = poly.vertices.length > 0 || poly.cursor !== null;
     if (!drawing && !isCurrentPage) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       const target = event.target;
@@ -151,7 +167,15 @@ export function PageDrawing({
       if (typing) return;
 
       if (!drawing) {
-        if (event.key !== "Enter" || event.repeat || event.defaultPrevented || !isCurrentPage) return;
+        if (
+          event.key !== "Enter" ||
+          event.repeat ||
+          event.defaultPrevented ||
+          !isCurrentPage ||
+          activePolyDrawings.size > 0
+        ) {
+          return;
+        }
         const here =
           !(target instanceof Element) ||
           target === document.body ||
