@@ -1276,3 +1276,172 @@ fn off_page_tr3_word_is_omitted_and_keeps_worker_usable() {
 
     assert_eq!(search_page(&mut host, doc, 0, "NearWord").0.len(), 1);
 }
+
+#[test]
+fn page_with_inherited_resources_keeps_other_font_and_image() {
+    let content = "BT /F1 16 Tf 72 700 Td 3 Tr (OcrTypo) Tj ET\n\
+        BT /F2 12 Tf 72 600 Td 0 Tr (VisibleKeep) Tj ET\n\
+        q 120 0 0 120 72 400 cm /Im0 Do Q\n";
+    let pdf = common::build_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 \
+         /Resources << /Font << /F1 5 0 R /F2 6 0 R >> /XObject << /Im0 7 0 R >> >> >>"
+            .into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".into(),
+        pdf_stream("", content),
+        helv_font(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>".into(),
+        pdf_stream(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8",
+            "0000",
+        ),
+    ]);
+    let guard = common::temp_pdf("inherited-resources", &pdf);
+    let mut host = new_host();
+    let doc = host.open(&guard).expect("open").0;
+    let before_1x = render_page(&mut host, doc, 0, 1.0);
+    let before_2x = render_page(&mut host, doc, 0, 2.0);
+    assert_eq!(search_page(&mut host, doc, 0, "VisibleKeep").0.len(), 1);
+
+    let listed = expect_usable_words(&mut host, doc, 0);
+    let target = listed
+        .iter()
+        .find(|w| w.text == "OcrTypo")
+        .expect("OcrTypo listed");
+    apply_worker_edit(
+        &mut host,
+        doc,
+        WorkerEdit::CorrectRecognisedText {
+            page: 0,
+            word: target.id,
+            expected: "OcrTypo".into(),
+            text: "OcrFixed".into(),
+        },
+    )
+    .expect("edit");
+
+    assert_eq!(search_page(&mut host, doc, 0, "OcrFixed").0.len(), 1);
+    assert!(search_page(&mut host, doc, 0, "OcrTypo").0.is_empty());
+    assert_eq!(search_page(&mut host, doc, 0, "VisibleKeep").0.len(), 1);
+    assert_eq!(before_1x, render_page(&mut host, doc, 0, 1.0));
+    assert_eq!(before_2x, render_page(&mut host, doc, 0, 2.0));
+
+    let saved = save_temp(&mut host, doc, "inherited-resources-saved");
+    let mut reader = new_host();
+    let reopened = reader.open(&saved).expect("reopen").0;
+    assert_eq!(search_page(&mut reader, reopened, 0, "OcrFixed").0.len(), 1);
+    assert!(
+        search_page(&mut reader, reopened, 0, "OcrTypo")
+            .0
+            .is_empty()
+    );
+    assert_eq!(
+        search_page(&mut reader, reopened, 0, "VisibleKeep").0.len(),
+        1
+    );
+    assert_eq!(before_1x, render_page(&mut reader, reopened, 0, 1.0));
+    assert_eq!(before_2x, render_page(&mut reader, reopened, 0, 2.0));
+}
+
+fn page_font_keys(bytes: &[u8], page_index: i32) -> Vec<String> {
+    let doc = MuPdfDocument::from_bytes(bytes).expect("open MuPDF");
+    let page = doc.find_page(page_index).expect("page");
+    let res = page.get_dict("Resources").unwrap().unwrap();
+    let fonts = res.get_dict("Font").unwrap().unwrap();
+    let mut keys: Vec<String> = fonts
+        .dict_iter()
+        .unwrap()
+        .filter_map(|item| item.ok())
+        .filter_map(|(k, _)| k.as_name().ok())
+        .filter_map(|b| String::from_utf8(b).ok())
+        .collect();
+    keys.sort();
+    keys
+}
+
+#[test]
+fn shared_indirect_resources_keep_second_page_font_keys_and_search() {
+    let p0_content = "BT /F1 16 Tf 72 700 Td 3 Tr (PageOneTypo) Tj ET\n";
+    let p1_content = "BT /F1 16 Tf 72 700 Td 3 Tr (PageTwoKeep) Tj ET\n\
+        BT /F1 12 Tf 72 600 Td 0 Tr (PageTwoVisible) Tj ET\n";
+    let pdf = common::build_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources 7 0 R >>"
+            .into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources 7 0 R >>"
+            .into(),
+        pdf_stream("", p0_content),
+        pdf_stream("", p1_content),
+        "<< /Font << /F1 8 0 R >> >>".into(),
+        helv_font(),
+    ]);
+    let initial_p1_keys = page_font_keys(&pdf, 1);
+    assert_eq!(initial_p1_keys, vec!["F1"]);
+
+    let guard = common::temp_pdf("shared-indirect-resources", &pdf);
+    let mut host = new_host();
+    let doc = host.open(&guard).expect("open").0;
+    let p1_keep_before = search_page(&mut host, doc, 1, "PageTwoKeep");
+    let p1_vis_before = search_page(&mut host, doc, 1, "PageTwoVisible");
+    assert_eq!(p1_keep_before.0.len(), 1);
+    assert_eq!(p1_vis_before.0.len(), 1);
+
+    let listed = expect_usable_words(&mut host, doc, 0);
+    let target = listed
+        .iter()
+        .find(|w| w.text == "PageOneTypo")
+        .expect("PageOneTypo listed");
+    apply_worker_edit(
+        &mut host,
+        doc,
+        WorkerEdit::CorrectRecognisedText {
+            page: 0,
+            word: target.id,
+            expected: "PageOneTypo".into(),
+            text: "PageOneFixed".into(),
+        },
+    )
+    .expect("edit");
+
+    assert_eq!(search_page(&mut host, doc, 0, "PageOneFixed").0.len(), 1);
+    assert!(search_page(&mut host, doc, 0, "PageOneTypo").0.is_empty());
+    assert_eq!(
+        search_page(&mut host, doc, 1, "PageTwoKeep"),
+        p1_keep_before
+    );
+    assert_eq!(
+        search_page(&mut host, doc, 1, "PageTwoVisible"),
+        p1_vis_before
+    );
+
+    let saved = save_temp(&mut host, doc, "shared-indirect-resources-saved");
+    let saved_bytes = std::fs::read(&*saved).expect("read saved");
+    assert_eq!(
+        page_font_keys(&saved_bytes, 1),
+        initial_p1_keys,
+        "second page /Resources /Font keys must remain unchanged after saving"
+    );
+
+    let mut reader = new_host();
+    let reopened = reader.open(&saved).expect("reopen").0;
+    assert_eq!(
+        search_page(&mut reader, reopened, 0, "PageOneFixed")
+            .0
+            .len(),
+        1
+    );
+    assert!(
+        search_page(&mut reader, reopened, 0, "PageOneTypo")
+            .0
+            .is_empty()
+    );
+    assert_eq!(
+        search_page(&mut reader, reopened, 1, "PageTwoKeep"),
+        p1_keep_before
+    );
+    assert_eq!(
+        search_page(&mut reader, reopened, 1, "PageTwoVisible"),
+        p1_vis_before
+    );
+}

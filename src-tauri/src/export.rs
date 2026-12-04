@@ -763,6 +763,7 @@ mod tests {
                     AnnotationSummaryKind::TextBox,
                     "1. <b>#1</b> [x](y) a_b \\ c|d",
                 ),
+                item(2, AnnotationSummaryKind::Callout, "圖說內容"),
                 item(2, AnnotationSummaryKind::Ink, ""),
                 item(2, AnnotationSummaryKind::Stamp, ""),
                 item(2, AnnotationSummaryKind::Rectangle, ""),
@@ -789,6 +790,7 @@ mod tests {
              第 1 頁｜波浪線標示：Squiggly text\n\
              \n\
              第 3 頁｜文字方塊：1. <b>#1</b> [x](y) a_b \\ c|d\n\
+             第 3 頁｜圖說：圖說內容\n\
              第 3 頁｜手繪線條\n\
              第 3 頁｜印章\n\
              第 3 頁｜矩形\n\
@@ -815,6 +817,7 @@ mod tests {
              ## 第 3 頁\n\
              \n\
              - **文字方塊**：1\\. \\<b\\>\\#1\\</b\\> \\[x\\](y) a\\_b \\\\ c\\|d\n\
+             - **圖說**：圖說內容\n\
              - **手繪線條**\n\
              - **印章**\n\
              - **矩形**\n\

@@ -402,6 +402,9 @@ fn text_boxes_of(stored: &Stored) -> Option<ReadTextBoxes> {
         Edit::AddTextBox { model, .. } => models.iter().any(|(id, _)| id == model),
         Edit::SetTextBox {
             model: Some(model), ..
+        }
+        | Edit::EditTextLine {
+            model: Some(model), ..
         } => models.iter().any(|(id, _)| id == model),
         _ => true,
     });
@@ -1001,6 +1004,7 @@ mod tests {
                 color: ipc_contract::types::Rgb { r: 0, g: 0, b: 0 },
                 align: ipc_contract::types::TextAlign::Left,
             },
+            callout: None,
         }
     }
 
@@ -1192,5 +1196,242 @@ mod tests {
         let found = folder.journals().find(&file(), identity(1_000)).unwrap();
         assert_eq!(found.edits, vec![edit]);
         assert_eq!(found.pictures, vec![(StampImageId(7), png.to_vec())]);
+    }
+
+    #[test]
+    fn edit_text_line_journal_compat_validation_size_and_measurement() {
+        use ipc_contract::limits::MAX_OCR_EDIT_LINES;
+        use ipc_contract::types::{Point, Quad, TextLine};
+
+        let make_line = |text: &str, y: f32| {
+            let count = text.chars().count();
+            let width = count as f32 * 6.5;
+            TextLine {
+                text: text.to_owned(),
+                quad: Quad {
+                    ul: Point { x: 72.0, y },
+                    ur: Point { x: 72.0 + width, y },
+                    ll: Point {
+                        x: 72.0,
+                        y: y + 12.0,
+                    },
+                    lr: Point {
+                        x: 72.0 + width,
+                        y: y + 12.0,
+                    },
+                },
+                edges: (0..=count)
+                    .map(|i| (i as f32 * 6.5 * 100.0).round() / 100.0)
+                    .collect(),
+            }
+        };
+
+        let folder = Folder::new();
+        let dir = folder.0.join(FOLDER_NAME);
+        fs::create_dir_all(&dir).unwrap();
+        let path_json = serde_json::to_string(&file().to_str().unwrap()).unwrap();
+        let journal = |edits: &str| {
+            format!(
+                r#"{{"version":1,"path":{path_json},"len":1000,"modifiedSecs":1790000000,"modifiedNanos":123,"edits":{edits}}}"#
+            )
+        };
+
+        // 1. Old #768 / #776 format (no `ocrLines` field) still reads cleanly.
+        let old_file = dir.join(format!("{:032x}.json", 10));
+        fs::write(
+            &old_file,
+            journal(
+                r#"[{"kind":"editTextLine","page":0,"line":0,"expected":"Old","text":"New","model":null}]"#,
+            ),
+        )
+        .unwrap();
+        let found = folder.journals().find(&file(), identity(1_000)).unwrap();
+        assert_eq!(
+            found.edits,
+            vec![Edit::EditTextLine {
+                page: 0,
+                line: 0,
+                expected: "Old".to_owned(),
+                text: "New".to_owned(),
+                model: None,
+                ocr_lines: None,
+            }]
+        );
+        fs::remove_file(&old_file).unwrap();
+
+        // 2. Bad `ocrLines` fields in a journal are rejected when reading.
+        let mut non_mono = make_line("Abc", 100.0);
+        non_mono.edges = vec![0.0, 12.0, 6.0, 18.0];
+        let mut bad_edges_len = make_line("Abc", 100.0);
+        bad_edges_len.edges = vec![0.0, 6.0];
+        let mut bad_coord = make_line("Abc", 100.0);
+        bad_coord.quad.ur.x = 1e9;
+        let bad_ctrl = make_line("Ab\u{0007}c", 100.0);
+        let too_many_lines: Vec<TextLine> = (0..=MAX_OCR_EDIT_LINES)
+            .map(|i| make_line("a", 10.0 + (i % 500) as f32))
+            .collect();
+
+        let bad_edits = [
+            Edit::EditTextLine {
+                page: 0,
+                line: 0,
+                expected: "Abc".to_owned(),
+                text: "Xyz".to_owned(),
+                model: None,
+                ocr_lines: Some(vec![]),
+            },
+            Edit::EditTextLine {
+                page: 0,
+                line: 0,
+                expected: "Abc".to_owned(),
+                text: "Xyz".to_owned(),
+                model: None,
+                ocr_lines: Some(vec![non_mono]),
+            },
+            Edit::EditTextLine {
+                page: 0,
+                line: 0,
+                expected: "Abc".to_owned(),
+                text: "Xyz".to_owned(),
+                model: None,
+                ocr_lines: Some(vec![bad_edges_len]),
+            },
+            Edit::EditTextLine {
+                page: 0,
+                line: 0,
+                expected: "Abc".to_owned(),
+                text: "Xyz".to_owned(),
+                model: None,
+                ocr_lines: Some(vec![bad_coord]),
+            },
+            Edit::EditTextLine {
+                page: 0,
+                line: 0,
+                expected: "Abc".to_owned(),
+                text: "Xyz".to_owned(),
+                model: None,
+                ocr_lines: Some(vec![bad_ctrl]),
+            },
+            Edit::EditTextLine {
+                page: 0,
+                line: 0,
+                expected: "a".to_owned(),
+                text: "b".to_owned(),
+                model: None,
+                ocr_lines: Some(too_many_lines),
+            },
+        ];
+        for (idx, bad) in bad_edits.iter().enumerate() {
+            let p = dir.join(format!("{:032x}.json", 20 + idx));
+            let body = encode(
+                &file(),
+                identity(1_000),
+                std::slice::from_ref(bad),
+                Named::default(),
+                0,
+            )
+            .unwrap();
+            fs::write(&p, body).unwrap();
+            assert_eq!(
+                folder.journals().find(&file(), identity(1_000)),
+                None,
+                "bad ocr_lines case {idx} should be rejected"
+            );
+            fs::remove_file(&p).unwrap();
+        }
+
+        // 3. Journals::check counts `ocr_lines` size and refuses > MAX_JOURNAL_BYTES.
+        let dense_line = make_line(&"X".repeat(200), 100.0);
+        let big_edit = Edit::EditTextLine {
+            page: 0,
+            line: 0,
+            expected: "X".to_owned(),
+            text: "Y".to_owned(),
+            model: None,
+            ocr_lines: Some(vec![dense_line; 450]),
+        };
+        let huge = vec![big_edit; 8];
+        assert_eq!(
+            Journals::check(&file(), identity(1_000), &huge, Named::default(), 0),
+            Err(TooLarge)
+        );
+
+        // 4. Measure typical page journal overhead for PR reporting.
+        let base_edit = Edit::EditTextLine {
+            page: 0,
+            line: 0,
+            expected: "Line 01".to_owned(),
+            text: "Line 01 edited".to_owned(),
+            model: None,
+            ocr_lines: None,
+        };
+        let base_len = encode(
+            &file(),
+            identity(1_000),
+            std::slice::from_ref(&base_edit),
+            Named::default(),
+            0,
+        )
+        .unwrap()
+        .len();
+
+        let en_40_lines: Vec<TextLine> = (0..40)
+            .map(|i| {
+                make_line(
+                    "The quick brown fox jumps over the lazy dog in this paragraph.",
+                    72.0 + i as f32 * 16.0,
+                )
+            })
+            .collect();
+        let en_edit = Edit::EditTextLine {
+            page: 0,
+            line: 0,
+            expected: "Line 01".to_owned(),
+            text: "Line 01 edited".to_owned(),
+            model: None,
+            ocr_lines: Some(en_40_lines),
+        };
+        let en_len = encode(
+            &file(),
+            identity(1_000),
+            std::slice::from_ref(&en_edit),
+            Named::default(),
+            0,
+        )
+        .unwrap()
+        .len();
+
+        let zh_40_lines: Vec<TextLine> = (0..40)
+            .map(|i| {
+                make_line(
+                    "這是一頁典型中文掃描文件的辨識文字範例段落用來量測崩潰復原日誌增加的位元組數。",
+                    72.0 + i as f32 * 18.0,
+                )
+            })
+            .collect();
+        let zh_edit = Edit::EditTextLine {
+            page: 0,
+            line: 0,
+            expected: "Line 01".to_owned(),
+            text: "Line 01 edited".to_owned(),
+            model: None,
+            ocr_lines: Some(zh_40_lines),
+        };
+        let zh_len = encode(
+            &file(),
+            identity(1_000),
+            std::slice::from_ref(&zh_edit),
+            Named::default(),
+            0,
+        )
+        .unwrap()
+        .len();
+
+        eprintln!(
+            "ADR 0037 journal overhead: base={base_len} B, EN 40 lines (2480 chars) delta={} B, ZH 40 lines (1600 chars) delta={} B",
+            en_len - base_len,
+            zh_len - base_len,
+        );
+        assert!(en_len > base_len && zh_len > base_len);
     }
 }

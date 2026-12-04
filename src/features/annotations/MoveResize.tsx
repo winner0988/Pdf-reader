@@ -5,6 +5,7 @@
 
 import { useState, type PointerEvent } from "react";
 
+import { keepCalloutMoveOnPage } from "@/features/annotations/callout";
 import {
   dragged,
   HANDLES,
@@ -91,8 +92,12 @@ export function MoveResize({ annotation, page, rotation, box, area, onPlace, onD
     const where = boxAt(event, drag);
     setDrag(null);
     setPreview(null);
-    const rect = keptOnPage(rectOfBox(where, page, rotation, box), page);
+    const raw = rectOfBox(where, page, rotation, box);
     const old = annotation.rect;
+    const rect =
+      drag.handle === "move" && annotation.callout
+        ? keepCalloutMoveOnPage(old, annotation.callout, raw.x0 - old.x0, raw.y0 - old.y0, page)
+        : keptOnPage(raw, page);
     const same = [rect.x0 - old.x0, rect.y0 - old.y0, rect.x1 - old.x1, rect.y1 - old.y1].every(
       (difference) => Math.abs(difference) < 0.01,
     );

@@ -19,8 +19,12 @@ pub const MAX_DOCUMENT_BYTES: u64 = 512 * 1024 * 1024;
 /// it, and it goes to the worker again with every replay of that edit.
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Most bytes of such copies one document keeps (B2-06).
+/// Most bytes of such copies one document keeps (B2-06), and most bytes of clean copies a
+/// multi-file merge keeps in its worker (B5-03, ADR 0032).
 pub const MAX_SOURCES_BYTES: usize = 128 * 1024 * 1024;
+
+/// Most source PDFs combined in one multi-file merge (B5-03, ADR 0032; validated by POC).
+pub const MAX_MERGE_SOURCES: usize = 100;
 
 /// Sanity bound for a page side in PDF points. Memory is bounded by the raster limits below,
 /// this only rejects absurd values (the PDF spec allows 14 400 units, scaled by `UserUnit`).
@@ -492,3 +496,16 @@ pub const MAX_RECOGNISED_WORDS_PER_PAGE: u32 = 20_000;
 
 /// Longest recognised or corrected word text accepted or emitted per edit (B7-12, #749).
 pub const MAX_RECOGNISED_WORD_BYTES: u32 = 4_096;
+
+/// Most lines of page text `get_editable_lines` lists for one page (B7-13, #750, ADR 0036).
+pub const MAX_EDITABLE_LINES_PER_PAGE: u32 = 20_000;
+
+/// Longest line of page text listed, expected or written by "edit text", in UTF-8 bytes (B7-13,
+/// #750). A longer line is not listed.
+pub const MAX_EDITABLE_LINE_BYTES: u32 = 4_096;
+
+/// Most OCR text lines carried in a memory-OCR `EditTextLine` edit and crash recovery journal
+/// (ADR 0037, #751). Covers dense multi-column scans (50x a typical A4 page) while bounding
+/// allocation and journal serialization well below `MAX_JOURNAL_BYTES` (4 MiB). Total characters
+/// are additionally capped at `MAX_PAGE_TEXT_CHARS` (100,000).
+pub const MAX_OCR_EDIT_LINES: u32 = 5_000;

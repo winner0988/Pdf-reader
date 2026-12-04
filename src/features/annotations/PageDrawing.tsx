@@ -3,7 +3,7 @@
 // sent when the pointer is released; a stamp is put down where the pointer is released. The layer
 // is above the page's other layers, so that nothing under it (text, links, fields) gets the press.
 
-import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type PointerEvent, type ReactNode } from "react";
 
 import {
   INK_SWATCH,
@@ -18,9 +18,24 @@ import {
   type Tool,
 } from "@/features/annotations/tools";
 import type { PageSize, Rotation } from "@/features/shell/model";
-import { boxToPage, displayedSize, type PageBox } from "@/features/viewer/layout";
+import { boxToPage, displayedSize, pageToBox, type PageBox } from "@/features/viewer/layout";
 import { rectOfPoints } from "@/features/redaction/model";
+import { strings } from "@/i18n";
 import type { InkColor, InkWidth, Point, Rect, Shape } from "@/ipc/generated/contract";
+
+const ARROWS: Record<string, [number, number] | undefined> = {
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+};
+
+/**
+ * Active `PageDrawing` instances mid-polygon/polyline (`active` and drawing). Prevents another
+ * page's capture-phase `Enter` listener from opening a keyboard cursor when a non-current page is
+ * actively being drawn on (and therefore re-registered its `window` listener later, #797).
+ */
+const activePolyDrawings = new Set<string>();
 
 type PageDrawingProps = {
   tool: Tool;
@@ -29,6 +44,12 @@ type PageDrawingProps = {
   rotation: Rotation;
   box: PageBox;
   left: number;
+  /** Whether this tab is currently active; hidden tabs must not capture window keys. */
+  active?: boolean;
+  /** Whether this page is the viewer's current page (where Enter starts keyboard drawing). */
+  isCurrentPage?: boolean;
+  /** Announces keyboard vertex placement/removal to the live region (status bar). */
+  onStatus?: (message: string) => void;
   /** A stroke of the pen is done: its points on the page (page space), thinned. */
   onStroke: (index: number, points: Point[]) => void;
   /** The pointer was released on the page, to put a stamp down there (page space). */
@@ -46,6 +67,9 @@ export function PageDrawing({
   rotation,
   box,
   left,
+  active = true,
+  isCurrentPage = true,
+  onStatus,
   onStroke,
   onPlace,
   onRect,
@@ -62,18 +86,29 @@ export function PageDrawing({
     setShown({ points, shift });
   };
 
-  /** Multi-vertex state (in CSS pixels) for polygon and polyLine drawing (B7-10). */
+  /** Multi-vertex state (in CSS pixels) and optional keyboard cursor (in page points) for polygon/polyLine (B7-10, #785). */
   const isPolyTool =
     tool.kind === "shape" && (tool.shapeKind === "polygon" || tool.shapeKind === "polyLine");
   const polyRef = useRef<Point[]>([]);
-  const [poly, setPoly] = useState<{ vertices: Point[]; hover: Point | null; shift: boolean }>({
+  const [poly, setPoly] = useState<{
+    vertices: Point[];
+    hover: Point | null;
+    shift: boolean;
+    cursor: Point | null;
+  }>({
     vertices: [],
     hover: null,
     shift: false,
+    cursor: null,
   });
+  const [statusMessage, setStatusMessage] = useState("");
+  const announce = (message: string) => {
+    if (onStatus) onStatus(message);
+    else setStatusMessage(message);
+  };
   const resetPoly = () => {
     polyRef.current = [];
-    setPoly({ vertices: [], hover: null, shift: false });
+    setPoly({ vertices: [], hover: null, shift: false, cursor: null });
   };
 
   const inBox = (event: PointerEvent): Point => {
@@ -109,21 +144,103 @@ export function PageDrawing({
     onShape(index, shape, tool.color, tool.width);
   };
 
+  // The line is as thick on the screen as it will be on the page.
+  const pixelsPerPoint = box.width / displayedSize(page, rotation).widthPt;
+
+  const instanceId = useId();
+  const drawing = isPolyTool && active && (poly.vertices.length > 0 || poly.cursor !== null);
   useEffect(() => {
-    if (!isPolyTool || poly.vertices.length === 0) return;
+    if (!drawing) return;
+    activePolyDrawings.add(instanceId);
+    return () => {
+      activePolyDrawings.delete(instanceId);
+    };
+  }, [instanceId, drawing]);
+
+  useEffect(() => {
+    if (!isPolyTool || !active) return;
+    if (!drawing && !isCurrentPage) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      const target = event.target;
+      const typing =
+        target instanceof Element && target.closest("input, textarea, select") !== null;
+      if (typing) return;
+
+      if (!drawing) {
+        if (
+          event.key !== "Enter" ||
+          event.repeat ||
+          event.defaultPrevented ||
+          !isCurrentPage ||
+          activePolyDrawings.size > 0
+        ) {
+          return;
+        }
+        const here =
+          !(target instanceof Element) ||
+          target === document.body ||
+          target.closest('[data-region="canvas"], [data-shape-button]') !== null ||
+          target.closest("button")?.getAttribute("aria-label") === strings.annotations.shapeStyle;
+        if (!here) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const center = roundPt({ x: page.widthPt / 2, y: page.heightPt / 2 });
+        setPoly({ vertices: [], hover: null, shift: false, cursor: center });
+        announce(strings.annotations.polygonCursorStarted);
+        const canvas = layer.current?.closest<HTMLElement>('[data-region="canvas"]');
+        if (canvas) {
+          canvas.focus({ preventScroll: true });
+        } else if (target instanceof HTMLButtonElement) {
+          layer.current?.focus({ preventScroll: true });
+        }
+        return;
+      }
+
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
         resetPoly();
       } else if (event.key === "Enter" && !event.repeat) {
-        const target = event.target;
-        const typing =
-          target instanceof Element && target.closest("input, textarea, select") !== null;
-        if (typing) return;
         event.preventDefault();
         event.stopPropagation();
         commitPoly();
+      } else if (event.key === "Backspace") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat && polyRef.current.length > 0) {
+          const next = polyRef.current.slice(0, -1);
+          polyRef.current = next;
+          setPoly((prev) => ({ ...prev, vertices: next }));
+          announce(strings.annotations.polygonVertexRemoved(next.length));
+        }
+      } else if (event.key === " " && poly.cursor) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.repeat) return;
+        const ptPage = roundPt(keptPointOnPage(poly.cursor, page));
+        const anchorPx = polyRef.current.at(-1);
+        const anchorPage = anchorPx ? roundPt(onPage(anchorPx)) : null;
+        if (!anchorPage || Math.hypot(anchorPage.x - ptPage.x, anchorPage.y - ptPage.y) >= 0.01) {
+          const ptPx = pageToBox(ptPage, page, rotation, box);
+          const next = [...polyRef.current, ptPx];
+          polyRef.current = next;
+          setPoly((prev) => ({ ...prev, vertices: next, hover: null, shift: false }));
+          announce(strings.annotations.polygonVertexPlaced(next.length));
+        }
+      } else if (poly.cursor && ARROWS[event.key]) {
+        event.preventDefault();
+        event.stopPropagation();
+        const dir = ARROWS[event.key]!;
+        const step = (event.shiftKey ? 10 : 1) * pixelsPerPoint;
+        const curPx = pageToBox(poly.cursor, page, rotation, box);
+        const movedPage = boxToPage(
+          { x: curPx.x + dir[0] * step, y: curPx.y + dir[1] * step },
+          page,
+          rotation,
+          box,
+        );
+        const nextCursor = roundPt(keptPointOnPage(movedPage, page));
+        setPoly((prev) => ({ ...prev, cursor: nextCursor, hover: null, shift: false }));
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -144,7 +261,7 @@ export function PageDrawing({
   };
   const move = (event: PointerEvent<HTMLDivElement>) => {
     if (isPolyTool) {
-      if (polyRef.current.length > 0) {
+      if (polyRef.current.length > 0 && poly.cursor === null) {
         const pt = inBox(event);
         setPoly((prev) => ({ ...prev, hover: pt, shift: event.shiftKey }));
       }
@@ -165,7 +282,7 @@ export function PageDrawing({
       if (!anchor || !samePoint(anchor, pt)) {
         const next = [...polyRef.current, pt];
         polyRef.current = next;
-        setPoly({ vertices: next, hover: pt, shift: event.shiftKey });
+        setPoly({ vertices: next, hover: pt, shift: event.shiftKey, cursor: null });
       }
       return;
     }
@@ -223,14 +340,14 @@ export function PageDrawing({
     follow([], false);
   };
 
-  // The line is as thick on the screen as it will be on the page.
-  const pixelsPerPoint = box.width / displayedSize(page, rotation).widthPt;
+  const cursorPx = isPolyTool && poly.cursor ? pageToBox(poly.cursor, page, rotation, box) : null;
   return (
     <div
       ref={layer}
       data-page-drawing={index + 1}
       data-tool={tool.kind}
-      className="absolute cursor-crosshair touch-none"
+      tabIndex={-1}
+      className="absolute cursor-crosshair touch-none outline-none"
       style={{ top: box.top, left, width: box.width, height: box.height }}
       onPointerDown={down}
       onPointerMove={move}
@@ -247,15 +364,21 @@ export function PageDrawing({
         commitPoly();
       }}
     >
-      {isPolyTool && tool.kind === "shape" && poly.vertices.length >= 1 && (
+      {!onStatus && statusMessage && (
+        <span role="status" className="sr-only">
+          {statusMessage}
+        </span>
+      )}
+      {isPolyTool && tool.kind === "shape" && (poly.vertices.length >= 1 || cursorPx !== null) && (
         <svg width={box.width} height={box.height} className="pointer-events-none absolute inset-0" aria-hidden>
           {(() => {
             const strokeWidth = INK_WIDTH_PT[tool.width] * pixelsPerPoint;
             const strokeColor = INK_SWATCH[tool.color];
-            const anchor = poly.vertices.at(-1)!;
+            const anchor = poly.vertices.at(-1);
             const snappedHover =
-              poly.hover && poly.shift ? snapSegmentAngle(anchor, poly.hover) : poly.hover;
-            const allPts = snappedHover ? [...poly.vertices, snappedHover] : poly.vertices;
+              anchor && poly.hover && poly.shift ? snapSegmentAngle(anchor, poly.hover) : poly.hover;
+            const previewTarget = cursorPx ?? snappedHover;
+            const allPts = previewTarget ? [...poly.vertices, previewTarget] : poly.vertices;
             return (
               <g data-shape-preview="">
                 {allPts.length >= 2 && (
@@ -288,6 +411,17 @@ export function PageDrawing({
                     fill={strokeColor}
                   />
                 ))}
+                {cursorPx && (
+                  <circle
+                    data-poly-cursor=""
+                    cx={cursorPx.x}
+                    cy={cursorPx.y}
+                    r={Math.max(4, strokeWidth)}
+                    fill="white"
+                    stroke={strokeColor}
+                    strokeWidth={2}
+                  />
+                )}
               </g>
             );
           })()}

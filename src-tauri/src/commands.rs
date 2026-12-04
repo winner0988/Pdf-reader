@@ -18,7 +18,8 @@ use ipc_contract::types::{
     ExportAnnotationSummaryArgs, ExportArgs, ExportCompareTextArgs, ExportCompareTextOutcome,
     ExportEvent, ExportFormat, ExportXfdfArgs, FileRecordingArgs, FindPersonalDataQuery,
     FontImport, FontInfo, FormField, IndexSearchArgs, IndexSearchEvent, IpcError, LanguageImport,
-    LinkArgs, LinkPreview, MarkCheck, OcrArgs, OcrFocusArgs, OcrLanguages, OpenEvent,
+    LinkArgs, LinkPreview, MarkCheck, MergeAddOutcome, MergeProgressEvent, MergeRemoveArgs,
+    MergeResult, MergeRunArgs, MergeUnlockArgs, OcrArgs, OcrFocusArgs, OcrLanguages, OpenEvent,
     OpenIndexedArgs, OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksCopyArgs,
     PageText, PagesSource, Password, PersonalDataMatches, PrepareSignatureStampArgs,
     PrepareTextBoxArgs, PreparedTextBox, RecentFile, RecentId, RedactionSummary,
@@ -47,6 +48,7 @@ use crate::explorer_create::{ExplorerCreate, ReadyBatch};
 use crate::export::{self, Exports, ImageKind};
 use crate::file_dialog;
 use crate::font_jobs::FontJobs;
+use crate::merge_pdfs::{self, MergeManager};
 use crate::ocr::Ocr;
 use crate::recent::RecentFiles;
 use crate::render::Renderer;
@@ -892,6 +894,104 @@ pub async fn get_page_annotations(
     page_index: u32,
 ) -> Result<Vec<PageAnnotation>, IpcError> {
     blocking(move || app.state::<Documents>().page_annotations(doc, page_index)).await
+}
+
+/// The lines of text of one page that "edit text" lists, or why none of the page can be edited
+/// (B7-13, Issue #750, ADR 0036).
+#[tauri::command]
+pub async fn get_editable_lines(
+    app: AppHandle,
+    doc: DocumentId,
+    page_index: u32,
+) -> Result<ipc_contract::types::EditableLinesPage, IpcError> {
+    blocking(move || app.state::<Documents>().editable_lines(doc, page_index)).await
+}
+
+/// Gets the new words of a line ready to put in its place (B7-13, Issue #750, ADR 0036,
+/// docs/architecture/edit-page-text.md): in the line's own font when it can set them and the
+/// user chose no font; else in an installed font, the one the user chose or the closest to the
+/// line's (its family first, then by what it is like), read here by its id (the page never gets
+/// a path) and cut to the words by the worker (ADR 0018). The answer names the prepared words for
+/// `Edit::EditTextLine`, the font, whether it stands in for the line's own, and how long the
+/// words come out.
+#[tauri::command]
+pub async fn prepare_text_line(
+    app: AppHandle,
+    args: ipc_contract::types::PrepareTextLineArgs,
+) -> Result<ipc_contract::types::PreparedTextLine, IpcError> {
+    use crate::text_lines;
+    use ipc_contract::types::PreparedTextLine;
+
+    args.validate().map_err(|error| IpcError {
+        code: ErrorCode::InvalidArgument,
+        message: error.to_string(),
+    })?;
+    blocking(move || {
+        let documents = app.state::<Documents>();
+        let check = documents.check_editable_line(
+            args.doc,
+            args.page,
+            args.line,
+            &args.expected,
+            &args.text,
+        )?;
+        if args.font.is_none() && check.original {
+            return Ok(PreparedTextLine {
+                model: None,
+                font_name: text_lines::shown_name(&check.font.name).to_owned(),
+                substituted: false,
+                view_only: false,
+                width: check.width.unwrap_or(0.0),
+            });
+        }
+        let fonts = app.state::<crate::fonts::Fonts>();
+        let installed = fonts.list();
+        let candidates = match args.font {
+            Some(id) => {
+                let same = installed
+                    .iter()
+                    .find(|info| info.id == id)
+                    .is_some_and(|info| text_lines::is_own_family(&check.font, info));
+                vec![(id, same)]
+            }
+            None => text_lines::candidates(&check.font, &args.text, &installed),
+        };
+        let mut refused = None;
+        for (id, same) in candidates {
+            let (name, file) = match fonts.file(id) {
+                Ok(found) => found,
+                Err(error) => {
+                    refused = Some(IpcError {
+                        code: ErrorCode::FontUnavailable,
+                        message: format!("the font cannot be read: {error:?}"),
+                    });
+                    continue;
+                }
+            };
+            match documents.prepare_line_font(
+                args.doc,
+                &args.text,
+                (name.clone(), file.bytes, file.face),
+            ) {
+                Ok(prepared) => {
+                    return Ok(PreparedTextLine {
+                        model: Some(prepared.model),
+                        font_name: name,
+                        substituted: !same,
+                        view_only: prepared.view_only,
+                        width: text_lines::width(prepared.advance, check.size),
+                    });
+                }
+                Err(error) if text_lines::is_font_refusal(error.code) => refused = Some(error),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(refused.unwrap_or(IpcError {
+            code: ErrorCode::FontUnavailable,
+            message: "no installed font is close to the line's".to_owned(),
+        }))
+    })
+    .await
 }
 
 /// Editable `3 Tr` invisible OCR words of one page, or why the page cannot be corrected in place
@@ -2371,6 +2471,182 @@ pub async fn create_pdf(
     create_pdf_from_sources(&app, &window, sources).await
 }
 
+/// Starts a multi-file PDF merge session with a dedicated sandboxed worker (B5-03, ADR 0032).
+#[tauri::command]
+pub async fn start_merge_pdfs(app: AppHandle) -> Result<(), IpcError> {
+    blocking(move || {
+        let worker = app.state::<Documents>().worker_path();
+        app.state::<MergeManager>().start(worker)
+    })
+    .await
+}
+
+/// Shows the system multi-select PDF open dialog and prepares each chosen file in the merge
+/// worker (B5-03, ADR 0032). Paths stay in the main process; `None` if the dialog was cancelled.
+#[tauri::command]
+pub async fn add_merge_sources(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<Option<MergeAddOutcome>, IpcError> {
+    let Some(paths) = file_dialog::pick_merge_sources(&window).await? else {
+        return Ok(None);
+    };
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let ui_strings = *app.state::<&'static crate::strings::Strings>();
+    blocking(move || {
+        let documents = app.state::<Documents>();
+        app.state::<MergeManager>()
+            .add_paths(
+                paths,
+                &|path| documents.has_unsaved_for_path(path),
+                ui_strings.untitled_bookmark,
+            )
+            .map(Some)
+    })
+    .await
+}
+
+/// Supplies a password for the pending encrypted merge source (`Some`), or skips it (`None`),
+/// and continues preparing any remaining queued files (B5-03, ADR 0032).
+#[tauri::command]
+pub async fn unlock_merge_source(
+    app: AppHandle,
+    args: MergeUnlockArgs,
+) -> Result<MergeAddOutcome, IpcError> {
+    let ui_strings = *app.state::<&'static crate::strings::Strings>();
+    blocking(move || {
+        let documents = app.state::<Documents>();
+        app.state::<MergeManager>().unlock(
+            args,
+            &|path| documents.has_unsaved_for_path(path),
+            ui_strings.untitled_bookmark,
+        )
+    })
+    .await
+}
+
+/// Removes one source from the active merge session and drops its copy from the worker (B5-03).
+#[tauri::command]
+pub async fn remove_merge_source(app: AppHandle, args: MergeRemoveArgs) -> Result<(), IpcError> {
+    blocking(move || app.state::<MergeManager>().remove(args)).await
+}
+
+/// Shows the Save dialog (refusing any source file), appends each source in order with progress
+/// updates, writes the merged PDF cleanly, opens it in a new tab, and verifies the sensitive
+/// document identifier when requested (B5-03, ADR 0032). Returns `None` if Save was cancelled.
+#[tauri::command]
+pub async fn run_merge_pdfs(
+    app: AppHandle,
+    window: WebviewWindow,
+    args: MergeRunArgs,
+    on_progress: Channel<MergeProgressEvent>,
+) -> Result<Option<MergeResult>, IpcError> {
+    args.validate().map_err(|error| IpcError {
+        code: ErrorCode::InvalidArgument,
+        message: error.to_string(),
+    })?;
+    let ui_strings = *app.state::<&'static crate::strings::Strings>();
+    let plan = {
+        let app = app.clone();
+        let args = args.clone();
+        blocking(move || app.state::<MergeManager>().plan_save(&args)).await?
+    };
+
+    let suggested = ui_strings.merged_pdf_file_name(&plan.first_stem);
+    let destination = loop {
+        let Some(path) = file_dialog::save_merged_pdf_file(&window, suggested.clone()).await?
+        else {
+            return Ok(None);
+        };
+        if !plan
+            .source_paths
+            .iter()
+            .any(|source| documents::same_file(source, &path))
+        {
+            break path;
+        }
+        rfd::AsyncMessageDialog::new()
+            .set_level(rfd::MessageLevel::Info)
+            .set_title(ui_strings.merge_same_file_title)
+            .set_description(ui_strings.merge_same_file_message)
+            .set_buttons(rfd::MessageButtons::Ok)
+            .set_parent(&window)
+            .show()
+            .await;
+    };
+
+    let written = {
+        let app = app.clone();
+        let destination = destination.clone();
+        blocking(move || {
+            let fonts = app.state::<Documents>().fonts();
+            app.state::<MergeManager>().run(
+                &args,
+                &destination,
+                &fonts,
+                ui_strings.untitled_bookmark,
+                &|event| {
+                    let _ = on_progress.send(event);
+                },
+            )
+        })
+        .await?
+    };
+
+    // Open the merged file in a new tab and, when marked sensitive, verify that the new tab's
+    // worker reads back the exact identifier generated by the main process (ADR 0032).
+    let sensitive_mark_failed = {
+        let app = app.clone();
+        let destination = destination.clone();
+        let expected_id = written.expected_identifier;
+        blocking(move || {
+            let tabs = app
+                .state::<Documents>()
+                .add(std::slice::from_ref(&destination), &|event| {
+                    report(&app, event)
+                });
+            let mut actual_id = None;
+            if let Some(&tab) = tabs.first() {
+                app.state::<Documents>()
+                    .load(tab, &|event| report(&app, event));
+                after_tabs_changed(&app);
+                actual_id = app.state::<Documents>().tab_identifier(tab);
+            }
+            if let Some(expected) = expected_id {
+                let name = documents::display_name(&destination);
+                let ok = merge_pdfs::verify_and_record_sensitive(
+                    actual_id,
+                    expected,
+                    &app.state::<SensitiveFiles>(),
+                    &name,
+                );
+                Ok(!ok)
+            } else {
+                Ok(false)
+            }
+        })
+        .await?
+    };
+
+    Ok(Some(MergeResult {
+        pages: written.pages,
+        sensitive_mark_failed,
+    }))
+}
+
+/// Cancels an in-progress merge between sources, or closes the active merge session and ends its
+/// dedicated worker (B5-03, ADR 0032).
+#[tauri::command]
+pub async fn cancel_merge_pdfs(app: AppHandle) -> Result<(), IpcError> {
+    blocking(move || {
+        app.state::<MergeManager>().cancel();
+        Ok(())
+    })
+    .await
+}
+
 /// Asks for a picture (PNG or JPEG) in the system's open dialog and makes it into what a stamp
 /// of `doc` is made of (B2-08, docs/architecture/annotations.md). The path stays in the main
 /// process: the file is opened here, read-only, and the document's worker, which keeps only its
@@ -2757,6 +3033,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     let app = window.app_handle();
     if matches!(event, WindowEvent::Destroyed) {
         app.state::<SpeechService>().stop();
+        app.state::<MergeManager>().cancel();
         return;
     }
     if let WindowEvent::CloseRequested { api, .. } = event {

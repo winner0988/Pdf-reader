@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 
 use ipc_contract::limits::{
-    MAX_DOCUMENT_BYTES, MAX_JPEG_BYTES, MAX_NEW_PASSWORD_BYTES, MAX_PAGE_COUNT, MAX_PASSWORD_BYTES,
-    MAX_PNG_BYTES, MAX_SOURCE_BYTES,
+    MAX_DOCUMENT_BYTES, MAX_JPEG_BYTES, MAX_NEW_PASSWORD_BYTES, MAX_OUTLINE_DEPTH,
+    MAX_OUTLINE_ITEMS, MAX_PAGE_COUNT, MAX_PASSWORD_BYTES, MAX_PNG_BYTES, MAX_SOURCE_BYTES,
 };
 use ipc_contract::raster::check_region;
 use ipc_contract::types::{
@@ -79,6 +79,7 @@ mod create;
 mod crop;
 mod deskew;
 mod docx;
+mod edit_text;
 mod forms;
 mod identifier;
 mod merge_annotations;
@@ -96,6 +97,8 @@ mod searchable_copy;
 pub use create::{Created, PdfBuilder};
 pub use identifier::write_identifier;
 pub use ocr::OcrKnown;
+pub use outline::{MergedOutlineEntry, SourceOutlineInput, build_merged_outline};
+pub use recognised_text::is_app_glyphless_font;
 pub use searchable_copy::SearchableCopy;
 
 pub mod links;
@@ -240,6 +243,10 @@ pub enum EngineError {
     CorruptedPageTree,
     #[error("the page labels tree is corrupted")]
     CorruptedPageLabels,
+    /// An edit changed the page and then found it not as it should be (B7-13): the document is
+    /// opened again without it.
+    #[error("the edit did not come out as it should: {0}")]
+    EditNotVerified(&'static str),
     #[error("MuPDF: {0}")]
     MuPdf(#[from] mupdf::Error),
 }
@@ -332,6 +339,18 @@ pub struct PdfDocument {
 }
 
 impl PdfDocument {
+    /// Creates a new empty PDF document in memory (B5-03, ADR 0032).
+    pub fn new_blank() -> Result<Self, EngineError> {
+        Ok(Self {
+            doc: MuPdfDocument::new(),
+            owner: false,
+            ocr: ocr::OcrPages::new(),
+            removed: redaction::Removed::default(),
+            text_cache: RefCell::new(crate::text_cache::TextCache::new()),
+            redaction_groups: redaction::RedactionGroups::default(),
+        })
+    }
+
     /// Opens a PDF from memory. Encrypted documents are refused (not supported in the MVP).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, EngineError> {
         Self::open(bytes, None)
@@ -1453,6 +1472,37 @@ impl PdfDocument {
         })
     }
 
+    /// Writes a merged document whole without `/Info` or XMP `/Metadata` (B5-03, ADR 0032).
+    /// When `identifier` is `Some`, writes a fresh `/Info` dictionary containing only the app's
+    /// document identifier (ADR 0010).
+    pub fn write_merged(
+        &mut self,
+        identifier: Option<&[u8; 16]>,
+        out: &mut impl Write,
+    ) -> Result<u64, EngineError> {
+        let mut trailer = self.doc.trailer()?;
+        trailer.dict_delete("Info")?;
+        let mut catalog = self.doc.catalog()?;
+        catalog.dict_delete("Info")?;
+        crate::privacy::walk_objects(&self.doc, |dict| {
+            dict.dict_delete("Metadata")?;
+            Ok(())
+        })?;
+        if let Some(id) = identifier {
+            let mut info = self.doc.new_dict()?;
+            info.dict_put(
+                identifier::IDENTIFIER_KEY,
+                self.doc.new_string(&identifier::hex(id))?,
+            )?;
+            let info = self.doc.add_object(&info)?;
+            self.doc.trailer()?.dict_put("Info", info)?;
+        }
+        let mut options = PdfWriteOptions::default();
+        options.set_garbage(true);
+        options.set_encryption(Encryption::None);
+        write_limited(&self.doc, out, options)
+    }
+
     /// Whether the document is encrypted (MVP-16), with a password or only with permissions.
     pub fn is_encrypted(&self) -> bool {
         self.doc
@@ -1848,6 +1898,16 @@ pub struct PreparedSource {
     pub text_boxes: Vec<SourceTextBox>,
 }
 
+/// What `PdfDocument::prepare_merge_source` made of a PDF for multi-file merge (B5-03, ADR 0032).
+#[derive(Debug)]
+pub struct PreparedMergeSource {
+    pub source: PreparedSource,
+    pub outline: DocumentOutline,
+    pub encrypted: bool,
+    pub signed: bool,
+    pub has_identifier: bool,
+}
+
 impl PdfDocument {
     /// Opens `bytes`, a PDF the user chose to take pages from (with `password`, if it is
     /// encrypted), and makes the plain copy of it that its pages are later taken from (B2-06):
@@ -1860,6 +1920,23 @@ impl PdfDocument {
         bytes: &[u8],
         password: Option<&str>,
     ) -> Result<PreparedSource, EngineError> {
+        Self::prepare_source_inner(bytes, password, false).map(|prepared| prepared.source)
+    }
+
+    /// As [`prepare_source`](Self::prepare_source), plus the source's outline and whether it was
+    /// encrypted, signed, or marked with a document identifier (B5-03, ADR 0032).
+    pub fn prepare_merge_source(
+        bytes: &[u8],
+        password: Option<&str>,
+    ) -> Result<PreparedMergeSource, EngineError> {
+        Self::prepare_source_inner(bytes, password, true)
+    }
+
+    fn prepare_source_inner(
+        bytes: &[u8],
+        password: Option<&str>,
+        read_outline: bool,
+    ) -> Result<PreparedMergeSource, EngineError> {
         let source = PdfDocument::open(bytes, password)?;
         let pages = source.page_count()?;
         if pages == 0 {
@@ -1871,6 +1948,9 @@ impl PdfDocument {
         if !source.permissions().copy {
             return Err(EngineError::NotAllowed("taking pages out of the file"));
         }
+        let encrypted = source.is_encrypted();
+        let signed = source.is_signed();
+        let has_identifier = source.identifier().is_some();
         let security = source.active_content(ScanBudget::default());
         let mut options = PdfWriteOptions::default();
         options.set_garbage(true);
@@ -1881,12 +1961,23 @@ impl PdfDocument {
         let plain_doc = PdfDocument::from_bytes(&plain)?;
         let has_layers = plain_doc.has_layers();
         let text_boxes = merge_annotations::extract_source_text_boxes(&plain_doc)?;
-        Ok(PreparedSource {
-            bytes: plain,
-            pages,
-            security,
-            has_layers,
-            text_boxes,
+        let outline = if read_outline {
+            plain_doc.outline(MAX_OUTLINE_ITEMS as usize, MAX_OUTLINE_DEPTH)?
+        } else {
+            DocumentOutline::default()
+        };
+        Ok(PreparedMergeSource {
+            source: PreparedSource {
+                bytes: plain,
+                pages,
+                security,
+                has_layers,
+                text_boxes,
+            },
+            outline,
+            encrypted,
+            signed,
+            has_identifier,
         })
     }
 

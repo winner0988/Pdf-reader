@@ -429,8 +429,17 @@ test("the sidebar annotation list shows annotations, selects them on click/enter
   await page.getByRole("menuitem", { name: t.colors.yellow }).click();
   await expect(highlights).toHaveCount(1);
 
-  // 3. Add third annotation: a second note
-  await page.mouse.click(box.x + box.width / 2, box.y + (box.height * 2) / 3, { button: "right" });
+  // 3. Add third annotation: a second note (scroll down so 2/3 down the page stays inside the shorter canvas)
+  await page.locator('[data-region="canvas"]').evaluate((el) => {
+    el.scrollTop = el.scrollHeight / 3;
+  });
+  const scrolledBox = await firstPage(page).boundingBox();
+  if (!scrolledBox) throw new Error("the page is not on screen");
+  await page.mouse.click(
+    scrolledBox.x + scrolledBox.width / 2,
+    scrolledBox.y + (scrolledBox.height * 2) / 3,
+    { button: "right" },
+  );
   await page.getByRole("menuitem", { name: new RegExp(t.addNote.replace("…", "")) }).click();
   const noteDialog2 = page.getByRole("dialog", { name: t.noteDialog.addTitle });
   await noteDialog2.getByLabel(t.noteDialog.label).fill("Note two");
@@ -453,4 +462,174 @@ test("the sidebar annotation list shows annotations, selects them on click/enter
 
   // 7. Verify the sidebar list now has 2 items left
   await expect(items).toHaveCount(2);
+});
+
+test("a text box can become a callout, adjust its pointer, save with standard PDF entries, and reopen (B7-10)", async ({
+  launch,
+}) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-callout-"));
+  try {
+    const page = await launch(corpus("benign/mixed-text-zh-en.pdf"));
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+    await page.keyboard.press("Control+0");
+    await expect.poll(async () => (await firstPage(page).boundingBox())?.height ?? Infinity).toBeLessThan(700);
+
+    const sheet = await firstPage(page).boundingBox();
+    if (!sheet) throw new Error("the page is not on screen");
+
+    // 1. Place a text box on the right half so the default callout leader extends left cleanly.
+    await page.getByRole("button", { name: t.textBox, exact: true }).click();
+    await expect(page.locator("[data-page-drawing]")).toHaveCount(1);
+    await page.mouse.click(sheet.x + sheet.width * 0.55, sheet.y + sheet.height * 0.45);
+    const input = page.getByRole("textbox", { name: t.textBoxEditor.label });
+    await expect(input).toBeVisible();
+    await input.fill("Callout E2E");
+    await page.keyboard.press("Escape");
+    await expect(input).toHaveCount(0);
+
+    const textBoxes = page.locator("[data-page-annotations] [data-annotation=textBox]");
+    await expect(textBoxes).toHaveCount(1);
+
+    // 2. Select text box and click "加上引線" in its floating toolbar.
+    await textBoxes.first().focus();
+    const addCalloutBtn = page.getByRole("button", { name: t.addCallout, exact: true });
+    await expect(addCalloutBtn).toBeEnabled();
+    await addCalloutBtn.click();
+
+    await expect(textBoxes.first()).toHaveAttribute("data-callout", "true");
+    await expect(page.locator("[data-page-annotations][aria-busy]")).toHaveCount(0);
+
+    const tipHandle = page.locator('[data-callout-handle="tip"]');
+    const kneeHandle = page.locator('[data-callout-handle="knee"]');
+    await expect(tipHandle).toBeVisible();
+    await expect(kneeHandle).toBeVisible();
+
+    // 3. Move the pointer tip with keyboard (Shift+ArrowLeft = 10 pt) and verify handle shifts.
+    const tipBefore = await tipHandle.boundingBox();
+    if (!tipBefore) throw new Error("tip handle missing");
+    await tipHandle.focus();
+    await page.keyboard.press("Shift+ArrowLeft");
+    await expect(page.locator("[data-page-annotations][aria-busy]")).toHaveCount(0);
+    await expect
+      .poll(async () => (await tipHandle.boundingBox())?.x ?? tipBefore.x)
+      .toBeLessThan(tipBefore.x - 1);
+
+    // 4. Toggle arrow off and back on.
+    const arrowBtn = page.getByRole("button", { name: t.calloutArrow, exact: true });
+    await expect(arrowBtn).toHaveAttribute("aria-pressed", "true");
+    await arrowBtn.click();
+    await expect(arrowBtn).toHaveAttribute("aria-pressed", "false");
+    await arrowBtn.click();
+    await expect(arrowBtn).toHaveAttribute("aria-pressed", "true");
+
+    // 5. Save copy and inspect PDF dictionary entries per ISO 32000-1 Table 174 & privacy rules.
+    const copy = path.join(folder, "callout.pdf");
+    await page.keyboard.press("Control+Shift+S");
+    await answerFileDialog(page, { path: copy });
+    await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
+    await quit(page);
+
+    const saved = readFileSync(copy).toString("latin1");
+    expect(saved).toMatch(/\/Subtype\s*\/FreeText/);
+    expect(saved).toMatch(/\/IT\s*\/FreeTextCallout/);
+    expect(saved).toMatch(/\/CL\s*\[/);
+    expect(saved).toMatch(/\/LE\s*\/OpenArrow/);
+    expect(saved).toMatch(/\/RD\s*\[/);
+    expect(saved).not.toMatch(/\/T\s*[(<]/);
+    expect(saved).not.toMatch(/\/M\s*[(<]/);
+    expect(saved).not.toMatch(/\/(NM|CreationDate)\b/);
+
+    // 6. Reopen saved copy and confirm callout persists & filters under "callout" in sidebar.
+    const reopened = await launch(copy);
+    await expect(firstPage(reopened)).toHaveAttribute("data-state", "ready");
+    const reopenedCallout = reopened.locator('[data-page-annotations] [data-annotation=textBox][data-callout="true"]');
+    await expect(reopenedCallout).toHaveCount(1);
+
+    await reopened.getByRole("tab", { name: strings.sidebar.annotationsTab }).click();
+    await reopened.getByTestId("annotation-filter-select").selectOption("callout");
+    const options = reopened.getByRole("listbox", { name: strings.annotationsList.title }).getByRole("option");
+    await expect(options).toHaveCount(1);
+    await expect(options.first()).toContainText("Callout E2E");
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("a polygon can be drawn, its single vertex moved, saved, and reopened using only the keyboard (#785)", async ({
+  launch,
+}) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-poly-kbd-"));
+  try {
+    const page = await launch(corpus("benign/mixed-text-zh-en.pdf"));
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+    await page.keyboard.press("Control+0");
+    await expect.poll(async () => (await firstPage(page).boundingBox())?.height ?? Infinity).toBeLessThan(700);
+
+    // 1. Choose polygon shape tool and close menu with Esc
+    await page.getByRole("button", { name: t.shapeStyle }).click();
+    await page.getByRole("menuitemradio", { name: t.shapeKinds.polygon }).click();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(page.locator("[data-page-drawing='1']")).toBeVisible();
+
+    // 2. Press Enter to place cursor at page center, move with arrow keys, place 3 vertices with Space, finish with Enter
+    await page.keyboard.press("Enter");
+    await expect(page.locator("[data-poly-cursor]")).toBeVisible();
+
+    await page.keyboard.press("Space");
+    await expect(page.getByRole("contentinfo")).toContainText(t.polygonVertexPlaced(1));
+
+    for (let i = 0; i < 5; i++) await page.keyboard.press("Shift+ArrowRight");
+    await page.keyboard.press("Space");
+    await expect(page.getByRole("contentinfo")).toContainText(t.polygonVertexPlaced(2));
+
+    for (let i = 0; i < 5; i++) await page.keyboard.press("Shift+ArrowDown");
+    for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+ArrowLeft");
+    await page.keyboard.press("Space");
+    await expect(page.getByRole("contentinfo")).toContainText(t.polygonVertexPlaced(3));
+
+    await page.keyboard.press("Enter");
+    const polygons = page.locator("[data-page-annotations] [data-annotation=polygon]");
+    await expect(polygons).toHaveCount(1);
+
+    // 3. Exit shape tool, select polygon, Tab to vertex 2, move it with Shift+ArrowRight, Esc back to shape
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-page-drawing]")).toHaveCount(0);
+
+    await polygons.first().focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    const vertex2 = page.getByRole("button", { name: t.polygonVertex(2, 3) });
+    await expect(vertex2).toBeFocused();
+    const v2Before = await vertex2.boundingBox();
+    if (!v2Before) throw new Error("vertex 2 handle missing");
+
+    await page.keyboard.press("Shift+ArrowRight");
+    await expect(page.locator("[data-page-annotations][aria-busy]")).toHaveCount(0);
+    await expect.poll(async () => (await vertex2.boundingBox())?.x ?? v2Before.x).toBeGreaterThan(v2Before.x + 3);
+    await expect(vertex2).toBeFocused();
+
+    await page.keyboard.press("Escape");
+    await expect(polygons.first()).toBeFocused();
+
+    // 4. Save copy, inspect PDF, reopen, and verify polygon persists
+    const copy = path.join(folder, "poly-keyboard.pdf");
+    await page.keyboard.press("Control+Shift+S");
+    await answerFileDialog(page, { path: copy });
+    await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
+    await quit(page);
+
+    const saved = readFileSync(copy).toString("latin1");
+    expect(saved).toMatch(/\/Subtype\s*\/Polygon/);
+    expect(saved).toMatch(/\/Vertices\s*\[/);
+    expect(saved).not.toMatch(/\/T\s*[(<]/);
+    expect(saved).not.toMatch(/\/M\s*[(<]/);
+    expect(saved).not.toMatch(/\/(NM|CreationDate)\b/);
+
+    const reopened = await launch(copy);
+    await expect(firstPage(reopened)).toHaveAttribute("data-state", "ready");
+    await expect(reopened.locator("[data-page-annotations] [data-annotation=polygon]")).toHaveCount(1);
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
 });

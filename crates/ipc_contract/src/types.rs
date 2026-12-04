@@ -269,6 +269,109 @@ pub struct UnlockSourceArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub struct SourceId(pub u32);
 
+/// One source PDF held in the dedicated merge worker during a multi-file merge (B5-03, ADR 0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+pub struct MergeSourceId(pub u32);
+
+/// One prepared source PDF in the multi-file merge list (B5-03, ADR 0032): no paths, only
+/// display name, page count, outline stats, and warning flags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeSourceItem {
+    pub id: MergeSourceId,
+    /// File name for display only (never a path).
+    pub display_name: String,
+    /// Default bookmark title (file stem, cleaned).
+    pub default_title: String,
+    pub pages: u32,
+    pub outline_items: u32,
+    pub outline_max_depth: u16,
+    pub outline_truncated: bool,
+    pub encrypted: bool,
+    pub signed: bool,
+    pub sensitive: bool,
+    pub has_layers: bool,
+    /// True when the file is currently open in a tab with unsaved changes.
+    pub has_unsaved_changes: bool,
+}
+
+/// A file that could not be added to the multi-file merge list (B5-03, ADR 0032).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeSkippedSource {
+    /// File name for display only (never a path).
+    pub display_name: String,
+    pub code: ErrorCode,
+}
+
+/// An encrypted source waiting for its password before being added to the merge list (B5-03).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergePasswordPrompt {
+    /// File name for display only (never a path).
+    pub display_name: String,
+    /// True when the previous password attempt was wrong.
+    pub wrong_password: bool,
+}
+
+/// Outcome of adding files or unlocking a pending encrypted source for merge (B5-03, ADR 0032).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeAddOutcome {
+    pub added: Vec<MergeSourceItem>,
+    pub skipped: Vec<MergeSkippedSource>,
+    pub needs_password: Option<MergePasswordPrompt>,
+}
+
+/// Arguments of `unlock_merge_source` (B5-03, ADR 0032): `None` skips the pending encrypted file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MergeUnlockArgs {
+    pub password: Option<Password>,
+}
+
+/// Arguments of `remove_merge_source` (B5-03, ADR 0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MergeRemoveArgs {
+    pub source: MergeSourceId,
+}
+
+/// One source in the order chosen for merging, with its bookmark title (B5-03, ADR 0032).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MergeSourceOrder {
+    pub source: MergeSourceId,
+    pub title: String,
+}
+
+/// Arguments of `run_merge_pdfs` (B5-03, ADR 0032).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MergeRunArgs {
+    pub sources: Vec<MergeSourceOrder>,
+    pub include_source_bookmark: bool,
+    pub mark_sensitive: bool,
+}
+
+/// Progress updates sent on the `run_merge_pdfs` channel (B5-03, ADR 0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum MergeProgressEvent {
+    Appending { current: u32, total: u32 },
+    Writing,
+}
+
+/// Outcome of `run_merge_pdfs` when the merged file was written (B5-03, ADR 0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeResult {
+    pub pages: u32,
+    /// True when the user asked to mark the merged file as sensitive, but reading the new file
+    /// back did not find the expected identifier: the file was NOT added to `sensitive.json`.
+    pub sensitive_mark_failed: bool,
+}
+
 /// What `pick_pages_source` tells of the file the user chose (B2-06).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -591,6 +694,18 @@ pub struct LineEnds {
     pub to: Point,
 }
 
+/// A callout leader line attached to a text box (`FreeText` with `/IT /FreeTextCallout`, B7-10):
+/// 2 points (`[tip, anchor]`) or 3 points (`[tip, knee, anchor]`) in page space, with an optional
+/// open arrowhead (`/LE /OpenArrow` vs `/LE /None`) at `points[0]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CalloutLine {
+    /// 2 points (`[tip, anchor]`) or 3 points (`[tip, knee, anchor]`) in page space.
+    pub points: Vec<Point>,
+    /// Whether an open arrowhead (`/LE /OpenArrow`) is drawn at `points[0]`.
+    pub arrow: bool,
+}
+
 /// A geometric shape annotation on a page (B4-05, B7-10): rectangle, ellipse, line/arrow,
 /// polygon, or polyline.
 ///
@@ -767,11 +882,15 @@ pub enum Edit {
     /// the size, colour and alignment of `style`. Lines are broken at `\n` and where the box is
     /// not wide enough. The words and the font are checked when they are prepared (see the
     /// `font…` and `textNotSupported` error codes), so this edit does not need the font again.
+    /// When `callout` is given (B7-10), attaches a callout leader line (`/IT /FreeTextCallout`).
     AddTextBox {
         page: u32,
         rect: Rect,
         model: TextBoxModelId,
         style: TextBoxStyle,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        callout: Option<CalloutLine>,
     },
     /// Gives the text box `annotation` of page `page` another `style`, and other words if `model`
     /// is given (what `prepare_text_box` made of them and their font); without it, the words and
@@ -785,6 +904,15 @@ pub enum Edit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         rect: Option<Rect>,
+    },
+    /// Adds, updates, or removes the callout leader line of text box `annotation` on page `page`
+    /// (`Some` attaches `/IT /FreeTextCallout` with `/CL`, `/LE`, `/RD`; `None` reverts to a plain
+    /// `/IT /FreeTextTypeWriter` text box) (B7-10).
+    #[serde(rename_all = "camelCase")]
+    SetTextBoxCallout {
+        page: u32,
+        annotation: AnnotationId,
+        callout: Option<CalloutLine>,
     },
     /// Moves and resizes the drawing or stamp `annotation` of page `page` to `rect`, which is a
     /// rectangle as `PageAnnotation::rect` lists it (B2-08). A drawing keeps the thickness of
@@ -935,6 +1063,235 @@ pub enum Edit {
         expected: String,
         text: String,
     },
+    /// Replaces the line of page text `line` of `page` (0-based), as `get_text_lines` listed it,
+    /// with `text`, after checking that the line still says `expected` (B7-13, #750, ADR 0036).
+    /// The line's glyphs are taken out of the page's content and `text` is written in their
+    /// place: from where the line starts, in its direction, size and colour. It is set in the
+    /// line's own font when `model` is `None`, else in the font of `model`, what
+    /// `prepare_text_line` prepared (a subset of an installed font, as for a text box).
+    #[serde(rename_all = "camelCase")]
+    EditTextLine {
+        page: u32,
+        line: u32,
+        expected: String,
+        text: String,
+        model: Option<TextBoxModelId>,
+        /// In-memory OCR lines of a scanned page without a text layer (ADR 0037, #751).
+        /// Filled in by the main process from `GetOcrPageText` and persisted in undo history and
+        /// the crash recovery journal so replay is deterministic without memory OCR. Never sent
+        /// by the frontend (`apply_edit` refuses it if present).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(skip)]
+        ocr_lines: Option<Vec<TextLine>>,
+    },
+}
+
+/// The font of a line of page text, as far as the page tells (B7-13, #750, ADR 0036): what the
+/// main process looks for among the installed fonts when the line's own font cannot set the new
+/// words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EditableLineFont {
+    /// The font's name in the file without a subset's `ABCDEF+` tag (display text; may be empty).
+    pub name: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub serif: bool,
+    pub monospaced: bool,
+}
+
+/// Why a line of page text cannot be edited (B7-13, #750; B7-14, #751; ADR 0036). The page is not changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum EditableLineRefusal {
+    /// Set in a Type 3 font, whose glyphs are drawn by the file's own content.
+    Type3Font,
+    /// The font does not say which characters some of its glyphs are (a custom encoding without
+    /// a `ToUnicode` map).
+    UnknownCharacters,
+    /// Written vertically.
+    Vertical,
+    /// Not simply filled: invisible (`3 Tr`), outlined (`1`, `2 Tr`) or clipping (`4`–`7 Tr`).
+    RenderMode,
+    /// Its glyphs cannot be placed again: their matrix is degenerate, or they could not be told
+    /// apart in the page's content.
+    Unplaceable,
+    /// Scanned page whose image format is not supported (only 8-bit Gray/RGB JPEG or Flate and
+    /// 1-bit Gray raw or Flate without masks or non-default `/Decode`, B7-14, #751).
+    ScanImageFormat,
+    /// Scanned page whose image placement is not supported (must have one image XObject drawn once,
+    /// no Form XObjects, and only multiples of 90° rotation without shear, B7-14, #751).
+    ScanImageLayout,
+    /// Line on a scanned page is tilted or sheared rather than axis-aligned (B7-14, #751).
+    ScanLineSkewed,
+    /// Scanned page image exceeds the worker's pixel or side-length limits (B7-14, #751).
+    ScanImageTooLarge,
+}
+
+/// One line of the text on a page, as "edit text" can change it (B7-13, #750; B7-14, #751; ADR 0036):
+/// a run of glyphs on one baseline in one font, size and colour, or an invisible `3 Tr` line on a
+/// scanned page image. Positions are in page space (points from the top left of the page as shown).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EditableLine {
+    /// Numbers the lines of the page as it is now, in reading order.
+    pub id: u32,
+    /// What the line says (cleaned display text).
+    pub text: String,
+    pub rect: Rect,
+    /// Upper corners on the ascender side, `ul` where the line starts.
+    pub quad: Quad,
+    /// The size of the text, in points.
+    pub size: f32,
+    pub color: Rgb,
+    pub font: EditableLineFont,
+    /// How far from where the line starts, in points along it, there is room before other text or
+    /// the edge of the page: a longer line may cover what lies beyond.
+    pub room: f32,
+    /// Whether this line comes from an invisible `3 Tr` text layer on a scanned page image
+    /// (B7-14, #751): editing fills the image behind it with paper colour and draws visible text
+    /// in an installed font.
+    pub scanned: bool,
+    /// Why the line cannot be changed; `None` when it can.
+    pub refusal: Option<EditableLineRefusal>,
+}
+
+/// Why no line of a page can be edited (B7-13, #750; B7-14, #751; ADR 0036; ADR 0037).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum EditableLinesUnusable {
+    /// The document is signed.
+    Signed,
+    /// The author's permissions (`/P`) forbid changing it.
+    NotAllowed,
+    /// The scanned page is still queued or being recognised by OCR (ADR 0037, #751).
+    OcrWaiting,
+    /// OCR failed on this scanned page (ADR 0037, #751).
+    OcrFailed,
+    /// OCR timed out on this scanned page (ADR 0037, #751).
+    OcrTimedOut,
+}
+
+/// The lines of text of one page that "edit text" lists, or why none can be edited (B7-13,
+/// #750, ADR 0036; ADR 0037).
+#[derive(Debug, Clone, PartialEq, TS)]
+#[ts(tag = "status", rename_all = "camelCase")]
+pub enum EditableLinesPage {
+    #[ts(rename_all = "camelCase")]
+    Usable {
+        lines: Vec<EditableLine>,
+        /// True when the listed lines come from in-memory OCR text (ADR 0037, #751): editing any
+        /// line also writes the page's other recognised lines into an invisible `3 Tr` text layer
+        /// in the same edit.
+        memory_ocr: bool,
+    },
+    Unusable {
+        reason: EditableLinesUnusable,
+    },
+}
+
+/// Chooses the representation of [`EditableLinesPage`] by format, as for [`RecognisedWordsPage`]:
+/// tagged for JSON to the frontend, externally tagged for postcard to and from the worker.
+mod editable_lines_page_serde {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{EditableLine, EditableLinesPage, EditableLinesUnusable};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(tag = "status", rename_all = "camelCase")]
+    enum Tagged {
+        #[serde(rename_all = "camelCase")]
+        Usable {
+            lines: Vec<EditableLine>,
+            #[serde(default)]
+            memory_ocr: bool,
+        },
+        Unusable {
+            reason: EditableLinesUnusable,
+        },
+    }
+
+    #[derive(Serialize, Deserialize)]
+    enum Compact {
+        Usable {
+            lines: Vec<EditableLine>,
+            memory_ocr: bool,
+        },
+        Unusable {
+            reason: EditableLinesUnusable,
+        },
+    }
+
+    macro_rules! convert {
+        ($from:ident => $to:ident) => {
+            impl From<$from> for $to {
+                fn from(value: $from) -> Self {
+                    match value {
+                        $from::Usable { lines, memory_ocr } => $to::Usable { lines, memory_ocr },
+                        $from::Unusable { reason } => $to::Unusable { reason },
+                    }
+                }
+            }
+        };
+    }
+    convert!(EditableLinesPage => Tagged);
+    convert!(EditableLinesPage => Compact);
+    convert!(Tagged => EditableLinesPage);
+    convert!(Compact => EditableLinesPage);
+
+    impl Serialize for EditableLinesPage {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            if serializer.is_human_readable() {
+                Tagged::from(self.clone()).serialize(serializer)
+            } else {
+                Compact::from(self.clone()).serialize(serializer)
+            }
+        }
+    }
+
+    impl<'de> Deserialize<'de> for EditableLinesPage {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            if deserializer.is_human_readable() {
+                Tagged::deserialize(deserializer).map(Into::into)
+            } else {
+                Compact::deserialize(deserializer).map(Into::into)
+            }
+        }
+    }
+}
+
+/// Arguments of `prepare_text_line` (B7-13, #750, ADR 0036): which line, what it says now, the
+/// words to put in its place, and, when the user chose one, the installed font to set them in.
+/// Any other field is rejected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrepareTextLineArgs {
+    pub doc: DocumentId,
+    pub page: u32,
+    pub line: u32,
+    pub expected: String,
+    pub text: String,
+    /// A font of the list `get_fonts` gave; `None` lets the app choose: the line's own font when
+    /// it can set the words, else the closest installed one.
+    pub font: Option<FontId>,
+}
+
+/// What `prepare_text_line` came to (B7-13, #750, ADR 0036).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedTextLine {
+    /// The prepared font to name in `Edit::EditTextLine`; `None` when the line's own font sets
+    /// the words.
+    pub model: Option<TextBoxModelId>,
+    /// The name of the font the words will be set in.
+    pub font_name: String,
+    /// Neither the line's own font nor one of its family installed here: the editor says so
+    /// (「已替代」).
+    pub substituted: bool,
+    /// The font's licence lets a document with it be viewed and printed only.
+    pub view_only: bool,
+    /// How long the new words are, in points along the line.
+    pub width: f32,
 }
 
 /// One invisible (`3 Tr`) OCR word on a page that can be corrected in place (B7-12, #749, ADR 0036).
@@ -1360,6 +1717,10 @@ pub struct PageAnnotation {
     /// Whether a rectangle or polygon uses the cloudy border effect (`/BE << /S /C /I 1 >>`, B7-10).
     #[serde(default)]
     pub shape_cloudy: bool,
+    /// The callout leader line of a text box in page space, if it is a callout (`FreeTextCallout`, B7-10).
+    #[serde(default)]
+    #[ts(optional)]
+    pub callout: Option<CalloutLine>,
 }
 
 /// How a picture stamp is turned (B3-01), for the page to draw its outline: the picture is
@@ -3191,6 +3552,7 @@ pub enum AnnotationSummaryKind {
     Squiggly,
     Note,
     TextBox,
+    Callout,
     Ink,
     Stamp,
     Rectangle,

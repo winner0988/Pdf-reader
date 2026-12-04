@@ -673,6 +673,64 @@ def benign_scanned_noisy() -> bytes:
     return doc.build()
 
 
+SCANNED_LAYER_JPEG_LINES = ["Invoice 2026", "Total due 100"]
+
+
+def benign_scanned_text_layer_jpeg() -> bytes:
+    """Beige-paper JPEG scan (8x8 DC blocks) with an aligned 3 Tr Helvetica text layer (#751)."""
+    doc = Document("scanned-text-layer-jpeg")
+    width, height = 1224, 1584  # 612 x 792 pt at 144 dpi (2 px/pt; multiples of 8)
+    paper = (240, 232, 212)
+    ink = (32, 28, 24)
+
+    def pixel(x: int, y: int) -> tuple[int, int, int]:
+        # Line 1 ("Invoice 2026" at PDF y=680, 20 Tf): page y ~ 97.6..116.1 -> px y 200..224, x 144..368
+        if 200 <= y < 224 and 144 <= x < 368 and ((x - 144) // 8) % 2 == 0:
+            return ink
+        # Line 2 ("Total due 100" at PDF y=600, 20 Tf): page y ~ 177.6..196.1 -> px y 360..384, x 144..384
+        if 360 <= y < 384 and 144 <= x < 384 and ((x - 144) // 8) % 2 == 0:
+            return ink
+        return paper
+
+    image = doc.pdf.add_stream(
+        f"/Type /XObject /Subtype /Image /Width {width} /Height {height} "
+        "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode",
+        dc_only_jpeg(width, height, pixel),
+    )
+    content = (
+        b"q 612 0 0 792 0 0 cm /Im1 Do Q\n"
+        b"BT /F1 20 Tf 3 Tr 72 680 Td (Invoice 2026) Tj ET\n"
+        b"BT /F1 20 Tf 3 Tr 72 600 Td (Total due 100) Tj ET\n"
+    )
+    doc.add_pages([Page(
+        extra_content=content,
+        resources=f"/XObject << /Im1 {image} 0 R >> ",
+    )])
+    return doc.build()
+
+
+def benign_scanned_text_layer_1bit() -> bytes:
+    """1-bit Flate monochrome scan with an aligned 3 Tr Helvetica text layer (#751)."""
+    doc = Document("scanned-text-layer-1bit")
+    width, height = 1224, 1584  # 612 x 792 pt at 144 dpi (2 px/pt)
+    raw = scan_image(SCANNED_LINES, width=width, height=height, cell=4, x=144, y=200, leading=160)
+    image = doc.pdf.add_stream(
+        f"/Type /XObject /Subtype /Image /Width {width} /Height {height} "
+        "/ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode",
+        zlib_stored(raw),
+    )
+    content = (
+        b"q 612 0 0 792 0 0 cm /Im1 Do Q\n"
+        b"BT /F1 21 Tf 3 Tr 72 678 Td (PRIVACY FIRST) Tj ET\n"
+        b"BT /F1 21 Tf 3 Tr 72 598 Td (SECRET PAPER) Tj ET\n"
+    )
+    doc.add_pages([Page(
+        extra_content=content,
+        resources=f"/XObject << /Im1 {image} 0 R >> ",
+    )])
+    return doc.build()
+
+
 # RC4 and the standard security handler, revision 2 (PDF 1.7, 7.6.3). The AES-256 handler
 # (revision 6) and signatures follow below, also with the standard library only (QA-04).
 PASSWORD_PADDING = bytes.fromhex(
@@ -1685,6 +1743,80 @@ def malicious_annotations_action() -> bytes:
         ],
         annots=[hl, note, ink, stamp, tb, malicious_hl],
     ))
+    return doc.build()
+
+
+def malicious_outline_actions() -> bytes:
+    """Outline items carrying JavaScript, Launch, GoToR, URI, chained /Next, /C and /F (#440)."""
+    doc = Document("outline-actions")
+    doc.reserve_pages(2)
+    doc.set_page(0, Page(lines=[(72, 720, 16, "Outline actions sample - Page 1")]))
+    doc.set_page(1, Page(lines=[(72, 720, 16, "Outline actions sample - Page 2")]))
+
+    root = doc.pdf.reserve()
+    items = [
+        (pdf_string("JS Bookmark"),
+         "/A << /S /JavaScript /JS (app.alert\\(1\\)) >>"),
+        (pdf_string("Launch Bookmark"),
+         "/A << /S /Launch /F (nonexistent-program-for-test.exe) >>"),
+        (pdf_string("GoToR Bookmark"),
+         "/A << /S /GoToR /F (other.pdf) /D [0 /Fit] >>"),
+        (pdf_string("URI Bookmark"),
+         "/A << /S /URI /URI (https://example.invalid/outline) >>"),
+        (pdf_string("Chained URI Next JS"),
+         "/A << /S /URI /URI (https://example.invalid/chain) "
+         "/Next << /S /JavaScript /JS (app.alert\\(2\\)) >> >> /C [1 0 0] /F 2"),
+        (pdf_string("Chained GoTo Next JS"),
+         f"/A << /S /GoTo /D [{doc.page_nums[1]} 0 R /Fit] "
+         "/Next << /S /JavaScript /JS (app.alert\\(3\\)) >> >>"),
+        (pdf_string("Valid Jump"),
+         f"/Dest [{doc.page_nums[1]} 0 R /Fit]"),
+    ]
+    nums = [doc.pdf.reserve() for _ in items]
+    for i, (title, extra) in enumerate(items):
+        parts = [f"/Title {title}", f"/Parent {root} 0 R"]
+        if i > 0:
+            parts.append(f"/Prev {nums[i - 1]} 0 R")
+        if i + 1 < len(items):
+            parts.append(f"/Next {nums[i + 1]} 0 R")
+        parts.append(extra)
+        doc.pdf.set(nums[i], f"<< {' '.join(parts)} >>")
+    doc.pdf.set(
+        root,
+        f"<< /Type /Outlines /First {nums[0]} 0 R /Last {nums[-1]} 0 R /Count {len(nums)} >>",
+    )
+    doc.catalog_extra = f" /Outlines {root} 0 R /PageMode /UseOutlines"
+    return doc.build()
+
+
+def malicious_link_uri_next() -> bytes:
+    """Page links with allowed https URIs whose /Next chains dangerous actions (#795)."""
+    doc = Document("link-uri-next")
+    doc.reserve_pages(1)
+    single_next = link(
+        doc,
+        (72, 690, 540, 712),
+        f"{uri_action(b'https://example.invalid/one')} "
+        "/Next << /S /Launch /F (does-not-exist.example.exe) >>",
+    )
+    array_next = link(
+        doc,
+        (72, 650, 540, 672),
+        f"{uri_action(b'https://example.invalid/two')} "
+        "/Next [ << /S /JavaScript /JS (app.alert\\(1\\)) >> "
+        f"<< /S /GoTo /D [{doc.page_nums[0]} 0 R /Fit] >> ]",
+    )
+    doc.set_page(
+        0,
+        Page(
+            lines=[
+                (72, 740, 14, "link-uri-next"),
+                (72, 696, 12, "https://example.invalid/one (/Next Launch dict)"),
+                (72, 656, 12, "https://example.invalid/two (/Next [JavaScript, GoTo])"),
+            ],
+            annots=[single_next, array_next],
+        ),
+    )
     return doc.build()
 
 
@@ -2913,6 +3045,14 @@ SAMPLES = [
     Sample("benign/scanned-noisy.pdf", benign_scanned_noisy,
            "A scan: two lines of text (PRIVACY FIRST, SECRET PAPER) with isolated noise dots.",
            "Denoised and recognised by OCR (B6-11).", 1),
+    Sample("benign/scanned-text-layer-jpeg.pdf", benign_scanned_text_layer_jpeg,
+           "A beige-paper JPEG scan (8x8 dark text blocks) with an aligned 3 Tr invisible text layer (#751).",
+           "Edit Text lists both lines as scanned lines and replaces one in place on the beige paper.", 1,
+           text=SCANNED_LAYER_JPEG_LINES),
+    Sample("benign/scanned-text-layer-1bit.pdf", benign_scanned_text_layer_1bit,
+           "A 1-bit Flate monochrome scan with an aligned 3 Tr invisible text layer (#751).",
+           "Edit Text lists both lines as scanned lines and replaces one in place without altering outside pixels.", 1,
+           text=SCANNED_LINES),
     Sample("benign/encrypted-rc4-40.pdf", benign_encrypted,
            "Encrypted with the standard handler (RC4 40-bit, R2); user password 'user', owner password 'owner'.",
            "Asks for a password (MVP-16): 'user' or 'owner' opens it, any other is refused.", 1),
@@ -3112,6 +3252,10 @@ SAMPLES = [
            "Source file with five app annotations and an additional highlight carrying a malicious action.",
            "Carried annotations are recreated cleanly without the malicious action; finding reported.", 1,
            ["javaScript"]),
+    Sample("malicious/outline-actions.pdf", malicious_outline_actions,
+           "Outline items carrying JavaScript, Launch, GoToR, URI, chained /Next, /C and /F (#440).",
+           "Merged outline strips all actions, colors and styles while keeping titles and page jumps; findings reported.", 2,
+           ["javaScript", "launch", "remoteGoTo"]),
     Sample("malicious/attachment-exe.pdf", malicious_attachment_exe,
            "An embedded file with executable name (payload.exe).",
            "App flags as dangerous type (.exe); asks extra confirmation before saving; finding reported.", 1,
@@ -3170,6 +3314,10 @@ SAMPLES = [
     Sample("malicious/link-long-url.pdf",
            lambda: link_scheme_sample("link-long-url", LONG_URL, "10,000-character URL"),
            "https link with a 10,000-character URL.", "Confirmation dialog shows the whole URL (scrollable).", 1),
+    Sample("malicious/link-uri-next.pdf", malicious_link_uri_next,
+           "Allowed https URI link annotations whose /Next carries Launch (dict) or [JavaScript, GoTo] (array) (#795).",
+           "Sanitizing keeps both web links, drops /Launch and /JavaScript from /Next, and keeps /GoTo; findings reported.", 1,
+           ["javaScript", "launch"]),
     # malformed
     Sample("malformed/truncated.pdf", malformed_truncated, "multi-page-10.pdf cut at 60%.",
            "Opens with repair or reports corrupted; never crashes."),

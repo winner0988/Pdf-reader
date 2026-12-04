@@ -82,6 +82,13 @@ pub struct Strings {
     pub create_pdf_same_file_title: &'static str,
     pub create_pdf_same_file_message: &'static str,
 
+    pub merge_sources_dialog_title: &'static str,
+    pub merge_save_dialog_title: &'static str,
+    merge_file_suffix: &'static str,
+    pub merge_same_file_title: &'static str,
+    pub merge_same_file_message: &'static str,
+    pub untitled_bookmark: &'static str,
+
     pub explorer_create_too_many_title: &'static str,
     explorer_create_too_many_prefix: &'static str,
     explorer_create_too_many_suffix: &'static str,
@@ -120,6 +127,7 @@ pub struct Strings {
     kind_squiggly: &'static str,
     kind_note: &'static str,
     kind_text_box: &'static str,
+    kind_callout: &'static str,
     kind_ink: &'static str,
     kind_stamp: &'static str,
     kind_rectangle: &'static str,
@@ -310,6 +318,10 @@ impl Strings {
         format!("{stem}.pdf")
     }
 
+    pub fn merged_pdf_file_name(&self, stem: &str) -> String {
+        format!("{stem}{}", self.merge_file_suffix)
+    }
+
     pub fn explorer_create_too_many_message(&self, limit: usize) -> String {
         format!(
             "{}{limit}{}",
@@ -365,6 +377,7 @@ impl Strings {
             AnnotationSummaryKind::Squiggly => self.kind_squiggly,
             AnnotationSummaryKind::Note => self.kind_note,
             AnnotationSummaryKind::TextBox => self.kind_text_box,
+            AnnotationSummaryKind::Callout => self.kind_callout,
             AnnotationSummaryKind::Ink => self.kind_ink,
             AnnotationSummaryKind::Stamp => self.kind_stamp,
             AnnotationSummaryKind::Rectangle => self.kind_rectangle,
@@ -687,6 +700,13 @@ pub static ZH_TW: Strings = Strings {
     create_pdf_same_file_title: "請選擇其他檔案",
     create_pdf_same_file_message: "建立 PDF 不會改動原本的檔案。請選擇原檔以外的位置或檔名。",
 
+    merge_sources_dialog_title: "合併多個 PDF：選擇要加入的 PDF",
+    merge_save_dialog_title: "合併多個 PDF：選擇儲存位置",
+    merge_file_suffix: "（合併）.pdf",
+    merge_same_file_title: "請選擇其他檔案",
+    merge_same_file_message: "合併 PDF 不會改動原本的檔案。請選擇來源檔案以外的位置或檔名。",
+    untitled_bookmark: "（沒有標題）",
+
     explorer_create_too_many_title: "圖片數量超過上限",
     explorer_create_too_many_prefix: "一次最多只能使用 ",
     explorer_create_too_many_suffix: " 張圖片建立 PDF，請減少選取的圖片後再試一次。",
@@ -725,6 +745,7 @@ pub static ZH_TW: Strings = Strings {
     kind_squiggly: "波浪線標示",
     kind_note: "附註",
     kind_text_box: "文字方塊",
+    kind_callout: "圖說",
     kind_ink: "手繪線條",
     kind_stamp: "印章",
     kind_rectangle: "矩形",
@@ -910,6 +931,13 @@ pub static EN: Strings = Strings {
     create_pdf_same_file_title: "Please Choose Another File",
     create_pdf_same_file_message: "Creating a PDF does not modify the source files. Please choose a different location or filename.",
 
+    merge_sources_dialog_title: "Merge PDFs: Select PDF Files",
+    merge_save_dialog_title: "Merge PDFs: Choose Save Location",
+    merge_file_suffix: " (merged).pdf",
+    merge_same_file_title: "Please Choose Another File",
+    merge_same_file_message: "Merging PDFs does not modify the source files. Please choose a different location or filename.",
+    untitled_bookmark: "(Untitled)",
+
     explorer_create_too_many_title: "Image Limit Exceeded",
     explorer_create_too_many_prefix: "At most ",
     explorer_create_too_many_suffix: " images can be used to create a PDF at once. Please select fewer images and try again.",
@@ -948,6 +976,7 @@ pub static EN: Strings = Strings {
     kind_squiggly: "Squiggly",
     kind_note: "Note",
     kind_text_box: "Text box",
+    kind_callout: "Callout",
     kind_ink: "Drawing",
     kind_stamp: "Stamp",
     kind_rectangle: "Rectangle",
@@ -1217,6 +1246,12 @@ mod tests {
                 "create_pdf_same_file_message",
                 s.create_pdf_same_file_message,
             ),
+            ("merge_sources_dialog_title", s.merge_sources_dialog_title),
+            ("merge_save_dialog_title", s.merge_save_dialog_title),
+            ("merge_file_suffix", s.merge_file_suffix),
+            ("merge_same_file_title", s.merge_same_file_title),
+            ("merge_same_file_message", s.merge_same_file_message),
+            ("untitled_bookmark", s.untitled_bookmark),
             (
                 "explorer_create_too_many_title",
                 s.explorer_create_too_many_title,
@@ -1302,6 +1337,7 @@ mod tests {
             ("kind_squiggly", s.kind_squiggly),
             ("kind_note", s.kind_note),
             ("kind_text_box", s.kind_text_box),
+            ("kind_callout", s.kind_callout),
             ("kind_ink", s.kind_ink),
             ("kind_stamp", s.kind_stamp),
             ("kind_rectangle", s.kind_rectangle),
@@ -1457,6 +1493,7 @@ mod tests {
             s.searchable_copy_file_name("report"),
             s.signed_copy_file_name("report"),
             s.created_pdf_file_name("report"),
+            s.merged_pdf_file_name("report"),
             s.explorer_create_too_many_message(200),
             s.explorer_create_skipped_message(1, 1),
             s.explorer_create_skipped_message(2, 3),

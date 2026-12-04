@@ -162,6 +162,7 @@ export function AnnotationsListPanel({
           <option value="textMark">{t.filter.textMark}</option>
           <option value="note">{t.filter.note}</option>
           <option value="textBox">{t.filter.textBox}</option>
+          <option value="callout">{t.filter.callout}</option>
           <option value="ink">{t.filter.ink}</option>
           <option value="stamp">{t.filter.stamp}</option>
           <option value="shape">{t.filter.shape}</option>

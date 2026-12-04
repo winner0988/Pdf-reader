@@ -257,6 +257,7 @@ fn search_then_place_text_box_finds_new_text() {
             rect,
             model,
             style,
+            callout: None,
         },
     );
 

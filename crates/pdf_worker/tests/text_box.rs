@@ -624,7 +624,7 @@ fn a_model_is_a_few_kilobytes_and_is_set_again_in_other_documents_without_the_fo
     for size in [14.0, 28.0] {
         let mut doc = blank();
         let made = doc
-            .place_text_box(0, BOX, &model, &style(size))
+            .place_text_box(0, BOX, &model, &style(size), None)
             .expect("placed");
         assert!(!made.overflow);
         let page = render(&saved(&mut doc));
@@ -639,7 +639,7 @@ fn a_model_is_a_few_kilobytes_and_is_set_again_in_other_documents_without_the_fo
     let (mut one, mut two) = (blank(), blank());
     one.add_text_box(0, BOX, &spec(MIXED), &font(droid()))
         .expect("box");
-    two.place_text_box(0, BOX, &model, &style(24.0))
+    two.place_text_box(0, BOX, &model, &style(24.0), None)
         .expect("box");
     let ids = |doc: &PdfDocument| {
         doc.page_annotations(0)
@@ -664,7 +664,9 @@ fn the_model_and_the_style_are_read_back_from_the_saved_file() {
         align: TextAlign::Right,
     };
     let mut doc = blank();
-    let made = doc.place_text_box(0, BOX, &model, &wanted).expect("placed");
+    let made = doc
+        .place_text_box(0, BOX, &model, &wanted, None)
+        .expect("placed");
     let reopened = PdfDocument::from_bytes(&saved(&mut doc)).expect("open");
     let id = reopened.page_annotations(0).expect("list")[0].id;
     let (read, style, overflow) = reopened.text_box(0, id).expect("a text box");
@@ -701,7 +703,7 @@ fn the_model_and_the_style_are_read_back_from_the_saved_file() {
     };
     let mut again = blank();
     again
-        .place_text_box(0, BOX, &read, &recoloured)
+        .place_text_box(0, BOX, &read, &recoloured, None)
         .expect("again");
     assert!(blue(&render(&saved(&mut again))) > 50);
 }
@@ -729,7 +731,7 @@ fn a_model_that_was_tampered_with_makes_no_text_box() {
     scripts.text = "\u{628}".to_owned();
     broken.push(("text that needs shaping", scripts));
     for (what, model) in broken {
-        let result = doc.place_text_box(0, BOX, &model, &style(12.0));
+        let result = doc.place_text_box(0, BOX, &model, &style(12.0), None);
         assert!(result.is_err(), "{what}");
     }
     assert!(
@@ -1273,7 +1275,7 @@ fn set_text_box_with_rect_updates_position_and_words_in_one_edit_and_replays_ide
 
     let apply_sequence = || {
         let mut doc = PdfDocument::from_bytes(&original).expect("open");
-        doc.place_text_box(0, BOX, &first_model, &first_style)
+        doc.place_text_box(0, BOX, &first_model, &first_style, None)
             .expect("place");
         let id = doc.page_annotations(0).expect("list")[0].id;
         doc.set_text_box(0, id, Some(&second_model), &second_style, Some(grown))

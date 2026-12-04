@@ -34,11 +34,13 @@ pub struct TextBoxes {
     next: u32,
 }
 
-/// The prepared words an edit puts in a box, if it does.
+/// The prepared words an edit puts on a page, in a box or in place of a line, if it does.
 fn used_by(edit: &Edit) -> Option<TextBoxModelId> {
     match edit {
         Edit::AddTextBox { model, .. } => Some(*model),
         Edit::SetTextBox { model, .. } => *model,
+        // The words of an edited line, when its own font cannot set them (B7-13).
+        Edit::EditTextLine { model, .. } => *model,
         _ => None,
     }
 }
@@ -149,6 +151,7 @@ mod tests {
                 color: Rgb { r: 0, g: 0, b: 0 },
                 align: TextAlign::Left,
             },
+            callout: None,
         }
     }
 

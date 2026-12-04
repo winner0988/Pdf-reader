@@ -17,21 +17,21 @@ use crate::text::{
 use crate::types::{
     AddSignatureImageArgs, AnnotationKind, AnnotationSummary, AnnotationSummaryItem,
     AnnotationSummaryKind, AttachmentInfo, AttachmentSource, BatchArgs, BatchOperation,
-    CompareTextArgs, CompareTextResult, CompressArgs, CropMargins, DecryptArgs, DocumentFontEntry,
-    DocumentFonts, DocumentInfo, DocumentProperties, Edit, EditArgs, EncryptArgs, ExportArgs,
-    ExportCompareTextArgs, ExportFormat, FindPersonalDataQuery, FindingKind, FontImport, FontInfo,
-    FormField, IndexSearchArgs, IndexSearchEvent, IndexSnippet, IpcError, LineEnds, LinkTarget,
-    NewLinkTarget, OcrLanguages, OcrProgress, OpenEvent, OutlineItem, OutlineResult,
-    PageAnnotation, PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs,
-    PageNumberFormat, PageSize, PageText, Password, PdfDate, PersonalDataMatch,
-    PersonalDataMatches, Point, PrepareSignatureStampArgs, PrepareTextBoxArgs, Quad, RasterRegion,
-    RecentFile, Rect, RedactionSummary, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs,
-    Restrictions, Rotation, SanitizeArgs, SanitizeOptions, SanitizeReport, SanitizeResult,
-    SaveAttachmentResult, SearchArgs, SearchHit, SearchableCopyArgs, SecurityReport, SensitiveArgs,
-    SensitiveFile, Settings, Shape, SignArgs, SignatureImageArgs, SignatureInfo, SignatureReport,
-    SignatureStatus, SigningFileKey, SigningKey, SpeakArgs, TextBoxInfo, TextBoxStyle,
-    TextDiffItem, TextLine, UndoArgs, UnlockArgs, UnlockSourceArgs, Watermark, WatermarkContent,
-    WatermarkPages,
+    CalloutLine, CompareTextArgs, CompareTextResult, CompressArgs, CropMargins, DecryptArgs,
+    DocumentFontEntry, DocumentFonts, DocumentInfo, DocumentProperties, Edit, EditArgs,
+    EncryptArgs, ExportArgs, ExportCompareTextArgs, ExportFormat, FindPersonalDataQuery,
+    FindingKind, FontImport, FontInfo, FormField, IndexSearchArgs, IndexSearchEvent, IndexSnippet,
+    IpcError, LineEnds, LinkTarget, NewLinkTarget, OcrLanguages, OcrProgress, OpenEvent,
+    OutlineItem, OutlineResult, PageAnnotation, PageLink, PageMarkPages, PageMarkPosition,
+    PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize, PageText, Password, PdfDate,
+    PersonalDataMatch, PersonalDataMatches, Point, PrepareSignatureStampArgs, PrepareTextBoxArgs,
+    Quad, RasterRegion, RecentFile, Rect, RedactionSummary, RemoveFontArgs, RemoveLanguageArgs,
+    RenderPageArgs, Restrictions, Rotation, SanitizeArgs, SanitizeOptions, SanitizeReport,
+    SanitizeResult, SaveAttachmentResult, SearchArgs, SearchHit, SearchableCopyArgs,
+    SecurityReport, SensitiveArgs, SensitiveFile, Settings, Shape, SignArgs, SignatureImageArgs,
+    SignatureInfo, SignatureReport, SignatureStatus, SigningFileKey, SigningKey, SpeakArgs,
+    TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine, UndoArgs, UnlockArgs, UnlockSourceArgs,
+    Watermark, WatermarkContent, WatermarkPages,
 };
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedTextStyle,
@@ -201,6 +201,27 @@ impl Validate for LineEnds {
     fn validate(&self) -> Result<(), ValidationError> {
         self.from.validate()?;
         self.to.validate()
+    }
+}
+
+impl Validate for CalloutLine {
+    fn validate(&self) -> Result<(), ValidationError> {
+        if self.points.len() != 2 && self.points.len() != 3 {
+            return Err(ValidationError::Invalid {
+                what: "callout line",
+                reason: "must have 2 or 3 points",
+            });
+        }
+        for point in &self.points {
+            point.validate()?;
+        }
+        if self.points.windows(2).any(|w| w[0] == w[1]) {
+            return Err(ValidationError::Invalid {
+                what: "callout line",
+                reason: "adjacent callout points must not be identical",
+            });
+        }
+        Ok(())
     }
 }
 
@@ -873,8 +894,129 @@ impl Validate for WorkerResponse {
             WorkerResponse::DocumentProperties { properties, .. } => properties.validate(),
             WorkerResponse::DocumentFonts { fonts, .. } => fonts.validate(),
             WorkerResponse::RecognisedWords { result, .. } => result.validate(),
+            WorkerResponse::EditableLines { result, .. } => result.validate(),
+            WorkerResponse::EditableLineChecked { check, .. } => check.validate(),
+            WorkerResponse::OcrPageText { text, .. } => {
+                if let Some(text) = text {
+                    if !text.recognised {
+                        return Err(ValidationError::Invalid {
+                            what: "OCR page text",
+                            reason: "not marked as recognised",
+                        });
+                    }
+                    text.validate()?;
+                    check_ocr_edit_lines(&text.lines)?;
+                }
+                Ok(())
+            }
+            WorkerResponse::MergeSourceAdded {
+                pages,
+                outline_items,
+                outline_max_depth,
+                text_boxes,
+                ..
+            } => {
+                if *pages == 0 || *pages > MAX_PAGE_COUNT {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merge source page count",
+                    });
+                }
+                if *outline_items > MAX_OUTLINE_ITEMS {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merge source outline items",
+                    });
+                }
+                if *outline_max_depth > MAX_OUTLINE_DEPTH {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merge source outline depth",
+                    });
+                }
+                check_count(
+                    "merge source text boxes",
+                    text_boxes.len(),
+                    MAX_SOURCE_TEXT_BOXES,
+                )?;
+                for text_box in text_boxes {
+                    text_box.validate()?;
+                    if text_box.page >= *pages {
+                        return Err(ValidationError::OutOfRange {
+                            what: "merge source text box page",
+                        });
+                    }
+                }
+                Ok(())
+            }
+            WorkerResponse::MergeSourceRemoved { .. } => Ok(()),
+            WorkerResponse::MergeAppended { pages, .. } => {
+                if *pages == 0 || *pages > MAX_PAGE_COUNT {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merged page count",
+                    });
+                }
+                Ok(())
+            }
+            WorkerResponse::MergeWritten { bytes, pages, .. } => {
+                if *bytes == 0 || *bytes > MAX_DOCUMENT_BYTES {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merged file size",
+                    });
+                }
+                if *pages == 0 || *pages > MAX_PAGE_COUNT {
+                    return Err(ValidationError::OutOfRange {
+                        what: "merged page count",
+                    });
+                }
+                Ok(())
+            }
             WorkerResponse::Error { error, .. } => error.validate(),
         }
+    }
+}
+
+impl Validate for crate::types::MergeUnlockArgs {
+    fn validate(&self) -> Result<(), ValidationError> {
+        if let Some(ref password) = self.password {
+            check_password(password)?;
+        }
+        Ok(())
+    }
+}
+
+impl Validate for crate::types::MergeRemoveArgs {
+    fn validate(&self) -> Result<(), ValidationError> {
+        Ok(())
+    }
+}
+
+impl Validate for crate::types::MergeRunArgs {
+    fn validate(&self) -> Result<(), ValidationError> {
+        if self.sources.len() < 2 || self.sources.len() > MAX_MERGE_SOURCES {
+            return Err(ValidationError::OutOfRange {
+                what: "merge sources",
+            });
+        }
+        let mut seen = HashSet::with_capacity(self.sources.len());
+        for item in &self.sources {
+            if !seen.insert(item.source) {
+                return Err(ValidationError::Invalid {
+                    what: "merge sources",
+                    reason: "a source appears twice",
+                });
+            }
+            if self.include_source_bookmark {
+                check_text("bookmark title", &item.title, MAX_TEXT_BYTES)?;
+                check_clean("bookmark title", &item.title)?;
+                if item.title.trim().is_empty() {
+                    return Err(ValidationError::Invalid {
+                        what: "bookmark title",
+                        reason: "is blank",
+                    });
+                }
+            } else {
+                check_text("bookmark title", &item.title, MAX_TEXT_BYTES)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -916,6 +1058,105 @@ fn check_property_text(what: &'static str, text: &str) -> Result<(), ValidationE
     check_text(what, text, MAX_PROPERTY_TEXT_BYTES as u32)?;
     check_clean(what, text)?;
     Ok(())
+}
+
+impl Validate for crate::types::EditableLineFont {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_text("line font name", &self.name, MAX_FONT_NAME_BYTES as u32)?;
+        check_clean("line font name", &self.name)
+    }
+}
+
+/// A size of text in points: finite, more than nothing, at most a page's side.
+fn check_text_size(what: &'static str, size: f32) -> Result<(), ValidationError> {
+    if !size.is_finite() {
+        return Err(ValidationError::NotFinite { what });
+    }
+    if size <= 0.0 || size > MAX_PAGE_SIDE_PT {
+        return Err(ValidationError::OutOfRange { what });
+    }
+    Ok(())
+}
+
+/// A length along a line in points: finite, not negative, at most a page's side.
+fn check_line_length(what: &'static str, length: f32) -> Result<(), ValidationError> {
+    if !length.is_finite() {
+        return Err(ValidationError::NotFinite { what });
+    }
+    if !(0.0..=MAX_PAGE_SIDE_PT).contains(&length) {
+        return Err(ValidationError::OutOfRange { what });
+    }
+    Ok(())
+}
+
+impl Validate for crate::types::EditableLine {
+    fn validate(&self) -> Result<(), ValidationError> {
+        self.rect.validate()?;
+        self.quad.validate()?;
+        check_editable_line_text("editable line", &self.text)?;
+        check_text_size("editable line size", self.size)?;
+        check_line_length("editable line room", self.room)?;
+        self.font.validate()
+    }
+}
+
+impl Validate for crate::types::EditableLinesPage {
+    fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            crate::types::EditableLinesPage::Usable { lines, .. } => {
+                check_count("editable lines", lines.len(), MAX_EDITABLE_LINES_PER_PAGE)?;
+                let mut ids = HashSet::new();
+                for line in lines {
+                    if !ids.insert(line.id) {
+                        return Err(ValidationError::Invalid {
+                            what: "editable lines",
+                            reason: "a line id appears twice",
+                        });
+                    }
+                    line.validate()?;
+                }
+                Ok(())
+            }
+            crate::types::EditableLinesPage::Unusable { .. } => Ok(()),
+        }
+    }
+}
+
+impl Validate for crate::worker::EditableLineCheck {
+    fn validate(&self) -> Result<(), ValidationError> {
+        self.font.validate()?;
+        check_text_size("editable line size", self.size)?;
+        if let Some(width) = self.width {
+            check_line_length("new line width", width)?;
+        }
+        if self.original != self.width.is_some() {
+            return Err(ValidationError::Invalid {
+                what: "editable line check",
+                reason: "a width comes with the line's own font, and only with it",
+            });
+        }
+        Ok(())
+    }
+}
+
+impl Validate for crate::types::PrepareTextLineArgs {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_annotated_page(self.page)?;
+        check_editable_line_text("expected line text", &self.expected)?;
+        check_editable_line_text("new line text", &self.text)
+    }
+}
+
+impl Validate for crate::types::PreparedTextLine {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_text(
+            "line font name",
+            &self.font_name,
+            MAX_FONT_NAME_BYTES as u32,
+        )?;
+        check_clean("line font name", &self.font_name)?;
+        check_line_length("new line width", self.width)
+    }
 }
 
 impl Validate for PdfDate {
@@ -1772,7 +2013,9 @@ impl Validate for AnnotationSummaryItem {
                 check_text("highlighted text", &self.text, max)?;
                 check_clean("highlighted text", &self.text)
             }
-            AnnotationSummaryKind::Note | AnnotationSummaryKind::TextBox => {
+            AnnotationSummaryKind::Note
+            | AnnotationSummaryKind::TextBox
+            | AnnotationSummaryKind::Callout => {
                 check_cleaned_note("annotation summary note", &self.text, max)
             }
             AnnotationSummaryKind::Ink
@@ -1964,6 +2207,45 @@ impl Validate for ExportedAnnotation {
         if let Some(ref style) = self.text_style {
             style.validate()?;
         }
+        if let Some(ref callout) = self.callout {
+            if self.kind != ExportedAnnotationKind::TextBox {
+                return Err(ValidationError::Invalid {
+                    what: "exported annotation callout",
+                    reason: "only text boxes can have a callout line",
+                });
+            }
+            if callout.len() != 2 && callout.len() != 3 {
+                return Err(ValidationError::Invalid {
+                    what: "exported annotation callout",
+                    reason: "must have 2 or 3 points",
+                });
+            }
+            for pt in callout {
+                check_coordinate("exported annotation callout x", pt[0])?;
+                check_coordinate("exported annotation callout y", pt[1])?;
+            }
+            if callout.windows(2).any(|w| w[0] == w[1]) {
+                return Err(ValidationError::Invalid {
+                    what: "exported annotation callout",
+                    reason: "adjacent callout points must not be identical",
+                });
+            }
+        }
+        if let Some(fringe) = self.fringe {
+            if self.kind != ExportedAnnotationKind::TextBox {
+                return Err(ValidationError::Invalid {
+                    what: "exported annotation fringe",
+                    reason: "only text boxes carry fringe insets",
+                });
+            }
+            for inset in fringe {
+                if !inset.is_finite() || inset < 0.0 || inset > MAX_PAGE_SIDE_PT {
+                    return Err(ValidationError::OutOfRange {
+                        what: "exported annotation fringe",
+                    });
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -2111,10 +2393,17 @@ impl Validate for Edit {
                 Ok(())
             }
             Edit::AddTextBox {
-                page, rect, style, ..
+                page,
+                rect,
+                style,
+                callout,
+                ..
             } => {
                 check_annotated_page(*page)?;
                 check_annotation_rect(rect)?;
+                if let Some(callout) = callout {
+                    callout.validate()?;
+                }
                 style.validate()
             }
             Edit::SetTextBox {
@@ -2125,6 +2414,13 @@ impl Validate for Edit {
                     check_annotation_rect(rect)?;
                 }
                 style.validate()
+            }
+            Edit::SetTextBoxCallout { page, callout, .. } => {
+                check_annotated_page(*page)?;
+                if let Some(callout) = callout {
+                    callout.validate()?;
+                }
+                Ok(())
             }
             Edit::AddStamp { page, rect, .. }
             | Edit::AddImageStamp { page, rect, .. }
@@ -2299,6 +2595,22 @@ impl Validate for Edit {
                 check_annotated_page(*page)?;
                 check_recognised_word_text("expected recognised text", expected)?;
                 check_recognised_word_text("corrected recognised text", text)
+            }
+            Edit::EditTextLine {
+                page,
+                line: _,
+                expected,
+                text,
+                model: _,
+                ocr_lines,
+            } => {
+                check_annotated_page(*page)?;
+                check_editable_line_text("expected line text", expected)?;
+                check_editable_line_text("new line text", text)?;
+                if let Some(lines) = ocr_lines {
+                    check_ocr_edit_lines(lines)?;
+                }
+                Ok(())
             }
         }
     }
@@ -2574,6 +2886,39 @@ pub fn check_recognised_word_text(what: &'static str, text: &str) -> Result<(), 
     }
     check_text(what, text, MAX_RECOGNISED_WORD_BYTES)?;
     check_clean(what, text)
+}
+
+/// Validates the text of a line of page text, as listed or as written in its place (B7-13, #750):
+/// not blank, bounded, one line, and free of control or invisible formatting characters.
+pub fn check_editable_line_text(what: &'static str, text: &str) -> Result<(), ValidationError> {
+    if text.trim().is_empty() {
+        return Err(ValidationError::Invalid {
+            what,
+            reason: "empty",
+        });
+    }
+    check_text(what, text, MAX_EDITABLE_LINE_BYTES)?;
+    check_clean(what, text)
+}
+
+/// Validates OCR text lines carried by a memory-OCR `EditTextLine` edit or `OcrPageText` response
+/// (ADR 0037, #751): non-empty, bounded by [`MAX_OCR_EDIT_LINES`], each line valid as in
+/// [`PageText`], and total characters bounded by [`MAX_PAGE_TEXT_CHARS`].
+pub fn check_ocr_edit_lines(lines: &[TextLine]) -> Result<(), ValidationError> {
+    if lines.is_empty() {
+        return Err(ValidationError::Invalid {
+            what: "OCR edit lines",
+            reason: "empty",
+        });
+    }
+    check_count("OCR edit lines", lines.len(), MAX_OCR_EDIT_LINES)?;
+    let mut chars = 0usize;
+    for line in lines {
+        line.validate()?;
+        chars += line.edges.len() - 1;
+        check_count("page text characters", chars, MAX_PAGE_TEXT_CHARS)?;
+    }
+    Ok(())
 }
 
 /// Validates texts to be prepared in a `PrepareTextBoxes` batch request (Issue #381).
@@ -2886,6 +3231,9 @@ impl Validate for SourceTextBox {
             });
         }
         check_clean("font family", &self.font_family)?;
+        if let Some(callout) = &self.callout {
+            callout.validate()?;
+        }
         self.style.validate()
     }
 }
@@ -2894,6 +3242,9 @@ impl Validate for InsertedTextBox {
     fn validate(&self) -> Result<(), ValidationError> {
         self.rect.validate()?;
         self.model.validate()?;
+        if let Some(callout) = &self.callout {
+            callout.validate()?;
+        }
         self.style.validate()
     }
 }
@@ -3025,6 +3376,15 @@ impl Validate for PageAnnotation {
                 what: "shape cloudy",
                 reason: "only rectangles and polygons can be cloudy",
             });
+        }
+        if let Some(callout) = &self.callout {
+            if self.kind != AnnotationKind::TextBox {
+                return Err(ValidationError::Invalid {
+                    what: "annotation callout",
+                    reason: "only text boxes can have a callout line",
+                });
+            }
+            callout.validate()?;
         }
         Ok(())
     }
@@ -3978,6 +4338,7 @@ mod tests {
             shape_width: None,
             vertices: None,
             shape_cloudy: false,
+            callout: None,
         };
         let view = |angle: f32, width: f32, height: f32| {
             Some(PictureView {
@@ -5304,6 +5665,7 @@ mod tests {
             rect,
             model: TextBoxModelId(3),
             style: style(size),
+            callout: None,
         };
         assert!(text_box(12.0, rect).validate().is_ok());
         assert!(
@@ -5343,6 +5705,7 @@ mod tests {
                 rect,
                 model: TextBoxModelId(3),
                 style: style(12.0),
+                callout: None,
             }
             .validate()
             .is_err()
@@ -5418,12 +5781,102 @@ mod tests {
                     },
                     align: TextAlign::Center,
                 },
+                callout: None,
             }
         );
         assert!(edit.validate().is_ok());
         // The words are not in the edit, nor the font: only the number they were prepared under.
         let json = serde_json::to_value(&edit).unwrap();
-        assert!(json.get("text").is_none() && json.get("font").is_none());
+        assert!(
+            json.get("text").is_none()
+                && json.get("font").is_none()
+                && json.get("callout").is_none()
+        );
+
+        // With callout line (B7-10) and SetTextBoxCallout round-trip.
+        let callout = CalloutLine {
+            points: vec![
+                Point { x: 10.0, y: 20.0 },
+                Point { x: 50.0, y: 80.0 },
+                Point { x: 72.0, y: 80.0 },
+            ],
+            arrow: true,
+        };
+        assert!(callout.validate().is_ok());
+        let with_callout = Edit::AddTextBox {
+            page: 0,
+            rect: Rect {
+                x0: 72.0,
+                y0: 72.0,
+                x1: 372.0,
+                y1: 132.0,
+            },
+            model: TextBoxModelId(5),
+            style: TextBoxStyle {
+                size: 14.0,
+                color: Rgb { r: 0, g: 0, b: 0 },
+                align: TextAlign::Left,
+            },
+            callout: Some(callout.clone()),
+        };
+        assert!(with_callout.validate().is_ok());
+        let set_callout = Edit::SetTextBoxCallout {
+            page: 0,
+            annotation: AnnotationId(4),
+            callout: Some(callout),
+        };
+        assert!(set_callout.validate().is_ok());
+        let clear_callout = Edit::SetTextBoxCallout {
+            page: 0,
+            annotation: AnnotationId(4),
+            callout: None,
+        };
+        assert!(clear_callout.validate().is_ok());
+        for bad in [
+            CalloutLine {
+                points: vec![Point { x: 10.0, y: 20.0 }],
+                arrow: true,
+            },
+            CalloutLine {
+                points: vec![
+                    Point { x: 10.0, y: 20.0 },
+                    Point { x: 20.0, y: 30.0 },
+                    Point { x: 30.0, y: 40.0 },
+                    Point { x: 40.0, y: 50.0 },
+                ],
+                arrow: false,
+            },
+            CalloutLine {
+                points: vec![
+                    Point {
+                        x: f32::NAN,
+                        y: 20.0,
+                    },
+                    Point { x: 30.0, y: 40.0 },
+                ],
+                arrow: true,
+            },
+            CalloutLine {
+                points: vec![
+                    Point {
+                        x: 1e39_f64 as f32,
+                        y: 20.0,
+                    },
+                    Point { x: 30.0, y: 40.0 },
+                ],
+                arrow: true,
+            },
+            CalloutLine {
+                points: vec![Point { x: 1e38, y: 20.0 }, Point { x: 30.0, y: 40.0 }],
+                arrow: true,
+            },
+            CalloutLine {
+                points: vec![Point { x: 20.0, y: 20.0 }, Point { x: 20.0, y: 20.0 }],
+                arrow: true,
+            },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
         assert_eq!(json["model"], 5);
     }
 
@@ -6189,6 +6642,7 @@ mod tests {
             shape_width: None,
             vertices: None,
             shape_cloudy: false,
+            callout: None,
         };
         let response = |annotations: Vec<PageAnnotation>| WorkerResponse::PageAnnotations {
             request: RequestId(1),
@@ -6240,6 +6694,7 @@ mod tests {
             shape_width: None,
             vertices: None,
             shape_cloudy: false,
+            callout: None,
         };
 
         // Normal lines and arrows with valid line_ends and shape style pass.
@@ -6873,6 +7328,7 @@ mod tests {
                 color: Rgb { r: 0, g: 0, b: 0 },
                 align: TextAlign::Left,
             },
+            callout: None,
         };
         assert!(valid_box.validate().is_ok());
 
@@ -6901,7 +7357,146 @@ mod tests {
                 pages: 10,
                 security: SecurityReport::default(),
                 has_layers: false,
-                text_boxes: vec![valid_box; MAX_SOURCE_TEXT_BOXES as usize + 1],
+                text_boxes: vec![valid_box.clone(); MAX_SOURCE_TEXT_BOXES as usize + 1],
+            }
+            .validate()
+            .is_err()
+        );
+
+        // MergeSourceAdded / MergeAppended / MergeWritten validation (B5-03, ADR 0032).
+        let merge_added = |pages: u32,
+                           outline_items: u32,
+                           outline_max_depth: u16,
+                           text_boxes: Vec<SourceTextBox>| {
+            WorkerResponse::MergeSourceAdded {
+                request: RequestId(1),
+                pages,
+                outline_items,
+                outline_max_depth,
+                outline_truncated: false,
+                encrypted: false,
+                signed: false,
+                has_identifier: false,
+                has_layers: false,
+                text_boxes,
+            }
+        };
+        assert!(
+            merge_added(3, 10, 2, vec![valid_box.clone()])
+                .validate()
+                .is_ok()
+        );
+        assert!(merge_added(0, 0, 0, vec![]).validate().is_err());
+        assert!(
+            merge_added(MAX_PAGE_COUNT + 1, 0, 0, vec![])
+                .validate()
+                .is_err()
+        );
+        assert!(
+            merge_added(1, MAX_OUTLINE_ITEMS + 1, 0, vec![])
+                .validate()
+                .is_err()
+        );
+        assert!(
+            merge_added(1, 1, MAX_OUTLINE_DEPTH + 1, vec![])
+                .validate()
+                .is_err()
+        );
+        assert!(
+            merge_added(
+                1,
+                0,
+                0,
+                vec![SourceTextBox {
+                    page: 1,
+                    ..valid_box.clone()
+                }]
+            )
+            .validate()
+            .is_err()
+        );
+        assert!(
+            merge_added(
+                10,
+                0,
+                0,
+                vec![valid_box; MAX_SOURCE_TEXT_BOXES as usize + 1]
+            )
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeSourceRemoved {
+                request: RequestId(1)
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            WorkerResponse::MergeAppended {
+                request: RequestId(1),
+                pages: 1
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            WorkerResponse::MergeAppended {
+                request: RequestId(1),
+                pages: 0
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeAppended {
+                request: RequestId(1),
+                pages: MAX_PAGE_COUNT + 1,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeWritten {
+                request: RequestId(1),
+                bytes: 500,
+                pages: 2,
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            WorkerResponse::MergeWritten {
+                request: RequestId(1),
+                bytes: 0,
+                pages: 2,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeWritten {
+                request: RequestId(1),
+                bytes: MAX_DOCUMENT_BYTES + 1,
+                pages: 2,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeWritten {
+                request: RequestId(1),
+                bytes: 500,
+                pages: 0,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorkerResponse::MergeWritten {
+                request: RequestId(1),
+                bytes: 500,
+                pages: MAX_PAGE_COUNT + 1,
             }
             .validate()
             .is_err()
@@ -7284,6 +7879,8 @@ mod tests {
             }),
             vertices: Vec::new(),
             cloudy: false,
+            callout: None,
+            fringe: None,
         };
 
         let wrap = |items: Vec<ExportedAnnotation>| ExportedAnnotations {
@@ -8482,6 +9079,8 @@ mod tests {
             text_style: None,
             vertices: vec![[72.0, 100.0], [200.0, 100.0], [130.0, 200.0]],
             cloudy: false,
+            callout: None,
+            fringe: None,
         };
         let wrap = |item: ExportedAnnotation| ExportedAnnotations {
             items: vec![item],

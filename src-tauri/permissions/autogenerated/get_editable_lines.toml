@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-editable-lines"
+description = "Enables the get_editable_lines command without any pre-configured scope."
+commands.allow = ["get_editable_lines"]
+
+[[permission]]
+identifier = "deny-get-editable-lines"
+description = "Denies the get_editable_lines command without any pre-configured scope."
+commands.deny = ["get_editable_lines"]

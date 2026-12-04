@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 
 use ipc_contract::limits::MAX_LINKS_PER_PAGE;
 use ipc_contract::types::{SanitizeAnnotations, SanitizeOptions, SanitizeReport};
-use pdf_worker::engine::{EngineError, PdfDocument};
+use mupdf::pdf::PdfDocument as MuPdfDocument;
+use pdf_worker::engine::{EngineError, OutlineTarget, PdfDocument};
 use pdf_worker::scan::ScanBudget;
 
 fn corpus() -> PathBuf {
@@ -468,4 +469,87 @@ fn looping_action_chains_are_removed_without_hanging() {
     );
     let links = copy.page_links(0, MAX_LINKS_PER_PAGE as usize).unwrap();
     assert_eq!(links.len(), 1, "{links:?}");
+}
+
+#[test]
+fn kept_web_links_drop_dangerous_next_actions() {
+    let bytes = std::fs::read(corpus().join("malicious/link-uri-next.pdf")).unwrap();
+    let (out, report) = sanitized(&bytes);
+    assert_eq!(report.actions, 2, "{report:?}");
+    assert_eq!(report.links, 0, "{report:?}");
+
+    let copy = PdfDocument::from_bytes(&out).unwrap();
+    let sec_report = copy.active_content(ScanBudget::default());
+    assert!(
+        sec_report.findings.is_empty(),
+        "sanitized doc still has active content findings: {:?}",
+        sec_report.findings
+    );
+
+    let links = copy.page_links(0, MAX_LINKS_PER_PAGE as usize).unwrap();
+    let uris: Vec<&str> = links
+        .iter()
+        .map(|link| match &link.target {
+            OutlineTarget::Uri(uri) => uri.as_str(),
+            other => panic!("expected Uri target, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        uris,
+        ["https://example.invalid/one", "https://example.invalid/two"]
+    );
+
+    let raw = MuPdfDocument::from_bytes(&out).unwrap();
+    let page = raw.find_page(0).unwrap();
+    let annots = page.get_dict("Annots").unwrap().unwrap();
+    assert_eq!(annots.len().unwrap(), 2);
+
+    let first_action = annots
+        .get_array(0)
+        .unwrap()
+        .unwrap()
+        .get_dict("A")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        first_action
+            .get_dict("URI")
+            .unwrap()
+            .unwrap()
+            .as_bytes()
+            .unwrap(),
+        b"https://example.invalid/one"
+    );
+    assert!(
+        first_action.get_dict("Next").unwrap().is_none(),
+        "single dangerous /Next dictionary must be removed"
+    );
+
+    let second_action = annots
+        .get_array(1)
+        .unwrap()
+        .unwrap()
+        .get_dict("A")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        second_action
+            .get_dict("URI")
+            .unwrap()
+            .unwrap()
+            .as_bytes()
+            .unwrap(),
+        b"https://example.invalid/two"
+    );
+    let next_array = second_action
+        .get_dict("Next")
+        .unwrap()
+        .expect("safe /GoTo entry in /Next array must stay");
+    assert!(next_array.is_array().unwrap());
+    assert_eq!(next_array.len().unwrap(), 1);
+    let remaining = next_array.get_array(0).unwrap().unwrap();
+    assert_eq!(
+        remaining.get_dict("S").unwrap().unwrap().as_name().unwrap(),
+        b"GoTo"
+    );
 }

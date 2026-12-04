@@ -91,6 +91,7 @@ fn place(
             rect: BOX,
             model: model.clone(),
             style: STYLE,
+            callout: None,
         },
     })
 }

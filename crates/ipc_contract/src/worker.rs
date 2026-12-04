@@ -11,16 +11,17 @@ use zeroize::Zeroize;
 use crate::PROTOCOL_VERSION;
 use crate::types::{
     AnnotationId, AnnotationSummary, AttachmentId, AttachmentSource, BatesMark, BookmarkId,
-    CreateKind, CropMargins, DocumentFonts, DocumentId, DocumentPermissions, Edit, ErrorCode,
-    FieldId, FindPersonalDataQuery, FontRefusal, FormField, HeaderFooterMarks, HighlightColor,
-    HighlightMark, ImageQuality, InkColor, InkWidth, LinkId, NewLinkTarget, OutlineResult,
-    PageAnnotation, PageCorner, PageLink, PageMarkPages, PageMarkPosition, PageMarks,
-    PageMarksError, PageNumberFormat, PageNumberMark, PageSize, PageText, Password, PdfDate,
-    PersonalDataMatches, Point, RasterRegion, Rect, RedactionCheck, RedactionSummary, RequestId,
-    Restrictions, Rgb, Rotation, SanitizeOptions, SanitizeReport, SearchHit, SearchableSkippedPage,
-    SecurityReport, Shape, SignatureReport, SourceId, StampImageId, StampName, TextBoxInfo,
-    TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark, WatermarkContent, WatermarkPages,
-    WatermarkPlace, format_bates_value, resolve_marked_pages,
+    CalloutLine, CreateKind, CropMargins, DocumentFonts, DocumentId, DocumentPermissions, Edit,
+    ErrorCode, FieldId, FindPersonalDataQuery, FontRefusal, FormField, HeaderFooterMarks,
+    HighlightColor, HighlightMark, ImageQuality, InkColor, InkWidth, LinkId, MergeSourceId,
+    NewLinkTarget, OutlineResult, PageAnnotation, PageCorner, PageLink, PageMarkPages,
+    PageMarkPosition, PageMarks, PageMarksError, PageNumberFormat, PageNumberMark, PageSize,
+    PageText, Password, PdfDate, PersonalDataMatches, Point, RasterRegion, Rect, RedactionCheck,
+    RedactionSummary, RequestId, Restrictions, Rgb, Rotation, SanitizeOptions, SanitizeReport,
+    SearchHit, SearchableSkippedPage, SecurityReport, Shape, SignatureReport, SourceId,
+    StampImageId, StampName, TextBoxInfo, TextBoxModelId, TextBoxStyle, TextLine, TextMarkKind,
+    Watermark, WatermarkContent, WatermarkPages, WatermarkPlace, format_bates_value,
+    resolve_marked_pages,
 };
 
 /// An attachment of a document as reported by the worker (B3-20, ADR 0025).
@@ -111,6 +112,12 @@ pub struct ExportedAnnotation {
     pub vertices: Vec<[f32; 2]>,
     #[serde(default)]
     pub cloudy: bool,
+    /// Callout leader line points in PDF user space (2 or 3 points, ISO 19444-1 `callout`, B7-10).
+    #[serde(default)]
+    pub callout: Option<Vec<[f32; 2]>>,
+    /// Rectangle differences `/RD` (`[left, bottom, right, top]`, ISO 19444-1 `fringe`, B7-10).
+    #[serde(default)]
+    pub fringe: Option<[f32; 4]>,
 }
 
 /// The annotations exported across the document for XFDF (B5-09).
@@ -229,6 +236,8 @@ pub struct SourceTextBox {
     pub text: String,
     pub font_family: String,
     pub style: TextBoxStyle,
+    #[serde(default)]
+    pub callout: Option<CalloutLine>,
 }
 
 /// A text box prepared by the main process to be placed on an inserted page (B3-23, ADR 0019).
@@ -238,6 +247,8 @@ pub struct InsertedTextBox {
     pub rect: Rect,
     pub model: TextBoxModel,
     pub style: TextBoxStyle,
+    #[serde(default)]
+    pub callout: Option<CalloutLine>,
 }
 
 /// Bytes that are hex text in JSON and plain bytes in postcard.
@@ -684,12 +695,19 @@ pub enum WorkerEdit {
         style: TextBoxStyle,
         rect: Option<Rect>,
     },
-    /// As [`Edit::AddTextBox`], with the model itself (B2-28): no font is needed to make it.
+    /// As [`Edit::AddTextBox`], with the model itself (B2-28, B7-10): no font is needed to make it.
     PlaceTextBox {
         page: u32,
         rect: Rect,
         model: TextBoxModel,
         style: TextBoxStyle,
+        callout: Option<CalloutLine>,
+    },
+    /// As [`Edit::SetTextBoxCallout`] (B7-10).
+    SetTextBoxCallout {
+        page: u32,
+        annotation: AnnotationId,
+        callout: Option<CalloutLine>,
     },
     /// As [`Edit::AddBookmark`] (B3-17).
     AddBookmark {
@@ -778,6 +796,35 @@ pub enum WorkerEdit {
         expected: String,
         text: String,
     },
+    /// As [`Edit::EditTextLine`], with the model itself when there is one: `None` sets the words
+    /// in the line's own font (B7-13, #750, ADR 0036). When `ocr_lines` is `Some` (ADR 0037,
+    /// #751), the page has no text of its own and the worker edits the target OCR line while
+    /// writing the remaining horizontal OCR lines as an invisible `3 Tr` text layer.
+    EditTextLine {
+        page: u32,
+        line: u32,
+        expected: String,
+        text: String,
+        model: Option<TextBoxModel>,
+        #[serde(default)]
+        ocr_lines: Option<Vec<TextLine>>,
+    },
+}
+
+/// What the worker says of a line of page text and new words for it (B7-13, #750, ADR 0036):
+/// whether the line's own font can set them, and what the main process needs to find an installed
+/// font when it cannot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditableLineCheck {
+    /// The line's own font has a glyph for every character of the new words, and says which
+    /// character each is, so the words can be set in it.
+    pub original: bool,
+    pub font: crate::types::EditableLineFont,
+    /// The size of the text, in points.
+    pub size: f32,
+    /// How long the new words are in the line's own font, in points; `None` when it cannot set
+    /// them.
+    pub width: Option<f32>,
 }
 
 /// An edit names something its document does not have: a file whose pages it takes (B2-06), the
@@ -919,11 +966,22 @@ impl WorkerEdit {
                 rect,
                 model,
                 style,
+                callout,
             } => WorkerEdit::PlaceTextBox {
                 page: *page,
                 rect: *rect,
                 model: text_box(*model).ok_or(UnknownFile::TextBox)?,
                 style: *style,
+                callout: callout.clone(),
+            },
+            Edit::SetTextBoxCallout {
+                page,
+                annotation,
+                callout,
+            } => WorkerEdit::SetTextBoxCallout {
+                page: *page,
+                annotation: *annotation,
+                callout: callout.clone(),
             },
             Edit::SetAnnotationRect {
                 page,
@@ -1068,6 +1126,24 @@ impl WorkerEdit {
                 word: *word,
                 expected: expected.clone(),
                 text: text.clone(),
+            },
+            Edit::EditTextLine {
+                page,
+                line,
+                expected,
+                text,
+                model,
+                ocr_lines,
+            } => WorkerEdit::EditTextLine {
+                page: *page,
+                line: *line,
+                expected: expected.clone(),
+                text: text.clone(),
+                model: match model {
+                    Some(id) => Some(text_box(*id).ok_or(UnknownFile::TextBox)?),
+                    None => None,
+                },
+                ocr_lines: ocr_lines.clone(),
             },
         })
     }
@@ -1484,6 +1560,69 @@ pub enum WorkerRequest {
         doc: DocumentId,
         page_index: u32,
     },
+    /// Lists the lines of text on `page_index` that "edit text" can change, with why a line
+    /// cannot be, or why none can (B7-13, #750, ADR 0036). Answered by `EditableLines`.
+    GetEditableLines {
+        request: RequestId,
+        doc: DocumentId,
+        page_index: u32,
+    },
+    /// Whether line `line` of `page_index` still says `expected`, and whether its own font can
+    /// set `text` (B7-13, #750, ADR 0036). Answered by `EditableLineChecked`.
+    CheckEditableLine {
+        request: RequestId,
+        doc: DocumentId,
+        page_index: u32,
+        line: u32,
+        expected: String,
+        text: String,
+    },
+    /// Returns the in-memory OCR text of `page_index` only when the page has no text of its own
+    /// (ADR 0037, #751); never includes text-box annotations. Answered by `OcrPageText`.
+    GetOcrPageText {
+        request: RequestId,
+        doc: DocumentId,
+        page_index: u32,
+    },
+    /// Prepares a source PDF for a multi-file merge and keeps its clean copy and outline in this
+    /// worker's memory (B5-03, ADR 0032). The clean copy never crosses IPC; `password` is wiped
+    /// once decoded. Answered by `MergeSourceAdded`.
+    MergeAddSource {
+        request: RequestId,
+        source: MergeSourceId,
+        file: FileHandle,
+        password: Option<Password>,
+    },
+    /// Drops a previously prepared merge source from this worker's memory (B5-03, ADR 0032).
+    /// Answered by `MergeSourceRemoved`.
+    MergeRemoveSource {
+        request: RequestId,
+        source: MergeSourceId,
+    },
+    /// Appends one prepared merge source's pages (and its prepared text boxes) into the
+    /// in-progress merged document (B5-03, ADR 0032). When `first` is true, starts a fresh blank
+    /// document, discarding any earlier incomplete merge. Answered by `MergeAppended`.
+    MergeAppend {
+        request: RequestId,
+        source: MergeSourceId,
+        first: bool,
+        text_boxes: Vec<InsertedTextBox>,
+    },
+    /// Rebuilds the outline and writes the in-progress merged document whole to `file`
+    /// (write-only handle), without `/Info` or XMP (except the sensitive `identifier` when set)
+    /// (B5-03, ADR 0032). Drops the in-progress merged document afterwards. Answered by
+    /// `MergeWritten`.
+    MergeWrite {
+        request: RequestId,
+        /// When `Some`, one top-level bookmark title per appended source in order.
+        /// When `None`, source outlines are placed directly at the top level.
+        titles: Option<Vec<String>>,
+        /// Localized fallback title for source bookmarks whose cleaned title is blank (ADR 0029).
+        untitled: String,
+        /// Random document identifier to mark the merged file as sensitive (ADR 0010), or `None`.
+        identifier: Option<[u8; 16]>,
+        file: FileHandle,
+    },
     Shutdown,
 }
 
@@ -1721,6 +1860,52 @@ pub enum WorkerResponse {
         request: RequestId,
         page_index: u32,
         result: crate::types::RecognisedWordsPage,
+    },
+    /// The lines of `GetEditableLines` (B7-13, #750, ADR 0036).
+    EditableLines {
+        request: RequestId,
+        page_index: u32,
+        result: crate::types::EditableLinesPage,
+    },
+    /// The answer to `CheckEditableLine` (B7-13, #750, ADR 0036).
+    EditableLineChecked {
+        request: RequestId,
+        check: EditableLineCheck,
+    },
+    /// The answer to `GetOcrPageText` (ADR 0037, #751): `Some` when the page has no own text and
+    /// has non-empty in-memory OCR text, else `None`.
+    OcrPageText {
+        request: RequestId,
+        page_index: u32,
+        text: Option<PageText>,
+    },
+    /// The answer to `MergeAddSource` (B5-03, ADR 0032). The clean copy stays in the worker.
+    MergeSourceAdded {
+        request: RequestId,
+        pages: u32,
+        outline_items: u32,
+        outline_max_depth: u16,
+        outline_truncated: bool,
+        encrypted: bool,
+        signed: bool,
+        has_identifier: bool,
+        has_layers: bool,
+        text_boxes: Vec<SourceTextBox>,
+    },
+    /// `MergeRemoveSource` is done (B5-03, ADR 0032).
+    MergeSourceRemoved {
+        request: RequestId,
+    },
+    /// `MergeAppend` is done: the in-progress merged document now has `pages` pages (B5-03).
+    MergeAppended {
+        request: RequestId,
+        pages: u32,
+    },
+    /// `MergeWrite` is done: the merged PDF is `bytes` long and has `pages` pages (B5-03).
+    MergeWritten {
+        request: RequestId,
+        bytes: u64,
+        pages: u32,
     },
     Error {
         request: Option<RequestId>,
@@ -1986,6 +2171,7 @@ mod tests {
                 color: Rgb { r: 1, g: 2, b: 3 },
                 align: TextAlign::Right,
             },
+            callout: None,
         };
         let model = |id: TextBoxModelId| (id == TextBoxModelId(4)).then(sample_model);
         let made = WorkerEdit::of(&edit, |_| None, |_| None, model).unwrap();
@@ -2100,6 +2286,7 @@ mod tests {
                 },
                 align: crate::types::TextAlign::Center,
             },
+            callout: None,
         };
         let source_fn =
             |id: SourceId| (id == SourceId(5)).then(|| (vec![1, 2, 3, 4], vec![tb.clone()]));
@@ -2148,6 +2335,7 @@ mod tests {
                 },
                 align: crate::types::TextAlign::Center,
             },
+            callout: None,
         };
         let source_fn =
             |id: SourceId| (id == SourceId(5)).then(|| (vec![1, 2, 3, 4], vec![tb.clone()]));
@@ -2823,6 +3011,8 @@ mod tests {
                     }),
                     vertices: Vec::new(),
                     cloudy: false,
+                    callout: None,
+                    fringe: None,
                 }],
                 skipped: 1,
                 truncated: false,
@@ -2891,6 +3081,67 @@ mod tests {
         assert_eq!(
             postcard::from_bytes::<WorkerRequest>(&bytes).unwrap(),
             request
+        );
+    }
+
+    #[test]
+    fn page_annotations_with_and_without_callout_round_trip_through_postcard() {
+        use crate::types::AnnotationKind;
+        let response = WorkerResponse::PageAnnotations {
+            request: RequestId(42),
+            page_index: 0,
+            annotations: vec![
+                PageAnnotation {
+                    id: AnnotationId(1),
+                    kind: AnnotationKind::TextBox,
+                    rect: Rect {
+                        x0: 100.0,
+                        y0: 100.0,
+                        x1: 240.0,
+                        y1: 150.0,
+                    },
+                    color: None,
+                    text: Some("Plain".to_owned()),
+                    picture: None,
+                    line_ends: None,
+                    shape_color: None,
+                    shape_width: None,
+                    vertices: None,
+                    shape_cloudy: false,
+                    callout: None,
+                },
+                PageAnnotation {
+                    id: AnnotationId(2),
+                    kind: AnnotationKind::TextBox,
+                    rect: Rect {
+                        x0: 260.0,
+                        y0: 140.0,
+                        x1: 420.0,
+                        y1: 190.0,
+                    },
+                    color: None,
+                    text: Some("Callout".to_owned()),
+                    picture: None,
+                    line_ends: None,
+                    shape_color: None,
+                    shape_width: None,
+                    vertices: None,
+                    shape_cloudy: false,
+                    callout: Some(CalloutLine {
+                        points: vec![
+                            Point { x: 100.0, y: 220.0 },
+                            Point { x: 220.0, y: 165.0 },
+                            Point { x: 260.0, y: 165.0 },
+                        ],
+                        arrow: true,
+                    }),
+                },
+            ],
+        };
+        let bytes = postcard::to_stdvec(&response).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<WorkerResponse>(&bytes).unwrap(),
+            response
         );
     }
 }

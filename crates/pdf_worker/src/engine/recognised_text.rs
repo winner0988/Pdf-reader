@@ -407,7 +407,8 @@ fn scan_tr3_page(page: &mut PdfPage) -> Result<ScanOutcome, EngineError> {
     Ok(ScanOutcome::Words(words))
 }
 
-fn is_app_glyphless_font(font: &PdfObject) -> bool {
+/// Reports whether `font` is an indirect `GlyphLessFont` resource written by this app.
+pub fn is_app_glyphless_font(font: &PdfObject) -> bool {
     let Ok(true) = font.is_indirect() else {
         return false;
     };
@@ -455,11 +456,14 @@ fn is_app_glyphless_font(font: &PdfObject) -> bool {
             .is_some_and(|v| !v.is_null().unwrap_or(true))
 }
 
-fn find_existing_glyphless_font(doc: &MuPdfDocument) -> Result<Option<PdfObject>, EngineError> {
+pub(super) fn find_existing_glyphless_font(
+    doc: &MuPdfDocument,
+) -> Result<Option<PdfObject>, EngineError> {
     let page_count = doc.page_count()?.max(0);
     for p in 0..page_count {
         let page = doc.find_page(p)?;
-        let Some(resources) = page.get_dict("Resources")? else {
+        // The resources the page really uses, inherited ones from the page tree included.
+        let Some(resources) = super::edit_text::page_resources(&page)? else {
             continue;
         };
         let Some(fonts) = resources.get_dict("Font")? else {
@@ -485,67 +489,25 @@ fn find_existing_glyphless_font(doc: &MuPdfDocument) -> Result<Option<PdfObject>
     Ok(None)
 }
 
-fn resolve_glyphless_font(doc: &mut MuPdfDocument) -> Result<PdfObject, EngineError> {
-    if let Some(existing) = find_existing_glyphless_font(doc)? {
-        return Ok(existing);
+/// The font `find_existing_glyphless_font` found, or a new one. The search has to come before
+/// the content filter: that leaves the page with `/Resources` of its own, without the inherited
+/// ones the font may only be in (#782).
+pub(super) fn resolve_glyphless_font(
+    doc: &mut MuPdfDocument,
+    existing: Option<PdfObject>,
+) -> Result<PdfObject, EngineError> {
+    match existing {
+        Some(font) => Ok(font),
+        None => write_glyphless_font(doc),
     }
-    write_glyphless_font(doc)
 }
 
-fn ensure_page_font_resource(
+pub(super) fn ensure_page_font_resource(
     doc: &mut MuPdfDocument,
     page_object: &mut PdfObject,
     font_obj: &PdfObject,
 ) -> Result<String, EngineError> {
-    let target_num = font_obj.as_indirect()?;
-
-    if let Some(res) = page_object.get_dict("Resources")?
-        && let Some(fonts) = res.get_dict("Font")?
-        && fonts.is_dict()?
-        && let Ok(iter) = fonts.dict_iter()
-    {
-        for item in iter.take(MAX_FONTS_PER_PAGE) {
-            if let Ok((key, val)) = item
-                && val.as_indirect().ok() == Some(target_num)
-                && let Ok(name) = key.as_name()
-                && let Ok(s) = std::str::from_utf8(&name)
-            {
-                return Ok(s.to_owned());
-            }
-        }
-    }
-
-    let mut resources = match page_object.get_dict("Resources")? {
-        Some(res) if res.is_dict()? => {
-            if res.is_indirect()? {
-                res.copy_dict()?
-            } else {
-                res
-            }
-        }
-        _ => doc.new_dict()?,
-    };
-    let mut fonts = match resources.get_dict("Font")? {
-        Some(f) if f.is_dict()? => {
-            if f.is_indirect()? {
-                f.copy_dict()?
-            } else {
-                f
-            }
-        }
-        _ => doc.new_dict()?,
-    };
-
-    let mut key = FONT_BASE_NAME.to_owned();
-    let mut suffix = 1u32;
-    while fonts.get_dict(key.as_str())?.is_some() {
-        key = format!("{FONT_BASE_NAME}{suffix}");
-        suffix += 1;
-    }
-    fonts.dict_put(key.as_str(), font_obj.clone())?;
-    resources.dict_put("Font", fonts)?;
-    page_object.dict_put("Resources", resources)?;
-    Ok(key)
+    super::edit_text::put_resource(doc, page_object, "Font", FONT_BASE_NAME, font_obj)
 }
 
 fn glyphless_metrics_and_widths(font: &PdfObject) -> (f32, f32, f32, BTreeMap<u16, f32>) {
@@ -667,7 +629,7 @@ fn build_replacement_stream_bytes(
     .into_bytes()
 }
 
-fn append_page_content_isolated(
+pub(super) fn append_page_content_isolated(
     doc: &mut MuPdfDocument,
     page_object: &mut PdfObject,
     overlay_bytes: &[u8],
@@ -811,6 +773,10 @@ impl PdfDocument {
             ));
         }
 
+        // Look for the shared GlyphLessFont first, while the page still has the resources it
+        // inherits: the content filter below gives it `/Resources` of its own.
+        let existing_font = find_existing_glyphless_font(&self.doc)?;
+
         // Remove only the target word's Tr == 3 glyphs via MuPDF's content filter.
         {
             let mut page = self.pdf_page(index)?;
@@ -819,7 +785,7 @@ impl PdfDocument {
 
         // Attach shared GlyphLessFont and append Tz-fitted 3 Tr replacement stream.
         let (mut page_object, inverse) = self.page_to_pdf(index)?;
-        let font_obj = resolve_glyphless_font(&mut self.doc)?;
+        let font_obj = resolve_glyphless_font(&mut self.doc, existing_font)?;
         let font_key = ensure_page_font_resource(&mut self.doc, &mut page_object, &font_obj)?;
         let stream_bytes =
             build_replacement_stream_bytes(inverse, &target.quad, &font_obj, &font_key, new_text);
@@ -862,5 +828,199 @@ mod tests {
                 "non-3 Tr control '{kept}' must remain searchable"
             );
         }
+    }
+
+    fn build_test_pdf(objects: &[&str]) -> Vec<u8> {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::with_capacity(objects.len());
+        for (idx, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", idx + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    fn font_keys(page_object: &PdfObject) -> Vec<String> {
+        let res = page_object
+            .get_dict("Resources")
+            .expect("get Resources")
+            .expect("page must have Resources");
+        let fonts = res
+            .get_dict("Font")
+            .expect("get Font")
+            .expect("Resources must have Font");
+        let mut keys: Vec<String> = fonts
+            .dict_iter()
+            .expect("dict_iter")
+            .filter_map(|item| item.ok())
+            .filter_map(|(k, _)| k.as_name().ok())
+            .filter_map(|bytes| String::from_utf8(bytes).ok())
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn ensure_page_font_resource_preserves_inherited_resources() {
+        let pdf = build_test_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 4 0 R >> /XObject << /Im0 5 0 R >> >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n0\nendstream",
+        ]);
+        let mut doc = MuPdfDocument::from_bytes(&pdf).expect("open MuPDF");
+        let mut page_object = doc.find_page(0).expect("page 0");
+        assert!(
+            page_object
+                .get_dict("Resources")
+                .expect("get Resources")
+                .is_none(),
+            "page should inherit /Resources from /Pages"
+        );
+
+        let font_obj = write_glyphless_font(&mut doc).expect("write_glyphless_font");
+        let key = ensure_page_font_resource(&mut doc, &mut page_object, &font_obj)
+            .expect("ensure_page_font_resource");
+
+        let res = page_object
+            .get_dict("Resources")
+            .expect("get Resources")
+            .expect("page must now have its own /Resources");
+        let xobjects = res
+            .get_dict("XObject")
+            .expect("get XObject")
+            .expect("page /Resources must keep inherited /XObject");
+        assert!(
+            xobjects.get_dict("Im0").expect("get Im0").is_some(),
+            "inherited /Im0 XObject must remain"
+        );
+        let fonts = res
+            .get_dict("Font")
+            .expect("get Font")
+            .expect("page /Resources must have /Font");
+        assert!(
+            fonts.get_dict("F1").expect("get F1").is_some(),
+            "inherited /F1 font key must remain"
+        );
+        let added = fonts
+            .get_dict(key.as_str())
+            .expect("get added font")
+            .expect("new font key must be present");
+        assert_eq!(
+            added.as_indirect().expect("added indirect"),
+            font_obj.as_indirect().expect("font indirect")
+        );
+    }
+
+    #[test]
+    fn ensure_page_font_resource_does_not_mutate_shared_direct_font_dict() {
+        let pdf = build_test_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources 5 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources 5 0 R >>",
+            "<< /Font << /F1 6 0 R >> >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ]);
+        let mut doc = MuPdfDocument::from_bytes(&pdf).expect("open MuPDF");
+        let mut page0 = doc.find_page(0).expect("page 0");
+        let font_obj = write_glyphless_font(&mut doc).expect("write_glyphless_font");
+
+        let key = ensure_page_font_resource(&mut doc, &mut page0, &font_obj)
+            .expect("ensure_page_font_resource");
+
+        let mut expected_p0 = vec!["F1".to_owned(), key.clone()];
+        expected_p0.sort();
+        assert_eq!(font_keys(&page0), expected_p0);
+
+        let page1 = doc.find_page(1).expect("page 1");
+        assert_eq!(
+            font_keys(&page1),
+            vec!["F1".to_owned()],
+            "second page's shared /Font dictionary must not receive {key}"
+        );
+    }
+
+    /// Every object of the document that `is_app_glyphless_font` takes for the app's font.
+    fn count_app_glyphless_fonts(doc: &MuPdfDocument) -> usize {
+        (1..doc.xref_len().expect("xref_len"))
+            .filter(|&number| {
+                let number = i32::try_from(number).expect("object number");
+                doc.new_indirect(number, 0)
+                    .is_ok_and(|object| is_app_glyphless_font(&object))
+            })
+            .count()
+    }
+
+    /// One page with a `3 Tr` word, and the app's GlyphLessFont only in the `/Resources` of the
+    /// `/Pages` node: the page has none of its own (#782).
+    fn inherited_glyphless_font_pdf() -> Vec<u8> {
+        let content = "BT /F1 12 Tf 3 Tr 100 700 Td (Hello) Tj ET";
+        let content_object = format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        );
+        build_test_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 10 0 R /PdfReaderOcrFont 4 0 R >> >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 9 0 R >>",
+            "<< /Type /Font /Subtype /Type0 /BaseFont /GlyphLessFont /Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /GlyphLessFont /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 5 0 R /CIDToGIDMap 6 0 R /DW 500 >>] /ToUnicode 7 0 R >>",
+            "<< /Type /FontDescriptor /FontName /GlyphLessFont /Flags 5 /FontBBox [0 0 500 1000] /ItalicAngle 0 /Ascent 1000 /Descent 0 /CapHeight 1000 /StemV 80 /FontFile2 8 0 R >>",
+            "<< /Length 1 >>\nstream\n0\nendstream",
+            "<< /Length 1 >>\nstream\n0\nendstream",
+            "<< /Length 1 >>\nstream\n0\nendstream",
+            content_object.as_str(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ])
+    }
+
+    #[test]
+    fn correcting_a_word_finds_the_glyphless_font_in_inherited_resources() {
+        let mut doc = PdfDocument::from_bytes(&inherited_glyphless_font_pdf()).expect("open");
+        assert!(
+            doc.doc
+                .find_page(0)
+                .expect("page 0")
+                .get_dict("Resources")
+                .expect("get Resources")
+                .is_none(),
+            "the page should inherit /Resources from /Pages"
+        );
+        assert_eq!(
+            count_app_glyphless_fonts(&doc.doc),
+            1,
+            "the document starts with the app's font in the /Pages resources"
+        );
+
+        let RecognisedWordsPage::Usable { words } = doc.recognised_words(0).expect("words") else {
+            panic!("the page has a usable text layer");
+        };
+        let word = words
+            .iter()
+            .find(|word| word.text == "Hello")
+            .expect("the 3 Tr word");
+        doc.correct_recognised_text(0, word.id, "Hello", "World")
+            .expect("correct_recognised_text");
+
+        assert_eq!(
+            count_app_glyphless_fonts(&doc.doc),
+            1,
+            "the inherited GlyphLessFont is used again, no second copy is written"
+        );
     }
 }

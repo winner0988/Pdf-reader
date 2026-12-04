@@ -77,7 +77,7 @@ sequenceDiagram
 
 ## 結果放在哪裡
 
-只在該文件的 worker 的記憶體中（`PdfDocument` 的 `OcrPages`）；不寫進 PDF、不進最近開啟的檔案或復原日誌，關閉文件就丟棄（ADR 0015）。
+只在該文件的 worker 的記憶體中（`PdfDocument` 的 `OcrPages`）；不寫進 PDF、不進最近開啟的檔案或復原日誌，關閉文件就丟棄（ADR 0015）。唯一例外（[ADR 0037](../adr/0037-scan-edit-writes-recognised-text.md)）：使用者在只有記憶體 OCR 文字的掃描頁套用「編輯文字」時，主行程以 `GetOcrPageText` 取回該頁辨識行並隨該筆 `Edit::EditTextLine` 存入編輯歷史與復原日誌（使復原、重做與當機還原可確定性重播），套用時將該頁其餘水平辨識行寫成 `3 Tr` 隱形文字層並清除該頁記憶體中的 OCR 結果，存檔後才會寫進檔案。
 
 - **以頁面物件的編號為鍵**，不是頁碼：頁面會被刪除、移動、插入，辨識出的文字跟著頁面走。刪除與新插入的頁面清掉它的鍵。
 - **轉動頁面**（`RotatePages`）清掉那些頁面的結果（它們是以轉動前的樣子辨識的），並換新的 `epoch`：正在辨識的結果到了也丟掉，因為 `epoch` 不同。
@@ -94,7 +94,7 @@ sequenceDiagram
 
 ## 升級 MuPDF 時
 
-Tesseract 與 Leptonica 隨 `mupdf-sys` 建置，版本由 fork 的 `mupdf` =0.8.0（MuPDF 1.28.6，Artifex 維護的分支）決定。升級（本來就是安全變更）要確認：
+Tesseract 與 Leptonica 隨 `mupdf-sys` 建置，版本由 fork 的 `mupdf` =0.8.0（MuPDF 1.28.7，Artifex 維護的分支）決定。升級（本來就是安全變更）要確認：
 
 - 上面那些 C API 函式與 `fz_new_context_imp`／`fz_set_leptonica_mem`／`fz_clear_leptonica_mem` 的簽章沒變（編譯、連結會先失敗）；
 - `FZ_VERSION`（`ocr.rs`）改成新版本，否則 MuPDF 拒絕建立 context，`ocr` 的測試全部失敗；

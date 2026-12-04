@@ -2278,7 +2278,7 @@ dependencies = [
 [[package]]
 name = "mupdf"
 version = "0.8.0"
-source = "git+https://github.com/winner0988/mupdf-rs?rev=9797b41f7a4f487d5202ffd1c51035ccfee345bc#9797b41f7a4f487d5202ffd1c51035ccfee345bc"
+source = "git+https://github.com/winner0988/mupdf-rs?rev=2b53223230018d1145d202322b9b7bd571f2404a#2b53223230018d1145d202322b9b7bd571f2404a"
 dependencies = [
  "bitflags 2.13.2",
  "mupdf-fonts-droid",
@@ -2297,7 +2297,7 @@ checksum = "762db7ec55fe4d5f8928b08f8ed5bb2885077f87e8ef37aaaae1c7a1edcd2369"
 [[package]]
 name = "mupdf-sys"
 version = "0.8.0"
-source = "git+https://github.com/winner0988/mupdf-rs?rev=9797b41f7a4f487d5202ffd1c51035ccfee345bc#9797b41f7a4f487d5202ffd1c51035ccfee345bc"
+source = "git+https://github.com/winner0988/mupdf-rs?rev=2b53223230018d1145d202322b9b7bd571f2404a#2b53223230018d1145d202322b9b7bd571f2404a"
 dependencies = [
  "bindgen",
  "cc",
@@ -2774,9 +2774,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"

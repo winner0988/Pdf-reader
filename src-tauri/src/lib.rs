@@ -29,6 +29,7 @@ mod index_crypto;
 mod language;
 mod links;
 mod local_data;
+mod merge_pdfs;
 mod navigation;
 mod ocr;
 mod ocr_languages;
@@ -48,6 +49,7 @@ mod speech;
 mod strings;
 mod text_boxes;
 mod text_index;
+mod text_lines;
 mod update_check;
 pub mod xfdf;
 
@@ -137,6 +139,7 @@ pub fn run() {
         .manage(signing::ChosenCertificate::default())
         .manage(signing::ListedCertificates::default())
         .manage(compare::CompareCache::default())
+        .manage(merge_pdfs::MergeManager::default())
         .manage(speech::SpeechService::new_winrt())
         .invoke_handler(tauri::generate_handler![
             commands::subscribe_open_events,
@@ -160,6 +163,8 @@ pub fn run() {
             commands::get_page_links,
             commands::get_page_annotations,
             commands::get_recognised_words,
+            commands::get_editable_lines,
+            commands::prepare_text_line,
             commands::get_annotation_summary,
             commands::get_page_fields,
             commands::get_signatures,
@@ -242,6 +247,12 @@ pub fn run() {
             commands::prepare_signature_stamp,
             commands::run_batch,
             commands::create_pdf,
+            commands::start_merge_pdfs,
+            commands::add_merge_sources,
+            commands::unlock_merge_source,
+            commands::remove_merge_source,
+            commands::run_merge_pdfs,
+            commands::cancel_merge_pdfs,
             commands::get_speech_voices,
             commands::speak_text,
             commands::pause_speech,

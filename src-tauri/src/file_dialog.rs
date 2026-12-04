@@ -39,6 +39,10 @@ enum Kind {
     OpenBatchFiles,
     /// The one PDF file whose pages are put into the document (B2-06).
     OpenPagesSource,
+    /// PDF files to combine into a new PDF (B5-03, ADR 0032); several can be picked.
+    OpenMergeSources,
+    /// Where to save a merged PDF (B5-03, ADR 0032), suggesting `file_name`.
+    SaveMergedPdf { file_name: String },
     /// Where to save exported text (B2-04), suggesting `file_name`.
     SaveText { file_name: String },
     /// Where to save exported annotation summary (Issue #306), suggesting `file_name`.
@@ -357,6 +361,23 @@ pub async fn pick_font(window: &WebviewWindow) -> Result<Option<PathBuf>, IpcErr
         .and_then(|mut paths| paths.pop()))
 }
 
+/// Asks for the PDF files to combine in a multi-file merge (B5-03, ADR 0032); several can be
+/// picked. `None` if the user cancelled.
+pub async fn pick_merge_sources(window: &WebviewWindow) -> Result<Option<Vec<PathBuf>>, IpcError> {
+    run(window, Kind::OpenMergeSources).await
+}
+
+/// Asks where to save a merged PDF (B5-03, ADR 0032), suggesting `file_name`. The dialog itself
+/// asks before replacing an existing file.
+pub async fn save_merged_pdf_file(
+    window: &WebviewWindow,
+    file_name: String,
+) -> Result<Option<PathBuf>, IpcError> {
+    Ok(run(window, Kind::SaveMergedPdf { file_name })
+        .await?
+        .and_then(|mut paths| paths.pop()))
+}
+
 /// Asks for the PDF file whose pages are put into a document (B2-06): one file. `None` if the user
 /// cancelled.
 pub async fn pick_pages_source(window: &WebviewWindow) -> Result<Option<PathBuf>, IpcError> {
@@ -403,7 +424,9 @@ fn failed() -> IpcError {
 fn options(kind: &Kind, defaults: FILEOPENDIALOGOPTIONS) -> FILEOPENDIALOGOPTIONS {
     let common = defaults | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT;
     match kind {
-        Kind::OpenPdfs | Kind::OpenBatchFiles | Kind::OpenSources => common | FOS_ALLOWMULTISELECT,
+        Kind::OpenPdfs | Kind::OpenBatchFiles | Kind::OpenSources | Kind::OpenMergeSources => {
+            common | FOS_ALLOWMULTISELECT
+        }
         Kind::SaveText { .. }
         | Kind::SaveAnnotationSummary { .. }
         | Kind::SaveXfdf { .. }
@@ -419,6 +442,7 @@ fn options(kind: &Kind, defaults: FILEOPENDIALOGOPTIONS) -> FILEOPENDIALOGOPTION
         | Kind::PageMarks { .. }
         | Kind::SplitPdf { .. }
         | Kind::SaveCreatedPdf { .. }
+        | Kind::SaveMergedPdf { .. }
         | Kind::SaveAttachment { .. }
         | Kind::SignedCopy { .. } => common | FOS_OVERWRITEPROMPT,
         Kind::PickFolder { .. } => common | FOS_PICKFOLDERS,
@@ -445,7 +469,7 @@ fn show(owner: HWND, kind: Kind, strings: &Strings) -> windows::core::Result<Opt
     }
     let paths = if matches!(
         kind,
-        Kind::OpenPdfs | Kind::OpenBatchFiles | Kind::OpenSources
+        Kind::OpenPdfs | Kind::OpenBatchFiles | Kind::OpenSources | Kind::OpenMergeSources
     ) {
         // SAFETY: after a successful `Show`, `GetResults` returns the picked items.
         let items = unsafe { dialog.cast::<IFileOpenDialog>()?.GetResults()? };
@@ -490,6 +514,7 @@ fn new_dialog(kind: &Kind) -> windows::core::Result<IFileDialog> {
             | Kind::PageMarks { .. }
             | Kind::SplitPdf { .. }
             | Kind::SaveCreatedPdf { .. }
+            | Kind::SaveMergedPdf { .. }
             | Kind::SaveAttachment { .. }
             | Kind::SignedCopy { .. } => {
                 CoCreateInstance::<_, IFileSaveDialog>(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?
@@ -498,6 +523,7 @@ fn new_dialog(kind: &Kind) -> windows::core::Result<IFileDialog> {
             Kind::OpenPdfs
             | Kind::OpenBatchFiles
             | Kind::OpenPagesSource
+            | Kind::OpenMergeSources
             | Kind::PickFolder { .. }
             | Kind::OpenLanguageData
             | Kind::OpenFont
@@ -639,6 +665,14 @@ fn configure(dialog: &IFileDialog, kind: &Kind, strings: &Strings) -> windows::c
             strings.pages_source_dialog_title,
             one(strings.pdf_filter_name, "*.pdf"),
         ),
+        Kind::OpenMergeSources => (
+            strings.merge_sources_dialog_title,
+            one(strings.pdf_filter_name, "*.pdf"),
+        ),
+        Kind::SaveMergedPdf { .. } => (
+            strings.merge_save_dialog_title,
+            one(strings.pdf_filter_name, "*.pdf"),
+        ),
         Kind::PickFolder { title } => (*title, Vec::new()),
         Kind::OpenLanguageData => (
             strings.language_dialog_title,
@@ -701,6 +735,7 @@ fn configure(dialog: &IFileDialog, kind: &Kind, strings: &Strings) -> windows::c
         | Kind::PageMarks { file_name }
         | Kind::SplitPdf { file_name }
         | Kind::SaveCreatedPdf { file_name }
+        | Kind::SaveMergedPdf { file_name }
         | Kind::SignedCopy { file_name } = kind
         {
             let extension = match kind {
