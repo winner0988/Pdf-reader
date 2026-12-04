@@ -244,6 +244,22 @@ impl Documents {
         self.fonts.get_or_init(crate::fonts::Fonts::default).clone()
     }
 
+    /// Path of the `pdf_worker` executable used for document and merge workers.
+    pub fn worker_path(&self) -> PathBuf {
+        self.worker.clone()
+    }
+
+    /// Whether `path` is currently open in any tab with unsaved changes (B5-03, ADR 0032).
+    pub fn has_unsaved_for_path(&self, path: &Path) -> bool {
+        let tabs = self.lock().tabs.clone();
+        tabs.iter().any(|tab| {
+            let guard = lock(&tab.document);
+            guard
+                .as_ref()
+                .is_some_and(|doc| same_file(&doc.path, path) && unsaved_anywhere(doc))
+        })
+    }
+
     /// Adds a tab for each of `paths`, in order, and reports `Opening` for each. Files beyond
     /// `MAX_TABS` tabs are not opened and reported once, as `TabLimit`. Each returned tab still
     /// has to be loaded with [`Self::load`].
@@ -2191,175 +2207,11 @@ impl Documents {
         fonts: &crate::fonts::Fonts,
         source_boxes: &[SourceTextBox],
     ) -> Vec<InsertedTextBox> {
-        const FALLBACK_FAMILIES: &[&str] = &[
-            "Microsoft JhengHei",
-            "Microsoft YaHei",
-            "Yu Gothic",
-            "Segoe UI",
-            "Arial",
-        ];
-
-        let available_fonts = fonts.list();
-        let mut font_cache: std::collections::HashMap<
-            ipc_contract::types::FontId,
-            crate::fonts::FontFile,
-        > = std::collections::HashMap::new();
-
-        struct PendingItem<'a> {
-            stb: &'a SourceTextBox,
-            candidate_families: Vec<&'a str>,
-            current_candidate_idx: usize,
-            model: Option<TextBoxModel>,
+        let (inserted, fatal) =
+            prepare_text_boxes_with_host(&mut document.host, fonts, source_boxes);
+        if let Some(error) = fatal {
+            lost_on(document, &error);
         }
-
-        let mut pending: Vec<PendingItem> = source_boxes
-            .iter()
-            .take(ipc_contract::limits::MAX_SOURCE_TEXT_BOXES as usize)
-            .filter(|stb| check_text_box_text(&stb.text).is_ok())
-            .map(|stb| {
-                let mut candidates = Vec::with_capacity(1 + FALLBACK_FAMILIES.len());
-                candidates.push(stb.font_family.as_str());
-                for &fallback in FALLBACK_FAMILIES {
-                    if !candidates.iter().any(|&c| c.eq_ignore_ascii_case(fallback)) {
-                        candidates.push(fallback);
-                    }
-                }
-                PendingItem {
-                    stb,
-                    candidate_families: candidates,
-                    current_candidate_idx: 0,
-                    model: None,
-                }
-            })
-            .collect();
-
-        'font_loop: loop {
-            // Group unresolved items by their current candidate font family.
-            let mut groups: std::collections::BTreeMap<String, (String, Vec<usize>)> =
-                std::collections::BTreeMap::new();
-
-            for (idx, item) in pending.iter().enumerate() {
-                if item.model.is_none()
-                    && item.current_candidate_idx < item.candidate_families.len()
-                {
-                    let family = item.candidate_families[item.current_candidate_idx];
-                    let key = family.to_ascii_lowercase();
-                    groups
-                        .entry(key)
-                        .or_insert_with(|| (family.to_owned(), Vec::new()))
-                        .1
-                        .push(idx);
-                }
-            }
-
-            if groups.is_empty() {
-                break;
-            }
-
-            for (_, (family_name, item_indices)) in groups {
-                let mut family_fonts: Vec<&FontInfo> = available_fonts
-                    .iter()
-                    .filter(|f| f.family.eq_ignore_ascii_case(&family_name))
-                    .collect();
-                if family_fonts.is_empty() {
-                    for &idx in &item_indices {
-                        pending[idx].current_candidate_idx += 1;
-                    }
-                    continue;
-                }
-                family_fonts.sort_by_key(|f| (f.bold, f.italic));
-                let chosen_font = family_fonts[0];
-
-                let font_file = match font_cache.entry(chosen_font.id) {
-                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(e) => {
-                        let Ok(file) = fonts.read(chosen_font.id) else {
-                            for &idx in &item_indices {
-                                pending[idx].current_candidate_idx += 1;
-                            }
-                            continue;
-                        };
-                        e.insert(file)
-                    }
-                };
-
-                for chunk in item_indices.chunks(ipc_contract::limits::MAX_PREPARE_TEXT_BOXES) {
-                    let chunk_texts: Vec<String> =
-                        chunk.iter().map(|&i| pending[i].stb.text.clone()).collect();
-                    let font_data = FontData {
-                        bytes: font_file.bytes.clone(),
-                        face: font_file.face,
-                        name: chosen_font.name.clone(),
-                    };
-
-                    let response =
-                        document
-                            .host
-                            .request(|request| WorkerRequest::PrepareTextBoxes {
-                                request,
-                                font: font_data,
-                                texts: chunk_texts,
-                            });
-
-                    match response {
-                        Ok(WorkerResponse::TextBoxesPrepared { models, .. })
-                            if check_prepared_text_boxes_count(&models, chunk.len()).is_ok() =>
-                        {
-                            let mut had_deferred = false;
-                            for (&item_idx, outcome) in chunk.iter().zip(models) {
-                                match outcome {
-                                    PreparedTextBoxModel::Prepared(model) => {
-                                        pending[item_idx].model = Some(model);
-                                    }
-                                    PreparedTextBoxModel::Refused => {
-                                        pending[item_idx].current_candidate_idx += 1;
-                                    }
-                                    PreparedTextBoxModel::Deferred => {
-                                        had_deferred = true;
-                                    }
-                                }
-                            }
-                            if had_deferred {
-                                break;
-                            }
-                        }
-                        Ok(_) => {
-                            for &item_idx in chunk {
-                                pending[item_idx].current_candidate_idx += 1;
-                            }
-                        }
-                        Err(error) => {
-                            if matches!(
-                                error,
-                                HostError::Crashed
-                                    | HostError::Timeout
-                                    | HostError::ProtocolViolation(_)
-                            ) {
-                                lost_on(document, &error);
-                                break 'font_loop;
-                            }
-                            for &item_idx in chunk {
-                                pending[item_idx].current_candidate_idx += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut inserted = Vec::new();
-        for item in pending {
-            if let Some(model) = item.model {
-                inserted.push(InsertedTextBox {
-                    page: item.stb.page,
-                    rect: item.stb.rect,
-                    model,
-                    style: item.stb.style,
-                    callout: item.stb.callout.clone(),
-                });
-            }
-        }
-
         inserted
     }
 
@@ -4138,6 +3990,182 @@ pub fn check_file(path: &Path) -> Result<(), IpcError> {
         });
     }
     Ok(())
+}
+
+/// Prepares text box models for inserted or merged pages using `host` (ADR 0019 §3, ADR 0032).
+///
+/// Returns the prepared text boxes and any fatal worker error (`Crashed`, `Timeout`, or
+/// `ProtocolViolation`) that interrupted preparation.
+pub(crate) fn prepare_text_boxes_with_host(
+    host: &mut WorkerHost,
+    fonts: &crate::fonts::Fonts,
+    source_boxes: &[SourceTextBox],
+) -> (Vec<InsertedTextBox>, Option<HostError>) {
+    const FALLBACK_FAMILIES: &[&str] = &[
+        "Microsoft JhengHei",
+        "Microsoft YaHei",
+        "Yu Gothic",
+        "Segoe UI",
+        "Arial",
+    ];
+
+    let available_fonts = fonts.list();
+    let mut font_cache: std::collections::HashMap<
+        ipc_contract::types::FontId,
+        crate::fonts::FontFile,
+    > = std::collections::HashMap::new();
+
+    struct PendingItem<'a> {
+        stb: &'a SourceTextBox,
+        candidate_families: Vec<&'a str>,
+        current_candidate_idx: usize,
+        model: Option<TextBoxModel>,
+    }
+
+    let mut pending: Vec<PendingItem> = source_boxes
+        .iter()
+        .take(ipc_contract::limits::MAX_SOURCE_TEXT_BOXES as usize)
+        .filter(|stb| check_text_box_text(&stb.text).is_ok())
+        .map(|stb| {
+            let mut candidates = Vec::with_capacity(1 + FALLBACK_FAMILIES.len());
+            candidates.push(stb.font_family.as_str());
+            for &fallback in FALLBACK_FAMILIES {
+                if !candidates.iter().any(|&c| c.eq_ignore_ascii_case(fallback)) {
+                    candidates.push(fallback);
+                }
+            }
+            PendingItem {
+                stb,
+                candidate_families: candidates,
+                current_candidate_idx: 0,
+                model: None,
+            }
+        })
+        .collect();
+
+    let mut fatal = None;
+    'font_loop: loop {
+        let mut groups: std::collections::BTreeMap<String, (String, Vec<usize>)> =
+            std::collections::BTreeMap::new();
+
+        for (idx, item) in pending.iter().enumerate() {
+            if item.model.is_none() && item.current_candidate_idx < item.candidate_families.len() {
+                let family = item.candidate_families[item.current_candidate_idx];
+                let key = family.to_ascii_lowercase();
+                groups
+                    .entry(key)
+                    .or_insert_with(|| (family.to_owned(), Vec::new()))
+                    .1
+                    .push(idx);
+            }
+        }
+
+        if groups.is_empty() {
+            break;
+        }
+
+        for (_, (family_name, item_indices)) in groups {
+            let mut family_fonts: Vec<&FontInfo> = available_fonts
+                .iter()
+                .filter(|f| f.family.eq_ignore_ascii_case(&family_name))
+                .collect();
+            if family_fonts.is_empty() {
+                for &idx in &item_indices {
+                    pending[idx].current_candidate_idx += 1;
+                }
+                continue;
+            }
+            family_fonts.sort_by_key(|f| (f.bold, f.italic));
+            let chosen_font = family_fonts[0];
+
+            let font_file = match font_cache.entry(chosen_font.id) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let Ok(file) = fonts.read(chosen_font.id) else {
+                        for &idx in &item_indices {
+                            pending[idx].current_candidate_idx += 1;
+                        }
+                        continue;
+                    };
+                    e.insert(file)
+                }
+            };
+
+            for chunk in item_indices.chunks(ipc_contract::limits::MAX_PREPARE_TEXT_BOXES) {
+                let chunk_texts: Vec<String> =
+                    chunk.iter().map(|&i| pending[i].stb.text.clone()).collect();
+                let font_data = FontData {
+                    bytes: font_file.bytes.clone(),
+                    face: font_file.face,
+                    name: chosen_font.name.clone(),
+                };
+
+                let response = host.request(|request| WorkerRequest::PrepareTextBoxes {
+                    request,
+                    font: font_data,
+                    texts: chunk_texts,
+                });
+
+                match response {
+                    Ok(WorkerResponse::TextBoxesPrepared { models, .. })
+                        if check_prepared_text_boxes_count(&models, chunk.len()).is_ok() =>
+                    {
+                        let mut had_deferred = false;
+                        for (&item_idx, outcome) in chunk.iter().zip(models) {
+                            match outcome {
+                                PreparedTextBoxModel::Prepared(model) => {
+                                    pending[item_idx].model = Some(model);
+                                }
+                                PreparedTextBoxModel::Refused => {
+                                    pending[item_idx].current_candidate_idx += 1;
+                                }
+                                PreparedTextBoxModel::Deferred => {
+                                    had_deferred = true;
+                                }
+                            }
+                        }
+                        if had_deferred {
+                            break;
+                        }
+                    }
+                    Ok(_) => {
+                        for &item_idx in chunk {
+                            pending[item_idx].current_candidate_idx += 1;
+                        }
+                    }
+                    Err(error) => {
+                        if matches!(
+                            error,
+                            HostError::Crashed
+                                | HostError::Timeout
+                                | HostError::ProtocolViolation(_)
+                        ) {
+                            fatal = Some(error);
+                            break 'font_loop;
+                        }
+                        for &item_idx in chunk {
+                            pending[item_idx].current_candidate_idx += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut inserted = Vec::new();
+    for item in pending {
+        if let Some(model) = item.model {
+            inserted.push(InsertedTextBox {
+                page: item.stb.page,
+                rect: item.stb.rect,
+                model,
+                style: item.stb.style,
+                callout: item.stb.callout.clone(),
+            });
+        }
+    }
+
+    (inserted, fatal)
 }
 
 /// Opens a PDF file the user chose to take pages from (B2-06), read-only, for the worker: it

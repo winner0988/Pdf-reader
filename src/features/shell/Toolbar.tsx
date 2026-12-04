@@ -100,6 +100,7 @@ export type ToolbarProps = {
   onSaveAs?: () => void;
   /** Makes a PDF of files (B3-03); without it (demo data, tests) the menu item is disabled. */
   onCreatePdf?: () => void;
+  onMergePdfs?: () => void;
   /** Undoes the last edit, or makes the last undone one again (B2-05); without them the items are disabled. */
   onUndo?: () => void;
   onRedo?: () => void;
@@ -845,6 +846,7 @@ function MoreMenu(props: ToolbarProps) {
         {renderItem("save")}
         {renderItem("saveAs")}
         {renderItem("createPdf")}
+        {renderItem("mergePdfs")}
         {props.ocr && renderItem("ocr")}
         {renderItem("searchableCopy")}
         {renderItem("correctRecognisedText")}

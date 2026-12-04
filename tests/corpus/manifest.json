@@ -900,6 +900,21 @@
       "sha256": "701bba6a189be1f4a6eb4bddb9ff5b0a82e888115dc1f2a7f8ae6499f14bf2dd"
     },
     {
+      "path": "malicious/outline-actions.pdf",
+      "category": "malicious",
+      "purpose": "Outline items carrying JavaScript, Launch, GoToR, URI, chained /Next, /C and /F (#440).",
+      "expected": "Merged outline strips all actions, colors and styles while keeping titles and page jumps; findings reported.",
+      "pages": 2,
+      "findings": [
+        "javaScript",
+        "launch",
+        "remoteGoTo"
+      ],
+      "text": [],
+      "bytes": 2278,
+      "sha256": "eb7ed2706aef04f5bd678eb21c625cbb1fe4c63a788b8dbae97ba7d8dea1a454"
+    },
+    {
       "path": "malicious/attachment-exe.pdf",
       "category": "malicious",
       "purpose": "An embedded file with executable name (payload.exe).",

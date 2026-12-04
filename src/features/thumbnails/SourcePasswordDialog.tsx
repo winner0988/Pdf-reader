@@ -20,12 +20,23 @@ type SourcePasswordDialogProps = {
   open: boolean;
   /** The last password typed did not open the file. */
   wrong: boolean;
+  /** Optional override description (e.g. naming the file in multi-PDF merge). */
+  description?: string;
+  /** Optional override confirm button label. */
+  confirmLabel?: string;
   /** Tries `password` on the file. */
   onSubmit: (password: string) => void;
   onCancel: () => void;
 };
 
-export function SourcePasswordDialog({ open, wrong, onSubmit, onCancel }: SourcePasswordDialogProps) {
+export function SourcePasswordDialog({
+  open,
+  wrong,
+  description,
+  confirmLabel,
+  onSubmit,
+  onCancel,
+}: SourcePasswordDialogProps) {
   const [password, setPassword] = useState("");
   const fieldId = useId();
   const errorId = useId();
@@ -52,7 +63,7 @@ export function SourcePasswordDialog({ open, wrong, onSubmit, onCancel }: Source
         <form onSubmit={submit} className="grid gap-4">
           <DialogHeader>
             <DialogTitle>{t.title}</DialogTitle>
-            <DialogDescription>{t.description}</DialogDescription>
+            <DialogDescription>{description ?? t.description}</DialogDescription>
           </DialogHeader>
           <div className="grid gap-2 text-sm">
             <label htmlFor={fieldId} className="font-medium">
@@ -88,7 +99,7 @@ export function SourcePasswordDialog({ open, wrong, onSubmit, onCancel }: Source
               {t.cancel}
             </Button>
             <Button type="submit" disabled={password === ""}>
-              {t.confirm}
+              {confirmLabel ?? t.confirm}
             </Button>
           </DialogFooter>
         </form>

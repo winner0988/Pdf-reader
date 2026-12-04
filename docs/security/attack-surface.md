@@ -24,7 +24,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 邊界 | 不可信的一方 | 通道 | 主要的防線 |
 |---|---|---|---|
-| WebView → 主行程 | 前端頁面（假設可能被注入程式碼） | Tauri IPC（`ipc:`、`http://ipc.localhost`） | capability 只開放 app 自己的 110 個命令（§4）；每個命令檢查參數（§1）；前端只拿得到代號，拿不到路徑 |
+| WebView → 主行程 | 前端頁面（假設可能被注入程式碼） | Tauri IPC（`ipc:`、`http://ipc.localhost`） | capability 只開放 app 自己的 116 個命令（§4）；每個命令檢查參數（§1）；前端只拿得到代號，拿不到路徑 |
 | worker → 主行程 | `pdf_worker`（假設已被惡意檔案控制） | worker 標準輸入、輸出上的 postcard frame，每個 ≤ `MAX_FRAME_BYTES`（80 MiB） | 沙盒（§2.1）；每個回應都先驗證（§2.2）；逾時 |
 | 檔案 → worker | PDF 與其他要讀的檔案 | 主行程開好的唯讀檔案代號，或主行程讀好的位元組 | 沙盒；程式庫見 §2.3 |
 | 檔案 → 主行程 | app 資料夾的檔案；使用者匯入的語言資料、字型、`.pfx` | 主行程自己讀 | 大小上限與格式檢查（§3） |
@@ -38,7 +38,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 3. 寫到使用者的檔案時，先寫同一個資料夾裡新建的暫存檔，寫完（存檔還要再檢查）才改名取代。批次只寫新的檔名，不取代任何檔案（§6）。
 4. 只有 `src-tauri/src/update_check.rs` 會連網，而且只在使用者按「檢查更新」時（ADR 0009，§5）。
 
-## 1. 前端能呼叫的命令（110 個）
+## 1. 前端能呼叫的命令（116 個）
 
 - **數目一致**：`generate_handler!`、`src-tauri/build.rs` 的 `AppManifest::commands`、`src-tauri/capabilities/main.json` 的 `allow-*` 都是同樣的 108 個（整理時以 diff 確認）。CI 的 `scripts/ci/check-security-config.mjs` 檢查前兩者一致，也檢查 capability 只用它允許清單裡的權限。每個權限的用途寫在那份允許清單裡，下表不再重複。
 - **自由文字**：沒有命令接受路徑或 URI。會帶自由文字的只有這些參數：密碼、剪貼簿的文字、搜尋字串、個資的關鍵字、註解與文字方塊的文字、表單欄位的值、書籤標題、浮水印與頁面標記的文字、簽章的理由、朗讀的純文字與語音代號、設定、OCR 語言代碼。
@@ -164,12 +164,18 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `encrypt_copy` | AES-256 加密的副本（B2-15） | `EncryptArgs`：新密碼 ≤ `MAX_NEW_PASSWORD_BYTES`（127 bytes）；要有開啟密碼或限制；有限制就要有權限密碼；兩個密碼不得相同；加密文件拒絕，已簽章的文件由 worker 拒絕 | 另存對話框；`EncryptedCopy`。沒有給權限密碼時，主行程產生 128 位元的隨機密碼；密碼用完即清除 | `encrypt.spec.ts`；worker `encrypt_copy.rs` |
 | `decrypt_copy` | 解密並另存副本（#586） | `DecryptArgs`：密碼 ≤ `MAX_NEW_PASSWORD_BYTES`（127 bytes），不可為空；未加密文件拒絕，已簽章的文件由 worker 拒絕 | 另存對話框；`DecryptedCopy`。密碼用完即清除 | `decrypt.spec.ts`；worker `decrypt_copy.rs` |
 
-### 1.9 批次與建立 PDF（2 個）
+### 1.9 批次、建立與合併 PDF（8 個）
 
 | 命令 | 做什麼 | 主行程的檢查與上限 | 對話框、寫入、行程 | 測試 |
 |---|---|---|---|---|
 | `run_batch` | 對許多檔案做同一件事：去除中繼資料、去除 EXIF、加密、浮水印、壓縮圖片、清理、頁面標記（B3-04、ADR 0024）。原檔不變 | `BatchArgs`：各操作的檢查同 §1.8 的副本；檔案 ≤ `MAX_BATCH_FILES`（500） | 浮水印圖片的開啟對話框（新的 worker 做 `PrepareStampImage`）；開啟對話框（可多選）；選資料夾。每個檔案一個新的 worker；副本用不重複的新檔名，報告以 `create_new` 建立；在背景執行，通知區有圖示 | `batch.spec.ts`；`documents.rs`（`a_batch_compresses_the_pictures_of_each_file_and_refuses_a_signed_one` 等） |
 | `create_pdf` | 把圖片、網頁、純文字、EPUB、XPS、SVG、Office 檔做成 PDF（B3-03） | 同時只跑一個（`CREATING`）；來源 ≤ `MAX_CREATE_SOURCES`（200）、每個 ≤ 64 MiB；不得存到來源檔上（`same_file`） | 開啟對話框（可多選）；另存對話框；新的 worker 以唯讀代號讀來源（`CreatePdf`） | `create-pdf.spec.ts`；worker `create_pdf.rs`；`documents.rs`；fuzz `create_pdf` |
+| `start_merge_pdfs` | 啟動一次多份合併的專用沙盒 worker（B5-03、ADR 0032） | 沒有參數；合併寫入中拒絕 | 建立新的 `WorkerHost` | `merge_pdfs.rs`；`merge-many.spec.ts` |
+| `add_merge_sources` | 選多個 PDF 加入合併清單；路徑留在主行程（B5-03、ADR 0032） | 在開啟的 handle 上檢查一般檔案、≤ `MAX_SOURCE_BYTES`（64 MiB）、合計 ≤ `MAX_SOURCES_BYTES`（128 MiB）、≤ `MAX_MERGE_SOURCES`（100 份） | 開啟對話框（`*.pdf`，可多選）；專用 worker 做 `MergeAddSource`，副本留在 worker 記憶體 | `merge_pdfs.rs`；worker `merge_many.rs`；`merge-many.spec.ts` |
+| `unlock_merge_source` | 為等待密碼的加密來源試密碼或略過（B5-03、ADR 0032） | `MergeUnlockArgs`：有密碼時過 `check_password` | 密碼只送到專用 worker（`MergeAddSource`） | `merge_pdfs.rs`；worker `merge_many.rs` |
+| `remove_merge_source` | 從合併清單移除一份並釋放 worker 記憶體（B5-03、ADR 0032） | `MergeRemoveArgs`：代號須在清單中 | `MergeRemoveSource` | `merge_pdfs.rs`；worker `merge_many.rs` |
+| `run_merge_pdfs` | 依序放入每一份、重建目錄、寫出新 PDF 並在新分頁開啟（B5-03、ADR 0032） | `MergeRunArgs`：2–100 份、不重複、書籤標題過 `check_clean`（非空、≤ `MAX_TEXT_BYTES`）；目的地不得是任何來源檔（`same_file`）；機敏標記須由新分頁 worker 讀回相符識別碼才記入 `sensitive.json` | 另存對話框（`*.pdf`）；專用 worker 逐份 `PrepareTextBoxes`、`MergeAppend`、最後 `MergeWrite` 到暫存檔再取代，完成即結束專用 worker | `merge_pdfs.rs`；worker `merge_many.rs`；`merge-many.spec.ts`；fuzz `merge_pdfs` |
+| `cancel_merge_pdfs` | 合併進行中於兩份之間取消，或關閉對話框時結束專用 worker（B5-03、ADR 0032） | 沒有參數 | 取消寫入並刪暫存檔，或直接結束專用 worker | `merge_pdfs.rs` |
 
 ### 1.10 簽章（4 個）
 
@@ -264,9 +270,9 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | Windows CryptoAPI（`crypt.rs`） | 簽章的 CMS 與憑證；憑證鏈只用本機的快取 | Windows | 沒有：Linux 的 fuzz 跑不到（#426 只 fuzz 讀簽章欄位） |
 | jpeg-encoder 0.7.1 | 只編碼 worker 自己渲染的像素，不解析輸入 | 純 Rust（不開 `simd`） | 不需要 |
 
-### 2.4 worker 的請求（55 個）
+### 2.4 worker 的請求（59 個）
 
-除了另外註明的，請求都送到那個分頁自己的 worker（ADR 0012）。用新的 worker 的有：驗證剛簽好的副本、批次的每個檔案、`CreatePdf`、`InspectFont`、批次的浮水印圖片。
+除了另外註明的，請求都送到那個分頁自己的 worker（ADR 0012）。用新的 worker 的有：驗證剛簽好的副本、批次的每個檔案、`CreatePdf`、`InspectFont`、批次的浮水印圖片，以及多份合併專用 worker（`MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite`）。
 
 | 請求 | 讀或寫什麼 | 程式碼（`crates/pdf_worker/src/`） | 測試 | fuzz |
 |---|---|---|---|---|
@@ -311,6 +317,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `WriteIdentifier` | 以增量更新寫入或拿掉 app 的文件識別碼（ADR 0010） | `engine/identifier.rs` | worker `sensitive.rs` | `edit_document` |
 | `PrepareSignature` | 以增量更新加上簽章欄位，留空位給 CMS（可見簽章帶圖時驗證 PNG 並重解碼像素為 `/I` XObject） | `engine/signing.rs` | `documents.rs`（`a_prepared_copy_is_signed_in_its_room_and_nowhere_else`、`a_saved_signature_picture_is_decrypted_for_visible_and_refused_when_missing`）；`signing.spec.ts` | `edit_document` |
 | `PrepareSource` | 另一個 PDF（唯讀代號、可能的密碼）做成乾淨的副本 | `engine.rs` | worker `merge.rs` | `edit_document` |
+| `MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite` | 多份合併專用 worker：唯讀代號準備乾淨副本與目錄留在記憶體（合計 ≤ 128 MiB）、移除副本、逐份放入頁面與註解、重建純標題與頁碼目錄並完整重寫到只能寫的代號（B5-03、ADR 0032） | `serve.rs`、`engine.rs`、`engine/outline.rs` | worker `merge_many.rs`；`merge_pdfs.rs` | `merge_pdfs` |
 | `PrepareStampImage` | PNG 或 JPEG（≤ 16 MiB） | `engine/stamp_image.rs` | worker `stamp_image.rs`、`watermark.rs` | `stamp_image`（#428） |
 | `PrepareTextBox`、`PrepareTextBoxes` | 字型檔（≤ 64 MiB） | `engine/text_box.rs`、`engine/text_box/` | worker `text_box_worker.rs`、`fonts.rs` | `text_box_font` |
 | `InspectFont` | 要匯入的字型檔 | `engine/text_box/font.rs` | worker `text_box_worker.rs` | `text_box_font`（#428） |

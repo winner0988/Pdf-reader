@@ -290,6 +290,8 @@ fn clean_outlines(
                 if !is_allowed_web_link(&uri, options.keep_web_links) {
                     report.links += 1;
                     item.dict_delete("A")?;
+                } else if options.actions {
+                    report.actions += clean_action_next(doc, &mut action)?;
                 }
             } else if options.actions {
                 if is_dangerous_action(&action)? {
@@ -371,6 +373,8 @@ fn clean_pages(
                         if !is_allowed_web_link(&uri, options.keep_web_links) {
                             report.links += 1;
                             annot.dict_delete("A")?;
+                        } else if options.actions {
+                            report.actions += clean_action_next(doc, &mut action)?;
                         }
                     } else if options.actions {
                         if is_dangerous_action(&action)? {

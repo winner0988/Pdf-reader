@@ -33,6 +33,7 @@ function makeOptions(opts: Partial<CommandOptions> = {}): CommandOptions {
     onUndo: vi.fn(),
     onRedo: vi.fn(),
     onCreatePdf: vi.fn(),
+    onMergePdfs: vi.fn(),
     onExport: vi.fn(),
     onExportAnnotations: vi.fn(),
     onExportXfdf: vi.fn(),
@@ -99,7 +100,7 @@ describe("CommandPalette", () => {
     it("contains all 41 commands from the More menu", () => {
       const { commands } = setup();
       const menuCommands = commands.filter((c) => c.fromMenu);
-      expect(menuCommands).toHaveLength(41);
+      expect(menuCommands).toHaveLength(42);
 
       // Verify key More menu items are present
       const names = menuCommands.map((c) => c.name);
@@ -167,11 +168,11 @@ describe("CommandPalette", () => {
       const { user } = setup();
       const input = screen.getByRole("combobox");
 
-      // "合併" is an alias for "在目前這一頁後面插入其他檔案的頁面…"
+      // "合併" matches "合併多個 PDF…" by title and is an alias for "在目前這一頁後面插入其他檔案的頁面…"
       await user.type(input, "合併");
       const options = screen.getAllByRole("option");
       expect(options.length).toBeGreaterThan(0);
-      expect(options[0]).toHaveTextContent(strings.commands.insertFileAfterCurrent);
+      expect(options.some((o) => o.textContent?.includes(strings.commands.insertFileAfterCurrent))).toBe(true);
 
       // "密碼" is an alias for "加密並另存新檔…"
       await user.clear(input);
@@ -297,13 +298,14 @@ describe("CommandPalette", () => {
   });
 
   describe("insertFileAfterCurrent command", () => {
-    it("finds insertFileAfterCurrent as first item when searching 合併", async () => {
+    it("finds insertFileAfterCurrent alongside mergePdfs when searching 合併", async () => {
       const { user } = setup();
       const input = screen.getByRole("combobox");
 
       await user.type(input, "合併");
       const options = screen.getAllByRole("option");
-      expect(options[0]).toHaveTextContent(strings.commands.insertFileAfterCurrent);
+      expect(options[0]).toHaveTextContent(strings.menu.mergePdfs);
+      expect(options.some((o) => o.textContent?.includes(strings.commands.insertFileAfterCurrent))).toBe(true);
     });
 
     it("disables insertFileAfterCurrent with noDocument reason when document is null", () => {
@@ -321,10 +323,11 @@ describe("CommandPalette", () => {
 
       await user.type(input, "合併");
       const options = screen.getAllByRole("option");
-      expect(options[0]).toHaveAttribute("aria-disabled", "true");
-      expect(options[0]).toHaveTextContent(strings.permissions.notAllowed);
+      const insertOption = options.find((o) => o.textContent?.includes(strings.commands.insertFileAfterCurrent));
+      expect(insertOption).toHaveAttribute("aria-disabled", "true");
+      expect(insertOption).toHaveTextContent(strings.permissions.notAllowed);
 
-      await user.click(options[0]!);
+      await user.click(insertOption!);
       expect(onInsertFrom).not.toHaveBeenCalled();
     });
 
@@ -339,7 +342,8 @@ describe("CommandPalette", () => {
 
       await user.type(input, "合併");
       const options = screen.getAllByRole("option");
-      await user.click(options[0]!);
+      const insertOption = options.find((o) => o.textContent?.includes(strings.commands.insertFileAfterCurrent));
+      await user.click(insertOption!);
 
       expect(onInsertFrom).toHaveBeenCalledWith(4);
       expect(onOpenChange).toHaveBeenCalledWith(false);

@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [worker_messages, open_document, read_document, text_box_font, compress_images, create_pdf, exif_clean, stamp_image, language_data, ocr, edit_document]
+        target: [worker_messages, open_document, read_document, text_box_font, compress_images, create_pdf, exif_clean, stamp_image, language_data, ocr, edit_document, merge_pdfs]
     env:
       FUZZ_SECONDS: ${{ github.event_name == 'pull_request' && '120' || '1200' }}
       # MuPDF and its C libraries get coverage and AddressSanitizer like the Rust code. Only
@@ -111,7 +111,7 @@ jobs:
           cargo install cargo-fuzz --version 0.13.2 --locked
       - name: Seed corpus
         run: |
-          mkdir -p fuzz/corpus/worker_messages fuzz/corpus/open_document fuzz/corpus/read_document fuzz/corpus/text_box_font fuzz/corpus/compress_images fuzz/corpus/create_pdf fuzz/corpus/exif_clean fuzz/corpus/stamp_image fuzz/corpus/language_data fuzz/corpus/ocr fuzz/corpus/edit_document
+          mkdir -p fuzz/corpus/worker_messages fuzz/corpus/open_document fuzz/corpus/read_document fuzz/corpus/text_box_font fuzz/corpus/compress_images fuzz/corpus/create_pdf fuzz/corpus/exif_clean fuzz/corpus/stamp_image fuzz/corpus/language_data fuzz/corpus/ocr fuzz/corpus/edit_document fuzz/corpus/merge_pdfs
           env -u CC -u CXX -u CFLAGS cargo run --locked -q -p ipc_contract --bin fuzz_seeds -- fuzz/corpus/worker_messages
           env -u CC -u CXX -u CFLAGS cargo run --locked -q -p ipc_contract --bin fuzz_seeds -- fuzz/corpus/language_data language_data
           head -c 1048576 src-tauri/resources/tessdata/eng.traineddata > fuzz/corpus/language_data/eng_1m.traineddata
@@ -162,6 +162,26 @@ jobs:
             (printf "\x$hex_action\x01\x$hex_edit"; head -c 29 /dev/zero) | cat - "$file" > "fuzz/corpus/edit_document/$(basename "$file")"
             action=$(( (action + 1) % (last_action + 1) ))
             edit=$(( (edit + 1) % (last_edit + 1) ))
+          done
+          # Merging multiple PDFs (B5-03, #440): 1 flag byte + 4-byte LE length of first PDF + first PDF + second PDF.
+          merge_flag=0
+          for file in fuzz/corpus/open_document/*; do
+            partner=tests/corpus/benign/outline-3-levels.pdf
+            if [ $(( merge_flag % 2 )) -eq 1 ]; then
+              partner=tests/corpus/malicious/outline-actions.pdf
+            fi
+            len=$(stat -c%s "$file")
+            plen=$(stat -c%s "$partner")
+            if [ $(( len + plen + 5 )) -gt 1048576 ]; then
+              continue
+            fi
+            hex_flag=$(printf '%02x' "$(( merge_flag % 4 ))")
+            b0=$(printf '%02x' "$(( len & 255 ))")
+            b1=$(printf '%02x' "$(( (len >> 8) & 255 ))")
+            b2=$(printf '%02x' "$(( (len >> 16) & 255 ))")
+            b3=$(printf '%02x' "$(( (len >> 24) & 255 ))")
+            printf "\x$hex_flag\x$b0\x$b1\x$b2\x$b3" | cat - "$file" "$partner" > "fuzz/corpus/merge_pdfs/$(basename "$file")"
+            merge_flag=$(( merge_flag + 1 ))
           done
       # Built separately so that compiler errors stay visible; the run step below prints nothing.
       - name: Build the fuzz target
