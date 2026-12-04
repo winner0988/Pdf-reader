@@ -227,41 +227,30 @@ fn check_version(entry: &PdfObject) -> Result<i32, EngineError> {
     Ok(v)
 }
 
-/// Reads optional callout geometry stored in PDF user space from the private entry (B7-10).
-/// Version 1 entries (pre-1.2.0) have no `/Callout` key and return `Ok(None)`.
-pub(in crate::engine) fn read_stored_callout(
-    entry: &PdfObject,
-) -> Result<Option<StoredCallout>, EngineError> {
-    let foreign = || EngineError::InvalidEdit("a text box that is not the app's");
-    check_version(entry)?;
-    let Some(co) = entry.get_dict("Callout")? else {
-        return Ok(None);
-    };
-    let box_obj = field(&co, "Box")?;
-    if box_obj.len()? != 4 {
+fn foreign() -> EngineError {
+    EngineError::InvalidEdit("a text box that is not the app's")
+}
+
+/// Reads a 4-element PDF number array whose coordinates are finite and within `MAX_PAGE_SIDE_PT`.
+fn read_four_floats(array: &PdfObject) -> Result<[f32; 4], EngineError> {
+    if array.len()? != 4 {
         return Err(foreign());
     }
-    let mut box_pdf = [0.0f32; 4];
-    for (i, slot) in box_pdf.iter_mut().enumerate() {
-        let v = box_obj
-            .get_array(i as i32)?
-            .ok_or_else(foreign)?
-            .as_float()?;
+    let mut out = [0.0f32; 4];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let v = array.get_array(i as i32)?.ok_or_else(foreign)?.as_float()?;
         if !v.is_finite() || v.abs() > MAX_PAGE_SIDE_PT {
             return Err(foreign());
         }
         *slot = v;
     }
-    let box_pdf = [
-        box_pdf[0].min(box_pdf[2]),
-        box_pdf[1].min(box_pdf[3]),
-        box_pdf[0].max(box_pdf[2]),
-        box_pdf[1].max(box_pdf[3]),
-    ];
-    if box_pdf[2] <= box_pdf[0] || box_pdf[3] <= box_pdf[1] {
-        return Err(foreign());
-    }
-    let cl_obj = field(&co, "CL")?;
+    Ok(out)
+}
+
+/// Reads a `/CL` array (4 or 6 finite numbers within `MAX_PAGE_SIDE_PT`, no duplicate adjacent
+/// points) in PDF user space.
+fn read_callout_points(dict: &PdfObject) -> Result<Vec<[f32; 2]>, EngineError> {
+    let cl_obj = field(dict, "CL")?;
     let cl_len = cl_obj.len()?;
     if cl_len != 4 && cl_len != 6 {
         return Err(foreign());
@@ -288,12 +277,76 @@ pub(in crate::engine) fn read_stored_callout(
     if points_pdf.windows(2).any(|w| w[0] == w[1]) {
         return Err(foreign());
     }
+    Ok(points_pdf)
+}
+
+/// Reads optional callout geometry stored in PDF user space from the private entry (B7-10).
+/// Version 1 entries (pre-1.2.0) have no `/Callout` key and return `Ok(None)`.
+pub(in crate::engine) fn read_stored_callout(
+    entry: &PdfObject,
+) -> Result<Option<StoredCallout>, EngineError> {
+    check_version(entry)?;
+    let Some(co) = entry.get_dict("Callout")? else {
+        return Ok(None);
+    };
+    let box_raw = read_four_floats(&field(&co, "Box")?)?;
+    let box_pdf = [
+        box_raw[0].min(box_raw[2]),
+        box_raw[1].min(box_raw[3]),
+        box_raw[0].max(box_raw[2]),
+        box_raw[1].max(box_raw[3]),
+    ];
+    if box_pdf[2] <= box_pdf[0] || box_pdf[3] <= box_pdf[1] {
+        return Err(foreign());
+    }
+    let points_pdf = read_callout_points(&co)?;
     let arrow = field(&co, "Arrow")?.as_bool()?;
     Ok(Some(StoredCallout {
         box_pdf,
         points_pdf,
         arrow,
     }))
+}
+
+/// Reads callout geometry directly from the annotation dictionary's `/Rect`, `/RD`, and `/CL`
+/// entries in PDF user space (Issue #784). Rejects non-finite coordinates, coordinates beyond
+/// `MAX_PAGE_SIDE_PT`, negative `/RD`, collapsed inner boxes, and invalid `/CL` arrays.
+pub(in crate::engine) fn read_file_callout(
+    annotation: &PdfObject,
+    arrow: bool,
+) -> Result<StoredCallout, EngineError> {
+    let rect_raw = read_four_floats(&field(annotation, "Rect")?)?;
+    let rect_pdf = [
+        rect_raw[0].min(rect_raw[2]),
+        rect_raw[1].min(rect_raw[3]),
+        rect_raw[0].max(rect_raw[2]),
+        rect_raw[1].max(rect_raw[3]),
+    ];
+    let rd = match annotation.get_dict("RD")? {
+        Some(rd_obj) => {
+            let values = read_four_floats(&rd_obj)?;
+            if values.iter().any(|&v| v < 0.0) {
+                return Err(foreign());
+            }
+            values
+        }
+        None => [0.0; 4],
+    };
+    let box_pdf = [
+        rect_pdf[0] + rd[0],
+        rect_pdf[1] + rd[1],
+        rect_pdf[2] - rd[2],
+        rect_pdf[3] - rd[3],
+    ];
+    if box_pdf[2] <= box_pdf[0] || box_pdf[3] <= box_pdf[1] {
+        return Err(foreign());
+    }
+    let points_pdf = read_callout_points(annotation)?;
+    Ok(StoredCallout {
+        box_pdf,
+        points_pdf,
+        arrow,
+    })
 }
 
 /// The value of `key` in `entry`, which must be there.

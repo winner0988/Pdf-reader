@@ -19,7 +19,7 @@ worker 與主行程的做法在前面各節；畫面（選取文字後的「螢�
 | 橢圓（B4-05） | `Circle`，`/Rect` 是外框，`/C` 是顏色，`/BS` 的 `/W` 是粗細 | 四種顏色（黑、紅、藍、綠）、三種粗細（1、2.5、5 pt） |
 | 直線與箭頭（B4-05） | `Line`，`/L` 是起點與終點 `[x1 y1 x2 y2]`，`/C` 是顏色，`/BS` 的 `/W` 是粗細；箭頭帶有 `/LE [/None /OpenArrow]` | 四種顏色（黑、紅、藍、綠）、三種粗細（1、2.5、5 pt）；箭頭只在終點帶開放式箭頭 |
 | 多邊形與折線（B7-10） | `Polygon`／`PolyLine`，`/Vertices` 是頁面頂點陣列，`/C` 是顏色，`/BS` 的 `/W` 是粗細；`Polygon` 支援 `/BE << /S /C /I 1 >>` 雲形邊框 | 四種顏色（黑、紅、藍、綠）、三種粗細（1、2.5、5 pt）；多邊形至少 3 個頂點，折線至少 2 個頂點，最多 `MAX_SHAPE_VERTICES`（1,000）個、相鄰兩點不可相同 |
-| 圖說（B7-10） | `FreeText`，`/IT /FreeTextCallout`，`/CL` 是 4 或 6 個 PDF 座標（起點→〔轉折點→〕錨點），`/LE` 為單一名稱（`/OpenArrow` 或 `/None`），`/Rect` 包含內框與引線＋箭頭，`/RD` 是外框到文字內框的四邊內縮差，`/BS << /W 1.5 >>` | 與文字方塊共用內嵌字型子集與 `PdfReaderTextBox` 私有欄位（`/V 2` 含 `/Callout` 幾何，向後相容 `/V 1`），不呼叫 MuPDF `update()`，由 worker 自行寫出完整 `/AP /N` 外觀（引線、箭頭、方框邊線與內嵌文字）；不帶 `PdfReaderTextBox` 的外部 `FreeTextCallout` 維持 `Other` 不可編輯 |
+| 圖說（B7-10） | `FreeText`，`/IT /FreeTextCallout`，`/CL` 是 4 或 6 個 PDF 座標（起點→〔轉折點→〕錨點），`/LE` 為單一名稱（`/OpenArrow` 或 `/None`），`/Rect` 包含內框與引線＋箭頭，`/RD` 是外框到文字內框的四邊內縮差，`/BS << /W 1.5 >>` | 與文字方塊共用內嵌字型子集與 `PdfReaderTextBox` 私有欄位（`/V 2` 含 `/Callout` 幾何，向後相容 `/V 1`），不呼叫 MuPDF `update()`，由 worker 自行寫出完整 `/AP /N` 外觀（引線、箭頭、方框邊線與內嵌文字）；讀取時若私有 `/Box` 或 `/CL` 與檔案的 `/Rect` 扣掉 `/RD` 或 `/CL` 相差超過 0.5 pt，改以檔案值為準並在下次寫入時更新私有項目（檔案值不合理時視同不認得、不可編輯）；不帶 `PdfReaderTextBox` 的外部 `FreeTextCallout` 維持 `Other` 不可編輯 |
 
 - 每個新註解都有外觀串流（`/AP`，MuPDF 產生），其他閱讀器也看得到。
 - **不寫入任何可識別使用者的資訊**：MuPDF 建立註解時不寫作者（`/T`）、建立與修改時間（`/CreationDate`、`/M`）或唯一名稱（`/NM`），app 也不加。worker 的測試檢查這幾個欄位都不存在。

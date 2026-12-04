@@ -471,3 +471,285 @@ fn callout_survives_page_merge_and_exports_to_xfdf_and_works_on_rotated_page() {
     let rot_rendered = render(&rot_bytes);
     assert!(blue_pixels(&rot_rendered, [90, 155, 255, 235]) > 30);
 }
+
+#[test]
+fn callout_follows_external_rect_and_cl_changes_and_updates_private_entry() {
+    let mut doc = blank();
+    let model = prepare_text_box(&font(droid()), "Before move").expect("model");
+    doc.place_text_box(0, BOX, &model, &style(), Some(&sample_callout_3pt()))
+        .expect("place");
+    let bytes = saved(&mut doc);
+
+    // Simulate another PDF program shifting the callout 40 pt down-right in page space
+    // (dx = +40, dy = -40 in unrotated PDF user space) by updating /Rect and /CL only,
+    // without touching /PdfReaderTextBox.
+    let moved_bytes = {
+        let raw = MuPdf::from_bytes(&bytes).expect("open raw");
+        let page = raw.load_pdf_page(0).expect("page");
+        let annot = page.annotations().next().expect("annot");
+        let mut dict = annot.object();
+
+        let old_rect = dict.get_dict("Rect").unwrap().expect("/Rect");
+        let mut new_rect = raw.new_array().unwrap();
+        for (i, delta) in [(0, 40.0), (1, -40.0), (2, 40.0), (3, -40.0)] {
+            let v = old_rect.get_array(i).unwrap().unwrap().as_float().unwrap();
+            new_rect
+                .array_push(raw.new_real(v + delta).unwrap())
+                .unwrap();
+        }
+        dict.dict_put("Rect", new_rect).unwrap();
+
+        let old_cl = dict.get_dict("CL").unwrap().expect("/CL");
+        let mut new_cl = raw.new_array().unwrap();
+        for i in 0..old_cl.len().unwrap() {
+            let v = old_cl
+                .get_array(i as i32)
+                .unwrap()
+                .unwrap()
+                .as_float()
+                .unwrap();
+            let delta = if i % 2 == 0 { 40.0 } else { -40.0 };
+            new_cl.array_push(raw.new_real(v + delta).unwrap()).unwrap();
+        }
+        dict.dict_put("CL", new_cl).unwrap();
+
+        let mut out = Vec::new();
+        raw.write_to(&mut out).unwrap();
+        out
+    };
+
+    let mut reopened = PdfDocument::from_bytes(&moved_bytes).expect("reopen moved");
+    let annots = reopened.page_annotations(0).expect("list moved");
+    assert_eq!(annots.len(), 1);
+    assert_eq!(annots[0].kind, AnnotationKind::TextBox);
+    assert!((annots[0].rect.x0 - (BOX.x0 + 40.0)).abs() < 0.1);
+    assert!((annots[0].rect.y0 - (BOX.y0 + 40.0)).abs() < 0.1);
+    assert!((annots[0].rect.x1 - (BOX.x1 + 40.0)).abs() < 0.1);
+    assert!((annots[0].rect.y1 - (BOX.y1 + 40.0)).abs() < 0.1);
+    let got = annots[0].callout.as_ref().expect("callout present");
+    assert_eq!(got.points.len(), 3);
+    assert!((got.points[0].x - 140.0).abs() < 0.1);
+    assert!((got.points[0].y - 260.0).abs() < 0.1);
+    assert!((got.points[1].x - 260.0).abs() < 0.1);
+    assert!((got.points[1].y - 205.0).abs() < 0.1);
+    assert!((got.points[2].x - 300.0).abs() < 0.1);
+    assert!((got.points[2].y - 205.0).abs() < 0.1);
+
+    // Edit text in app, save, and reopen: new position persists and private entry is updated.
+    let updated_model = prepare_text_box(&font(droid()), "Moved and edited").expect("model 2");
+    reopened
+        .set_text_box(0, annots[0].id, Some(&updated_model), &style(), None)
+        .expect("edit text");
+    let edited_bytes = saved(&mut reopened);
+    common::check_qpdf_bytes(&edited_bytes);
+
+    let after = PdfDocument::from_bytes(&edited_bytes).expect("reopen edited");
+    let annots_after = after.page_annotations(0).expect("list edited");
+    assert_eq!(annots_after.len(), 1);
+    assert_eq!(annots_after[0].text.as_deref(), Some("Moved and edited"));
+    assert!((annots_after[0].rect.x0 - (BOX.x0 + 40.0)).abs() < 0.1);
+    assert!((annots_after[0].rect.y0 - (BOX.y0 + 40.0)).abs() < 0.1);
+    assert!((annots_after[0].rect.x1 - (BOX.x1 + 40.0)).abs() < 0.1);
+    assert!((annots_after[0].rect.y1 - (BOX.y1 + 40.0)).abs() < 0.1);
+    let got_after = annots_after[0]
+        .callout
+        .as_ref()
+        .expect("callout after edit");
+    assert!((got_after.points[0].x - 140.0).abs() < 0.1);
+    assert!((got_after.points[0].y - 260.0).abs() < 0.1);
+
+    // Private entry /Callout must now match the moved PDF coordinates.
+    let mupdf_after = MuPdf::from_bytes(&edited_bytes).expect("open raw after");
+    let page_after = mupdf_after.load_pdf_page(0).expect("page after");
+    let annot_after = page_after.annotations().next().expect("annot after");
+    let entry_after = annot_after
+        .object()
+        .get_dict("PdfReaderTextBox")
+        .unwrap()
+        .expect("private entry");
+    let stored_co = entry_after
+        .get_dict("Callout")
+        .unwrap()
+        .expect("stored /Callout");
+    let stored_box = stored_co.get_dict("Box").unwrap().expect("/Box");
+    assert!(
+        (stored_box
+            .get_array(0)
+            .unwrap()
+            .unwrap()
+            .as_float()
+            .unwrap()
+            - 300.0)
+            .abs()
+            < 0.1
+    );
+    assert!(
+        (stored_box
+            .get_array(1)
+            .unwrap()
+            .unwrap()
+            .as_float()
+            .unwrap()
+            - 562.0)
+            .abs()
+            < 0.1
+    );
+    assert!(
+        (stored_box
+            .get_array(2)
+            .unwrap()
+            .unwrap()
+            .as_float()
+            .unwrap()
+            - 460.0)
+            .abs()
+            < 0.1
+    );
+    assert!(
+        (stored_box
+            .get_array(3)
+            .unwrap()
+            .unwrap()
+            .as_float()
+            .unwrap()
+            - 612.0)
+            .abs()
+            < 0.1
+    );
+    let stored_cl = stored_co.get_dict("CL").unwrap().expect("/CL");
+    assert!((stored_cl.get_array(0).unwrap().unwrap().as_float().unwrap() - 140.0).abs() < 0.1);
+    assert!(
+        (stored_cl.get_array(1).unwrap().unwrap().as_float().unwrap() - (792.0 - 260.0)).abs()
+            < 0.1
+    );
+}
+
+#[test]
+fn callout_follows_external_move_on_rotated_page_and_rejects_invalid_file_values() {
+    use ipc_contract::limits::MAX_PAGE_SIDE_PT;
+
+    // 1. On a 90-degree rotated page, external modification to /CL and /Rect is followed cleanly.
+    let mut rot = blank();
+    rot.rotate_pages(&[0], 90).expect("rotate 90");
+    let model = prepare_text_box(&font(droid()), "Rotated moved").expect("model");
+    rot.place_text_box(0, BOX, &model, &style(), Some(&sample_callout_3pt()))
+        .expect("place");
+    let rot_bytes = saved(&mut rot);
+
+    let rot_moved_bytes = {
+        let raw = MuPdf::from_bytes(&rot_bytes).expect("open rot raw");
+        let page = raw.load_pdf_page(0).expect("page");
+        let annot = page.annotations().next().expect("annot");
+        let mut dict = annot.object();
+
+        // Shift both /Rect and /CL in PDF user space by (+25, +35).
+        let old_rect = dict.get_dict("Rect").unwrap().expect("/Rect");
+        let mut new_rect = raw.new_array().unwrap();
+        for (i, delta) in [(0, 25.0), (1, 35.0), (2, 25.0), (3, 35.0)] {
+            let v = old_rect.get_array(i).unwrap().unwrap().as_float().unwrap();
+            new_rect
+                .array_push(raw.new_real(v + delta).unwrap())
+                .unwrap();
+        }
+        dict.dict_put("Rect", new_rect).unwrap();
+
+        let old_cl = dict.get_dict("CL").unwrap().expect("/CL");
+        let mut new_cl = raw.new_array().unwrap();
+        for i in 0..old_cl.len().unwrap() {
+            let v = old_cl
+                .get_array(i as i32)
+                .unwrap()
+                .unwrap()
+                .as_float()
+                .unwrap();
+            let delta = if i % 2 == 0 { 25.0 } else { 35.0 };
+            new_cl.array_push(raw.new_real(v + delta).unwrap()).unwrap();
+        }
+        dict.dict_put("CL", new_cl).unwrap();
+
+        let mut out = Vec::new();
+        raw.write_to(&mut out).unwrap();
+        out
+    };
+
+    // Original reopened vs moved reopened should differ in page space, and editing text keeps the moved geometry.
+    let orig_open = PdfDocument::from_bytes(&rot_bytes).expect("open orig");
+    let orig_annot = &orig_open.page_annotations(0).expect("list orig")[0];
+    let mut moved_open = PdfDocument::from_bytes(&rot_moved_bytes).expect("open moved");
+    let moved_annots = moved_open.page_annotations(0).expect("list moved");
+    assert_eq!(moved_annots.len(), 1);
+    let moved_annot = &moved_annots[0];
+    assert!(
+        (moved_annot.rect.x0 - orig_annot.rect.x0).hypot(moved_annot.rect.y0 - orig_annot.rect.y0)
+            > 20.0
+    );
+    let model2 = prepare_text_box(&font(droid()), "Rotated edited").expect("model 2");
+    moved_open
+        .set_text_box(0, moved_annot.id, Some(&model2), &style(), None)
+        .expect("edit moved rotated");
+    let rot_after = PdfDocument::from_bytes(&saved(&mut moved_open)).expect("reopen after");
+    let after_annot = &rot_after.page_annotations(0).expect("list after")[0];
+    assert!((after_annot.rect.x0 - moved_annot.rect.x0).abs() < 0.1);
+    assert!((after_annot.rect.y0 - moved_annot.rect.y0).abs() < 0.1);
+
+    // 2. Invalid file values (/CL wrong point count, non-finite, > MAX_PAGE_SIDE_PT, negative /RD)
+    // cause the annotation to be treated as unrecognized (omitted from list and uneditable).
+    let mut doc = blank();
+    doc.place_text_box(0, BOX, &model, &style(), Some(&sample_callout_3pt()))
+        .expect("place");
+    let base_bytes = saved(&mut doc);
+    let base_id = PdfDocument::from_bytes(&base_bytes)
+        .expect("open base")
+        .page_annotations(0)
+        .expect("list base")[0]
+        .id;
+
+    let patch_file = |key: &str, vals: &[f32]| {
+        let raw = MuPdf::from_bytes(&base_bytes).expect("open raw");
+        let page = raw.load_pdf_page(0).expect("page");
+        let annot = page.annotations().next().expect("annot");
+        let mut arr = raw.new_array().unwrap();
+        for &v in vals {
+            arr.array_push(raw.new_real(v).unwrap()).unwrap();
+        }
+        annot.object().dict_put(key, arr).unwrap();
+        let mut out = Vec::new();
+        raw.write_to(&mut out).unwrap();
+        out
+    };
+
+    let bad_cases: [(&str, &[f32]); 5] = [
+        ("CL", &[100.0, 200.0]), // 1 point (2 numbers)
+        (
+            "CL",
+            &[100.0, 200.0, 150.0, 220.0, 200.0, 240.0, 260.0, 260.0],
+        ), // 4 points (8 numbers)
+        ("CL", &[MAX_PAGE_SIDE_PT + 10.0, 200.0, 260.0, 165.0]), // exceeds MAX_PAGE_SIDE_PT
+        ("CL", &[f32::INFINITY, 200.0, 260.0, 165.0]), // non-finite
+        ("RD", &[-5.0, 0.0, 0.0, 0.0]), // negative /RD
+    ];
+    for (key, vals) in bad_cases {
+        let bad_bytes = patch_file(key, vals);
+        let mut bad_doc = PdfDocument::from_bytes(&bad_bytes).expect("open bad");
+        assert!(
+            bad_doc.page_annotations(0).expect("list bad").is_empty(),
+            "invalid {key} must not list callout as editable TextBox"
+        );
+        assert!(
+            bad_doc
+                .set_text_box(0, base_id, None, &style(), None)
+                .is_err(),
+            "invalid {key} must refuse set_text_box"
+        );
+        assert!(
+            bad_doc
+                .set_text_box_callout(0, base_id, Some(&sample_callout_3pt()))
+                .is_err(),
+            "invalid {key} must refuse set_text_box_callout"
+        );
+        assert!(
+            bad_doc.set_annotation_rect(0, base_id, BOX).is_err(),
+            "invalid {key} must refuse set_annotation_rect"
+        );
+    }
+}
