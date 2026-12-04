@@ -176,7 +176,7 @@ pdf_worker（engine/edit_text.rs）
     - 旋轉的字母；
     - 同起點的大字與小行；
     - 外框在起點上方的字母。
-  - 掃描頁整合測試在 `crates/pdf_worker/tests/edit_scanned_text.rs`，共 14 項，存檔後都過 `qpdf --check`：
+  - 掃描頁整合測試在 `crates/pdf_worker/tests/edit_scanned_text.rs`，共 15 項，存檔後都過 `qpdf --check`：
     - 米色紙 JPEG 語料（`benign/scanned-text-layer-jpeg.pdf`）修改、箱外近似無損、舊字像素清除、搜尋更新、重播逐位元組相同；
     - 1 位元 Flate 語料（`benign/scanned-text-layer-1bit.pdf`）修改、箱外逐像素相同、舊字清除、維持 `/FlateDecode`、重開後已改行成為一般字且其餘掃描行仍可改；
     - 兩頁共用同圖時只改當頁（新間接物件）、另一頁逐位元組不變，且連結與註解保留；
@@ -185,7 +185,7 @@ pdf_worker（engine/edit_text.rs）
     - 8 位元 Flate RGB／Gray 與 `ICCBased`（N=1）箱外逐像素不變；
     - `/Rotate 90`、垂直翻轉圖與旋轉 90° 的圖片皆正確對應像素；
     - 200 dpi 擬真雜訊 JPEG 掃描頁箱外 MAD < 0.02（實測 `0.00159`）；
-    - 行內圖片（`BI … EI`）搭配未繪製的 `/XObject`（含寬高相同與不同）一律以 `ScanImageLayout` 拒絕，含 `"(BI)"` 字串的一般掃描頁不受誤判；
+    - 行內圖片（`BI … EI`）搭配未繪製的 `/XObject`（含寬高相同與不同）一律以 `ScanImageLayout` 拒絕，含 `"(BI)"` 字串的一般掃描頁不受誤判（已有文字層與僅記憶體 OCR 掃描頁皆測）；
     - 與整張圖同尺度及滿版無邊框（環狀區域為空）的掃描行可正常編輯且框外逐像素不變；
     - 僅記憶體 OCR 掃描頁編輯一行後：新字可見且可搜尋、其餘行寫入 `3 Tr` 且 `GetRecognisedWords` 不重複出現被改行、該頁 `recognised` 轉為 `false` 且編輯後可繼續改其餘行、存檔重開無需 OCR 仍可搜尋與編輯；
     - 兩頁僅記憶體 OCR 掃描頁各改一行後，跨頁共用同一個 `GlyphLessFont` 間接物件；

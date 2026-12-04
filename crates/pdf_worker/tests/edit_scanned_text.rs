@@ -2094,3 +2094,89 @@ fn memory_ocr_timed_out_page_reports_ocr_timed_out_and_get_ocr_page_text_exclude
         ocr.lines
     );
 }
+
+#[test]
+fn refuses_inline_image_on_memory_ocr_scanned_page() {
+    use std::fmt::Write as _;
+
+    let (_, _, _, raw_1bit, w, h) = page_image(&corpus("benign/scanned-text.pdf"), 0);
+    let flate_1bit = flate_bytes(&raw_1bit);
+    let mut hex = String::with_capacity(flate_1bit.len() * 2 + 1);
+    for byte in &flate_1bit {
+        let _ = write!(&mut hex, "{byte:02X}");
+    }
+    hex.push('>');
+
+    // Page draws the real scanned image as an inline image (BI ... ID ... EI) while /Resources
+    // /XObject holds an undrawn /Im1 of the exact same (w, h) dimensions.
+    let content = format!(
+        "q 612 0 0 792 0 0 cm BI /W {w} /H {h} /CS /G /BPC 1 /F [/AHx /Fl] ID {hex}\nEI Q\n"
+    );
+    let pdf = single_scan_pdf(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode"
+        ),
+        &flate_1bit,
+        &content,
+        &[],
+        "",
+        "",
+    );
+    let guard = common::temp_pdf("scanned-ocr-inline-image", &pdf);
+    let mut host = new_host();
+    let doc = open(&mut host, &guard);
+
+    load_eng_ocr(&mut host);
+    recognise_page(&mut host, doc, 0, 60_000);
+
+    let ocr = ocr_page_text(&mut host, doc, 0).expect("GetOcrPageText returns OCR lines");
+    assert!(ocr.recognised && !ocr.lines.is_empty());
+
+    let listed = match lines_page(&mut host, doc, 0) {
+        EditableLinesPage::Usable { lines, memory_ocr } => {
+            assert!(memory_ocr, "expected memory_ocr = true");
+            lines
+        }
+        other => panic!("expected Usable memory-OCR lines, got {other:?}"),
+    };
+    let target = listed
+        .iter()
+        .find(|l| l.text.contains("PRIVACY"))
+        .expect("PRIVACY line")
+        .clone();
+    assert_eq!(
+        target.refusal,
+        Some(EditableLineRefusal::ScanImageLayout),
+        "memory-OCR line over inline image must be refused as ScanImageLayout: {target:?}"
+    );
+    assert!(
+        !target.scanned,
+        "inline image memory-OCR line must not be marked scanned"
+    );
+
+    let before_save = saved(&mut host, doc, "scanned-ocr-inline-before");
+    let model = prepared(&mut host, "PRIVACY NOTICE");
+    assert_eq!(
+        refused(edit_with_ocr(
+            &mut host,
+            doc,
+            0,
+            &target,
+            "PRIVACY NOTICE",
+            Some(model),
+            Some(ocr.lines),
+        )),
+        WorkerErrorCode::InvalidRequest,
+        "editing refused memory-OCR inline-image line must fail"
+    );
+
+    // Document and memory OCR state remain unchanged.
+    assert!(ocr_page_text(&mut host, doc, 0).is_some());
+    assert!(search(&mut host, doc, 0, "PRIVACY NOTICE").is_empty());
+    let after_save = saved(&mut host, doc, "scanned-ocr-inline-after");
+    assert_eq!(
+        std::fs::read(&*before_save).expect("read before"),
+        std::fs::read(&*after_save).expect("read after"),
+        "refused edit must leave the saved PDF byte-identical"
+    );
+}
