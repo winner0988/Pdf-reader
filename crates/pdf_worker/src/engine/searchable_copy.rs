@@ -198,12 +198,16 @@ fn is_horizontal_line(line: &TextLine) -> bool {
 /// spaces between words, and per-character horizontal positioning via `Tz`.
 ///
 /// Returns `None` if no writable horizontal characters exist.
-fn build_page_text_stream(text: &TextLayer, inverse: &Matrix, font_name: &str) -> Option<String> {
+pub(super) fn build_page_text_stream(
+    lines: &[TextLine],
+    inverse: &Matrix,
+    font_name: &str,
+) -> Option<String> {
     let mut out = String::from("BT\n3 Tr\n");
     let mut chars_written: usize = 0;
     let max_chars = MAX_PAGE_TEXT_CHARS as usize;
 
-    for line in &text.lines {
+    for line in lines {
         if chars_written >= max_chars {
             break;
         }
@@ -476,7 +480,7 @@ impl PdfDocument {
                 Ok(text) => {
                     let (mut page_obj, inverse) = copy.page_to_pdf(page_index)?;
                     let font_name = unused_font_name(&page_obj)?;
-                    match build_page_text_stream(text, &inverse, &font_name) {
+                    match build_page_text_stream(&text.lines, &inverse, &font_name) {
                         None => skipped.push(SearchableSkippedPage {
                             page_index,
                             reason: SearchableSkipReason::NoText,

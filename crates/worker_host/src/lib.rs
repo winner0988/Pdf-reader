@@ -906,6 +906,7 @@ fn response_request(response: &WorkerResponse) -> Option<RequestId> {
         | WorkerResponse::RecognisedWords { request, .. }
         | WorkerResponse::EditableLines { request, .. }
         | WorkerResponse::EditableLineChecked { request, .. }
+        | WorkerResponse::OcrPageText { request, .. }
         | WorkerResponse::AnnotationExport { request, .. } => Some(*request),
         WorkerResponse::Error { request, .. } => *request,
     }
@@ -1022,6 +1023,9 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         }
         WorkerRequest::CheckEditableLine { .. } => {
             matches!(response, WorkerResponse::EditableLineChecked { .. })
+        }
+        WorkerRequest::GetOcrPageText { .. } => {
+            matches!(response, WorkerResponse::OcrPageText { .. })
         }
         WorkerRequest::Cancel { .. } | WorkerRequest::Close { .. } | WorkerRequest::Shutdown => {
             false

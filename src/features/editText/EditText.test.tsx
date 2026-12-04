@@ -87,7 +87,11 @@ async function setup(
   const getEditableLines = vi.fn(
     options.getLines ??
       ((_doc: DocumentId, pageIndex: number): Promise<EditableLinesPage> =>
-        Promise.resolve(pageIndex === 0 ? { status: "usable", lines: LINES } : { status: "usable", lines: [] })),
+        Promise.resolve(
+          pageIndex === 0
+            ? { status: "usable", lines: LINES, memoryOcr: false }
+            : { status: "usable", lines: [], memoryOcr: false },
+        )),
   );
   const prepareTextLine = vi.fn(options.prepare ?? (() => Promise.resolve(ORIGINAL)));
   const editing = {
@@ -415,13 +419,29 @@ describe("editing a line of the page's text (B7-13, #750)", () => {
     const cases: [EditableLinesPage | Error, string][] = [
       [{ status: "unusable", reason: "signed" }, t.unusable.signed],
       [{ status: "unusable", reason: "notAllowed" }, t.unusable.notAllowed],
-      [{ status: "unusable", reason: "memoryOcrOnly" }, t.unusable.memoryOcrOnly],
-      [{ status: "usable", lines: [] }, t.noLines],
+      [{ status: "usable", lines: [], memoryOcr: false }, t.noLines],
       [new Error("worker gone"), t.loadFailed],
     ];
     for (const [answer, said] of cases) {
       const { unmount, user } = await setup({
         getLines: () => (answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer)),
+      });
+      await user.click(screen.getByRole("button", { name: t.tool }));
+      await waitFor(() => expect(screen.getByRole("region", { name: t.modeLabel })).toHaveTextContent(said));
+      expect(screen.queryByRole("button", { name: t.lineLabel("Hello World") })).toBeNull();
+      unmount();
+    }
+  });
+
+  it("explains when OCR is still running, failed, or timed out (#751)", async () => {
+    const cases: [EditableLinesPage, string][] = [
+      [{ status: "unusable", reason: "ocrWaiting" }, t.unusable.ocrWaiting],
+      [{ status: "unusable", reason: "ocrFailed" }, t.unusable.ocrFailed],
+      [{ status: "unusable", reason: "ocrTimedOut" }, t.unusable.ocrTimedOut],
+    ];
+    for (const [answer, said] of cases) {
+      const { unmount, user } = await setup({
+        getLines: () => Promise.resolve(answer),
       });
       await user.click(screen.getByRole("button", { name: t.tool }));
       await waitFor(() => expect(screen.getByRole("region", { name: t.modeLabel })).toHaveTextContent(said));
@@ -453,7 +473,11 @@ describe("editing a line of the page's text (B7-13, #750)", () => {
     );
     const { editing, fontsApi, user } = await setup({
       getLines: (_doc, pageIndex) =>
-        Promise.resolve(pageIndex === 0 ? { status: "usable", lines: scannedLines } : { status: "usable", lines: [] }),
+        Promise.resolve(
+          pageIndex === 0
+            ? { status: "usable", lines: scannedLines, memoryOcr: false }
+            : { status: "usable", lines: [], memoryOcr: false },
+        ),
       prepare,
     });
 
@@ -472,10 +496,12 @@ describe("editing a line of the page's text (B7-13, #750)", () => {
       await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(t.refusals[reason]));
     }
 
-    // Opening a scanned line immediately shows the background hint and the font picker.
+    // Opening a scanned line immediately shows the background hint and the font picker,
+    // without the memory-OCR notice when the page already has a 3 Tr text layer.
     await user.click(screen.getByRole("button", { name: t.lineLabel("Invoice 2026") }));
     const textbox = await screen.findByRole("textbox", { name: t.editorLabel });
     expect(screen.getByText(t.scannedBackgroundHint)).toBeInTheDocument();
+    expect(screen.queryByText(t.memoryOcrHint)).toBeNull();
     const select = await screen.findByRole("combobox", { name: t.font });
     expect(fontsApi.getFonts).toHaveBeenCalled();
     expect(select).toHaveValue("");
@@ -499,5 +525,28 @@ describe("editing a line of the page's text (B7-13, #750)", () => {
       text: "Invoice 2027",
       model: 11,
     });
+  });
+
+  it("shows the ADR 0037 memory-OCR notice when editing a line on a memory-OCR scanned page (#751)", async () => {
+    const ocrLines: EditableLine[] = [
+      line(0, "PRIVACY FIRST", 100, {
+        scanned: true,
+        font: { name: "", bold: false, italic: false, serif: false, monospaced: false },
+      }),
+    ];
+    const { user } = await setup({
+      getLines: (_doc, pageIndex) =>
+        Promise.resolve(
+          pageIndex === 0
+            ? { status: "usable", lines: ocrLines, memoryOcr: true }
+            : { status: "usable", lines: [], memoryOcr: false },
+        ),
+    });
+
+    await user.click(screen.getByRole("button", { name: t.tool }));
+    await user.click(await screen.findByRole("button", { name: t.lineLabel("PRIVACY FIRST") }));
+    await screen.findByRole("textbox", { name: t.editorLabel });
+    expect(screen.getByText(t.scannedBackgroundHint)).toBeInTheDocument();
+    expect(screen.getByText(t.memoryOcrHint)).toBeInTheDocument();
   });
 });

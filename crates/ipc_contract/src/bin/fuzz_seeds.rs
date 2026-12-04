@@ -753,21 +753,94 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         refusal: None,
                     },
                 ],
+                memory_ocr: false,
             },
         },
         WorkerResponse::EditableLines {
             request,
             page_index: 1,
-            result: EditableLinesPage::Unusable {
-                reason: EditableLinesUnusable::Signed,
+            result: EditableLinesPage::Usable {
+                lines: vec![EditableLine {
+                    id: 0,
+                    text: "PRIVACY FIRST".to_owned(),
+                    rect: Rect {
+                        x0: 72.0,
+                        y0: 98.0,
+                        x1: 220.0,
+                        y1: 118.0,
+                    },
+                    quad: Quad {
+                        ul: Point { x: 72.0, y: 98.0 },
+                        ur: Point { x: 220.0, y: 98.0 },
+                        ll: Point { x: 72.0, y: 118.0 },
+                        lr: Point { x: 220.0, y: 118.0 },
+                    },
+                    size: 16.0,
+                    color: Rgb { r: 0, g: 0, b: 0 },
+                    font: EditableLineFont {
+                        name: String::new(),
+                        bold: false,
+                        italic: false,
+                        serif: false,
+                        monospaced: false,
+                    },
+                    room: 540.0,
+                    scanned: true,
+                    refusal: None,
+                }],
+                memory_ocr: true,
             },
         },
         WorkerResponse::EditableLines {
             request,
             page_index: 2,
             result: EditableLinesPage::Unusable {
-                reason: EditableLinesUnusable::MemoryOcrOnly,
+                reason: EditableLinesUnusable::Signed,
             },
+        },
+        WorkerResponse::EditableLines {
+            request,
+            page_index: 3,
+            result: EditableLinesPage::Unusable {
+                reason: EditableLinesUnusable::OcrWaiting,
+            },
+        },
+        WorkerResponse::EditableLines {
+            request,
+            page_index: 4,
+            result: EditableLinesPage::Unusable {
+                reason: EditableLinesUnusable::OcrFailed,
+            },
+        },
+        WorkerResponse::EditableLines {
+            request,
+            page_index: 5,
+            result: EditableLinesPage::Unusable {
+                reason: EditableLinesUnusable::OcrTimedOut,
+            },
+        },
+        WorkerResponse::OcrPageText {
+            request,
+            page_index: 0,
+            text: None,
+        },
+        WorkerResponse::OcrPageText {
+            request,
+            page_index: 1,
+            text: Some(PageText {
+                lines: vec![TextLine {
+                    text: "Hi".to_owned(),
+                    quad: Quad {
+                        ul: Point { x: 72.0, y: 100.0 },
+                        ur: Point { x: 92.0, y: 100.0 },
+                        ll: Point { x: 72.0, y: 116.0 },
+                        lr: Point { x: 92.0, y: 116.0 },
+                    },
+                    edges: vec![0.0, 12.0, 20.0],
+                }],
+                truncated: false,
+                recognised: true,
+            }),
         },
         WorkerResponse::EditableLineChecked {
             request,
@@ -1822,6 +1895,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             expected: "Hello World".to_owned(),
             text: "Hello Earth".to_owned(),
         },
+        WorkerRequest::GetOcrPageText {
+            request,
+            doc,
+            page_index: 0,
+        },
         WorkerRequest::Edit {
             request,
             doc,
@@ -1831,6 +1909,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 expected: "Hello World".to_owned(),
                 text: "Hello Earth".to_owned(),
                 model: None,
+                ocr_lines: None,
+            },
+        },
+        WorkerRequest::Edit {
+            request,
+            doc,
+            edit: WorkerEdit::EditTextLine {
+                page: 0,
+                line: 0,
+                expected: "Hi".to_owned(),
+                text: "Yo".to_owned(),
+                model: None,
+                ocr_lines: Some(vec![TextLine {
+                    text: "Hi".to_owned(),
+                    quad: Quad {
+                        ul: Point { x: 72.0, y: 100.0 },
+                        ur: Point { x: 92.0, y: 100.0 },
+                        ll: Point { x: 72.0, y: 116.0 },
+                        lr: Point { x: 92.0, y: 116.0 },
+                    },
+                    edges: vec![0.0, 12.0, 20.0],
+                }]),
             },
         },
         WorkerRequest::Shutdown,
