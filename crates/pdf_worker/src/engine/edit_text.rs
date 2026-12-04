@@ -31,14 +31,17 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use ipc_contract::limits::{
-    MAX_EDITABLE_LINE_BYTES, MAX_EDITABLE_LINES_PER_PAGE, MAX_FONT_NAME_BYTES, MAX_PAGE_SIDE_PT,
+    MAX_EDITABLE_LINE_BYTES, MAX_EDITABLE_LINES_PER_PAGE, MAX_FONT_NAME_BYTES, MAX_OCR_EDIT_LINES,
+    MAX_PAGE_SIDE_PT,
 };
 use ipc_contract::text::clean_display_text;
 use ipc_contract::types::{
     EditableLine, EditableLineFont, EditableLineRefusal, EditableLinesPage, EditableLinesUnusable,
-    Point, Quad, Rect, Rgb,
+    PageText, Point, Quad, Rect, Rgb, TextLine,
 };
-use ipc_contract::validate::{check_annotated_page, check_editable_line_text};
+use ipc_contract::validate::{
+    check_annotated_page, check_editable_line_text, check_ocr_edit_lines,
+};
 use ipc_contract::worker::{EditableLineCheck, TextBoxModel};
 use mupdf::pdf::{
     PdfDocument as MuPdfDocument, PdfObject, PdfPage, TextFilterAction, TextFilterOptions,
@@ -46,6 +49,7 @@ use mupdf::pdf::{
 use mupdf::text_page::TextBlockType;
 use mupdf::{Buffer, Font, Matrix, StrokeState, TextCharFlags, TextPage, TextPageFlags, WriteMode};
 
+use super::ocr::OcrEditState;
 use super::text_box::{clean_model_subset, model_glyph_ids, needs_layout, write_model_font};
 use super::{EngineError, PdfDocument};
 use crate::compress;
@@ -2516,9 +2520,172 @@ struct Target {
     scan_image: Option<ScanImage>,
 }
 
+fn has_own_text(chars: &PageChars) -> bool {
+    chars.lines.iter().any(|line| {
+        line.chars
+            .iter()
+            .any(|ch| !ch.c.is_whitespace() && !ch.c.is_control())
+    })
+}
+
+/// Converts in-memory OCR [`TextLine`]s into scanned-page [`ScannedLine`]s preserving each
+/// line's index in `ocr_lines` as its `id` (ADR 0037, #751).
+fn ocr_scanned_lines(
+    ocr_lines: &[TextLine],
+    scan_page: &ScanPageImage,
+    bounds: mupdf::Rect,
+) -> Result<Vec<ScannedLine>, EngineError> {
+    if ocr_lines.len() > MAX_OCR_EDIT_LINES as usize
+        || ocr_lines.len() > MAX_EDITABLE_LINES_PER_PAGE as usize
+    {
+        return Err(EngineError::TooComplex);
+    }
+    let mut lines: Vec<ScannedLine> = Vec::with_capacity(ocr_lines.len());
+    for (idx, tl) in ocr_lines.iter().enumerate() {
+        if check_editable_line_text("line", &tl.text).is_err() || !valid_quad(&tl.quad) {
+            continue;
+        }
+        let Some((along, across)) = axes(&tl.quad) else {
+            continue;
+        };
+        let pts = quad_points(&tl.quad);
+        let x0 = pts.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+        let y0 = pts.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+        let x1 = pts.iter().map(|p| p.0).fold(f32::NEG_INFINITY, f32::max);
+        let y1 = pts.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
+        let rect = Rect { x0, y0, x1, y1 };
+        if ![rect.x0, rect.y0, rect.x1, rect.y1]
+            .into_iter()
+            .all(finite_on_page)
+        {
+            continue;
+        }
+        let h = line_height(&tl.quad, across);
+        let size = (h * SCAN_FONT_SIZE_RATIO).clamp(1.0, MAX_PAGE_SIDE_PT);
+        let mut line = ScannedLine {
+            id: idx as u32,
+            text: tl.text.clone(),
+            quad: tl.quad,
+            rect,
+            origin: (tl.quad.ll.x, tl.quad.ll.y),
+            along,
+            across,
+            size,
+            argb: 0xFF00_0000,
+            font: 0,
+            room: 0.0,
+            scanned: false,
+            refusal: None,
+            chars: Vec::new(),
+        };
+        if along.1.abs() > along.0.abs() {
+            line.refusal = Some(EditableLineRefusal::Vertical);
+        } else {
+            match scan_page {
+                ScanPageImage::None => {
+                    line.refusal = Some(EditableLineRefusal::ScanImageLayout);
+                }
+                ScanPageImage::Refused { reason, .. } => {
+                    line.refusal = Some(*reason);
+                }
+                ScanPageImage::Usable(img) => {
+                    let single = [PageImageBlock {
+                        bounds: img.bounds,
+                        ctm: Some(img.ctm.clone()),
+                    }];
+                    if !line_on_image(&line, &single) {
+                        line.refusal = Some(EditableLineRefusal::ScanImageLayout);
+                    } else if is_skewed_line(&line) {
+                        line.refusal = Some(EditableLineRefusal::ScanLineSkewed);
+                    } else {
+                        line.scanned = true;
+                    }
+                }
+            }
+        }
+        lines.push(line);
+    }
+    let (width, height) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+    let rooms: Vec<f32> = lines
+        .iter()
+        .map(|line| room_of(line, &lines, width, height))
+        .collect();
+    for (line, room) in lines.iter_mut().zip(rooms) {
+        line.room = room;
+    }
+    Ok(lines)
+}
+
+fn ocr_editable_line(line: &ScannedLine) -> EditableLine {
+    EditableLine {
+        id: line.id,
+        text: line.text.clone(),
+        rect: line.rect,
+        quad: line.quad,
+        size: line.size,
+        color: Rgb { r: 0, g: 0, b: 0 },
+        font: blank_font(),
+        room: line.room,
+        scanned: line.scanned,
+        refusal: line.refusal,
+    }
+}
+
+/// Validates and selects line `line_id` from `ocr_lines` on a page with no own text (ADR 0037).
+fn memory_ocr_target(
+    page: &PdfPage,
+    ocr_lines: &[TextLine],
+    line_id: u32,
+    expected: &str,
+) -> Result<(ScannedLine, ScanImage), EngineError> {
+    let text_page = content_text(page)?;
+    if has_own_text(&page_chars(&text_page)) {
+        return Err(EngineError::InvalidEdit(
+            "the page already has text of its own",
+        ));
+    }
+    let scan_page = inspect_scan_page(&page.object(), page_images(&text_page))?;
+    let lines = ocr_scanned_lines(ocr_lines, &scan_page, page.bounds()?)?;
+    let line = lines
+        .into_iter()
+        .find(|line| line.id == line_id)
+        .ok_or(EngineError::InvalidEdit("no such line on the page"))?;
+    if line.text != expected {
+        return Err(EngineError::InvalidEdit(
+            "the line does not say what was expected",
+        ));
+    }
+    if line.refusal.is_some() || !line.scanned {
+        return Err(EngineError::InvalidEdit("the line cannot be edited"));
+    }
+    let ScanPageImage::Usable(scan_image) = scan_page else {
+        return Err(EngineError::InvalidEdit(
+            "the scanned page image cannot be edited",
+        ));
+    };
+    Ok((line, scan_image))
+}
+
 impl PdfDocument {
+    /// Returns in-memory OCR text for page `index` only when the page has no text of its own
+    /// (ADR 0037, #751). Never returns page text or text-box annotations.
+    pub fn ocr_page_text(&self, index: u32) -> Result<Option<PageText>, EngineError> {
+        let page = self.pdf_page(index)?;
+        let text_page = content_text(&page)?;
+        if has_own_text(&page_chars(&text_page)) {
+            return Ok(None);
+        }
+        let Some(ocr) = self.ocr_text(index) else {
+            return Ok(None);
+        };
+        if ocr.lines.len() > MAX_OCR_EDIT_LINES as usize {
+            return Err(EngineError::TooComplex);
+        }
+        Ok(Some(ocr.clone()))
+    }
+
     /// The lines of text of page `index` that "edit text" lists, or why none can be edited
-    /// (B7-13, #750; B7-14, #751; ADR 0036). Nothing in the document changes.
+    /// (B7-13, #750; B7-14, #751; ADR 0036; ADR 0037). Nothing in the document changes.
     pub fn editable_lines(&self, index: u32) -> Result<EditableLinesPage, EngineError> {
         let mut page = self.pdf_page(index)?;
         if self.is_signed() {
@@ -2532,10 +2699,31 @@ impl PdfDocument {
             });
         }
         let scanned = scan_lines(&mut page)?;
-        if scanned.lines.is_empty() && self.ocr_text(index).is_some() {
-            return Ok(EditableLinesPage::Unusable {
-                reason: EditableLinesUnusable::MemoryOcrOnly,
-            });
+        if scanned.lines.is_empty() && !has_own_text(&scanned.chars) {
+            return match self.ocr_edit_state(index)? {
+                OcrEditState::Text(ocr) => {
+                    let ocr_lines =
+                        ocr_scanned_lines(&ocr.lines, &scanned.scan_page, page.bounds()?)?;
+                    let lines = ocr_lines.iter().map(ocr_editable_line).collect();
+                    Ok(EditableLinesPage::Usable {
+                        lines,
+                        memory_ocr: true,
+                    })
+                }
+                OcrEditState::Waiting => Ok(EditableLinesPage::Unusable {
+                    reason: EditableLinesUnusable::OcrWaiting,
+                }),
+                OcrEditState::TimedOut => Ok(EditableLinesPage::Unusable {
+                    reason: EditableLinesUnusable::OcrTimedOut,
+                }),
+                OcrEditState::Failed => Ok(EditableLinesPage::Unusable {
+                    reason: EditableLinesUnusable::OcrFailed,
+                }),
+                OcrEditState::None => Ok(EditableLinesPage::Usable {
+                    lines: Vec::new(),
+                    memory_ocr: false,
+                }),
+            };
         }
         let fonts = page_fonts(&page.object())?;
         let lines = scanned
@@ -2556,7 +2744,10 @@ impl PdfDocument {
                 listed
             })
             .collect();
-        Ok(EditableLinesPage::Usable { lines })
+        Ok(EditableLinesPage::Usable {
+            lines,
+            memory_ocr: false,
+        })
     }
 
     /// Finds line `line_id` of page `index`, checks that it says `expected` and can be edited,
@@ -2687,7 +2878,7 @@ impl PdfDocument {
     }
 
     /// Whether line `line_id` of page `index` still says `expected`, and whether its own font can
-    /// set `text` (B7-13, #750; B7-14, #751; ADR 0036). Nothing in the document changes.
+    /// set `text` (B7-13, #750; B7-14, #751; ADR 0036; ADR 0037). Nothing in the document changes.
     pub fn check_editable_line(
         &self,
         index: u32,
@@ -2695,8 +2886,32 @@ impl PdfDocument {
         expected: &str,
         text: &str,
     ) -> Result<EditableLineCheck, EngineError> {
+        check_annotated_page(index).map_err(|_| EngineError::PageOutOfRange(index))?;
+        check_editable_line_text("expected line text", expected)
+            .map_err(|_| EngineError::InvalidEdit("the expected text of a line"))?;
         check_editable_line_text("new line text", text)
             .map_err(|_| EngineError::InvalidEdit("the new text of a line"))?;
+        if self.is_signed() {
+            return Err(EngineError::Signed);
+        }
+        if !self.permissions().modify {
+            return Err(EngineError::NotAllowed(
+                "modifying this document is not permitted",
+            ));
+        }
+        if let Some(ocr) = self.ocr_text(index) {
+            let page = self.pdf_page(index)?;
+            let text_page = content_text(&page)?;
+            if !has_own_text(&page_chars(&text_page)) {
+                let (line, _) = memory_ocr_target(&page, &ocr.lines, line_id, expected)?;
+                return Ok(EditableLineCheck {
+                    original: false,
+                    font: blank_font(),
+                    size: line.size,
+                    width: None,
+                });
+            }
+        }
         let target = self.edit_target(index, line_id, expected)?;
         if target.scan_image.is_some() {
             return Ok(EditableLineCheck {
@@ -2732,11 +2947,163 @@ impl PdfDocument {
         })
     }
 
+    /// Edits one line on a memory-OCR-only scanned page (ADR 0037, #751): fills the edited line's
+    /// box in the scan image with paper colour into a new image XObject, draws visible replacement
+    /// text, writes the remaining horizontal lines of `ocr_lines` (excluding `line_id`) as an
+    /// invisible `3 Tr` GlyphLessFont text layer, verifies readback, and forgets memory OCR for
+    /// `index`. Never reads `self.ocr` so replays without memory OCR produce identical bytes.
+    fn edit_memory_ocr_text_line(
+        &mut self,
+        index: u32,
+        line_id: u32,
+        expected: &str,
+        text: &str,
+        model: Option<&TextBoxModel>,
+        ocr_lines: &[TextLine],
+    ) -> Result<(), EngineError> {
+        check_annotated_page(index).map_err(|_| EngineError::PageOutOfRange(index))?;
+        check_editable_line_text("expected line text", expected)
+            .map_err(|_| EngineError::InvalidEdit("the expected text of a line"))?;
+        check_editable_line_text("new line text", text)
+            .map_err(|_| EngineError::InvalidEdit("the new text of a line"))?;
+        check_ocr_edit_lines(ocr_lines)
+            .map_err(|_| EngineError::InvalidEdit("invalid recognised text lines"))?;
+        if self.is_signed() {
+            return Err(EngineError::Signed);
+        }
+        if !self.permissions().modify {
+            return Err(EngineError::NotAllowed(
+                "modifying this document is not permitted",
+            ));
+        }
+
+        let model = model.ok_or(EngineError::InvalidEdit(
+            "a scanned page line requires a prepared font",
+        ))?;
+        if model.text != text {
+            return Err(EngineError::InvalidEdit(
+                "the prepared font is for other words",
+            ));
+        }
+        if text.chars().any(needs_layout) {
+            return Err(EngineError::UnsupportedText);
+        }
+        let cids = model_glyph_ids(model)
+            .ok_or(EngineError::InvalidEdit("the prepared font lacks a glyph"))?;
+        let subset = clean_model_subset(model)?;
+        let mut string = Vec::with_capacity(cids.len() * 2);
+        for cid in cids {
+            string.extend_from_slice(&cid.to_be_bytes());
+        }
+
+        let (target_line, scan_image) = {
+            let page = self.pdf_page(index)?;
+            memory_ocr_target(&page, ocr_lines, line_id, expected)?
+        };
+        let (_, inv_page_ctm) = self.page_to_pdf(index)?;
+        let (baseline, text_matrix) = scan_text_placement(
+            &target_line.quad,
+            target_line.along,
+            target_line.across,
+            target_line.size,
+            model.ascent,
+            model.descent,
+            &inv_page_ctm,
+        )
+        .ok_or(EngineError::InvalidEdit(
+            "cannot compute placement matrix for scanned line",
+        ))?;
+        let scan_img = prepare_scan_image_edit(&self.doc, &scan_image, &target_line.quad)?;
+        let reading = model_reading(model, text);
+
+        // Other recognised lines (excluding the edited line) become an invisible `3 Tr` layer.
+        let other_lines: Vec<TextLine> = ocr_lines
+            .iter()
+            .enumerate()
+            .filter(|&(idx, _)| idx != line_id as usize)
+            .map(|(_, line)| line.clone())
+            .collect();
+        let has_other_ocr_stream =
+            super::searchable_copy::build_page_text_stream(&other_lines, &inv_page_ctm, "F")
+                .is_some();
+
+        // All checks passed: apply image replacement, invisible text layer, and visible line.
+        let (mut page_object, inv_page_ctm) = self.page_to_pdf(index)?;
+        let (font_object, _) = write_model_font(&mut self.doc, model, &subset)?;
+        let font_key = put_resource(
+            &mut self.doc,
+            &mut page_object,
+            "Font",
+            FONT_KEY,
+            &font_object,
+        )?;
+        let new_image = self.doc.add_stream(
+            &Buffer::from_bytes(&scan_img.stream_bytes)?,
+            Some(&scan_img.dict),
+            scan_img.compressed,
+        )?;
+        replace_page_xobject(
+            &mut self.doc,
+            &mut page_object,
+            &scan_image.name,
+            &new_image,
+        )?;
+
+        let mut content = Vec::new();
+        if has_other_ocr_stream {
+            let glyphless_font = super::recognised_text::resolve_glyphless_font(&mut self.doc)?;
+            let glyphless_key = super::recognised_text::ensure_page_font_resource(
+                &mut self.doc,
+                &mut page_object,
+                &glyphless_font,
+            )?;
+            if let Some(ocr_stream) = super::searchable_copy::build_page_text_stream(
+                &other_lines,
+                &inv_page_ctm,
+                &glyphless_key,
+            ) {
+                content.extend_from_slice(b"q\n");
+                content.extend_from_slice(ocr_stream.as_bytes());
+                content.extend_from_slice(b"Q\n");
+            }
+        }
+        content.extend_from_slice(&line_content(
+            &text_matrix,
+            &font_key,
+            None,
+            scan_img.ink,
+            &string,
+        ));
+
+        super::recognised_text::append_page_content_isolated(
+            &mut self.doc,
+            &mut page_object,
+            &content,
+        )?;
+        self.invalidate_page_text_cache(index);
+
+        let page = self.pdf_page(index)?;
+        let text_page = content_text(&page)?;
+        if !shows(
+            &page_chars(&text_page),
+            baseline,
+            target_line.size,
+            &reading,
+        ) {
+            return Err(EngineError::EditNotVerified(
+                "the new text does not read back where the line was",
+            ));
+        }
+        self.ocr_forget_page(index);
+        self.invalidate_page_text_cache(index);
+        Ok(())
+    }
+
     /// Replaces line `line_id` of page `index`, which must say `expected`, with `text`: in the
     /// line's own font without `model`, else in the font of `model` (B7-13, #750; B7-14, #751;
-    /// ADR 0036). On a scanned page line (`3 Tr` over a single image), `model` is required, the
-    /// image area is filled with paper colour into a new image XObject, the `3 Tr` glyphs are
-    /// removed, and visible text is written in the sampled ink colour.
+    /// ADR 0036; ADR 0037). On a scanned page line (`3 Tr` over a single image, or memory-OCR
+    /// lines carried in `ocr_lines`), `model` is required, the image area is filled with paper
+    /// colour into a new image XObject, and visible text is written in the sampled ink colour.
     pub fn edit_text_line(
         &mut self,
         index: u32,
@@ -2744,7 +3111,12 @@ impl PdfDocument {
         expected: &str,
         text: &str,
         model: Option<&TextBoxModel>,
+        ocr_lines: Option<&[TextLine]>,
     ) -> Result<(), EngineError> {
+        if let Some(ocr_lines) = ocr_lines {
+            return self
+                .edit_memory_ocr_text_line(index, line_id, expected, text, model, ocr_lines);
+        }
         check_editable_line_text("new line text", text)
             .map_err(|_| EngineError::InvalidEdit("the new text of a line"))?;
         let target = self.edit_target(index, line_id, expected)?;
@@ -3208,5 +3580,114 @@ mod tests {
         assert_eq!(without_subset_tag("ABCDEF+Calibri"), "Calibri");
         assert_eq!(without_subset_tag("Calibri"), "Calibri");
         assert_eq!(without_subset_tag("ABCDEf+Calibri"), "ABCDEf+Calibri");
+    }
+
+    #[test]
+    fn memory_ocr_unusable_states_and_line_refusals() {
+        use mupdf::pdf::{InsertImageOptions, PageImageSource};
+        use mupdf::{Colorspace, Pixmap, Rect as MuRect};
+
+        let mut raw = MuPdfDocument::new();
+        let mut page = raw.new_page((612.0, 792.0)).expect("new page");
+        let mut white =
+            Pixmap::new_with_w_h(&Colorspace::device_gray(), 100, 100, false).expect("pixmap");
+        white.clear_with(255).expect("clear");
+        page.insert_image(
+            &mut raw,
+            MuRect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 612.0,
+                y1: 792.0,
+            },
+            PageImageSource::Pixmap(&white),
+            InsertImageOptions::default(),
+        )
+        .expect("insert image");
+        drop(page);
+        let mut bytes = Vec::new();
+        raw.write_to(&mut bytes).expect("write");
+        let mut doc = PdfDocument::from_bytes(&bytes).expect("open");
+
+        // Waiting -> OcrWaiting
+        let key = doc.doc.find_page(0).unwrap().as_indirect().unwrap();
+        doc.ocr_waiting(key);
+        assert_eq!(
+            doc.editable_lines(0).unwrap(),
+            EditableLinesPage::Unusable {
+                reason: EditableLinesUnusable::OcrWaiting,
+            }
+        );
+
+        // Failed -> OcrFailed
+        doc.ocr_set_failed_for_test(0, false);
+        assert_eq!(
+            doc.editable_lines(0).unwrap(),
+            EditableLinesPage::Unusable {
+                reason: EditableLinesUnusable::OcrFailed,
+            }
+        );
+
+        // Timed out -> OcrTimedOut
+        doc.ocr_set_failed_for_test(0, true);
+        assert_eq!(
+            doc.editable_lines(0).unwrap(),
+            EditableLinesPage::Unusable {
+                reason: EditableLinesUnusable::OcrTimedOut,
+            }
+        );
+
+        // Recognised lines: horizontal OK, vertical refused, skewed refused, id preserves order.
+        let horiz = TextLine {
+            text: "Hello".to_owned(),
+            quad: Quad {
+                ul: Point { x: 72.0, y: 100.0 },
+                ur: Point { x: 132.0, y: 100.0 },
+                ll: Point { x: 72.0, y: 116.0 },
+                lr: Point { x: 132.0, y: 116.0 },
+            },
+            edges: vec![0.0, 12.0, 24.0, 36.0, 48.0, 60.0],
+        };
+        let vert = TextLine {
+            text: "直書".to_owned(),
+            quad: Quad {
+                ul: Point { x: 300.0, y: 100.0 },
+                ur: Point { x: 300.0, y: 140.0 },
+                ll: Point { x: 284.0, y: 100.0 },
+                lr: Point { x: 284.0, y: 140.0 },
+            },
+            edges: vec![0.0, 20.0, 40.0],
+        };
+        let skewed = TextLine {
+            text: "Tilt".to_owned(),
+            quad: Quad {
+                ul: Point { x: 72.0, y: 200.0 },
+                ur: Point { x: 172.0, y: 226.0 },
+                ll: Point { x: 68.0, y: 215.0 },
+                lr: Point { x: 168.0, y: 241.0 },
+            },
+            edges: vec![0.0, 25.0, 50.0, 75.0, 103.0],
+        };
+        doc.ocr_set_text_for_test(
+            0,
+            PageText {
+                lines: vec![horiz, vert, skewed],
+                truncated: false,
+                recognised: true,
+            },
+        );
+        match doc.editable_lines(0).unwrap() {
+            EditableLinesPage::Usable { lines, memory_ocr } => {
+                assert!(memory_ocr);
+                assert_eq!(lines.len(), 3);
+                assert_eq!(lines[0].id, 0);
+                assert!(lines[0].scanned && lines[0].refusal.is_none());
+                assert_eq!(lines[1].id, 1);
+                assert_eq!(lines[1].refusal, Some(EditableLineRefusal::Vertical));
+                assert_eq!(lines[2].id, 2);
+                assert_eq!(lines[2].refusal, Some(EditableLineRefusal::ScanLineSkewed));
+            }
+            other => panic!("expected Usable, got {other:?}"),
+        }
     }
 }

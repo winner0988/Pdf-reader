@@ -74,6 +74,15 @@ pub(super) enum SearchablePageSource<'a> {
     Unknown,
 }
 
+/// What OCR knows about a page without text of its own for "edit text" (ADR 0037, #751).
+pub(super) enum OcrEditState<'a> {
+    Text(&'a TextLayer),
+    Waiting,
+    TimedOut,
+    Failed,
+    None,
+}
+
 impl OcrPages {
     pub(super) fn new() -> Self {
         Self {
@@ -374,6 +383,27 @@ impl PdfDocument {
             SearchablePageSource::Failed
         } else {
             SearchablePageSource::Unknown
+        })
+    }
+
+    /// What OCR knows about page `index` for "edit text" on a page without its own text
+    /// (ADR 0037, #751).
+    pub(super) fn ocr_edit_state(&self, index: u32) -> Result<OcrEditState<'_>, EngineError> {
+        let key = self.ocr_key(index)?;
+        Ok(if let Some(text) = self.ocr.text.get(&key) {
+            if text.lines.is_empty() {
+                OcrEditState::None
+            } else {
+                OcrEditState::Text(text)
+            }
+        } else if self.ocr.waiting.contains(&key) {
+            OcrEditState::Waiting
+        } else if self.ocr.timed_out.contains(&key) {
+            OcrEditState::TimedOut
+        } else if self.ocr.failed.contains(&key) {
+            OcrEditState::Failed
+        } else {
+            OcrEditState::None
         })
     }
 
