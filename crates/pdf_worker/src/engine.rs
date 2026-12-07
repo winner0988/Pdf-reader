@@ -91,6 +91,7 @@ mod personal_data;
 mod properties;
 mod recognised_text;
 mod redaction;
+mod redaction_alt_text;
 mod sanitize;
 mod searchable_copy;
 

@@ -1,32 +1,37 @@
-//! POC for ADR 0038 (#803): removing alternate text (`/ActualText`, `/Alt`, `/E`, `/T`) on
+//! Tests for ADR 0038 (#803): removing alternate text (`/ActualText`, `/Alt`, `/E`, `/T`) on
 //! redacted pages.
 //!
-//! Nothing here modifies production code (`crates/pdf_worker/src/`).
-//! - Part A locks down what MuPDF leaves behind after `PdfDocument::apply_redactions` + save
-//!   across inline BDC/DP properties, named `/Resources /Properties`, Form XObjects, tagged
-//!   figures (image & vector), and inherited `/Pages /Resources`, together with B2-20's `places`.
-//! - Part B proves an object-level helper (run after applying redactions and before saving) that
-//!   strips `/ActualText`, `/Alt`, `/E` from `/Resources /Properties` (page + Form XObjects) and
-//!   `/ActualText`, `/Alt`, `/E`, `/T` from structure elements reached via `/StructParents` and
-//!   `/StructTreeRoot /ParentTree` (handling both `/Nums` and `/Kids` with bounds).
-//! - Part C inspects the rewritten content streams (dictionaries, whitespace, inline images, and
-//!   Form XObject instancing) to inform the choice between worker stream rewriting vs. a MuPDF
-//!   content-filter option.
+//! - Part A verifies end-to-end worker redaction + save across inline `BDC`/`DP` properties,
+//!   named `/Resources /Properties`, Form XObjects, tagged figures (image & vector), and inherited
+//!   `/Pages /Resources`:
+//!   - Object-level scenarios (A2, A4, A5, A7) assert that alternate text is removed by
+//!     `crates/pdf_worker/src/engine/redaction_alt_text.rs`.
+//!   - Inline dictionary scenarios (A1a, A1b, A1c, A3, A6) still lock down current MuPDF behavior
+//!     until the MuPDF content-filter fork PR lands.
+//! - Part B verifies worker redaction on every object-level scenario against qpdf, unchanged page
+//!   text extraction, unchanged structure tree shape, preservation of non-alt keys (`/MCID`,
+//!   `/Lang`, `/OC0`), shared inherited `/Properties`, revert, fail-closed limits, cycles, and
+//!   the ADR 0038 S1 boundary (annotation `/StructParent`).
+//! - Part C inspects the rewritten content streams (inline dicts, inline images, Form XObject
+//!   instancing).
 
 use std::collections::HashSet;
 
-use ipc_contract::types::Rect;
+use ipc_contract::types::{AnnotationKind, Rect};
 use mupdf::pdf::{
     PdfDocument as MuPdfDocument, PdfObject, PdfPage, PdfRedactImageMethod, PdfRedactLineArtMethod,
     PdfRedactOptions, PdfRedactTextMethod, PdfWriteOptions,
 };
-use pdf_worker::engine::PdfDocument as WorkerPdfDocument;
+use pdf_worker::engine::{EngineError, PdfDocument as WorkerPdfDocument};
 
 // Shared with the other test crates, which use helpers this one does not.
 #[allow(dead_code)]
 mod common;
 
 const SECRET: &str = "SECRET-ALPHA-123";
+
+const PROPERTY_ALT_KEYS: &[&str] = &["ActualText", "Alt", "E"];
+const STRUCT_ELEM_ALT_KEYS: &[&str] = &["ActualText", "Alt", "E", "T"];
 
 /// Area covering the line drawn at PDF y = 650 (top-down y ≈ 142), and reaching into the sample
 /// image (PDF x 250..370, y 560..680 -> top-down y 112..232) and vector rectangle (PDF x 280..340,
@@ -107,13 +112,31 @@ fn worker_redact_and_save(pdf: &[u8]) -> (Vec<u8>, u32) {
     (out, check.places)
 }
 
-fn rewrite_mupdf(doc: &MuPdfDocument) -> Vec<u8> {
+/// Applies raw MuPDF redaction on page 0 without the worker's alt-text stripping, for comparing
+/// extracted text and proving that MuPDF alone leaves the secret behind in object-level alt text.
+fn raw_mupdf_redact_and_save(pdf: &[u8]) -> Vec<u8> {
+    let doc = MuPdfDocument::from_bytes(pdf).expect("open mupdf");
+    {
+        let mut page = doc.load_pdf_page(0).expect("page 0");
+        page.add_redact_annotation(MUPDF_AREA).expect("mark");
+        assert!(page.redact_with_options(OPTIONS).expect("redact"));
+    }
     let mut options = PdfWriteOptions::default();
     options.set_garbage(true);
     let mut bytes = Vec::new();
     doc.write_to_with_options(&mut bytes, options)
         .expect("write_to_with_options");
     bytes
+}
+
+fn indirect_num(obj: &PdfObject) -> Result<Option<i32>, mupdf::Error> {
+    if obj.is_indirect()? {
+        let num = obj.as_indirect()?;
+        if num > 0 {
+            return Ok(Some(num));
+        }
+    }
+    Ok(None)
 }
 
 // ---------------------------------------------------------------------------
@@ -237,7 +260,7 @@ fn pdf_tagged_image() -> Vec<u8> {
 
 /// Scenario 5: tagged vector graphics — `/Figure` structure element with `/Alt` (plus `/E` and
 /// `/T`) whose MCID wraps a filled rectangle touched by `AREA`, using a `/ParentTree` with
-/// `/Kids` -> leaf `/Nums` to exercise multi-level number tree traversal in Part B.
+/// `/Kids` -> leaf `/Nums` to exercise multi-level number tree traversal.
 fn pdf_tagged_vector_rect() -> Vec<u8> {
     let content = "BT /F1 18 Tf 72 700 Td (Public line one) Tj ET\n\
                    /Figure << /MCID 0 >> BDC 0.1 0.3 0.9 rg 280 630 60 30 re f EMC\n\
@@ -331,7 +354,7 @@ fn pdf_two_pages_shared_inherited_properties() -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------
-// Part A: what MuPDF currently leaves behind (same in 1.28.6 and 1.28.7)
+// Part A: worker redaction across Scenarios 1-7
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -389,12 +412,9 @@ fn a1c_inline_bdc_expansion_stays_after_redaction() {
 }
 
 #[test]
-fn a2_named_properties_alt_text_stays_after_redaction() {
+fn a2_named_properties_alt_text_is_removed_after_redaction() {
     let (bytes, places) = worker_redact_and_save(&pdf_named_properties());
-    assert_eq!(
-        places, 0,
-        "B2-20 currently misses named /Properties alt text"
-    );
+    assert_eq!(places, 0);
     let reopened = WorkerPdfDocument::from_bytes(&bytes).expect("reopen worker");
     let text = text_of_worker(&reopened, 0);
     assert!(!text.contains(SECRET), "visible text removed: {text}");
@@ -413,23 +433,16 @@ fn a2_named_properties_alt_text_stays_after_redaction() {
         .get_dict("MC0")
         .expect("MC0")
         .expect("MC0");
-    assert_eq!(
-        mc0.get_dict("ActualText")
-            .unwrap()
-            .unwrap()
-            .as_string()
-            .unwrap(),
-        SECRET
+    for &key in PROPERTY_ALT_KEYS {
+        assert!(
+            mc0.get_dict(key).unwrap().is_none(),
+            "named /Properties {key} must be removed"
+        );
+    }
+    assert!(
+        !has(&bytes, SECRET),
+        "secret must not remain in saved bytes"
     );
-    assert_eq!(
-        mc0.get_dict("Alt").unwrap().unwrap().as_string().unwrap(),
-        format!("{SECRET} alt")
-    );
-    assert_eq!(
-        mc0.get_dict("E").unwrap().unwrap().as_string().unwrap(),
-        format!("{SECRET} exp")
-    );
-    assert!(has(&bytes, SECRET));
 }
 
 #[test]
@@ -470,9 +483,9 @@ fn a3_form_xobject_inline_bdc_actual_text_stays_after_redaction() {
 }
 
 #[test]
-fn a4_tagged_image_figure_alt_stays_after_redaction() {
+fn a4_tagged_image_figure_alt_is_removed_after_redaction() {
     let (bytes, places) = worker_redact_and_save(&pdf_tagged_image());
-    assert_eq!(places, 0, "B2-20 currently misses image /Figure /Alt");
+    assert_eq!(places, 0);
     let mu = MuPdfDocument::from_bytes(&bytes).expect("reopen mupdf");
     // Confirm the image itself was actually redacted (pixels changed).
     let page = mu.load_pdf_page(0).expect("page");
@@ -505,18 +518,20 @@ fn a4_tagged_image_figure_alt_stays_after_redaction() {
         .get_array(0)
         .unwrap()
         .unwrap();
-    let alt = figure
-        .get_dict("Alt")
-        .unwrap()
-        .map(|v| v.as_string().unwrap());
-    assert_eq!(alt.as_deref(), Some(SECRET));
-    assert!(has(&bytes, SECRET));
+    assert!(
+        figure.get_dict("Alt").unwrap().is_none(),
+        "image /Figure /Alt must be removed"
+    );
+    assert!(
+        !has(&bytes, SECRET),
+        "secret must not remain in saved bytes"
+    );
 }
 
 #[test]
-fn a5_tagged_vector_figure_alt_stays_after_redaction() {
+fn a5_tagged_vector_figure_alt_is_removed_after_redaction() {
     let (bytes, places) = worker_redact_and_save(&pdf_tagged_vector_rect());
-    assert_eq!(places, 0, "B2-20 currently misses vector /Figure /Alt");
+    assert_eq!(places, 0);
     let mu = MuPdfDocument::from_bytes(&bytes).expect("reopen mupdf");
     let page = mu.load_pdf_page(0).expect("page");
     // Confirm the touched vector rectangle was actually removed.
@@ -538,22 +553,16 @@ fn a5_tagged_vector_figure_alt_stays_after_redaction() {
         .get_array(0)
         .unwrap()
         .unwrap();
-    let alt = figure
-        .get_dict("Alt")
-        .unwrap()
-        .map(|v| v.as_string().unwrap());
-    let exp = figure
-        .get_dict("E")
-        .unwrap()
-        .map(|v| v.as_string().unwrap());
-    let title = figure
-        .get_dict("T")
-        .unwrap()
-        .map(|v| v.as_string().unwrap());
-    assert_eq!(alt.as_deref(), Some(SECRET));
-    assert_eq!(exp.as_deref(), Some(&format!("{SECRET} exp")[..]));
-    assert_eq!(title.as_deref(), Some(&format!("{SECRET} title")[..]));
-    assert!(has(&bytes, SECRET));
+    for &key in STRUCT_ELEM_ALT_KEYS {
+        assert!(
+            figure.get_dict(key).unwrap().is_none(),
+            "vector /Figure /{key} must be removed"
+        );
+    }
+    assert!(
+        !has(&bytes, SECRET),
+        "secret must not remain in saved bytes"
+    );
 }
 
 #[test]
@@ -575,12 +584,9 @@ fn a6_inline_dp_actual_text_stays_after_redaction() {
 }
 
 #[test]
-fn a7_shared_inherited_properties_stays_after_redacting_page_one() {
+fn a7_shared_inherited_properties_is_removed_after_redacting_page_one() {
     let (bytes, places) = worker_redact_and_save(&pdf_two_pages_shared_inherited_properties());
-    assert_eq!(
-        places, 0,
-        "B2-20 currently misses shared inherited /Properties alt text"
-    );
+    assert_eq!(places, 0);
     let reopened = WorkerPdfDocument::from_bytes(&bytes).expect("reopen worker");
     let p1_text = text_of_worker(&reopened, 0);
     let p2_text = text_of_worker(&reopened, 1);
@@ -604,241 +610,21 @@ fn a7_shared_inherited_properties_stays_after_redacting_page_one() {
         .get_dict("MC0")
         .unwrap()
         .unwrap();
-    assert_eq!(
-        mc0.get_dict("ActualText")
-            .unwrap()
-            .unwrap()
-            .as_string()
-            .unwrap(),
-        SECRET
+    for &key in PROPERTY_ALT_KEYS {
+        assert!(
+            mc0.get_dict(key).unwrap().is_none(),
+            "shared inherited /MC0/{key} must be removed"
+        );
+    }
+    assert!(
+        !has(&bytes, SECRET),
+        "secret must not remain in saved bytes"
     );
-    assert!(has(&bytes, SECRET));
 }
 
 // ---------------------------------------------------------------------------
-// Part B: object-level stripping helper (test-only POC, not production code)
+// Part B: production worker object-level stripping, revert, limits, cycles, S1 boundary
 // ---------------------------------------------------------------------------
-
-const MAX_RESOURCE_DEPTH: usize = 32;
-const MAX_RESOURCE_NODES: usize = 10_000;
-const MAX_PARENT_TREE_DEPTH: usize = 64;
-const MAX_PARENT_TREE_NODES: usize = 100_000;
-const MAX_PARENT_TREE_ITEMS: usize = 1_000_000;
-
-const PROPERTY_ALT_KEYS: &[&str] = &["ActualText", "Alt", "E"];
-const STRUCT_ELEM_ALT_KEYS: &[&str] = &["ActualText", "Alt", "E", "T"];
-
-fn indirect_num(obj: &PdfObject) -> Result<Option<i32>, mupdf::Error> {
-    if obj.is_indirect()? {
-        let num = obj.as_indirect()?;
-        if num > 0 {
-            return Ok(Some(num));
-        }
-    }
-    Ok(None)
-}
-
-/// Strips `/ActualText`, `/Alt`, `/E` from every named dictionary under `/Resources /Properties`
-/// of `redacted_pages` and their Form XObjects (recursively, bounded), and strips `/ActualText`,
-/// `/Alt`, `/E`, `/T` from structure elements referenced by their `/StructParents` entries in
-/// `/StructTreeRoot /ParentTree`.
-fn strip_alt_text_objects(doc: &MuPdfDocument, redacted_pages: &[i32]) -> Result<(), mupdf::Error> {
-    let mut struct_parents = HashSet::new();
-    let mut visited_resources = HashSet::new();
-    let mut visited_xobjects = HashSet::new();
-    let mut resource_nodes = 0usize;
-
-    let mut stack: Vec<(PdfObject, usize)> = Vec::new();
-    for &page_index in redacted_pages {
-        let page = doc.load_pdf_page(page_index)?;
-        let page_obj = page.object();
-        if let Some(sp) = page_obj.get_dict("StructParents")?
-            && sp.is_int()?
-        {
-            struct_parents.insert(sp.as_int()?);
-        }
-        // Check both the page's own /Resources (which pdf_redact_page materializes onto the page)
-        // and any inherited /Resources along its /Parent chain so shared /Pages /Resources
-        // dictionaries are stripped as well.
-        if let Some(resources) = page_obj.get_dict_inheritable("Resources")? {
-            stack.push((resources, 0));
-        }
-        let mut seen_parents = HashSet::new();
-        let mut cursor = page_obj.get_dict("Parent")?;
-        for _ in 0..MAX_RESOURCE_DEPTH {
-            let Some(parent) = cursor else {
-                break;
-            };
-            if let Some(num) = indirect_num(&parent)?
-                && !seen_parents.insert(num)
-            {
-                break;
-            }
-            if let Some(resources) = parent.get_dict("Resources")? {
-                stack.push((resources, 0));
-            }
-            cursor = parent.get_dict("Parent")?;
-        }
-    }
-
-    while let Some((resources, depth)) = stack.pop() {
-        if depth > MAX_RESOURCE_DEPTH || resource_nodes >= MAX_RESOURCE_NODES {
-            break;
-        }
-        resource_nodes += 1;
-
-        if let Some(num) = indirect_num(&resources)?
-            && !visited_resources.insert(num)
-        {
-            continue;
-        }
-        if !resources.is_dict()? {
-            continue;
-        }
-
-        if let Some(props) = resources.get_dict("Properties")?
-            && props.is_dict()?
-        {
-            for entry in props.dict_iter()?.take(MAX_RESOURCE_NODES) {
-                let (_, mut value) = entry?;
-                if value.is_dict()? {
-                    for &key in PROPERTY_ALT_KEYS {
-                        value.dict_delete(key)?;
-                    }
-                }
-            }
-        }
-
-        if let Some(xobjects) = resources.get_dict("XObject")?
-            && xobjects.is_dict()?
-        {
-            for entry in xobjects.dict_iter()?.take(MAX_RESOURCE_NODES) {
-                let (_, xobj) = entry?;
-                if let Some(num) = indirect_num(&xobj)?
-                    && !visited_xobjects.insert(num)
-                {
-                    continue;
-                }
-                if !xobj.is_dict()? {
-                    continue;
-                }
-                let is_form = xobj.get_dict("Subtype")?.is_some_and(|sub| {
-                    sub.is_name().unwrap_or(false) && sub.as_name().ok().as_deref() == Some(b"Form")
-                });
-                if !is_form {
-                    continue;
-                }
-                if let Some(sp) = xobj.get_dict("StructParents")?
-                    && sp.is_int()?
-                {
-                    struct_parents.insert(sp.as_int()?);
-                }
-                if let Some(form_resources) = xobj.get_dict("Resources")? {
-                    stack.push((form_resources, depth + 1));
-                }
-            }
-        }
-    }
-
-    if struct_parents.is_empty() {
-        return Ok(());
-    }
-
-    let Some(struct_root) = doc.catalog()?.get_dict("StructTreeRoot")? else {
-        return Ok(());
-    };
-    let Some(parent_tree) = struct_root.get_dict("ParentTree")? else {
-        return Ok(());
-    };
-
-    strip_parent_tree(&parent_tree, &struct_parents)
-}
-
-/// Walks a PDF number tree (`/ParentTree`, supporting `/Kids` and `/Nums` with depth/node/item
-/// limits) and strips `/ActualText`, `/Alt`, `/E`, `/T` from structure elements whose key is in
-/// `target_keys`.
-fn strip_parent_tree(root: &PdfObject, target_keys: &HashSet<i32>) -> Result<(), mupdf::Error> {
-    let mut visited_nodes = HashSet::new();
-    let mut visited_elems = HashSet::new();
-    let mut total_nodes = 0usize;
-    let mut total_items = 0usize;
-    let mut stack = vec![(root.clone(), 0usize)];
-
-    while let Some((node, depth)) = stack.pop() {
-        total_nodes = total_nodes.saturating_add(1);
-        if total_nodes > MAX_PARENT_TREE_NODES || depth > MAX_PARENT_TREE_DEPTH {
-            break;
-        }
-        if let Some(num) = indirect_num(&node)?
-            && !visited_nodes.insert(num)
-        {
-            continue;
-        }
-        if !node.is_dict()? {
-            continue;
-        }
-
-        if let Some(kids) = node.get_dict("Kids")?
-            && kids.is_array()?
-        {
-            for kid in kids.array_iter()? {
-                total_items = total_items.saturating_add(1);
-                if total_items > MAX_PARENT_TREE_ITEMS {
-                    return Ok(());
-                }
-                stack.push((kid?, depth + 1));
-            }
-        }
-
-        if let Some(nums) = node.get_dict("Nums")?
-            && nums.is_array()?
-        {
-            let mut iter = nums.array_iter()?;
-            while let Some(key_res) = iter.next() {
-                total_items = total_items.saturating_add(2);
-                if total_items > MAX_PARENT_TREE_ITEMS {
-                    return Ok(());
-                }
-                let Some(val_res) = iter.next() else {
-                    break;
-                };
-                let key = key_res?;
-                let val = val_res?;
-                if !key.is_int()? || !target_keys.contains(&key.as_int()?) {
-                    continue;
-                }
-                if val.is_array()? {
-                    for item in val.array_iter()? {
-                        total_items = total_items.saturating_add(1);
-                        if total_items > MAX_PARENT_TREE_ITEMS {
-                            return Ok(());
-                        }
-                        let mut elem = item?;
-                        strip_struct_elem(&mut elem, &mut visited_elems)?;
-                    }
-                } else {
-                    let mut elem = val;
-                    strip_struct_elem(&mut elem, &mut visited_elems)?;
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn strip_struct_elem(elem: &mut PdfObject, visited: &mut HashSet<i32>) -> Result<(), mupdf::Error> {
-    if let Some(num) = indirect_num(elem)?
-        && !visited.insert(num)
-    {
-        return Ok(());
-    }
-    if elem.is_dict()? {
-        for &key in STRUCT_ELEM_ALT_KEYS {
-            elem.dict_delete(key)?;
-        }
-    }
-    Ok(())
-}
 
 /// Snapshot of a structure tree's shape: every element's `/S` tag and a canonical representation
 /// of its `/K` (MCIDs, MCR/OBJR types, and child element tags).
@@ -937,40 +723,26 @@ fn struct_tree_shape(doc: &MuPdfDocument) -> StructTreeShape {
     }
 }
 
-/// Applies MuPDF redaction on page 0, optionally runs the Part B helper before saving, and
-/// returns the rewritten bytes.
-fn redact_mupdf_and_save(pdf: &[u8], strip_alt: bool) -> Vec<u8> {
-    let doc = MuPdfDocument::from_bytes(pdf).expect("open mupdf");
-    {
-        let mut page = doc.load_pdf_page(0).expect("page 0");
-        page.add_redact_annotation(MUPDF_AREA).expect("mark");
-        assert!(page.redact_with_options(OPTIONS).expect("redact"));
-    }
-    if strip_alt {
-        strip_alt_text_objects(&doc, &[0]).expect("strip_alt_text_objects");
-    }
-    rewrite_mupdf(&doc)
-}
-
-fn assert_part_b_proof(label: &str, pdf: &[u8], page_count: i32) {
+fn assert_part_b_proof(label: &str, pdf: &[u8], page_count: i32) -> Vec<u8> {
     let orig_doc = MuPdfDocument::from_bytes(pdf).expect("open orig");
     let orig_shape = struct_tree_shape(&orig_doc);
 
-    let without_strip = redact_mupdf_and_save(pdf, false);
+    let without_strip = raw_mupdf_redact_and_save(pdf);
     assert!(
         has(&without_strip, SECRET),
-        "{label}: negative control — without helper, secret stays in file"
+        "{label}: baseline — raw MuPDF alone leaves secret in object alt text"
     );
     let doc_without = MuPdfDocument::from_bytes(&without_strip).expect("reopen without");
     let expected_texts: Vec<String> = (0..page_count)
         .map(|p| text_of_mupdf(&doc_without, p))
         .collect();
 
-    let with_strip = redact_mupdf_and_save(pdf, true);
+    let (with_strip, places) = worker_redact_and_save(pdf);
+    assert_eq!(places, 0, "{label}: B2-20 check passes");
     common::check_qpdf_bytes(&with_strip);
     assert!(
         !has(&with_strip, SECRET),
-        "{label}: secret must not appear anywhere in saved bytes after Part B helper"
+        "{label}: secret must not appear anywhere in saved bytes after worker redaction"
     );
 
     let doc_with = MuPdfDocument::from_bytes(&with_strip).expect("reopen with");
@@ -991,15 +763,15 @@ fn assert_part_b_proof(label: &str, pdf: &[u8], page_count: i32) {
         after_shape.element_count > 0,
         "{label}: test sample must have structure elements"
     );
+    with_strip
 }
 
 #[test]
 fn b2_object_level_strip_removes_named_properties_alt_text() {
     let pdf = pdf_named_properties();
-    assert_part_b_proof("Scenario 2 (named /Properties)", &pdf, 1);
+    let bytes = assert_part_b_proof("Scenario 2 (named /Properties)", &pdf, 1);
 
     // Non-alt keys (`/MCID`, `/Lang`) and unrelated `/Properties` entries (`/OC0`) stay intact.
-    let bytes = redact_mupdf_and_save(&pdf, true);
     let doc = MuPdfDocument::from_bytes(&bytes).expect("reopen");
     let props = doc
         .load_pdf_page(0)
@@ -1047,9 +819,7 @@ fn b5_object_level_strip_removes_tagged_vector_figure_alt_via_kids_parent_tree()
 #[test]
 fn b7_object_level_strip_removes_shared_inherited_properties_and_affects_page_two() {
     let pdf = pdf_two_pages_shared_inherited_properties();
-    assert_part_b_proof("Scenario 7 (shared inherited /Properties)", &pdf, 2);
-
-    let bytes = redact_mupdf_and_save(&pdf, true);
+    let bytes = assert_part_b_proof("Scenario 7 (shared inherited /Properties)", &pdf, 2);
     let doc = MuPdfDocument::from_bytes(&bytes).expect("reopen");
 
     // Page 2 shares the inherited /Pages /Resources /Properties dictionary, so both /MC0 and
@@ -1142,6 +912,574 @@ fn b_form_xobject_named_properties_and_struct_parents_are_stripped() {
     ]);
 
     assert_part_b_proof("Form XObject /Properties + /StructParents", &pdf, 1);
+}
+
+#[test]
+fn b_direct_inherited_properties_are_stripped() {
+    // Two pages sharing a direct `/Properties` dict inside `/Pages /Resources` (where MuPDF
+    // materializes a page-local copy onto page 1, so walking `/Parent` is required to strip
+    // `/Pages /Resources /Properties` as well).
+    let page1_content = format!(
+        "BT /F1 18 Tf 72 700 Td (Page one public) Tj ET\n\
+         /Span /MC0 BDC BT /F1 18 Tf 72 650 Td ({SECRET}) Tj ET EMC\n"
+    );
+    let page2_content = "BT /F1 18 Tf 72 700 Td (Page two public) Tj ET\n\
+                         /Span /MC1 BDC BT /F1 18 Tf 72 650 Td (Page two visible) Tj ET EMC\n";
+    let pdf = common::build_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 8 0 R /MarkInfo << /Marked true >> >>"
+            .into(),
+        format!(
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 \
+             /Resources << /Font << /F1 7 0 R >> \
+             /Properties << /MC0 << /MCID 0 /ActualText ({SECRET}) /Lang (en) >> \
+             /MC1 << /MCID 0 /ActualText (Page two visible) /Alt ({SECRET} p2) /Lang (en) >> >> >> >>"
+        ),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /StructParents 0 >>"
+            .into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /StructParents 1 >>"
+            .into(),
+        format!(
+            "<< /Length {} >>\nstream\n{page1_content}\nendstream",
+            page1_content.len()
+        ),
+        format!(
+            "<< /Length {} >>\nstream\n{page2_content}\nendstream",
+            page2_content.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /Type /StructTreeRoot /K [9 0 R] /ParentTree 10 0 R /ParentTreeNextKey 1 >>".into(),
+        "<< /Type /StructElem /S /Span /P 8 0 R /Pg 3 0 R /K 0 >>".into(),
+        "<< /Nums [0 [9 0 R]] >>".into(),
+    ]);
+
+    assert_part_b_proof("Direct inherited /Pages /Properties", &pdf, 2);
+}
+
+#[test]
+fn b_nested_form_xobject_named_properties_and_struct_parents_are_stripped() {
+    // Two-level nested Form XObjects (`Fm1` -> `Fm2`) on page 1, where `Fm2` carries both
+    // `/Resources /Properties` and `/StructParents 2`.
+    let page_content = "BT /F1 18 Tf 72 700 Td (Public line one) Tj ET\n\
+                        q /Fm1 Do Q\n\
+                        BT /F1 18 Tf 72 600 Td (Public line two) Tj ET\n";
+    let fm1_content = "q /Fm2 Do Q\n";
+    let fm2_content = format!("/Span /FMC2 BDC BT /F1 18 Tf 72 650 Td ({SECRET}) Tj ET EMC\n");
+    let pdf = common::build_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 9 0 R /MarkInfo << /Marked true >> >>"
+            .into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+         /Resources << /Font << /F1 5 0 R >> /XObject << /Fm1 6 0 R >> >> >>"
+            .into(),
+        format!(
+            "<< /Length {} >>\nstream\n{page_content}\nendstream",
+            page_content.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] \
+             /Resources << /XObject << /Fm2 7 0 R >> >> /Length {} >>\nstream\n{fm1_content}\nendstream",
+            fm1_content.len()
+        ),
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /StructParents 2 \
+             /Resources << /Font << /F1 5 0 R >> /Properties << /FMC2 8 0 R >> >> \
+             /Length {} >>\nstream\n{fm2_content}\nendstream",
+            fm2_content.len()
+        ),
+        format!("<< /MCID 0 /ActualText ({SECRET} nested) /Alt ({SECRET} nested alt) >>"),
+        "<< /Type /StructTreeRoot /K [10 0 R] /ParentTree 11 0 R /ParentTreeNextKey 3 >>".into(),
+        format!(
+            "<< /Type /StructElem /S /Figure /P 9 0 R /Pg 3 0 R /K 0 /Alt ({SECRET} nested elem) >>"
+        ),
+        "<< /Nums [2 [10 0 R]] >>".into(),
+    ]);
+
+    assert_part_b_proof("Nested Form XObject (Fm1 -> Fm2)", &pdf, 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn revert_restores_stripped_alt_text_in_properties_and_struct_elements() {
+    use std::fs::OpenOptions;
+    use std::path::Path;
+
+    use ipc_contract::worker::{WorkerEdit, WorkerRequest, WorkerResponse};
+    use worker_host::{HostConfig, WorkerHost};
+
+    // Single page with both named `/Resources /Properties` alt text and a tagged `/Figure`
+    // structure element `/Alt`.
+    let content = format!(
+        "/Span /MC0 BDC BT /F1 18 Tf 72 650 Td ({SECRET}) Tj ET EMC\n\
+         /Figure << /MCID 1 >> BDC 0.1 0.3 0.9 rg 280 630 60 30 re f EMC\n\
+         BT /F1 18 Tf 72 600 Td (Public line) Tj ET\n"
+    );
+    let pdf = common::build_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R /MarkInfo << /Marked true >> >>"
+            .into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+         /Resources << /Font << /F1 5 0 R >> /Properties << /MC0 6 0 R >> >> /StructParents 0 >>"
+            .into(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        format!(
+            "<< /MCID 0 /ActualText ({SECRET}) /Alt ({SECRET} alt) /E ({SECRET} exp) /Lang (en) >>"
+        ),
+        "<< /Type /StructTreeRoot /K [8 0 R 9 0 R] /ParentTree 10 0 R /ParentTreeNextKey 1 >>"
+            .into(),
+        "<< /Type /StructElem /S /Span /P 7 0 R /Pg 3 0 R /K 0 >>".into(),
+        format!(
+            "<< /Type /StructElem /S /Figure /P 7 0 R /Pg 3 0 R /K 1 /Alt ({SECRET} figure) >>"
+        ),
+        "<< /Nums [0 [8 0 R 9 0 R]] >>".into(),
+    ]);
+
+    let src = common::temp_pdf("alt-revert-src", &pdf);
+    let mut host = WorkerHost::new(
+        Path::new(env!("CARGO_BIN_EXE_pdf_worker")),
+        HostConfig::default(),
+    );
+    let (doc, _) = host.open(&src).expect("open");
+
+    let mark_edit = WorkerEdit::AddRedaction {
+        page: 0,
+        rect: AREA,
+    };
+    assert!(matches!(
+        host.request(|request| WorkerRequest::Edit {
+            request,
+            doc,
+            edit: mark_edit.clone(),
+        })
+        .expect("mark"),
+        WorkerResponse::Edited { .. }
+    ));
+    assert!(matches!(
+        host.request(|request| WorkerRequest::Edit {
+            request,
+            doc,
+            edit: WorkerEdit::ApplyRedactions,
+        })
+        .expect("apply"),
+        WorkerResponse::Edited { .. }
+    ));
+
+    let save_to = |host: &mut WorkerHost, name: &str| -> Vec<u8> {
+        let path =
+            std::env::temp_dir().join(format!("pdf-worker-{}-{name}.pdf", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .expect("create");
+        let resp = host.save(doc, &file).expect("save");
+        assert!(matches!(resp, WorkerResponse::Saved { .. }), "{resp:?}");
+        drop(file);
+        let bytes = std::fs::read(&path).expect("read saved");
+        let _ = std::fs::remove_file(&path);
+        bytes
+    };
+
+    // After applying redactions, alt text is gone.
+    let applied_bytes = save_to(&mut host, "alt-applied");
+    assert!(!has(&applied_bytes, SECRET));
+
+    // Revert to before ApplyRedactions (reopens original bytes and replays only AddRedaction).
+    assert!(matches!(
+        host.request(|request| WorkerRequest::Revert {
+            request,
+            doc,
+            edits: vec![mark_edit],
+            password: None,
+        })
+        .expect("revert"),
+        WorkerResponse::Edited { .. }
+    ));
+
+    let reverted_bytes = save_to(&mut host, "alt-reverted");
+    assert!(
+        has(&reverted_bytes, SECRET),
+        "reverted document restores secret text and alt text"
+    );
+    let mu = MuPdfDocument::from_bytes(&reverted_bytes).expect("reopen reverted");
+    let mc0 = mu
+        .load_pdf_page(0)
+        .unwrap()
+        .object()
+        .get_dict_inheritable("Resources")
+        .unwrap()
+        .unwrap()
+        .get_dict("Properties")
+        .unwrap()
+        .unwrap()
+        .get_dict("MC0")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        mc0.get_dict("ActualText")
+            .unwrap()
+            .unwrap()
+            .as_string()
+            .unwrap(),
+        SECRET
+    );
+    assert_eq!(
+        mc0.get_dict("Alt").unwrap().unwrap().as_string().unwrap(),
+        format!("{SECRET} alt")
+    );
+    assert_eq!(
+        mc0.get_dict("E").unwrap().unwrap().as_string().unwrap(),
+        format!("{SECRET} exp")
+    );
+    let figure = mu
+        .catalog()
+        .unwrap()
+        .get_dict("StructTreeRoot")
+        .unwrap()
+        .unwrap()
+        .get_dict("K")
+        .unwrap()
+        .unwrap()
+        .get_array(1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        figure
+            .get_dict("Alt")
+            .unwrap()
+            .unwrap()
+            .as_string()
+            .unwrap(),
+        format!("{SECRET} figure")
+    );
+}
+
+#[test]
+fn parent_tree_exceeding_depth_limit_fails_closed_without_modifying_document() {
+    // 66 levels of `/Kids` in `/ParentTree` exceed `MAX_PARENT_TREE_DEPTH` (64).
+    const CHAIN_DEPTH: usize = 66;
+    let content = format!(
+        "/Span /MC0 BDC BT /F1 18 Tf 72 650 Td ({SECRET}) Tj ET EMC\n\
+         BT /F1 18 Tf 72 600 Td (Public line) Tj ET\n"
+    );
+    // Objects 1..=8: Catalog, Pages, Page, Content, Font, MC0, StructTreeRoot, StructElem.
+    // Objects 9..=9+CHAIN_DEPTH: ParentTree root -> ... -> leaf.
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R /MarkInfo << /Marked true >> >>"
+            .into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+         /Resources << /Font << /F1 5 0 R >> /Properties << /MC0 6 0 R >> >> /StructParents 0 >>"
+            .into(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        format!("<< /MCID 0 /ActualText ({SECRET}) >>"),
+        "<< /Type /StructTreeRoot /K [8 0 R] /ParentTree 9 0 R /ParentTreeNextKey 1 >>".into(),
+        format!("<< /Type /StructElem /S /Span /P 7 0 R /Pg 3 0 R /K 0 /Alt ({SECRET} elem) >>"),
+    ];
+    for level in 0..CHAIN_DEPTH {
+        let next_obj = 10 + level;
+        objects.push(format!("<< /Kids [{next_obj} 0 R] >>"));
+    }
+    objects.push("<< /Limits [0 0] /Nums [0 [8 0 R]] >>".into());
+    let pdf = common::build_pdf(&objects);
+
+    let mut doc = WorkerPdfDocument::from_bytes(&pdf).expect("open");
+    doc.add_redaction(0, AREA).expect("mark");
+    assert!(
+        matches!(doc.apply_redactions(), Err(EngineError::TooComplex)),
+        "ParentTree deeper than limit must fail closed with TooComplex"
+    );
+
+    // Document must be completely unchanged: mark, visible text, and alt text all remain.
+    assert_eq!(doc.redaction_summary().expect("summary").marks, 1);
+    assert!(
+        doc.page_annotations(0)
+            .expect("annots")
+            .iter()
+            .any(|a| a.kind == AnnotationKind::Redaction)
+    );
+    assert!(text_of_worker(&doc, 0).contains(SECRET));
+
+    let mut out = Vec::new();
+    doc.save(&mut out).expect("save unchanged doc");
+    let mu = MuPdfDocument::from_bytes(&out).expect("reopen");
+    let mc0 = mu
+        .load_pdf_page(0)
+        .unwrap()
+        .object()
+        .get_dict_inheritable("Resources")
+        .unwrap()
+        .unwrap()
+        .get_dict("Properties")
+        .unwrap()
+        .unwrap()
+        .get_dict("MC0")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        mc0.get_dict("ActualText")
+            .unwrap()
+            .unwrap()
+            .as_string()
+            .unwrap(),
+        SECRET
+    );
+    let elem = mu
+        .catalog()
+        .unwrap()
+        .get_dict("StructTreeRoot")
+        .unwrap()
+        .unwrap()
+        .get_dict("K")
+        .unwrap()
+        .unwrap()
+        .get_array(0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        elem.get_dict("Alt").unwrap().unwrap().as_string().unwrap(),
+        format!("{SECRET} elem")
+    );
+}
+
+#[test]
+fn nested_form_xobjects_exceeding_depth_limit_fails_closed_without_modifying_document() {
+    // 34 nested Form XObjects exceed `MAX_RESOURCE_DEPTH` (32).
+    const FORM_DEPTH: usize = 34;
+    let content = format!(
+        "/Span /MC0 BDC BT /F1 18 Tf 72 650 Td ({SECRET}) Tj ET EMC\n\
+         BT /F1 18 Tf 72 600 Td (Public line) Tj ET\n"
+    );
+    // Objects 1..=6: Catalog, Pages, Page, Content, Font, MC0.
+    // Objects 7..=7+FORM_DEPTH-1: Fm0 -> Fm1 -> ... -> Fm33.
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+         /Resources << /Font << /F1 5 0 R >> /Properties << /MC0 6 0 R >> /XObject << /Fm0 7 0 R >> >> >>"
+            .into(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        format!("<< /MCID 0 /ActualText ({SECRET}) >>"),
+    ];
+    for level in 0..FORM_DEPTH {
+        let resources = if level + 1 < FORM_DEPTH {
+            let next_obj = 8 + level;
+            format!("<< /XObject << /Fm{} {next_obj} 0 R >> >>", level + 1)
+        } else {
+            "<< >>".to_owned()
+        };
+        objects.push(format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources {resources} /Length 0 >>\nstream\n\nendstream"
+        ));
+    }
+    let pdf = common::build_pdf(&objects);
+
+    let mut doc = WorkerPdfDocument::from_bytes(&pdf).expect("open");
+    doc.add_redaction(0, AREA).expect("mark");
+    assert!(
+        matches!(doc.apply_redactions(), Err(EngineError::TooComplex)),
+        "Form XObject nesting deeper than limit must fail closed with TooComplex"
+    );
+
+    // Document must be completely unchanged: mark, visible text, and alt text all remain.
+    assert_eq!(doc.redaction_summary().expect("summary").marks, 1);
+    assert!(
+        doc.page_annotations(0)
+            .expect("annots")
+            .iter()
+            .any(|a| a.kind == AnnotationKind::Redaction)
+    );
+    assert!(text_of_worker(&doc, 0).contains(SECRET));
+
+    let mut out = Vec::new();
+    doc.save(&mut out).expect("save unchanged doc");
+    let mu = MuPdfDocument::from_bytes(&out).expect("reopen");
+    let mc0 = mu
+        .load_pdf_page(0)
+        .unwrap()
+        .object()
+        .get_dict_inheritable("Resources")
+        .unwrap()
+        .unwrap()
+        .get_dict("Properties")
+        .unwrap()
+        .unwrap()
+        .get_dict("MC0")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        mc0.get_dict("ActualText")
+            .unwrap()
+            .unwrap()
+            .as_string()
+            .unwrap(),
+        SECRET
+    );
+}
+
+#[test]
+fn parent_tree_kids_self_cycle_terminates_and_strips_alt_text() {
+    let content = "BT /F1 18 Tf 72 700 Td (Public line one) Tj ET\n\
+                   /Figure << /MCID 0 >> BDC 0.1 0.3 0.9 rg 280 630 60 30 re f EMC\n";
+    let pdf = common::build_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>"
+            .into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+         /Resources << /Font << /F1 5 0 R >> >> /StructParents 0 >>"
+            .into(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /Type /StructTreeRoot /K [7 0 R] /ParentTree 8 0 R /ParentTreeNextKey 1 >>".into(),
+        format!("<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /K 0 /Alt ({SECRET}) >>"),
+        // `/Kids` points back to object 8 itself.
+        "<< /Kids [8 0 R] /Nums [0 [7 0 R]] >>".into(),
+    ]);
+
+    let (bytes, places) = worker_redact_and_save(&pdf);
+    assert_eq!(places, 0);
+    assert!(
+        !has(&bytes, SECRET),
+        "alt text stripped despite /Kids cycle"
+    );
+    let mu = MuPdfDocument::from_bytes(&bytes).expect("reopen");
+    let figure = mu
+        .catalog()
+        .unwrap()
+        .get_dict("StructTreeRoot")
+        .unwrap()
+        .unwrap()
+        .get_dict("K")
+        .unwrap()
+        .unwrap()
+        .get_array(0)
+        .unwrap()
+        .unwrap();
+    assert!(figure.get_dict("Alt").unwrap().is_none());
+}
+
+#[test]
+fn self_referencing_form_xobject_cycle_terminates_and_strips_alt_text() {
+    let page_content = "BT /F1 18 Tf 72 700 Td (Public line one) Tj ET\n\
+                        q /Fm1 Do Q\n";
+    let form_content = format!("/Span /FMC0 BDC BT /F1 18 Tf 72 650 Td ({SECRET}) Tj ET EMC\n");
+    let pdf = common::build_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 8 0 R /MarkInfo << /Marked true >> >>"
+            .into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+         /Resources << /Font << /F1 5 0 R >> /XObject << /Fm1 6 0 R >> >> >>"
+            .into(),
+        format!(
+            "<< /Length {} >>\nstream\n{page_content}\nendstream",
+            page_content.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        // `/Resources /XObject /Fm1` points back to object 6 itself.
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /StructParents 1 \
+             /Resources << /Font << /F1 5 0 R >> /Properties << /FMC0 7 0 R >> /XObject << /Fm1 6 0 R >> >> \
+             /Length {} >>\nstream\n{form_content}\nendstream",
+            form_content.len()
+        ),
+        format!("<< /MCID 0 /ActualText ({SECRET}) /Alt ({SECRET} alt) >>"),
+        "<< /Type /StructTreeRoot /K [9 0 R] /ParentTree 10 0 R /ParentTreeNextKey 2 >>".into(),
+        format!("<< /Type /StructElem /S /Figure /P 8 0 R /Pg 3 0 R /K 0 /Alt ({SECRET} elem) >>"),
+        "<< /Nums [1 [9 0 R]] >>".into(),
+    ]);
+
+    let (bytes, places) = worker_redact_and_save(&pdf);
+    assert_eq!(places, 0);
+    assert!(
+        !has(&bytes, SECRET),
+        "alt text stripped despite Form XObject self-cycle"
+    );
+}
+
+#[test]
+fn s1_out_of_scope_annotation_struct_parent_link_alt_is_kept() {
+    // ADR 0038 S1 only walks `/StructParents` of the redacted page and its Form XObjects; an
+    // annotation's own `/StructParent` pointing to a `/Link` structure element is out of scope.
+    // 之後由存檔後驗證擋下（#803 的驗證卡）
+    let content = format!(
+        "BT /F1 18 Tf 72 700 Td (Public line one) Tj ET\n\
+         /Span << /MCID 0 >> BDC BT /F1 18 Tf 72 650 Td ({SECRET}) Tj ET EMC\n\
+         BT /F1 18 Tf 72 600 Td (Public link text) Tj ET\n"
+    );
+    let pdf = common::build_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R /MarkInfo << /Marked true >> >>"
+            .into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+         /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] /StructParents 0 >>"
+            .into(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        // Link annotation outside AREA (PDF y 580..615 -> top-down y 177..212) with /StructParent 1.
+        "<< /Type /Annot /Subtype /Link /Rect [72 580 220 615] \
+         /A << /S /URI /URI (https://example.com/) >> /StructParent 1 >>"
+            .into(),
+        "<< /Type /StructTreeRoot /K [8 0 R 9 0 R] /ParentTree 10 0 R /ParentTreeNextKey 2 >>"
+            .into(),
+        format!("<< /Type /StructElem /S /Span /P 7 0 R /Pg 3 0 R /K 0 /Alt ({SECRET} span) >>"),
+        format!(
+            "<< /Type /StructElem /S /Link /P 7 0 R /Pg 3 0 R \
+             /K << /Type /OBJR /Obj 6 0 R /Pg 3 0 R >> /Alt ({SECRET}) >>"
+        ),
+        "<< /Nums [0 [8 0 R] 1 9 0 R] >>".into(),
+    ]);
+
+    let (bytes, places) = worker_redact_and_save(&pdf);
+    assert_eq!(places, 0);
+    let reopened = WorkerPdfDocument::from_bytes(&bytes).expect("reopen worker");
+    assert!(!text_of_worker(&reopened, 0).contains(SECRET));
+
+    let mu = MuPdfDocument::from_bytes(&bytes).expect("reopen mupdf");
+    let root_k = mu
+        .catalog()
+        .unwrap()
+        .get_dict("StructTreeRoot")
+        .unwrap()
+        .unwrap()
+        .get_dict("K")
+        .unwrap()
+        .unwrap();
+    // The page's `/StructParents 0` element WAS stripped.
+    let span = root_k.get_array(0).unwrap().unwrap();
+    assert!(span.get_dict("Alt").unwrap().is_none());
+
+    // The `/Link` element referenced only by annotation `/StructParent 1` stays per ADR 0038 S1.
+    // 之後由存檔後驗證擋下（#803 的驗證卡）
+    let link_elem = root_k.get_array(1).unwrap().unwrap();
+    assert_eq!(
+        link_elem
+            .get_dict("Alt")
+            .unwrap()
+            .unwrap()
+            .as_string()
+            .unwrap(),
+        SECRET
+    );
+    assert!(has(&bytes, SECRET));
 }
 
 // ---------------------------------------------------------------------------
