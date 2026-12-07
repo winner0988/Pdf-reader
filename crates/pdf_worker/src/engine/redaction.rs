@@ -21,6 +21,7 @@ use mupdf::pdf::{
 use zeroize::Zeroizing;
 
 use super::annotations::binding_rect;
+use super::redaction_alt_text::{ResourceWalk, check_alt_text_limits, strip_parent_tree};
 use super::{EngineError, PdfDocument, write_limited};
 
 /// How the areas are applied (ADR 0016, the POC's options): a black box where something was
@@ -166,13 +167,24 @@ impl PdfDocument {
     ) -> Result<(), EngineError> {
         self.refuse_signed()?;
         self.prune_groups();
-        let mut redacted = Vec::new();
+        let mut marked_pages = Vec::new();
         for index in 0..self.page_count()? {
-            let mut page = self.pdf_page(index)?;
+            let page = self.pdf_page(index)?;
             let mark_items = mark_items_of(&page)?;
-            if mark_items.is_empty() {
-                continue;
+            if !mark_items.is_empty() {
+                marked_pages.push((index, mark_items));
             }
+        }
+        if marked_pages.is_empty() {
+            return Err(EngineError::InvalidEdit("nothing is marked to be redacted"));
+        }
+        let marked_indices: Vec<u32> = marked_pages.iter().map(|(index, _)| *index).collect();
+        let mut struct_parents = check_alt_text_limits(&self.doc, &marked_indices)?;
+
+        let mut resource_walk = ResourceWalk::default();
+        let mut redacted = Vec::new();
+        for (index, mark_items) in marked_pages {
+            let mut page = self.pdf_page(index)?;
             let marks: Vec<mupdf::Rect> = mark_items.iter().map(|item| item.rect).collect();
             // What the areas have before they are applied, for the check after saving.
             let number = page_number(&page)?;
@@ -180,6 +192,7 @@ impl PdfDocument {
             let reaching = reaching(&page, &marks)?;
             self.remove_reaching(&mut page, reaching)?;
             page.redact_with_options(options)?;
+            resource_walk.strip_page(&self.doc, index, &mut struct_parents)?;
             for (item, text) in mark_items.into_iter().zip(before) {
                 let group = self.redaction_groups.by_xref.remove(&item.xref);
                 self.removed.areas.push(RemovedArea {
@@ -191,9 +204,7 @@ impl PdfDocument {
             }
             redacted.push(index);
         }
-        if redacted.is_empty() {
-            return Err(EngineError::InvalidEdit("nothing is marked to be redacted"));
-        }
+        strip_parent_tree(&self.doc, &struct_parents)?;
         self.ocr_turned(&redacted);
         self.clear_text_cache();
         Ok(())
