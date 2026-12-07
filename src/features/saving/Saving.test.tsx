@@ -73,22 +73,71 @@ describe("saving (B2-02)", () => {
   });
 
   it.each([
-    [0, t.redactionVerified, true],
-    [2, t.redactionFailed(2), false],
-  ])("after redacting, says the file was verified only when reading it again found nothing (%i places, B2-20)", async (places, message, tick) => {
-    const api = fakeSavingApi({
-      save: vi.fn(() => Promise.resolve({ incremental: false, redaction: { places } })),
-    });
-    const { user } = renderShell(api, true);
-    await user.keyboard("{Control>}s{/Control}");
-    await waitFor(() => expect(statusText()).toContain(message));
-    expect(statusText()).not.toContain(t.saved);
-    if (tick) {
-      expect(screen.getByRole("status").querySelector("svg")).toHaveClass("text-primary");
-    } else {
-      expect(screen.getByRole("status").querySelector("svg")).toBeNull();
-    }
-  });
+    [
+      "verified when page text and alternate text are clean",
+      { places: 0, altTextPlaces: 0, altTextUnchecked: false },
+      t.redactionVerified,
+      true,
+    ],
+    [
+      "page text still has removed words",
+      { places: 2, altTextPlaces: 0, altTextUnchecked: false },
+      t.redactionFailed(2),
+      false,
+    ],
+    [
+      "alternate text still has removed words",
+      { places: 0, altTextPlaces: 1, altTextUnchecked: false },
+      t.redactionAltTextFailed(1),
+      false,
+    ],
+    [
+      "alternate text hit a traversal or size limit",
+      { places: 0, altTextPlaces: 0, altTextUnchecked: true },
+      t.redactionAltTextUnchecked,
+      false,
+    ],
+    [
+      "both page text and alternate text failed",
+      { places: 2, altTextPlaces: 1, altTextUnchecked: false },
+      t.redactionCombinedFailed(2, 1, false),
+      false,
+    ],
+    [
+      "page text failed and alternate text was unchecked",
+      { places: 1, altTextPlaces: 0, altTextUnchecked: true },
+      t.redactionCombinedFailed(1, 0, true),
+      false,
+    ],
+    [
+      "alternate text had matches and also hit a limit",
+      { places: 0, altTextPlaces: 3, altTextUnchecked: true },
+      t.redactionCombinedFailed(0, 3, true),
+      false,
+    ],
+    [
+      "all three checks failed",
+      { places: 2, altTextPlaces: 1, altTextUnchecked: true },
+      t.redactionCombinedFailed(2, 1, true),
+      false,
+    ],
+  ])(
+    "after redacting, distinguishes each verification outcome (%s, B2-20)",
+    async (_label, redaction, message, tick) => {
+      const api = fakeSavingApi({
+        save: vi.fn(() => Promise.resolve({ incremental: false, redaction })),
+      });
+      const { user } = renderShell(api, true);
+      await user.keyboard("{Control>}s{/Control}");
+      await waitFor(() => expect(statusText()).toContain(message));
+      expect(statusText()).not.toContain(t.saved);
+      if (tick) {
+        expect(screen.getByRole("status").querySelector("svg")).toHaveClass("text-primary");
+      } else {
+        expect(screen.getByRole("status").querySelector("svg")).toBeNull();
+      }
+    },
+  );
 
   it("saves as another file from the menu and Ctrl+Shift+S; a closed dialog changes nothing", async () => {
     let answer: (result: SaveResult | null) => void = () => {};

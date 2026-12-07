@@ -55,10 +55,11 @@
   - 整份文件的文字比對（4 個字以上的才找：更短的會在一般的字裡被找到；範圍本身仍會檢查）：
     - **不屬於任何一筆的標記**（例如手動畫的）：照舊，一段一段在整份文件的文字裡找（空白合併成一個）。被移除的字剛好也出現在別處時算沒通過；
     - **同一筆找到的個資**（`addRedactionGroup`，Issue #330）：同一筆的各段照加入順序接成一個字串，去掉所有空白，在**去掉所有空白的全文**裡找。這樣原處換行的寫法與別處沒換行的寫法都找得到，且同一筆的各段不再各自找（避免跨行片段如區碼或同字首在別處誤報）。一筆只剩一段時（例如使用者刪了另一段），就用那一段的字；
+  - 整份文件的替代文字（ADR 0038，#803）：除了頁面文字，也讀整份文件每一頁（含 `/Parent` 繼承與遞迴表單物件）的具名 `/Resources /Properties` 裡的 `/ActualText`、`/Alt`、`/E`，以及 `/StructTreeRoot /K` 與 `/ParentTree` 下所有結構元素的 `/ActualText`、`/Alt`、`/E`、`/T`（內容串流裡直接寫的 `BDC`／`DP` 內嵌字典尚未讀取，待 fork 包裝函式）。以相同規則（4 個字以上、單獨標記合併空白、同組標記去掉空白）比對被移除的字；另外檢查被遮蔽的頁面上具名 `/Resources /Properties` 是否還留著 `/ActualText`、`/Alt`、`/E` 任何一個鍵（每頁算一處）。遍歷或累積大小碰到上限時不讓存檔失敗，標記為 `altTextUnchecked: true`。
   - 加密的文件：worker 不留密碼，無法打開寫出的檔案，所以把同一份文件**不加密地**寫進記憶體再檢查（物件相同，只差加密）。
-- **結果**：存檔的回應（`SaveResult.redaction`）是 `{ places }`：沒有問題是 0，否則是有文字的範圍數加上找到的字串數；沒有套用過遮蔽時是 `null`。狀態列只在 0 時說「已遮蔽並驗證」（`saving.redactionVerified`），否則說沒有通過、幾處、請先不要分享並另存新檔後再檢查（`saving.redactionFailed`）。存檔失敗時沒有任何結果。
+- **結果**：存檔的回應（`SaveResult.redaction`）是 `{ places, altTextPlaces, altTextUnchecked }`：`places` 是頁面文字的處數，`altTextPlaces` 是替代文字找到的處數加上被遮蔽頁面仍留著具名屬性替代文字鍵的頁數，`altTextUnchecked` 表示讀替代文字碰到上限；沒有套用過遮蔽時是 `null`。狀態列只在三者都是 `0`／`0`／`false` 時說「已遮蔽並驗證」（`saving.redactionVerified`），否則依情況區分頁面文字（`saving.redactionFailed`）、替代文字（`saving.redactionAltTextFailed`）、讀不完（`saving.redactionAltTextUnchecked`）或多種同時發生（`saving.redactionCombinedFailed`），提示先不要分享並另存新檔後再檢查。存檔失敗時沒有任何結果。
 - **何時丟掉**：存好的檔案取代原檔之後（主行程請 worker 保留新的位元組，`Rebase`），worker 丟掉記下的字串；取代失敗（例如檔案被占用）時留著，下次存檔再檢查一次。復原到套用之前，文件從原始位元組重新開啟，記下的也跟著沒有；重做會再記一次。
-- 只檢查文字：圖片與向量圖形靠套用的選項（ADR 0016）。
+- 檢查頁面文字與物件層的替代文字（內容串流的內嵌 `BDC`／`DP` 字典尚未讀取，#803）：圖片與向量圖形靠套用的選項（ADR 0016、ADR 0038）。
 
 ## 測試
 

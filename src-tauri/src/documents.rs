@@ -7040,7 +7040,11 @@ mod with_worker {
         let (result, event) = documents.save(doc, None).unwrap();
         assert_eq!(
             result.redaction,
-            Some(ipc_contract::types::RedactionCheck { places: 0 })
+            Some(ipc_contract::types::RedactionCheck {
+                places: 0,
+                alt_text_places: 0,
+                alt_text_unchecked: false,
+            })
         );
         doc = opened_info(event).doc;
         let bytes = std::fs::read(&path).unwrap();
