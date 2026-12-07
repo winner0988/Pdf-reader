@@ -4,6 +4,12 @@ PDF Reader 的每個版本。格式依 [Keep a Changelog](https://keepachangelog
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-07
+
+PDF Reader 是注重隱私、完全離線的 Windows 桌面 PDF 閱讀器，也能編輯、簽署與轉檔。這個版本可以直接修改頁面上原有的文字與掃描頁上的字、修正辨識出來的文字，加入連結、圖說、多邊形與雲形邊框註解，合併多個 PDF、另存可以搜尋的 PDF，也能用 Windows 的離線語音朗讀；介面與安裝程式多了英文，數位簽章的外觀可以放簽名圖片；PDF 引擎 MuPDF 升到 1.28.7，清理連結與網路路徑的檢查也更嚴格。
+
+[使用手冊](https://github.com/winner0988/Pdf-reader/blob/v1.2.0/docs/user/README.md)（繁體中文）依「想做什麼」說明每個功能。
+
 ### 新增
 
 - 編輯掃描頁上的文字：在單張掃描圖（8 位元灰階／RGB JPEG 或 Flate，或 1 位元灰階無壓縮／Flate）上，不論頁面已含 `3 Tr` 隱形文字層或僅有工作階段記憶體裡的 OCR 辨識結果，開啟「編輯文字」點一行字即可就地修改；以周圍紙色填平舊字像素並寫入新圖片物件（不影響共用同圖的其他頁），取用原字墨色以本機已安裝字型畫上新字並標示「已替代」與底色提示，連結、註解與其他區域的像素不動。對只有記憶體 OCR 的掃描頁修改時，會先提示並一併把該頁其餘水平辨識文字寫成看不見的 `3 Tr` 文字層（供存檔後搜尋與複製），等待辨識、辨識失敗或逾時則顯示對應狀態；全部支援 `Ctrl+Z`／`Ctrl+Y` 復原、重做與當機還原（#751）。
@@ -49,6 +55,16 @@ PDF Reader 的每個版本。格式依 [Keep a Changelog](https://keepachangelog
 - 一段文字前面只當成裁切路徑、後面照常畫出來時，裁切不再不見，只當成裁切路徑的字在複製、搜尋、本機全文索引與匯出成文字或 Word 時也擷取得到（[#638](https://github.com/winner0988/Pdf-reader/issues/638)）。
 - 只當成裁切路徑的字對到好幾個字元時（例如 fi 連字），擷取出每一個字元，不再只有第一個（[#678](https://github.com/winner0988/Pdf-reader/issues/678)）。
 - 編輯掃描頁文字時，改以固定上限（16,384 像素）均勻抽樣估計紙色與墨色，避免整張圖大小的文字框佔用過多記憶體；並拒絕繪製了行內圖片（`BI … EI`）或區塊尺寸與 `/XObject` 不符的頁面（#783）。
+
+### 這個版本還沒有
+
+表單腳本：欄位的自動計算、格式與檢查仍然不會執行，欄位照常可以填（[#238](https://github.com/winner0988/Pdf-reader/issues/238)，之後的版本再做）。
+
+### 已知的限制
+
+- **安裝檔沒有程式碼簽章**：執行時 Windows 會警告「不明的發行者」；請核對發行說明中的 SHA-256。
+- 遮蔽時，標記內容與結構樹裡的替代文字（`/ActualText`、`/Alt`、`/E`）可能留在檔案裡，套用遮蔽的對話框會列出這一項、請另行確認（[ADR 0038](https://github.com/winner0988/Pdf-reader/blob/v1.2.0/docs/adr/0038-redaction-alt-text.md)，[#803](https://github.com/winner0988/Pdf-reader/issues/803)，之後的版本再做）。
+- 其他限制見使用手冊的[已知限制](https://github.com/winner0988/Pdf-reader/blob/v1.2.0/docs/user/07-faq.md#已知限制)。
 
 ## [1.1.0] - 2026-11-23
 
