@@ -13,6 +13,8 @@
 //     src-tauri/capabilities/, capabilities written into a file or the configuration in other
 //     forms, Tauri configuration files other than tauri.conf.json, the settings
 //     tauri.bundle.conf.json makes, and names Windows treats as the ones this script reads (#671)
+//   - code, cargo settings, and environment variables that change where Tauri reads its
+//     configuration or capabilities, or grant capabilities at runtime (#692)
 // Rules only get stricter: loosening one requires the needs-security-review label.
 //
 // Usage: node scripts/ci/check-security-config.mjs
@@ -1221,6 +1223,366 @@ export function checkFuzzingDoc(
   return problems;
 }
 
+/**
+ * Strips Rust comments (`//` and nested `/* ... *\/`) and string / character literals (`"..."`,
+ * `b"..."`, `c"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`, `'a'`, `'\''`) from `source` (#692).
+ * Comments become a space so adjacent tokens stay separate; literals become `""` so identifiers
+ * inside them are hidden while macro arguments such as `generate_context!("dir")` stay non-empty.
+ */
+export function stripRustCommentsAndStrings(source) {
+  let out = "";
+  let i = 0;
+
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    // Line comment
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < source.length && source[i] !== "\n") {
+        i++;
+      }
+      out += " ";
+      continue;
+    }
+
+    // Block comment (nested in Rust)
+    if (ch === "/" && next === "*") {
+      let depth = 1;
+      i += 2;
+      while (i < source.length && depth > 0) {
+        if (source[i] === "/" && source[i + 1] === "*") {
+          depth++;
+          i += 2;
+        } else if (source[i] === "*" && source[i + 1] === "/") {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      out += " ";
+      continue;
+    }
+
+    const prev = i > 0 ? source[i - 1] : "";
+    const atTokenStart = !/[a-zA-Z0-9_]/.test(prev);
+
+    // Raw string: r"...", r#"..."#, br#"..."#, cr#"..."#
+    if (atTokenStart) {
+      const rawMatch = source.slice(i).match(/^(?:b|c)?r(#*)"/);
+      if (rawMatch) {
+        const hashes = rawMatch[1].length;
+        i += rawMatch[0].length;
+        const closingHashes = "#".repeat(hashes);
+        while (i < source.length) {
+          if (source[i] === '"' && source.slice(i + 1, i + 1 + hashes) === closingHashes) {
+            i += 1 + hashes;
+            break;
+          }
+          i++;
+        }
+        out += '""';
+        continue;
+      }
+    }
+
+    // Normal, byte, or C string: "...", b"...", c"..."
+    if (ch === '"' || (atTokenStart && (ch === "b" || ch === "c") && next === '"')) {
+      i += ch === '"' ? 1 : 2;
+      while (i < source.length) {
+        if (source[i] === "\\") {
+          i += 2;
+        } else if (source[i] === '"') {
+          i++;
+          break;
+        } else {
+          i++;
+        }
+      }
+      out += '""';
+      continue;
+    }
+
+    // Character or byte-character literal (must not consume lifetimes such as 'a or 'static)
+    if (ch === "'" || (atTokenStart && ch === "b" && next === "'")) {
+      const quoteStart = ch === "'" ? i : i + 1;
+      const afterQuote = source[quoteStart + 1];
+      if (afterQuote === "\\") {
+        let j = quoteStart + 3;
+        while (j < source.length && source[j] !== "'" && source[j] !== "\n") {
+          j++;
+        }
+        if (source[j] === "'") {
+          i = j + 1;
+          out += '""';
+          continue;
+        }
+      } else if (
+        afterQuote !== undefined &&
+        afterQuote !== "'" &&
+        afterQuote !== "\n" &&
+        source[quoteStart + 2] === "'"
+      ) {
+        i = quoteStart + 3;
+        out += '""';
+        continue;
+      }
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return out;
+}
+
+const FORBIDDEN_BUILD_RS_SYMBOLS = [
+  {
+    name: "capabilities_path_pattern",
+    reason:
+      "makes tauri-build load capability files from that pattern instead of src-tauri/capabilities/, where this check reads them",
+  },
+  {
+    name: "permissions_path_pattern",
+    reason:
+      "makes tauri-build load app permission files from that pattern instead of src-tauri/permissions/, where this check reads them",
+  },
+  {
+    name: "config_path",
+    reason: "makes tauri-build read Tauri configuration from that folder instead of src-tauri/tauri.conf.json",
+  },
+  {
+    name: "codegen",
+    reason: "lets build.rs pass a CodegenContext with extra capability files or configuration outside src-tauri/capabilities/",
+  },
+  {
+    name: "CodegenContext",
+    reason: "lets build.rs add capability files or configuration outside src-tauri/capabilities/ and src-tauri/tauri.conf.json",
+  },
+];
+
+/**
+ * Checks src-tauri/build.rs (with comments and strings stripped) for tauri-build options that
+ * redirect capability/permission/config loading or inject a CodegenContext (#692).
+ */
+export function checkBuildScript(buildSource, { buildPath = "src-tauri/build.rs" } = {}) {
+  const stripped = stripRustCommentsAndStrings(buildSource);
+  const problems = [];
+  for (const { name, reason } of FORBIDDEN_BUILD_RS_SYMBOLS) {
+    if (new RegExp(`\\b${name}\\b`).test(stripped)) {
+      problems.push(`${buildPath}: uses ${name}, which ${reason} (#692)`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * Checks one Rust source file under src-tauri/src/ (with comments and strings stripped) for
+ * generate_context! outside lib.rs or with arguments, tauri_build_context!, and add_capability (#692).
+ */
+export function checkRustSourceFile(source, relPath, { dir = "src-tauri/src" } = {}) {
+  const stripped = stripRustCommentsAndStrings(source);
+  const filePath = `${dir}/${relPath}`;
+  const problems = [];
+
+  if (/\btauri_build_context\s*!/.test(stripped)) {
+    problems.push(
+      `${filePath}: uses tauri_build_context!, which loads a CodegenContext built in build.rs ` +
+        "instead of src-tauri/capabilities/ and src-tauri/tauri.conf.json (#692)",
+    );
+  }
+  if (/\badd_capability\b/.test(stripped)) {
+    problems.push(
+      `${filePath}: uses add_capability, which grants a capability at runtime without a file in ` +
+        "src-tauri/capabilities/ (#692)",
+    );
+  }
+
+  const contextMatches = [...stripped.matchAll(/\bgenerate_context\s*!/g)];
+  if (contextMatches.length > 0) {
+    if (relPath !== "lib.rs") {
+      problems.push(
+        `${filePath}: uses generate_context!; it may only appear in ${dir}/lib.rs with no ` +
+          "arguments so Tauri reads only src-tauri/tauri.conf.json and src-tauri/capabilities/ (#692)",
+      );
+    } else {
+      for (const match of contextMatches) {
+        let i = match.index + match[0].length;
+        while (i < stripped.length && /\s/.test(stripped[i])) {
+          i++;
+        }
+        if (stripped[i] !== "(") {
+          problems.push(
+            `${filePath}: uses generate_context! without empty (); arguments can change where ` +
+              "Tauri reads its configuration or add capability files outside src-tauri/capabilities/ (#692)",
+          );
+          continue;
+        }
+        const openIdx = i;
+        let depth = 1;
+        i++;
+        while (i < stripped.length && depth > 0) {
+          if (stripped[i] === "(") depth++;
+          else if (stripped[i] === ")") depth--;
+          i++;
+        }
+        if (depth !== 0) {
+          problems.push(
+            `${filePath}: uses generate_context! with unclosed parentheses; use generate_context!() ` +
+              "with no arguments (#692)",
+          );
+          continue;
+        }
+        const args = stripped.slice(openIdx + 1, i - 1).trim();
+        if (args !== "") {
+          problems.push(
+            `${filePath}: passes arguments to generate_context!, which can change where Tauri ` +
+              "reads its configuration or add capability files outside src-tauri/capabilities/; " +
+              "use generate_context!() with no arguments (#692)",
+          );
+        }
+      }
+    }
+  }
+
+  return problems;
+}
+
+/**
+ * Checks raw file text (including comments) for TAURI_CONFIG (#692). tauri-build and
+ * generate_context! merge TAURI_CONFIG into tauri.conf.json as a JSON Merge Patch.
+ */
+export function checkTauriConfigEnv(source, filePath) {
+  if (/\bTAURI_CONFIG\b/.test(source)) {
+    return [
+      `${filePath}: sets or mentions TAURI_CONFIG. tauri-build and generate_context! merge ` +
+        "TAURI_CONFIG into tauri.conf.json as a JSON Merge Patch (where null removes a setting, " +
+        "such as CSP), unseen by this check (#692)",
+    ];
+  }
+  return [];
+}
+
+/** Parses a package.json script string into separate shell commands of unquoted tokens. */
+function parseShellCommands(script) {
+  const commands = [];
+  let tokens = [];
+  let current = "";
+  let hasToken = false;
+  let quote = null;
+
+  const flushToken = () => {
+    if (hasToken) {
+      tokens.push(current);
+      current = "";
+      hasToken = false;
+    }
+  };
+  const flushCommand = () => {
+    flushToken();
+    if (tokens.length > 0) {
+      commands.push(tokens);
+      tokens = [];
+    }
+  };
+
+  for (let i = 0; i < script.length; i++) {
+    const ch = script[i];
+    const next = script[i + 1];
+
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else current += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\" && next !== undefined && (next === '"' || next === "\\" || next === "$" || next === "`")) {
+        current += next;
+        i++;
+      } else if (ch === '"') {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+
+    if (ch === "\\") {
+      if (next !== undefined) {
+        current += next;
+        i++;
+        hasToken = true;
+      }
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+    } else if (ch === "&" || ch === "|" || ch === ";" || ch === "\n") {
+      flushCommand();
+      if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
+        i++;
+      }
+    } else if (/\s/.test(ch)) {
+      flushToken();
+    } else {
+      current += ch;
+      hasToken = true;
+    }
+  }
+  flushCommand();
+  return commands;
+}
+
+const ALLOWED_TAURI_SCRIPT_CONFIG = "src-tauri/tauri.bundle.conf.json";
+
+function isTauriExecutableToken(token) {
+  return /^(?:.*[\\/])?tauri(?:\.(?:cmd|exe|bat))?$/i.test(token) || /^@tauri-apps\/cli$/i.test(token);
+}
+
+/**
+ * Checks package.json scripts: any command invoking `tauri` may pass --config / -c only with
+ * src-tauri/tauri.bundle.conf.json (#692).
+ */
+export function checkPackageScripts(pkg, { file = "package.json" } = {}) {
+  const scripts = pkg?.scripts;
+  if (scripts === null || typeof scripts !== "object") {
+    return [];
+  }
+  const problems = [];
+  for (const [name, command] of Object.entries(scripts)) {
+    if (typeof command !== "string") continue;
+    for (const tokens of parseShellCommands(command)) {
+      if (!tokens.some(isTauriExecutableToken)) {
+        continue;
+      }
+      for (let i = 0; i < tokens.length; i++) {
+        const token = tokens[i];
+        let flag = null;
+        let value = null;
+        if (token === "--config" || token === "-c") {
+          flag = token;
+          value = tokens[++i];
+        } else if (token.startsWith("--config=")) {
+          flag = "--config";
+          value = token.slice("--config=".length);
+        } else if (token.startsWith("-c") && token.length > 2) {
+          flag = "-c";
+          value = token.startsWith("-c=") ? token.slice(3) : token.slice(2);
+        }
+        if (flag !== null && value !== ALLOWED_TAURI_SCRIPT_CONFIG) {
+          problems.push(
+            `${file}: script "${name}" passes ${flag}${value !== undefined ? ` ${value}` : ""} to ` +
+              `tauri; only ${ALLOWED_TAURI_SCRIPT_CONFIG} is allowed because Tauri CLI merges ` +
+              "--config/-c into tauri.conf.json via TAURI_CONFIG, unseen by this check (#692)",
+          );
+        }
+      }
+    }
+  }
+  return problems;
+}
+
 /** Runs every check against the repository at `root`. */
 export function checkRepository(root) {
   const problems = [];
@@ -1250,6 +1612,33 @@ export function checkRepository(root) {
 
   const libSource = readFileSync(join(root, "src-tauri/src/lib.rs"), "utf8");
   const buildSource = readFileSync(join(root, "src-tauri/build.rs"), "utf8");
+  // Options, cargo settings, and env vars that change where Tauri reads its config or capabilities (#692).
+  problems.push(...checkBuildScript(buildSource));
+  problems.push(...checkTauriConfigEnv(buildSource, "src-tauri/build.rs"));
+  const rustSrcDir = join(root, "src-tauri/src");
+  for (const file of listFiles(rustSrcDir).filter((name) => name.endsWith(".rs")).sort()) {
+    problems.push(...checkRustSourceFile(readFileSync(join(rustSrcDir, file), "utf8"), file));
+  }
+  for (const dir of [".cargo", "src-tauri/.cargo", ".github/workflows"]) {
+    const fullDir = join(root, dir);
+    for (const file of listFiles(fullDir).sort()) {
+      problems.push(...checkTauriConfigEnv(readFileSync(join(fullDir, file), "utf8"), `${dir}/${file}`));
+    }
+  }
+  const packageJsonFile = join(root, "package.json");
+  if (existsSync(packageJsonFile)) {
+    const packageJsonText = readFileSync(packageJsonFile, "utf8");
+    problems.push(...checkTauriConfigEnv(packageJsonText, "package.json"));
+    let pkg;
+    try {
+      pkg = JSON.parse(packageJsonText);
+    } catch (error) {
+      problems.push(`package.json: not valid JSON (${error.message})`);
+    }
+    if (pkg !== undefined) {
+      problems.push(...checkPackageScripts(pkg));
+    }
+  }
   // null when build.rs has no AppManifest::commands; checkCommandManifest reports that.
   const commands = extractManifestCommands(buildSource);
 
