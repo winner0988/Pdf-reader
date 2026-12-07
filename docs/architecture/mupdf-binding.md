@@ -34,7 +34,7 @@
 ### `mupdf-sys` 的來源
 
 - **為什麼用 fork**：crates.io 停在 0.8.0，內附的是 1.27.2。第一次建置時 cargo 要下載 MuPDF 與它所有第三方函式庫的 git 歷史（約 850 MB），之後存在 `~/.cargo/git`。
-- **分支與 commit**：來源是 <https://github.com/winner0988/mupdf-rs> 的分支 `v0.8.0-mupdf-1.28`，commit 為 `2b53223230018d1145d202322b9b7bd571f2404a`。它帶了：
+- **分支與 commit**：來源是 <https://github.com/winner0988/mupdf-rs> 的分支 `v0.8.0-mupdf-1.28`，commit 為 `bb6db3a3692ceb627a8757634afc1c7e88adc4da`。它帶了：
   - 子模組指到 MuPDF 1.28.7（`7f219ad862f17bb33eb1f4f716a8c03c1b588d9e`，#799）；
   - `src/page.rs` 補上 `table_hunt_options`（`vertically_collapse_bordered_cells: 0`，行為與 1.27.2 相同）；
   - 根目錄 `Cargo.toml` 的字型 crate 拿掉 `path`，改從 crates.io 取；
@@ -58,14 +58,20 @@
     - 選項照 C 的 `pdf_filter_options`（`recurse`、`instance_forms`、`ascii`、`no_update`、`newlines`），預設和 MuPDF 的遮蔽一樣只開 `instance_forms`：Form XObject 為這一頁另外複製一份再過濾，其他用到同一個表單的頁不受影響。`recurse` 與 `instance_forms` 同時開時拒絕（`pdf_filter_type3` 以 `assert` 排除這個組合）；
     - C 的膠水在 `mupdf-sys/wrapper/pdf_text_filter.c`：替每個內容串流建立一個 sanitize filter（頁面自己的最先建立，所以分得出 Form XObject）；回呼 panic 時由 Rust 端以 `catch_unwind` 接住，再由 C 端丟出 `FZ_ERROR_ABORT`，過濾在改頁面之前停下，`longjmp` 不會穿過 Rust 的呼叫框架，錯誤以 `Error::MuPdf` 回傳；
     - 測試在 fork 的 `tests/test_text_filter.rs`；這個 repo 的 `crates/pdf_worker/tests/text_filter.rs` 確認移除一行字之後同一區的連結還在，並以 `pdf_redact_page` 做負向對照。
+  - 圖層與註解的安全包裝（#442；#445，ADR 0035 的選項 5），沒有改 MuPDF 的原始碼：
+    - `PdfDocument::count_layer_config_ui`、`layer_config_ui_info`、`toggle_layer_config_ui`（`src/pdf/layer.rs`）包裝 `pdf_count_layer_config_ui`、`pdf_layer_config_ui_info`、`pdf_toggle_layer_config_ui`：目前圖層設定的介面清單，也就是 MuPDF 讀 `/Order`、`/RBGroups`、`/Locked` 得到的標題、核取方塊與選項按鈕，以及各項在樹裡的深度。`layer_config_ui_info` 回傳自己的 Rust 結構（`LayerConfigUiEntry`：文字、深度、種類、是否顯示、是否鎖定），文字當場複製出來，不留 MuPDF 的指標。切換只改 MuPDF 記憶體裡的狀態，畫頁面時照這個狀態，檔案不變；選項按鈕打開時關掉同一組的其他圖層，標題與鎖定的項目切換了也不變；
+    - `PdfAnnotation::set_hidden_for_editing`、`is_hidden_for_editing` 包裝 `pdf_set_annot_hidden_for_editing`、`pdf_annot_hidden_for_editing`：MuPDF 畫註解時（`pdf_process_annot`）略過這個註解，所以頁面、縮圖與匯出的圖片都沒有它。旗標和 `/F` 無關，只在記憶體、只在這個已載入的註解上：不寫進檔案；頁面還有任何參照時再載入同一頁，拿到的是同一個註解，旗標還在；所有參照都釋放之後再載入，就沒有了；
+    - C 的膠水在 `mupdf-sys/wrapper/pdf_document.c` 與 `pdf_annot.c`，每個呼叫都在 `fz_try` 裡。圖層的索引在 C 端先和 `pdf_count_layer_config_ui` 比對，Rust 端也再檢查一次，超出範圍回傳 `Error::InvalidArgument`，不會碰到 MuPDF 的陣列；
+    - 測試在 fork 的 `tests/test_layer_config.rs`（巢狀標題、選項按鈕的群組、鎖定、UTF-16 的名稱、超出範圍的索引、沒有 `/Order` 或壞掉的設定、`/Order` 參照自己）與 `tests/test_annot_hidden_for_editing.rs`；這個 repo 的 `crates/pdf_worker/tests/layers_and_hidden_annotations.rs` 在語料的圖層範例上切換圖層、隱藏註解，並確認存檔的檔案還是原來的狀態。
 - **已移除的建置期修補**：OpenJPEG（#539）與 lcms2（#562）的修正已經在 1.28.6 內附的版本裡，建置期修補已經拿掉。
 - **舊分支保留**：`v0.8.0-bundled-fixes`（`1989036c0019c1b7f23ccf075024e3997a66c1bc`）保留不動。
-- 根目錄與 `fuzz/` 的 `Cargo.toml` 以 `[patch.crates-io]` 指向同一個 `rev`（`2b53223230018d1145d202322b9b7bd571f2404a`），`deny.toml` 的 `allow-git` 允許此 repository。
+- 根目錄與 `fuzz/` 的 `Cargo.toml` 以 `[patch.crates-io]` 指向同一個 `rev`（`bb6db3a3692ceb627a8757634afc1c7e88adc4da`），`deny.toml` 的 `allow-git` 允許此 repository。
 - **什麼時候可以拿掉 fork**：MuPDF 內附的 Tesseract 到 5.5.4 以上時，Tesseract 的修補與上面的檢查都拿掉；MuPDF 內附的 FreeType 到 2.15.0 以上時，FreeType 的修補拿掉；crates.io 上的 `mupdf`、`mupdf-sys` 也帶了這樣的 MuPDF 時，在升級的 PR 裡刪除兩個 `Cargo.toml` 的 `[patch.crates-io]` 與 `deny.toml` 的 `allow-git`，這一節改回 crates.io。
   - fork 也以 `FZ_ENABLE_MD=0` 關掉 Markdown 讀取器（#572）：crates.io 的 `mupdf-sys` 也要能關掉它，才能拿掉 fork，否則 `markdown_reader_is_compiled_out` 會失敗。
   - 文字擷取的修補（#628、#629、#638、#678）也要上游修好才能拿掉，否則 `crates/pdf_worker/tests/text.rs` 的 `text_that_is_drawn_and_clipped_comes_out_once`、`a_text_object_that_clips_and_then_draws_keeps_its_clip`、`a_clipped_glyph_that_stands_for_two_letters_gives_both` 與 `glyph_names_give_the_characters_they_stand_for` 會失敗。
   - tiling pattern 的上限（#550）也要上游有同樣的保護才能拿掉，否則 `crates/pdf_worker/tests/render_error.rs` 的 `tiling_patterns_that_cannot_finish_report_limit_exceeded_at_once` 會逾時失敗。
   - 內容過濾的包裝（#748）也要上游的 `mupdf` crate 有同樣的 API 才能拿掉，否則 `crates/pdf_worker/tests/text_filter.rs` 編譯不過。
+  - 圖層與註解的包裝（#442、#445）也一樣，否則 `crates/pdf_worker/tests/layers_and_hidden_annotations.rs` 編譯不過。
 - **之後要升到更新的 1.28.x**：在分支加 commit 改 gitlink；檢查建置輸出（`<run>/output`）沒有 `Unable to patch`；Tesseract 與 FreeType 的差異和這裡寫的相同；照 #561 的規則更新 `bundled-libraries.md`，並由 Claude Code 私下對照已知問題；加上 `needs-security-review`。
 
 ## 編譯期功能
