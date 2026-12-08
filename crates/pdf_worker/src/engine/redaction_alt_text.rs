@@ -12,7 +12,9 @@
 //!    (ADR 0038 option S1).
 //!
 //! Inline marked-content dictionaries (`BDC` / `DP` directly in content streams) are handled
-//! separately in MuPDF's content filter.
+//! separately, in MuPDF's content filter while the page is redacted (`APPLY` in `redaction.rs`
+//! turns on the fork's `remove_marked_content_alt_text`). [`inline_alt_text`] reads what is left
+//! of them, walking the same content.
 //!
 //! Every traversal bound fails closed with [`EngineError::TooComplex`]: callers pre-check all
 //! marked pages before mutating any page so hitting a limit leaves the document unchanged, and the
@@ -20,7 +22,9 @@
 
 use std::collections::HashSet;
 
-use mupdf::pdf::{PdfDocument as MuPdfDocument, PdfObject};
+use mupdf::pdf::{
+    InlineMarkedContentAltText, MarkedContentAltTextLimits, PdfDocument as MuPdfDocument, PdfObject,
+};
 
 use super::{EngineError, MAX_PAGE_TREE_DEPTH};
 
@@ -35,6 +39,15 @@ pub(super) const MAX_PARENT_TREE_DEPTH: usize = 64;
 pub(super) const MAX_PARENT_TREE_NODES: usize = 100_000;
 /// Maximum number of `/Kids`, `/Nums`, and MCID array entries inspected in `/ParentTree`.
 pub(super) const MAX_PARENT_TREE_ITEMS: usize = 1_000_000;
+/// Maximum number of inline `/ActualText`, `/Alt` and `/E` read from one page.
+const MAX_INLINE_ALT_TEXTS: u32 = 100_000;
+
+/// The bounds of [`inline_alt_text`]: forms nested and drawn as far as [`ResourceWalk`] goes.
+const INLINE_LIMITS: MarkedContentAltTextLimits = MarkedContentAltTextLimits {
+    max_form_depth: MAX_RESOURCE_DEPTH as u32,
+    max_forms: MAX_RESOURCE_NODES as u32,
+    max_entries: MAX_INLINE_ALT_TEXTS,
+};
 
 const PROPERTY_ALT_KEYS: &[&str] = &["ActualText", "Alt", "E"];
 const STRUCT_ELEM_ALT_KEYS: &[&str] = &["ActualText", "Alt", "E", "T"];
@@ -367,6 +380,43 @@ fn strip_struct_elem(elem: &mut PdfObject, visited: &mut HashSet<i32>) -> Result
     Ok(())
 }
 
+/// Reads the `/ActualText`, `/Alt` and `/E` left in the inline property lists of `BDC` and `DP`
+/// (`/Span <</ActualText (...)>> BDC`) on page `page_index`: in its content and in the Form
+/// XObjects it draws, which is the content the redaction rewrites without them. Named property
+/// lists are [`ResourceWalk`]'s. Nothing in the document changes. For the check after saving
+/// (B2-20), which a later card wires in.
+///
+/// Fails closed with [`EngineError::TooComplex`] rather than return a list that may be short:
+/// forms nested deeper than [`MAX_RESOURCE_DEPTH`] or entered more than [`MAX_RESOURCE_NODES`]
+/// times, more than [`MAX_INLINE_ALT_TEXTS`] found, or content MuPDF skipped as unreadable.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the check after saving reads it in a later card (#803)"
+    )
+)]
+// `fz_error_type` is `c_int` with MSVC but may be `c_uint` elsewhere (as in `serve.rs`).
+#[allow(clippy::unnecessary_cast)]
+pub(super) fn inline_alt_text(
+    doc: &MuPdfDocument,
+    page_index: u32,
+) -> Result<Vec<InlineMarkedContentAltText>, EngineError> {
+    let index = i32::try_from(page_index).map_err(|_| EngineError::PageOutOfRange(page_index))?;
+    let page = doc.load_pdf_page(index)?;
+    let scan = match page.inline_marked_content_alt_text(INLINE_LIMITS) {
+        Ok(scan) => scan,
+        Err(mupdf::Error::MuPdf(error)) if error.code == mupdf_sys::FZ_ERROR_LIMIT as i32 => {
+            return Err(EngineError::TooComplex);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if scan.content_errors > 0 {
+        return Err(EngineError::TooComplex);
+    }
+    Ok(scan.entries)
+}
+
 fn indirect_num(obj: &PdfObject) -> Result<Option<i32>, mupdf::Error> {
     if obj.is_indirect()? {
         let num = obj.as_indirect()?;
@@ -381,12 +431,14 @@ fn indirect_num(obj: &PdfObject) -> Result<Option<i32>, mupdf::Error> {
 mod tests {
     use std::collections::HashSet;
 
-    use mupdf::pdf::PdfDocument as MuPdfDocument;
+    use ipc_contract::types::Rect;
+    use mupdf::pdf::{MarkedContentAltTextKey, PdfDocument as MuPdfDocument};
 
     use super::{
-        DEFAULT_LIMITS, Limits, Mode, ResourceWalk, check_alt_text_limits_with, walk_parent_tree,
+        DEFAULT_LIMITS, Limits, MAX_RESOURCE_DEPTH, Mode, ResourceWalk, check_alt_text_limits_with,
+        inline_alt_text, walk_parent_tree,
     };
-    use crate::engine::EngineError;
+    use crate::engine::{EngineError, PdfDocument};
 
     fn pdf(objects: &[String]) -> Vec<u8> {
         let mut out = b"%PDF-1.7\n".to_vec();
@@ -470,6 +522,147 @@ mod tests {
         ));
         assert!(matches!(
             walk_parent_tree(&doc, &keys, tight_pt_items, Mode::Strip),
+            Err(EngineError::TooComplex)
+        ));
+    }
+
+    fn stream(dict: &str, content: &str) -> String {
+        format!(
+            "<< {dict} /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+    }
+
+    /// A Letter page with `content`, Helvetica as `/F1` (object 5), `resources`, and `more` as
+    /// objects 6, 7, ...
+    fn page_pdf(content: &str, resources: &str, more: &[String]) -> Vec<u8> {
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+                 /Resources << /Font << /F1 5 0 R >> {resources} >> >>"
+            ),
+            stream("", content),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        ];
+        objects.extend_from_slice(more);
+        pdf(&objects)
+    }
+
+    fn form(content: &str, resources: &str) -> String {
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << {resources} >>"
+            ),
+            content,
+        )
+    }
+
+    /// `depth` forms, each drawing the next; the last has one inline `/Alt`.
+    fn nested_forms_pdf(depth: usize) -> Vec<u8> {
+        let forms: Vec<String> = (0..depth)
+            .map(|level| {
+                if level + 1 < depth {
+                    form(
+                        "q /Next Do Q",
+                        &format!("/XObject << /Next {} 0 R >>", 7 + level),
+                    )
+                } else {
+                    form("/Span << /Alt (DEEP-SECRET) >> DP", "")
+                }
+            })
+            .collect();
+        page_pdf("q /Fm1 Do Q", "/XObject << /Fm1 6 0 R >>", &forms)
+    }
+
+    fn read(doc: &PdfDocument) -> Vec<(MarkedContentAltTextKey, Option<String>, u32)> {
+        inline_alt_text(&doc.doc, 0)
+            .expect("read")
+            .into_iter()
+            .map(|found| (found.key, found.text, found.form_depth))
+            .collect()
+    }
+
+    /// What the reader finds before applying the areas, and that nothing of it is left after:
+    /// the redaction and the reader cover the same content. A named property list is neither the
+    /// reader's nor the content filter's (it is [`ResourceWalk`]'s).
+    #[test]
+    fn inline_alt_text_is_read_before_applying_and_none_is_left_after() {
+        let content = "BT /F1 18 Tf 72 700 Td (Public line one) Tj ET\n\
+             /Span << /MCID 0 /ActualText (PAGE-SECRET) /Lang (en) >> BDC \
+             BT /F1 18 Tf 72 650 Td (Covered words) Tj ET EMC\n\
+             /Span /MC0 BDC EMC\n\
+             q /Fm1 Do Q\n";
+        let bytes = page_pdf(
+            content,
+            "/Properties << /MC0 6 0 R >> /XObject << /Fm1 7 0 R >>",
+            &[
+                "<< /ActualText (NAMED-SECRET) >>".to_owned(),
+                form("/Span << /MCID 1 /Alt (FORM-SECRET) >> DP", ""),
+            ],
+        );
+        let mut doc = PdfDocument::from_bytes(&bytes).expect("open");
+        assert_eq!(
+            read(&doc),
+            vec![
+                (
+                    MarkedContentAltTextKey::ActualText,
+                    Some("PAGE-SECRET".to_owned()),
+                    0
+                ),
+                (
+                    MarkedContentAltTextKey::Alt,
+                    Some("FORM-SECRET".to_owned()),
+                    1
+                ),
+            ]
+        );
+
+        doc.add_redaction(
+            0,
+            Rect {
+                x0: 60.0,
+                y0: 120.0,
+                x1: 330.0,
+                y1: 150.0,
+            },
+        )
+        .expect("mark");
+        doc.apply_redactions().expect("apply");
+        assert!(read(&doc).is_empty());
+    }
+
+    #[test]
+    fn inline_alt_text_fails_closed_past_its_limits_and_on_unreadable_content() {
+        let at_limit =
+            PdfDocument::from_bytes(&nested_forms_pdf(MAX_RESOURCE_DEPTH)).expect("open");
+        let depth = u32::try_from(MAX_RESOURCE_DEPTH).expect("depth");
+        assert_eq!(
+            read(&at_limit),
+            vec![(
+                MarkedContentAltTextKey::Alt,
+                Some("DEEP-SECRET".to_owned()),
+                depth
+            )]
+        );
+
+        let too_deep =
+            PdfDocument::from_bytes(&nested_forms_pdf(MAX_RESOURCE_DEPTH + 1)).expect("open");
+        assert!(matches!(
+            inline_alt_text(&too_deep.doc, 0),
+            Err(EngineError::TooComplex)
+        ));
+
+        // `/Missing` is not in the resources: MuPDF skips it, so what follows may not be all.
+        let unreadable = PdfDocument::from_bytes(&page_pdf(
+            "/Missing Do /Span << /Alt (AFTER) >> DP",
+            "",
+            &[],
+        ))
+        .expect("open");
+        assert!(matches!(
+            inline_alt_text(&unreadable.doc, 0),
             Err(EngineError::TooComplex)
         ));
     }
