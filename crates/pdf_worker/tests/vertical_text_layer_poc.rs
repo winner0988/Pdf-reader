@@ -1,6 +1,6 @@
 //! Integration tests for Issue #796 (ADR 0039 Option A POC):
 //! - Inspects `chi_tra_vert` OCR output when the external traineddata is present locally
-//!   (skips with a message when absent, as in CI; never `#[ignore]`).
+//!   (returns early with a message when absent, as in CI; the test itself always runs).
 //! - Verifies Option A searchable PDF copies (`searchable_copy_vertical_poc`) for both a
 //!   3-column vertical page (`vertical-3col`) and a mixed horizontal+vertical page (`mixed`),
 //!   reopening them through the real sandboxed worker (`WorkerHost`), checking `GetPageText`,
