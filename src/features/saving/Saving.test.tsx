@@ -86,7 +86,7 @@ describe("saving (B2-02)", () => {
       false,
     ],
     [
-      "alternate text still has removed words",
+      "alternate text failed verification (may still contain redacted content)",
       { places: 0, altTextPlaces: 1, altTextUnchecked: false },
       t.redactionAltTextFailed(1),
       false,
@@ -138,6 +138,13 @@ describe("saving (B2-02)", () => {
       }
     },
   );
+
+  it("uses non-definitive wording for alternate-text verification failures", () => {
+    expect(t.redactionAltTextFailed(1)).toContain("可能還含有被遮蔽的內容");
+    expect(t.redactionAltTextFailed(1)).not.toContain("還有被遮蔽的字");
+    expect(t.redactionCombinedFailed(0, 1, false)).toContain("還有 1 處可能含有被遮蔽的內容");
+    expect(t.redactionCombinedFailed(0, 1, false)).not.toContain("被遮蔽的字");
+  });
 
   it("saves as another file from the menu and Ctrl+Shift+S; a closed dialog changes nothing", async () => {
     let answer: (result: SaveResult | null) => void = () => {};

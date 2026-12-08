@@ -322,7 +322,7 @@ export const strings: Strings = {
     redactionFailed: (places: number) =>
       `Saved, but redaction failed verification (${places === 1 ? "1 place" : `${places} places`}): the file may still contain redacted content. Please do not share this file yet; use "Save As" and verify again.`,
     redactionAltTextFailed: (places: number) =>
-      `Saved, but redaction failed verification (${places === 1 ? "1 place" : `${places} places`} in alternate text): the file's alternate text (descriptions read by screen readers) still contains redacted text. Please do not share this file yet; use "Save As" and verify again.`,
+      `Saved, but redaction failed verification (${places === 1 ? "1 place" : `${places} places`} in alternate text): the file's alternate text (descriptions read by screen readers) may still contain redacted content. Please do not share this file yet; use "Save As" and verify again.`,
     redactionAltTextUnchecked:
       'Saved, but redaction could not be verified: there is too much alternate text or the structure is too complex to finish reading, so it cannot be reported as verified. Please do not share this file yet; use "Save As" and verify again.',
     redactionCombinedFailed: (places: number, altTextPlaces: number, altTextUnchecked: boolean) => {
@@ -334,7 +334,7 @@ export const strings: Strings = {
       }
       if (altTextPlaces > 0) {
         reasons.push(
-          `alternate text (descriptions read by screen readers) still contains redacted text (${altTextPlaces === 1 ? "1 place" : `${altTextPlaces} places`})`,
+          `alternate text (descriptions read by screen readers) may still contain redacted content (${altTextPlaces === 1 ? "1 place" : `${altTextPlaces} places`})`,
         );
       }
       if (altTextUnchecked) {

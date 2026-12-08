@@ -15,14 +15,15 @@ use ipc_contract::types::{Rect, RedactionCheck, RedactionSummary};
 use mupdf::TextPageFlags;
 use mupdf::color::AnnotationColor;
 use mupdf::pdf::{
-    Encryption, PdfAnnotationType, PdfObject, PdfPage, PdfRedactImageMethod,
-    PdfRedactLineArtMethod, PdfRedactOptions, PdfRedactTextMethod, PdfWriteOptions,
+    Encryption, PdfAnnotationType, PdfDocument as MuPdfDocument, PdfObject, PdfPage,
+    PdfRedactImageMethod, PdfRedactLineArtMethod, PdfRedactOptions, PdfRedactTextMethod,
+    PdfWriteOptions,
 };
 use zeroize::Zeroizing;
 
 use super::annotations::binding_rect;
 use super::redaction_alt_text::{
-    ResourceWalk, check_alt_text_limits, collect_alt_text, strip_parent_tree,
+    AltTextScan, ResourceWalk, check_alt_text_limits, collect_alt_text, strip_parent_tree,
 };
 use super::{EngineError, PdfDocument, write_limited};
 
@@ -222,6 +223,14 @@ impl PdfDocument {
     /// encryption, in memory only, to be read: the worker keeps no password; the objects are the
     /// same.
     pub(super) fn check_removed(&self, bytes: &[u8]) -> Result<RedactionCheck, EngineError> {
+        self.check_removed_with(bytes, collect_alt_text)
+    }
+
+    fn check_removed_with(
+        &self,
+        bytes: &[u8],
+        collect: impl FnOnce(&MuPdfDocument, u32, &[u32]) -> Result<AltTextScan, EngineError>,
+    ) -> Result<RedactionCheck, EngineError> {
         let reread = match PdfDocument::open(bytes, None) {
             Err(EngineError::Encrypted) => {
                 let mut options = PdfWriteOptions::default();
@@ -268,15 +277,20 @@ impl PdfDocument {
         // are not read yet (#803; waiting for the read-only content-filter wrapper in the fork).
         let mut redacted_pages: Vec<u32> = redacted_pages_set.into_iter().collect();
         redacted_pages.sort_unstable();
-        let alt = collect_alt_text(&reread.doc, count, &redacted_pages)?;
-        let alt_text_places = alt
-            .redacted_pages_with_property_keys
-            .saturating_add(count_removed_matches(&alt.text, &self.removed.areas));
+        let (alt_text_places, alt_text_unchecked) =
+            match collect(&reread.doc, count, &redacted_pages) {
+                Ok(alt) => (
+                    alt.redacted_pages_with_property_keys
+                        .saturating_add(count_removed_matches(&alt.text, &self.removed.areas)),
+                    alt.unchecked,
+                ),
+                Err(_) => (0, true),
+            };
 
         Ok(RedactionCheck {
             places,
             alt_text_places,
-            alt_text_unchecked: alt.unchecked,
+            alt_text_unchecked,
         })
     }
 
@@ -1138,6 +1152,61 @@ mod tests {
                 places: 0,
                 alt_text_places: 1,
                 alt_text_unchecked: false,
+            }
+        );
+    }
+
+    #[test]
+    fn check_removed_marks_alt_text_unchecked_when_collector_errors_without_failing_save() {
+        // When `collect_alt_text` fails with an error other than `TooComplex`, `check_removed`
+        // keeps `places` from page text and marks `alt_text_unchecked = true` instead of failing.
+        let mut doc = PdfDocument::from_bytes(&pages(&[SECRET])).expect("open");
+        doc.add_redaction(0, AREA).expect("mark");
+        doc.apply_redactions_with(ONLY_COVER).expect("apply");
+        let mut written = Vec::new();
+        super::write_limited(
+            &doc.doc,
+            &mut written,
+            mupdf::pdf::PdfWriteOptions::default(),
+        )
+        .expect("write");
+
+        let check = doc
+            .check_removed_with(&written, |_, _, _| {
+                Err(EngineError::InvalidEdit("simulated alt-text read failure"))
+            })
+            .expect("alt-text error must not fail check_removed");
+        assert_eq!(
+            check,
+            RedactionCheck {
+                places: 2,
+                alt_text_places: 0,
+                alt_text_unchecked: true,
+            }
+        );
+
+        let mut clean_doc = PdfDocument::from_bytes(&pages(&[SECRET])).expect("open");
+        clean_doc.add_redaction(0, AREA).expect("mark");
+        clean_doc.apply_redactions().expect("apply");
+        let mut clean_written = Vec::new();
+        super::write_limited(
+            &clean_doc.doc,
+            &mut clean_written,
+            mupdf::pdf::PdfWriteOptions::default(),
+        )
+        .expect("write");
+
+        let clean_check = clean_doc
+            .check_removed_with(&clean_written, |_, _, _| {
+                Err(EngineError::InvalidEdit("simulated alt-text read failure"))
+            })
+            .expect("alt-text error must not fail check_removed");
+        assert_eq!(
+            clean_check,
+            RedactionCheck {
+                places: 0,
+                alt_text_places: 0,
+                alt_text_unchecked: true,
             }
         );
     }

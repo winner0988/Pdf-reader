@@ -385,8 +385,8 @@ pub(super) fn strip_parent_tree(
 /// Inline `BDC`/`DP` content-stream dictionaries are not read yet (#803; waiting for the
 /// read-only content-filter wrapper in the MuPDF fork).
 ///
-/// Hitting any traversal or collected-byte limit sets `unchecked = true` without failing the save,
-/// preserving everything already collected.
+/// Hitting any traversal or collected-byte limit, or any read error, sets `unchecked = true`
+/// without failing the save, preserving everything already collected.
 pub(super) fn collect_alt_text(
     doc: &MuPdfDocument,
     page_count: u32,
@@ -411,12 +411,11 @@ fn collect_alt_text_with(
         let mut mode = Mode::Collect(&mut collector);
         match walk.walk_page(doc, page_index, None, limits, &mut mode) {
             Ok(()) => {}
-            Err(EngineError::TooComplex) => {
+            Err(_) => {
                 unchecked = true;
                 resource_walk_complete = false;
                 break;
             }
-            Err(err) => return Err(err),
         }
     }
 
@@ -440,18 +439,17 @@ fn collect_alt_text_with(
                             redacted_pages_with_property_keys.saturating_add(1);
                     }
                 }
-                Err(EngineError::TooComplex) => {
+                Err(_) => {
                     unchecked = true;
                     break;
                 }
-                Err(err) => return Err(err),
             }
         }
     }
 
     // 3. Collect alternate-text strings from all structure elements under `/StructTreeRoot /K`
     //    and `/StructTreeRoot /ParentTree`.
-    if collect_struct_tree_alt_text(doc, limits, &mut collector)? {
+    if collect_struct_tree_alt_text(doc, limits, &mut collector) {
         unchecked = true;
     }
 
@@ -466,12 +464,19 @@ fn collect_struct_tree_alt_text(
     doc: &MuPdfDocument,
     limits: Limits,
     collector: &mut AltTextCollector,
-) -> Result<bool, EngineError> {
-    let Some(struct_root) = doc.catalog()?.get_dict("StructTreeRoot")? else {
-        return Ok(false);
+) -> bool {
+    let Ok(catalog) = doc.catalog() else {
+        return true;
     };
-    if !struct_root.is_dict()? {
-        return Ok(false);
+    let struct_root = match catalog.get_dict("StructTreeRoot") {
+        Ok(Some(root)) => root,
+        Ok(None) => return false,
+        Err(_) => return true,
+    };
+    match struct_root.is_dict() {
+        Ok(true) => {}
+        Ok(false) => return false,
+        Err(_) => return true,
     }
 
     let mut unchecked = false;
@@ -481,40 +486,57 @@ fn collect_struct_tree_alt_text(
 
     // Walk `/StructTreeRoot /K` downward through the structure tree.
     let mut initial_roots = Vec::new();
-    if let Some(k) = struct_root.get_dict("K")? {
-        if k.is_array()? {
-            for item in k.array_iter()? {
+    match struct_root.get_dict("K") {
+        Ok(Some(k)) => match (k.is_array(), k.is_dict()) {
+            (Ok(true), _) => match k.array_iter() {
+                Ok(iter) => {
+                    for item in iter {
+                        struct_items = struct_items.saturating_add(1);
+                        if struct_items > limits.max_struct_tree_items {
+                            unchecked = true;
+                            break;
+                        }
+                        match item {
+                            Ok(elem) => {
+                                if matches!(elem.is_dict(), Ok(true)) {
+                                    initial_roots.push(elem);
+                                }
+                            }
+                            Err(_) => {
+                                unchecked = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                Err(_) => unchecked = true,
+            },
+            (Ok(false), Ok(true)) => {
                 struct_items = struct_items.saturating_add(1);
                 if struct_items > limits.max_struct_tree_items {
                     unchecked = true;
-                    break;
-                }
-                let elem = item?;
-                if elem.is_dict()? {
-                    initial_roots.push(elem);
+                } else {
+                    initial_roots.push(k);
                 }
             }
-        } else if k.is_dict()? {
-            struct_items = struct_items.saturating_add(1);
-            if struct_items > limits.max_struct_tree_items {
-                unchecked = true;
-            } else {
-                initial_roots.push(k);
-            }
-        }
+            (Ok(false), Ok(false)) => {}
+            _ => unchecked = true,
+        },
+        Ok(None) => {}
+        Err(_) => unchecked = true,
     }
 
-    match walk_struct_elems(
+    if walk_struct_elems(
         initial_roots,
         limits,
         &mut visited_elems,
         &mut struct_nodes,
         &mut struct_items,
         collector,
-    ) {
-        Ok(()) => {}
-        Err(EngineError::TooComplex) => unchecked = true,
-        Err(err) => return Err(err),
+    )
+    .is_err()
+    {
+        unchecked = true;
     }
 
     // Also walk every value in `/StructTreeRoot /ParentTree` so structure elements reachable only
@@ -525,13 +547,11 @@ fn collect_struct_tree_alt_text(
         struct_items: &mut struct_items,
         collector,
     };
-    match walk_parent_tree(doc, None, limits, &mut action) {
-        Ok(()) => {}
-        Err(EngineError::TooComplex) => unchecked = true,
-        Err(err) => return Err(err),
+    if walk_parent_tree(doc, None, limits, &mut action).is_err() {
+        unchecked = true;
     }
 
-    Ok(unchecked)
+    unchecked
 }
 
 fn walk_struct_elems(
