@@ -1306,7 +1306,12 @@ test("src-tauri/src/ rejects generate_context! outside lib.rs or with arguments,
     ['fn run() { tauri::generate_context!(capabilities = ["extra"]); }', /passes arguments to generate_context!/],
     ['fn run() { tauri::generate_context!["other"]; }', /without empty \(\)/],
     ["fn run() { tauri::generate_context!{}; }", /without empty \(\)/],
-    ["fn run() { tauri::tauri_build_context!(); }", /uses tauri_build_context!/],
+    ['use tauri::generate_context as gc; fn run() { gc!("x"); }', /uses generate_context without !\(\)/],
+    ["use tauri::generate_context; fn run() {}", /uses generate_context without !\(\)/],
+    ["fn run() { let _ = generate_context; }", /uses generate_context without !\(\)/],
+    ["use tauri::generate_context as gc; fn run() { tauri::generate_context!(); }", /uses generate_context without !\(\)/],
+    ["fn run() { tauri::tauri_build_context!(); }", /uses tauri_build_context\b/],
+    ["use tauri::tauri_build_context as ctx; fn run() { ctx!(); }", /uses tauri_build_context\b/],
     ["fn run(app: tauri::App) { app.add_capability(cap); }", /uses add_capability/],
   ]) {
     const problems = checkRustSourceFile(badLib, "lib.rs");
@@ -1321,7 +1326,9 @@ test("src-tauri/src/ rejects generate_context! outside lib.rs or with arguments,
     );
     for (const [badCode, pattern] of [
       ["fn f() { tauri::generate_context!(); }", /may only appear in src-tauri\/src\/lib\.rs/],
-      ["fn f() { tauri::tauri_build_context!(); }", /uses tauri_build_context!/],
+      ['use tauri::generate_context as gc; fn f() { gc!("x"); }', /may only appear in src-tauri\/src\/lib\.rs/],
+      ["fn f() { tauri::tauri_build_context!(); }", /uses tauri_build_context\b/],
+      ["use tauri::tauri_build_context as ctx; fn f() { ctx!(); }", /uses tauri_build_context\b/],
       ["fn f(app: tauri::App) { app.add_capability(cap); }", /uses add_capability/],
     ]) {
       const problems = checkRustSourceFile(badCode, relPath);
@@ -1360,6 +1367,7 @@ test("package.json scripts calling tauri allow --config / -c only with src-tauri
         bundleEq: "tauri build --config=src-tauri/tauri.bundle.conf.json",
         bundleShort: 'pnpm tauri build -c "src-tauri/tauri.bundle.conf.json"',
         bundleShortEq: "tauri build -c=src-tauri/tauri.bundle.conf.json",
+        bundleNodeJs: "node node_modules/@tauri-apps/cli/tauri.js build --config src-tauri/tauri.bundle.conf.json",
         ciBuild: "tauri build --ci",
         e2e: "playwright test --config tests/e2e/playwright.config.ts",
         chained: "playwright test --config tests/e2e/playwright.config.ts && tauri build --no-bundle",
@@ -1376,6 +1384,9 @@ test("package.json scripts calling tauri allow --config / -c only with src-tauri
     ["evilShortAttached", "tauri build -cevil.json"],
     ["evilInline", 'pnpm tauri build --config \'{"app":{"security":{"csp":null}}}\''],
     ["evilSecond", "tauri build --config src-tauri/tauri.bundle.conf.json --config evil.json"],
+    ["evilTauriJs", "node node_modules/@tauri-apps/cli/tauri.js build -c other.json"],
+    ["evilTauriMjs", "node node_modules/@tauri-apps/cli/tauri.mjs build --config=other.json"],
+    ["evilTauriCjs", "node node_modules/@tauri-apps/cli/tauri.cjs build -c other.json"],
     ["missingValLong", "tauri build --config"],
     ["missingValShort", "tauri build -c"],
   ]) {

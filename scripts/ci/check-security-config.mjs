@@ -1380,17 +1380,19 @@ export function checkBuildScript(buildSource, { buildPath = "src-tauri/build.rs"
 
 /**
  * Checks one Rust source file under src-tauri/src/ (with comments and strings stripped) for
- * generate_context! outside lib.rs or with arguments, tauri_build_context!, and add_capability (#692).
+ * generate_context outside lib.rs or in any form other than generate_context!(),
+ * tauri_build_context, and add_capability (#692).
  */
 export function checkRustSourceFile(source, relPath, { dir = "src-tauri/src" } = {}) {
   const stripped = stripRustCommentsAndStrings(source);
   const filePath = `${dir}/${relPath}`;
   const problems = [];
 
-  if (/\btauri_build_context\s*!/.test(stripped)) {
+  if (/\btauri_build_context\b/.test(stripped)) {
     problems.push(
-      `${filePath}: uses tauri_build_context!, which loads a CodegenContext built in build.rs ` +
-        "instead of src-tauri/capabilities/ and src-tauri/tauri.conf.json (#692)",
+      `${filePath}: uses tauri_build_context, which loads a CodegenContext built in build.rs ` +
+        "instead of src-tauri/capabilities/ and src-tauri/tauri.conf.json; renaming it with `use` " +
+        "would hide calls from this check (#692)",
     );
   }
   if (/\badd_capability\b/.test(stripped)) {
@@ -1400,16 +1402,30 @@ export function checkRustSourceFile(source, relPath, { dir = "src-tauri/src" } =
     );
   }
 
-  const contextMatches = [...stripped.matchAll(/\bgenerate_context\s*!/g)];
+  const contextMatches = [...stripped.matchAll(/\bgenerate_context\b/g)];
   if (contextMatches.length > 0) {
     if (relPath !== "lib.rs") {
       problems.push(
-        `${filePath}: uses generate_context!; it may only appear in ${dir}/lib.rs with no ` +
-          "arguments so Tauri reads only src-tauri/tauri.conf.json and src-tauri/capabilities/ (#692)",
+        `${filePath}: uses generate_context; it may only appear in ${dir}/lib.rs as ` +
+          "generate_context!() with no arguments (renaming it with `use` would hide arguments " +
+          "passed to it from this check) so Tauri reads only src-tauri/tauri.conf.json and " +
+          "src-tauri/capabilities/ (#692)",
       );
     } else {
       for (const match of contextMatches) {
         let i = match.index + match[0].length;
+        while (i < stripped.length && /\s/.test(stripped[i])) {
+          i++;
+        }
+        if (stripped[i] !== "!") {
+          problems.push(
+            `${filePath}: uses generate_context without !(); renaming it (for example with ` +
+              "`use ... as`) hides arguments passed to it from this check, so only " +
+              "generate_context!() with no arguments is allowed (#692)",
+          );
+          continue;
+        }
+        i++;
         while (i < stripped.length && /\s/.test(stripped[i])) {
           i++;
         }
@@ -1537,7 +1553,7 @@ function parseShellCommands(script) {
 const ALLOWED_TAURI_SCRIPT_CONFIG = "src-tauri/tauri.bundle.conf.json";
 
 function isTauriExecutableToken(token) {
-  return /^(?:.*[\\/])?tauri(?:\.(?:cmd|exe|bat))?$/i.test(token) || /^@tauri-apps\/cli$/i.test(token);
+  return /^(?:.*[\\/])?tauri(?:\.(?:cmd|exe|bat|js|mjs|cjs))?$/i.test(token) || /^@tauri-apps\/cli$/i.test(token);
 }
 
 /**
