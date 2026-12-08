@@ -960,6 +960,44 @@ mod tests {
         let scan = collect_alt_text_with(&doc, 1, &[], tight_bytes).expect("collect");
         assert!(scan.unchecked, "exceeding byte limit sets unchecked");
         assert!(scan.text.contains("FIRST-SECRET"));
+
+        // Resource node limit and ParentTree node limit also set unchecked without failing.
+        let prop_pt_bytes = pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+             /Resources << /Properties << /MC0 5 0 R /MC1 5 0 R /MC2 5 0 R >> >> /StructParents 0 >>"
+                .into(),
+            "<< /Length 0 >>\nstream\n\nendstream".into(),
+            "<< /MCID 0 /ActualText (PROP-SECRET) >>".into(),
+            "<< /Type /StructTreeRoot /K [] /ParentTree 7 0 R >>".into(),
+            "<< /Kids [8 0 R] >>".into(),
+            "<< /Nums [0 [9 0 R]] >>".into(),
+            "<< /Type /StructElem /S /Span /P 6 0 R /Pg 3 0 R /K 0 /Alt (PT-SECRET) >>".into(),
+        ]);
+        let prop_pt_doc = MuPdfDocument::from_bytes(&prop_pt_bytes).expect("open");
+        let tight_res = Limits {
+            max_resource_nodes: 2,
+            ..DEFAULT_LIMITS
+        };
+        let scan = collect_alt_text_with(&prop_pt_doc, 1, &[], tight_res).expect("collect");
+        assert!(
+            scan.unchecked,
+            "exceeding resource node limit sets unchecked"
+        );
+        // Structure tree is still walked even when resource walk hits its limit.
+        assert!(scan.text.contains("PT-SECRET"));
+
+        let tight_pt = Limits {
+            max_parent_tree_nodes: 1,
+            ..DEFAULT_LIMITS
+        };
+        let scan = collect_alt_text_with(&prop_pt_doc, 1, &[], tight_pt).expect("collect");
+        assert!(
+            scan.unchecked,
+            "exceeding ParentTree node limit sets unchecked"
+        );
+        assert!(scan.text.contains("PROP-SECRET"));
     }
 
     #[test]
