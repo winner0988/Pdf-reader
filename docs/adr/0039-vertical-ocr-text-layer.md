@@ -3,7 +3,7 @@
 ## 狀態
 提議中
 
-（工作卡 [#796](https://github.com/winner0988/Pdf-reader/issues/796)，排在 1.3.0。這份修改 ADR 0028「排法」的最後一點：「第一版只寫橫書的行」。ADR 0028 的其他決定、ADR 0037 都不變。）
+（負責人 2026-12-08 在 Claude Code 的對話中選了選項 A，先做 POC；POC 的結果出來之後再決定接受〔[#796 的留言](https://github.com/winner0988/Pdf-reader/issues/796)〕。工作卡 [#796](https://github.com/winner0988/Pdf-reader/issues/796)，排在 1.3.0。這份修改 ADR 0028「排法」的最後一點：「第一版只寫橫書的行」。ADR 0028 的其他決定、ADR 0037 都不變。）
 
 ## 背景
 - ADR 0028 的隱形文字層（「另存為可搜尋的 PDF」）只寫橫書的行：`crates/pdf_worker/src/engine/searchable_copy.rs` 的 `build_page_text_stream` 用 `is_horizontal_line` 略過其他方向的行。直書的行列為已知限制，寫在 1.2.0 的變更記錄。
