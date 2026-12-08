@@ -18,19 +18,19 @@ use ipc_contract::types::{
     ExportAnnotationSummaryArgs, ExportArgs, ExportCompareTextArgs, ExportCompareTextOutcome,
     ExportEvent, ExportFormat, ExportXfdfArgs, FileRecordingArgs, FindPersonalDataQuery,
     FontImport, FontInfo, FormField, IndexSearchArgs, IndexSearchEvent, IpcError, LanguageImport,
-    LinkArgs, LinkPreview, MarkCheck, MergeAddOutcome, MergeProgressEvent, MergeRemoveArgs,
-    MergeResult, MergeRunArgs, MergeUnlockArgs, OcrArgs, OcrFocusArgs, OcrLanguages, OpenEvent,
-    OpenIndexedArgs, OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksCopyArgs,
-    PageText, PagesSource, Password, PersonalDataMatches, PrepareSignatureStampArgs,
-    PrepareTextBoxArgs, PreparedTextBox, RecentFile, RecentId, RedactionSummary,
-    RememberedPasswords, RemoteAddressArgs, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs,
-    RequestId, SanitizeArgs, SanitizeResult, SaveAttachmentResult, SaveResult, SearchArgs,
-    SearchEvent, SearchableCopyArgs, SearchableCopyResult, SensitiveArgs, SensitiveFile,
-    SensitiveId, Settings, SignArgs, SignCheck, SignResult, SignatureImage, SignatureImageArgs,
-    SignatureReport, SigningFile, SigningFileKey, SigningKey, SigningStoreKey, SpeakArgs,
-    SpeechEvent, SpeechVoice, StampImageInfo, StoreCertificate, TabId, TextBoxInfo,
-    TextIndexStatus, UndoArgs, UnlockArgs, UnlockOutcome, UnlockSourceArgs, UpdateCheck,
-    WatermarkContent, XfdfOutcome,
+    LayersResult, LinkArgs, LinkPreview, MarkCheck, MergeAddOutcome, MergeProgressEvent,
+    MergeRemoveArgs, MergeResult, MergeRunArgs, MergeUnlockArgs, OcrArgs, OcrFocusArgs,
+    OcrLanguages, OpenEvent, OpenIndexedArgs, OutlineLinkArgs, OutlineResult, PageAnnotation,
+    PageLink, PageMarksCopyArgs, PageText, PagesSource, Password, PersonalDataMatches,
+    PrepareSignatureStampArgs, PrepareTextBoxArgs, PreparedTextBox, RecentFile, RecentId,
+    RedactionSummary, RememberedPasswords, RemoteAddressArgs, RemoveFontArgs, RemoveLanguageArgs,
+    RenderPageArgs, RequestId, SanitizeArgs, SanitizeResult, SaveAttachmentResult, SaveResult,
+    SearchArgs, SearchEvent, SearchableCopyArgs, SearchableCopyResult, SensitiveArgs,
+    SensitiveFile, SensitiveId, Settings, SignArgs, SignCheck, SignResult, SignatureImage,
+    SignatureImageArgs, SignatureReport, SigningFile, SigningFileKey, SigningKey, SigningStoreKey,
+    SpeakArgs, SpeechEvent, SpeechVoice, StampImageInfo, StoreCertificate, TabId, TextBoxInfo,
+    TextIndexStatus, ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockOutcome, UnlockSourceArgs,
+    UpdateCheck, WatermarkContent, XfdfOutcome,
 };
 use ipc_contract::validate::{Validate, check_clipboard_text, check_page_index};
 use tauri::ipc::{Channel, Response};
@@ -787,6 +787,28 @@ pub async fn render_page(app: AppHandle, args: RenderPageArgs) -> Result<Respons
 #[tauri::command]
 pub async fn get_outline(app: AppHandle, doc: DocumentId) -> Result<OutlineResult, IpcError> {
     blocking(move || app.state::<Documents>().outline(doc)).await
+}
+
+/// The document's layers and unlisted hidden layer count (B5-05, Issue #442).
+#[tauri::command]
+pub async fn get_layers(app: AppHandle, doc: DocumentId) -> Result<LayersResult, IpcError> {
+    blocking(move || app.state::<Documents>().layers(doc)).await
+}
+
+/// Toggles one layer entry's view-only visibility in the worker, invalidates cached renders for
+/// the document, and returns the updated layer list (B5-05, Issue #442).
+#[tauri::command]
+pub async fn toggle_layer(app: AppHandle, args: ToggleLayerArgs) -> Result<LayersResult, IpcError> {
+    args.validate().map_err(|error| IpcError {
+        code: ErrorCode::InvalidArgument,
+        message: error.to_string(),
+    })?;
+    let doc = args.doc;
+    let app_for_worker = app.clone();
+    let layers = blocking(move || app_for_worker.state::<Documents>().toggle_layer(args)).await?;
+    app.state::<Renderer>().invalidate_document(doc);
+    app.state::<compare::CompareCache>().invalidate_doc(doc);
+    Ok(layers)
 }
 
 /// The attachments of an open document (B3-20, ADR 0025).

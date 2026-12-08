@@ -171,6 +171,7 @@ export const strings: Strings = {
     label: "Sidebar",
     outlineTab: "Outline",
     thumbnailsTab: "Thumbnails",
+    layersTab: "Layers",
     attachmentsTab: "Attachments",
     annotationsTab: "Annotations",
     thumbnailsSensitive: "Thumbnails are not displayed for sensitive documents: each page is shown only as a frame and page number without rendering its content.",
@@ -641,8 +642,10 @@ export const strings: Strings = {
     kept: [
       "Page text and image content",
       "EXIF metadata inside image files (such as photo GPS coordinates)",
-      "Content in hidden layers (optional content groups / OCG)",
+      "Content in hidden layers (optional content groups / OCG) remains in the file and is not removed by sanitization",
     ],
+    hiddenLayersNote: (count: number, truncated: boolean) =>
+      `This document has ${truncated ? "at least " : ""}${count} hidden ${count === 1 && !truncated ? "layer" : "layers"}; content in hidden layers remains in the file and is not removed by sanitization.`,
     sensitiveNote: "This document is marked sensitive; when hidden data is removed, the sanitized copy will not have sensitive markings.",
     sensitiveKeptNote: "This document is marked sensitive; when hidden data is kept, the copy retains sensitive markings.",
     signatures: "Signed documents not supported",
@@ -1448,6 +1451,30 @@ export const strings: Strings = {
     addressesNote:
       "This program will not load these web addresses. To view their content, they can be handed to your browser one by one: full address is confirmed first. The website will see your IP address and access time.",
     openAddress: "Open in browser…",
+    hiddenLayersTitle: "Hidden layers",
+    hiddenLayersNote: (count: number, truncated: boolean) =>
+      `This document has ${truncated ? "at least " : ""}${count} hidden ${count === 1 && !truncated ? "layer" : "layers"}. Content in hidden layers remains in the file and is not removed by Sanitize Copy.`,
+    openLayersPanel: "Open Layers tab",
+  },
+  layers: {
+    bannerLabel: "Hidden layers notice",
+    bannerText: (count: number, truncated: boolean) =>
+      `This document has ${truncated ? "at least " : ""}${count} hidden ${count === 1 && !truncated ? "layer" : "layers"}. Content in hidden layers remains in the file and is not removed by Sanitize Copy.`,
+    openTab: "Open Layers tab",
+    dismiss: "Dismiss hidden layers notice",
+    loading: "Loading layers…",
+    failed: "Could not load layers for this document",
+    toggleFailed: "Could not toggle this layer. Please try again.",
+    empty: "This document has no layers",
+    viewOnlyNote: "Toggling layers changes only the current view and never modifies the file.",
+    listLabel: "Layer list",
+    unnamed: "(Unnamed layer)",
+    locked: "Locked",
+    truncatedNote: (limit: number) =>
+      `Too many layer entries; showing the first ${limit.toLocaleString("en-US")} entries only, with more omitted.`,
+    unlistedHiddenNote: (count: number, truncated: boolean) =>
+      `${truncated ? "At least " : ""}${count} additional hidden ${count === 1 && !truncated ? "layer is" : "layers are"} not listed in the layer panel and cannot be toggled here; their content remains in the file.`,
+    scanTruncatedNote: "Layer structure exceeded the scan limit; hidden layer counts may be incomplete.",
   },
   findings: {
     javaScript: { name: "JavaScript code", description: "Embedded code in document" },

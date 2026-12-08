@@ -1517,7 +1517,16 @@ sensitive: boolean,
 /**
  * Page labels defined by the document (/PageLabels, B5-07).
  */
-pageLabels: Array<string> | null, };
+pageLabels: Array<string> | null, 
+/**
+ * Number of OCG layers hidden by default when the document opened (B5-05, Issue #442).
+ */
+hiddenLayerCount: number, 
+/**
+ * True when inspecting `/OCProperties` hit `MAX_LAYER_OCG_INSPECT` or the nesting depth
+ * bound, so `hidden_layer_count` may be a lower bound (B5-05, Issue #442).
+ */
+hiddenLayersTruncated: boolean, };
 
 /**
  * Parsed date from a PDF date string (`D:YYYYMMDDHHmmSSOHH'mm'`) (B5-04).
@@ -2195,6 +2204,72 @@ viewOnly: boolean,
  */
 width: number, };
 
+/**
+ * The UI kind of one entry in a document's layer list (B5-05, Issue #442).
+ */
+export type LayerEntryKind = "label" | "checkbox" | "radiobox";
+
+/**
+ * One entry in the document's layer configuration UI (B5-05, Issue #442).
+ */
+export type LayerEntry = { 
+/**
+ * Zero-based index in MuPDF's layer configuration UI, passed back to `toggle_layer`.
+ */
+index: number, 
+/**
+ * Cleaned display name (control and invisible formatting characters removed, bounded to
+ * `MAX_LAYER_NAME_CHARS`). Empty when the PDF provides no name.
+ */
+name: string, 
+/**
+ * Nesting depth in `/Order` (0 at top level, bounded to `MAX_LAYER_DEPTH`).
+ */
+depth: number, 
+/**
+ * Label, checkbox, or radio button.
+ */
+kind: LayerEntryKind, 
+/**
+ * Whether the layer is currently shown (always `false` for a label).
+ */
+visible: boolean, 
+/**
+ * Whether the entry is locked in `/Locked` (always `true` for a label): toggling does nothing.
+ */
+locked: boolean, };
+
+/**
+ * The document's layers as listed for the sidebar panel (B5-05, Issue #442).
+ */
+export type LayersResult = { 
+/**
+ * Entries from the default configuration's `/Order`, up to `MAX_LAYERS`.
+ */
+entries: Array<LayerEntry>, 
+/**
+ * True when `/Order` had more than `MAX_LAYERS` entries (extra entries omitted).
+ */
+truncated: boolean, 
+/**
+ * Number of OCGs hidden by default in `/OCProperties` that do not appear in `/Order`.
+ */
+unlistedHiddenCount: number, 
+/**
+ * True when inspecting `/OCProperties` hit `MAX_LAYER_OCG_INSPECT` or the nesting depth
+ * bound, so `unlisted_hidden_count` may be a lower bound.
+ */
+scanTruncated: boolean, };
+
+/**
+ * Arguments of `toggle_layer` (B5-05, Issue #442).
+ */
+export type ToggleLayerArgs = { doc: DocumentId, 
+/**
+ * Zero-based index into MuPDF's layer configuration UI (`0..MAX_LAYERS`).
+ */
+index: number, };
+
 /** Limits enforced by the main process (crates/ipc_contract/src/limits.rs). */
 export const LIMITS = {
   maxPageCount: 100000,
@@ -2294,6 +2369,10 @@ export const LIMITS = {
   maxRecognisedWordBytes: 4096,
   maxEditableLinesPerPage: 20000,
   maxEditableLineBytes: 4096,
+  maxLayers: 1000,
+  maxLayerNameChars: 200,
+  maxLayerDepth: 64,
+  maxLayerOcgInspect: 10000,
   protocolVersion: 0,
 } as const;
 

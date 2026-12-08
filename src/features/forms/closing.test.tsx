@@ -50,6 +50,8 @@ const info = (doc: number, unsaved: boolean): DocumentInfo => ({
   passwordRecalled: false,
   sensitive: false,
   pageLabels: null,
+  hiddenLayerCount: 0,
+  hiddenLayersTruncated: false,
 });
 
 async function openForm() {
