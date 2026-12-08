@@ -235,7 +235,9 @@ fn convert_to_pdfa_2b(
         );
     }
     let plain_bytes = if opened.is_encrypted() {
-        let pwd = password.unwrap_or("");
+        let pwd = password.ok_or_else(|| {
+            "encrypted input requires --password (owner password when restricted)".to_string()
+        })?;
         let mut out = Vec::new();
         opened
             .decrypted_copy(pwd, &mut out)
