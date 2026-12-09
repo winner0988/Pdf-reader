@@ -18,7 +18,8 @@
 //! Inline marked-content dictionaries (`BDC` / `DP` directly in content streams) are handled
 //! separately, in MuPDF's content filter while the page is redacted (`APPLY` in `redaction.rs`
 //! turns on the fork's `remove_marked_content_alt_text`). [`inline_alt_text`] reads what is left
-//! of them, walking the same content; the post-save verification does not call it yet (#803).
+//! of them, walking the same content, and is called for every page during post-save verification
+//! (B2-20, #803).
 //!
 //! Every traversal bound fails closed with [`EngineError::TooComplex`]: callers pre-check all
 //! marked pages before mutating any page so hitting a limit leaves the document unchanged, the
@@ -93,18 +94,22 @@ const DEFAULT_LIMITS: Limits = Limits {
     max_alt_text_bytes: MAX_ALT_TEXT_BYTES,
 };
 
-/// Result of reading object-level alternate text from a saved PDF for the post-save check (B2-20,
-/// ADR 0038, #803). Inline `BDC`/`DP` content-stream dictionaries are not read yet (#803).
+/// Result of reading alternate text from a saved PDF for the post-save check (B2-20, ADR 0038,
+/// #803): named `/Resources /Properties`, inline `BDC`/`DP` content-stream dictionaries (and
+/// drawn Form XObjects), and structure elements under `/StructTreeRoot`.
 pub(super) struct AltTextScan {
-    /// All alternate-text strings collected from named `/Resources /Properties` across every page
-    /// and from every structure element under `/StructTreeRoot /K` and `/ParentTree`, separated by
-    /// spaces. Wiped on drop.
+    /// All alternate-text strings collected from named `/Resources /Properties` across every page,
+    /// inline `BDC`/`DP` dictionaries across every page (including drawn Form XObjects), and every
+    /// structure element under `/StructTreeRoot /K` and `/ParentTree`, separated by spaces. Wiped
+    /// on drop.
     pub(super) text: Zeroizing<String>,
-    /// Number of redacted pages whose named `/Resources /Properties` (page, inherited `/Parent`,
-    /// or Form XObjects) still contain `/ActualText`, `/Alt`, or `/E` (regardless of value).
+    /// Number of redacted pages whose marked-content property lists — named `/Resources
+    /// /Properties` (page, inherited `/Parent`, or Form XObjects) or inline `BDC`/`DP`
+    /// dictionaries (page content or drawn Form XObjects) — still contain `/ActualText`, `/Alt`,
+    /// or `/E` (regardless of value). Counted at most once per redacted page.
     pub(super) redacted_pages_with_property_keys: u32,
-    /// True when any resource, structure-tree, `/ParentTree`, or collected-byte limit was hit
-    /// before finishing.
+    /// True when any resource, inline-scan, structure-tree, `/ParentTree`, or collected-byte
+    /// limit was hit, or any read/content error occurred before finishing.
     pub(super) unchecked: bool,
 }
 
@@ -385,20 +390,21 @@ pub(super) fn strip_parent_tree(
     walk_parent_tree(doc, Some(struct_parents), DEFAULT_LIMITS, &mut action)
 }
 
-/// Reads object-level alternate text across `doc` for the post-save redaction check (B2-20, ADR
-/// 0038, #803):
+/// Reads alternate text across `doc` for the post-save redaction check (B2-20, ADR 0038, #803):
 /// 1. Named `/Resources /Properties` of every page (`0..page_count`), inherited `/Parent`
 ///    resources, and Form XObjects (recursively) using [`ResourceWalk`] in `Mode::Collect`.
-/// 2. Redacted pages (`redacted_pages`) that still have `/ActualText`, `/Alt`, or `/E` in any
-///    named `/Resources /Properties` dictionary (regardless of value).
-/// 3. All structure elements reachable from `/StructTreeRoot /K` and every entry in
+/// 2. Inline `BDC`/`DP` marked-content dictionaries of every page (`0..page_count`) and the Form
+///    XObjects they draw via [`inline_alt_text`].
+/// 3. Redacted pages (`redacted_pages`) that still have `/ActualText`, `/Alt`, or `/E` in any
+///    named `/Resources /Properties` or inline `BDC`/`DP` dictionary (regardless of value),
+///    counted at most once per redacted page.
+/// 4. All structure elements reachable from `/StructTreeRoot /K` and every entry in
 ///    `/StructTreeRoot /ParentTree`.
 ///
-/// Inline `BDC`/`DP` content-stream dictionaries are not read yet (#803; waiting for the
-/// read-only content-filter wrapper in the MuPDF fork).
-///
 /// Hitting any traversal or collected-byte limit, or any read error, sets `unchecked = true`
-/// without failing the save, preserving everything already collected.
+/// without failing the save, preserving everything already collected. When [`inline_alt_text`]
+/// fails on a page (`TooComplex` or another error), `unchecked` is set and scanning continues with
+/// the next page; hitting `max_alt_text_bytes` stops collecting immediately.
 pub(super) fn collect_alt_text(
     doc: &MuPdfDocument,
     page_count: u32,
@@ -415,6 +421,8 @@ fn collect_alt_text_with(
 ) -> Result<AltTextScan, EngineError> {
     let mut collector = AltTextCollector::new(limits.max_alt_text_bytes);
     let mut unchecked = false;
+    let redacted_set: HashSet<u32> = redacted_pages.iter().copied().collect();
+    let mut redacted_pages_with_keys: HashSet<u32> = HashSet::new();
 
     // 1. Collect alternate-text strings from named `/Resources /Properties` across every page.
     let mut walk = ResourceWalk::default();
@@ -433,7 +441,6 @@ fn collect_alt_text_with(
 
     // 2. Check each redacted page for any remaining `/ActualText`, `/Alt`, or `/E` key in its
     //    named `/Resources /Properties` (page, inherited `/Parent`, or Form XObjects).
-    let mut redacted_pages_with_property_keys = 0u32;
     if !redacted_pages.is_empty() && (collector.found_property_alt_key || !resource_walk_complete) {
         let mut detect_nodes = 0usize;
         for &page_index in redacted_pages {
@@ -447,8 +454,7 @@ fn collect_alt_text_with(
                 Ok(()) => {
                     detect_nodes = page_walk.resource_nodes;
                     if found {
-                        redacted_pages_with_property_keys =
-                            redacted_pages_with_property_keys.saturating_add(1);
+                        redacted_pages_with_keys.insert(page_index);
                     }
                 }
                 Err(_) => {
@@ -459,11 +465,44 @@ fn collect_alt_text_with(
         }
     }
 
-    // 3. Collect alternate-text strings from all structure elements under `/StructTreeRoot /K`
+    // 3. Collect inline marked-content alternate text (`BDC` / `DP` dictionaries in content
+    //    streams and drawn Form XObjects) across every page. On error, record `unchecked = true`
+    //    and continue with the next page; hitting the collector's byte limit stops immediately.
+    for page_index in 0..page_count {
+        match inline_alt_text(doc, page_index) {
+            Ok(entries) => {
+                if !entries.is_empty() && redacted_set.contains(&page_index) {
+                    redacted_pages_with_keys.insert(page_index);
+                }
+                let mut byte_limit_hit = false;
+                for entry in entries {
+                    if let Some(text) = entry.text {
+                        let text = Zeroizing::new(text);
+                        if collector.push_text(&text).is_err() {
+                            unchecked = true;
+                            byte_limit_hit = true;
+                            break;
+                        }
+                    }
+                }
+                if byte_limit_hit {
+                    break;
+                }
+            }
+            Err(_) => {
+                unchecked = true;
+            }
+        }
+    }
+
+    // 4. Collect alternate-text strings from all structure elements under `/StructTreeRoot /K`
     //    and `/StructTreeRoot /ParentTree`.
     if collect_struct_tree_alt_text(doc, limits, &mut collector) {
         unchecked = true;
     }
+
+    let redacted_pages_with_property_keys =
+        u32::try_from(redacted_pages_with_keys.len()).unwrap_or(u32::MAX);
 
     Ok(AltTextScan {
         text: collector.text,
@@ -787,19 +826,12 @@ fn strip_struct_elem(elem: &mut PdfObject, visited: &mut HashSet<i32>) -> Result
 /// Reads the `/ActualText`, `/Alt` and `/E` left in the inline property lists of `BDC` and `DP`
 /// (`/Span <</ActualText (...)>> BDC`) on page `page_index`: in its content and in the Form
 /// XObjects it draws, which is the content the redaction rewrites without them. Named property
-/// lists are [`ResourceWalk`]'s. Nothing in the document changes. For the check after saving
-/// (B2-20), which a later card wires in.
+/// lists are [`ResourceWalk`]'s. Nothing in the document changes. Called by [`collect_alt_text`]
+/// during the post-save check (B2-20).
 ///
 /// Fails closed with [`EngineError::TooComplex`] rather than return a list that may be short:
 /// forms nested deeper than [`MAX_RESOURCE_DEPTH`] or entered more than [`MAX_RESOURCE_NODES`]
 /// times, more than [`MAX_INLINE_ALT_TEXTS`] found, or content MuPDF skipped as unreadable.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the check after saving reads it in a later card (#803)"
-    )
-)]
 // `fz_error_type` is `c_int` with MSVC but may be `c_uint` elsewhere (as in `serve.rs`).
 #[allow(clippy::unnecessary_cast)]
 pub(super) fn inline_alt_text(
@@ -843,6 +875,7 @@ mod tests {
         check_alt_text_limits_with, collect_alt_text, collect_alt_text_with, inline_alt_text,
         walk_parent_tree,
     };
+    use crate::engine::redaction::count_removed_text_matches;
     use crate::engine::{EngineError, PdfDocument};
 
     fn pdf(objects: &[String]) -> Vec<u8> {
@@ -1230,5 +1263,130 @@ mod tests {
             inline_alt_text(&unreadable.doc, 0),
             Err(EngineError::TooComplex)
         ));
+    }
+
+    fn multi_page_pdf(page_contents: &[&str]) -> Vec<u8> {
+        let count = page_contents.len();
+        let font_num = 3 + 2 * count;
+        let kids = (0..count)
+            .map(|i| format!("{} 0 R", 3 + i))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            format!("<< /Type /Pages /Kids [{kids}] /Count {count} >>"),
+        ];
+        for i in 0..count {
+            let content_num = 3 + count + i;
+            objects.push(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {content_num} 0 R \
+                 /Resources << /Font << /F1 {font_num} 0 R >> >> >>"
+            ));
+        }
+        for content in page_contents {
+            objects.push(stream("", content));
+        }
+        objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned());
+        pdf(&objects)
+    }
+
+    #[test]
+    fn page_two_inline_actual_text_is_collected_and_matched() {
+        let bytes = multi_page_pdf(&[
+            "BT /F1 18 Tf 72 700 Td (Page one public) Tj ET\n",
+            "BT /F1 18 Tf 72 700 Td (Page two public) Tj ET\n\
+             /Span << /MCID 0 /ActualText (INLINE-SECRET-99) >> BDC \
+             0.1 0.3 0.9 rg 280 630 60 30 re f EMC\n",
+        ]);
+        let doc = MuPdfDocument::from_bytes(&bytes).expect("open");
+        let scan = collect_alt_text(&doc, 2, &[0]).expect("collect");
+        assert!(!scan.unchecked);
+        assert_eq!(scan.redacted_pages_with_property_keys, 0);
+        assert_eq!(
+            count_removed_text_matches(&scan.text, &["INLINE-SECRET-99"]),
+            1,
+            "inline /ActualText on unredacted page 2 must match removed text: {:?}",
+            scan.text.as_str()
+        );
+    }
+
+    #[test]
+    fn redacted_page_with_remaining_inline_alt_key_counts_as_one_place() {
+        // Unrelated inline `/Alt` left on a redacted page counts as 1 place.
+        let bytes = page_pdf(
+            "/Span << /MCID 0 /Alt (unrelated inline description) >> BDC \
+             0.1 0.3 0.9 rg 280 630 60 30 re f EMC\n",
+            "",
+            &[],
+        );
+        let doc = MuPdfDocument::from_bytes(&bytes).expect("open");
+        let scan = collect_alt_text(&doc, 1, &[0]).expect("collect");
+        assert!(!scan.unchecked);
+        assert_eq!(scan.redacted_pages_with_property_keys, 1);
+        assert_eq!(
+            count_removed_text_matches(&scan.text, &["DIFFERENT-SECRET"]),
+            0
+        );
+
+        // Non-string inline `/Alt` (entry.text is None) on a redacted page still counts as 1 place.
+        let non_string_bytes = page_pdf("/Span << /Alt 42 >> DP\n", "", &[]);
+        let non_string_doc = MuPdfDocument::from_bytes(&non_string_bytes).expect("open");
+        let non_string_scan = collect_alt_text(&non_string_doc, 1, &[0]).expect("collect");
+        assert!(!non_string_scan.unchecked);
+        assert_eq!(non_string_scan.redacted_pages_with_property_keys, 1);
+
+        // A redacted page with BOTH a remaining named `/Properties` key and a remaining inline
+        // `BDC` key still counts as 1 place (deduplicated per page).
+        let both_bytes = page_pdf(
+            "/Span << /MCID 0 /Alt (inline alt) >> BDC EMC\n/Span /MC0 BDC EMC\n",
+            "/Properties << /MC0 6 0 R >>",
+            &["<< /MCID 1 /ActualText (named actual) >>".to_owned()],
+        );
+        let both_doc = MuPdfDocument::from_bytes(&both_bytes).expect("open");
+        let both_scan = collect_alt_text(&both_doc, 1, &[0]).expect("collect");
+        assert!(!both_scan.unchecked);
+        assert_eq!(both_scan.redacted_pages_with_property_keys, 1);
+    }
+
+    #[test]
+    fn inline_syntax_error_on_page_two_sets_unchecked_and_still_reads_page_three() {
+        let bytes = multi_page_pdf(&[
+            "BT /F1 18 Tf 72 700 Td (Page one clean) Tj ET\n",
+            // Unclosed dictionary `<<` causes a content-stream syntax error on page 2.
+            "/Span << /MCID 0 /Alt (BROKEN\n",
+            "BT /F1 18 Tf 72 700 Td (Page three clean) Tj ET\n\
+             /Span << /MCID 0 /ActualText (PAGE3-SECRET-77) >> BDC \
+             0.1 0.3 0.9 rg 280 630 60 30 re f EMC\n",
+        ]);
+        let doc = MuPdfDocument::from_bytes(&bytes).expect("open");
+        let scan = collect_alt_text(&doc, 3, &[0]).expect("collect");
+        assert!(
+            scan.unchecked,
+            "syntax error on page 2 must mark scan unchecked"
+        );
+        assert_eq!(scan.redacted_pages_with_property_keys, 0);
+        assert_eq!(
+            count_removed_text_matches(&scan.text, &["PAGE3-SECRET-77"]),
+            1,
+            "reading must continue after page 2 error and collect page 3 inline alt text: {:?}",
+            scan.text.as_str()
+        );
+    }
+
+    #[test]
+    fn inline_alt_text_byte_limit_sets_unchecked_and_stops() {
+        let bytes = multi_page_pdf(&[
+            "/Span << /ActualText (FIRST-INLINE-SECRET) >> DP\n",
+            "/Span << /ActualText (SECOND-INLINE-SECRET) >> DP\n",
+        ]);
+        let doc = MuPdfDocument::from_bytes(&bytes).expect("open");
+        let tight_bytes = Limits {
+            max_alt_text_bytes: 20,
+            ..DEFAULT_LIMITS
+        };
+        let scan = collect_alt_text_with(&doc, 2, &[], tight_bytes).expect("collect");
+        assert!(scan.unchecked);
+        assert!(scan.text.contains("FIRST-INLINE-SECRET"));
+        assert!(!scan.text.contains("SECOND-INLINE-SECRET"));
     }
 }

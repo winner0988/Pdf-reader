@@ -344,6 +344,49 @@
       "sha256": "7326ef18a7bf4fd36a9c50684803c60b1747f06cd10847188edba1d2e096e87a"
     },
     {
+      "path": "benign/alt-text-shared-form.pdf",
+      "category": "benign",
+      "purpose": "Two tagged pages drawing the same Form XObject with inline /ActualText 'ALTSECRET42', plus 'ALTSECRET42' in page one's visible text (ADR 0038, #803).",
+      "expected": "Opens; 2 pages. Redacting 'ALTSECRET42' on page one instances page one's copy of the form without the secret while page two's untouched form keeps its inline /ActualText, so the post-save check reports places=0 and alt_text_places>0.",
+      "pages": 2,
+      "findings": [],
+      "text": [
+        "Shared form page one",
+        "ALTSECRET42",
+        "Shared form page two"
+      ],
+      "bytes": 2041,
+      "sha256": "868dcff17f690c12a01af177161e875a74cde5534b61d78444da34afa7971c34"
+    },
+    {
+      "path": "benign/alt-text-nested-forms.pdf",
+      "category": "benign",
+      "purpose": "One tagged page drawing Form A (named /Properties /ActualText 'ALTSECRET42') which draws Form B (inline BDC /Alt 'ALTSECRET42'), plus 'ALTSECRET42' in visible text (ADR 0038, #803).",
+      "expected": "Opens; 1 page. Redacting 'ALTSECRET42' removes visible text and both nested-form alt texts so no stream or string retains 'ALTSECRET42' and the post-save check reports 0 / 0 / false.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Nested forms page one",
+        "ALTSECRET42"
+      ],
+      "bytes": 2022,
+      "sha256": "d47359c05cf7fc88312606c612655e6be60b4c8447e52b8b925ea966a3f2b2ff"
+    },
+    {
+      "path": "benign/alt-text-mixed.pdf",
+      "category": "benign",
+      "purpose": "One tagged page combining inline BDC /ActualText, named /Properties /Alt, and StructElem /Alt all carrying 'ALTSECRET42', plus 'ALTSECRET42' in visible text (ADR 0038, #803).",
+      "expected": "Opens; 1 page. Redacting 'ALTSECRET42' strips all three alt-text forms so no stream or string retains 'ALTSECRET42' and the post-save check reports 0 / 0 / false.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Mixed alt text page one",
+        "ALTSECRET42"
+      ],
+      "bytes": 1681,
+      "sha256": "f8ef58d330f676ad30695e3b7a86f3ff779a634edf626631174ffc6f005c7d8f"
+    },
+    {
       "path": "benign/signed.pdf",
       "category": "benign",
       "purpose": "Signed (adbe.pkcs7.detached, SHA-256, RSA-2048) with the corpus's self-signed test certificate. The key is derived from a fixed seed in generate.py, so anyone can re-create it: never trust it.",

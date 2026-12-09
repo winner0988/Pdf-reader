@@ -553,7 +553,7 @@ export const strings: Strings = {
       scopeCaveats: [
         "Bookmark titles and page labels",
         "Thumbnails and embedded files",
-        "Structure replacement text (ActualText)",
+        "Replacement text on other pages (structure ActualText, Alt)",
         "Document information and XMP metadata (use \"Privacy Export\" to clear)",
         "Glyph outlines in embedded font subsets",
       ],
