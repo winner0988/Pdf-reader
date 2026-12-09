@@ -145,6 +145,7 @@ const OPTIONS: PdfRedactOptions = PdfRedactOptions {
     image_method: PdfRedactImageMethod::Pixels,
     line_art: PdfRedactLineArtMethod::RemoveIfTouched,
     text: PdfRedactTextMethod::Remove,
+    remove_marked_content_alt_text: true,
 };
 
 /// Marks the area of the secret in `pdf` (found by search, or by place when it is invisible) and
