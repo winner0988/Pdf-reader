@@ -21,6 +21,8 @@
     { "id": "allow-render-page", "reason": "MVP-07: render a page of an open document" },
     { "id": "allow-cancel", "reason": "MVP-07, MVP-10: cancel a queued render or a running search by request id" },
     { "id": "allow-get-outline", "reason": "MVP-09: read the checked outline" },
+    { "id": "allow-get-layers", "reason": "B5-05, #442: list optional content group layers (cleaned names, depths, kinds, visibility, locks) and unlisted hidden count by document id" },
+    { "id": "allow-toggle-layer", "reason": "B5-05, #442: toggle one layer's view-only visibility in MuPDF memory by document id and bounded index; never edits or writes the file" },
     { "id": "allow-get-attachments", "reason": "B3-20, ADR 0025: list the files a document carries (cleaned names, claimed sizes, whether the type is dangerous); by document id, nothing is opened" },
     { "id": "allow-save-attachment", "reason": "B3-20, ADR 0025: save one listed attachment where the user says in the system's save dialog, marked as from the internet; by document and attachment id, never opened" },
     { "id": "allow-get-document-properties", "reason": "B5-04: get read-only basic document properties and security summary by document id; no paths or hidden layers" },

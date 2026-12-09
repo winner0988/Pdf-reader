@@ -141,6 +141,32 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
                 },
             }),
+            WorkerRequest::GetLayers { request, doc } => Some(match documents.get(&doc) {
+                None => error(
+                    request,
+                    WorkerErrorCode::UnknownDocument,
+                    "unknown document",
+                ),
+                Some(document) => match document.layers() {
+                    Ok(layers) => WorkerResponse::Layers { request, layers },
+                    Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                },
+            }),
+            WorkerRequest::ToggleLayer {
+                request,
+                doc,
+                index,
+            } => Some(match documents.get_mut(&doc) {
+                None => error(
+                    request,
+                    WorkerErrorCode::UnknownDocument,
+                    "unknown document",
+                ),
+                Some(document) => match document.toggle_layer(index) {
+                    Ok(layers) => WorkerResponse::Layers { request, layers },
+                    Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                },
+            }),
             WorkerRequest::GetPageLinks {
                 request,
                 doc,
@@ -905,6 +931,7 @@ fn open(
     let signed = document.is_signed();
     let identifier = document.identifier();
     let page_labels = document.page_labels().unwrap_or(None);
+    let oc_summary = document.oc_properties_summary();
     documents.insert(doc, document);
     originals.insert(doc, bytes);
     WorkerResponse::Opened {
@@ -919,6 +946,8 @@ fn open(
             signed,
             identifier,
             page_labels,
+            hidden_layer_count: oc_summary.hidden_layer_count,
+            hidden_layers_truncated: oc_summary.scan_truncated,
         },
     }
 }
@@ -2124,6 +2153,7 @@ fn engine_error_code(engine: &EngineError, other: WorkerErrorCode) -> WorkerErro
         EngineError::InvalidScale
         | EngineError::InvalidRotation
         | EngineError::InvalidRegion
+        | EngineError::InvalidLayerIndex(_)
         | EngineError::InvalidEdit(_)
         | EngineError::InvalidPicture(_)
         | EngineError::NoPageLeft

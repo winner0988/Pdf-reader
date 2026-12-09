@@ -182,6 +182,8 @@ mod tests {
             password_recalled: false,
             sensitive: false,
             page_labels: None,
+            hidden_layer_count: 0,
+            hidden_layers_truncated: false,
         };
         let (channel, received) = recording_channel();
         events.subscribe(channel, || {

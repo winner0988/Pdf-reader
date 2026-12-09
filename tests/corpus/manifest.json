@@ -668,6 +668,20 @@
       "sha256": "23844ee4d2562c93abec008bb0f0bc69aa77629d37867ee2a4f3bedb93a5a31c"
     },
     {
+      "path": "benign/layers-panel.pdf",
+      "category": "benign",
+      "purpose": "One page with visible, hidden, radio-group, locked, CJK, control-char, long, and unlisted hidden layers (#442).",
+      "expected": "Opens with 3 default-hidden layers (1 unlisted); toggling updates rendering without modifying the file.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Document with layers panel fixture.",
+        "VisibleLayerText"
+      ],
+      "bytes": 2565,
+      "sha256": "47fb80a19ea4b5179debf754472751036b4247d90d273eaca6f98c6d5608c689"
+    },
+    {
       "path": "benign/recognised-text-layer.pdf",
       "category": "benign",
       "purpose": "One page with 3 Tr invisible text plus same-box 0 Tr visible text, 7 Tr clip text, alpha-0 text, an overlapping link and a sticky note (#749).",

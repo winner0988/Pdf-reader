@@ -2814,6 +2814,66 @@ pub struct DocumentInfo {
     pub sensitive: bool,
     /// Page labels defined by the document (/PageLabels, B5-07).
     pub page_labels: Option<Vec<String>>,
+    /// Number of OCG layers hidden by default when the document opened (B5-05, Issue #442).
+    pub hidden_layer_count: u32,
+    /// True when inspecting `/OCProperties` hit `MAX_LAYER_OCG_INSPECT` or the nesting depth
+    /// bound, so `hidden_layer_count` may be a lower bound (B5-05, Issue #442).
+    pub hidden_layers_truncated: bool,
+}
+
+/// The UI kind of one entry in a document's layer list (B5-05, Issue #442).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum LayerEntryKind {
+    /// A heading from a string in `/Order`; cannot be toggled.
+    Label,
+    /// A layer that turns on and off independently.
+    Checkbox,
+    /// A layer in one of the configuration's `/RBGroups`: turning it on turns others in its group off.
+    Radiobox,
+}
+
+/// One entry in the document's layer configuration UI (B5-05, Issue #442).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerEntry {
+    /// Zero-based index in MuPDF's layer configuration UI, passed back to `toggle_layer`.
+    pub index: u32,
+    /// Cleaned display name (control and invisible formatting characters removed, bounded to
+    /// `MAX_LAYER_NAME_CHARS`). Empty when the PDF provides no name.
+    pub name: String,
+    /// Nesting depth in `/Order` (0 at top level, bounded to `MAX_LAYER_DEPTH`).
+    pub depth: u32,
+    /// Label, checkbox, or radio button.
+    pub kind: LayerEntryKind,
+    /// Whether the layer is currently shown (always `false` for a label).
+    pub visible: bool,
+    /// Whether the entry is locked in `/Locked` (always `true` for a label): toggling does nothing.
+    pub locked: bool,
+}
+
+/// The document's layers as listed for the sidebar panel (B5-05, Issue #442).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LayersResult {
+    /// Entries from the default configuration's `/Order`, up to `MAX_LAYERS`.
+    pub entries: Vec<LayerEntry>,
+    /// True when `/Order` had more than `MAX_LAYERS` entries (extra entries omitted).
+    pub truncated: bool,
+    /// Number of OCGs hidden by default in `/OCProperties` that do not appear in `/Order`.
+    pub unlisted_hidden_count: u32,
+    /// True when inspecting `/OCProperties` hit `MAX_LAYER_OCG_INSPECT` or the nesting depth
+    /// bound, so `unlisted_hidden_count` may be a lower bound.
+    pub scan_truncated: bool,
+}
+
+/// Arguments of `toggle_layer` (B5-05, Issue #442).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToggleLayerArgs {
+    pub doc: DocumentId,
+    /// Zero-based index into MuPDF's layer configuration UI (`0..MAX_LAYERS`).
+    pub index: u32,
 }
 
 /// Changes to a file that an earlier run of the app made but neither saved nor discarded: it

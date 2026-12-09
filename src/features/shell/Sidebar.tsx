@@ -4,6 +4,8 @@ import { useState } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AnnotationsListPanel } from "@/features/annotations/AnnotationsListPanel";
 import { AttachmentsPanel } from "@/features/attachments/AttachmentsPanel";
+import { LayersPanel } from "@/features/layers/LayersPanel";
+import type { LayersState } from "@/features/layers/useLayers";
 import { AddFirstBookmark, OutlineTree, type OutlineEditing } from "@/features/outline/OutlineTree";
 import type { OutlineView } from "@/features/outline/tree";
 import type { PageSize } from "@/features/shell/model";
@@ -14,6 +16,8 @@ import { strings } from "@/i18n";
 import type { AnnotationId, DocumentId } from "@/ipc/generated/contract";
 
 const t = strings.sidebar;
+
+export type SidebarTab = "outline" | "thumbnails" | "layers" | "attachments" | "redactions" | "annotations";
 
 type SidebarProps = {
   outline: OutlineView;
@@ -41,6 +45,13 @@ type SidebarProps = {
   onJumpToAnnotation?: (pageIndex: number, id: AnnotationId) => void;
   /** Whether the view is in the active tab; hidden tabs keep their layout and scroll position (#513). */
   active?: boolean;
+  /** Layer list & toggle handler (B5-05, #442). */
+  layers?: LayersState;
+  /** Incremented when view-only state (such as layer visibility, #442) changes without a new `doc`. */
+  renderVersion?: number;
+  /** Controlled active tab (optional; defaults to internal state). */
+  activeTab?: SidebarTab;
+  onTabChange?: (tab: SidebarTab) => void;
 };
 
 function Message({ children }: { children: string }) {
@@ -65,8 +76,17 @@ export function Sidebar({
   redaction,
   onJumpToAnnotation,
   active = true,
+  layers,
+  renderVersion = 0,
+  activeTab: controlledTab,
+  onTabChange,
 }: SidebarProps) {
-  const [activeTab, setActiveTab] = useState("outline");
+  const [uncontrolledTab, setUncontrolledTab] = useState<SidebarTab>("outline");
+  const activeTab = controlledTab ?? uncontrolledTab;
+  const setActiveTab = (tab: SidebarTab) => {
+    setUncontrolledTab(tab);
+    onTabChange?.(tab);
+  };
 
   return (
     <aside
@@ -76,13 +96,14 @@ export function Sidebar({
     >
       <Tabs
         value={activeTab}
-        onValueChange={(val) => setActiveTab(val as string)}
+        onValueChange={(val) => setActiveTab(val as SidebarTab)}
         defaultValue="outline"
         className="flex min-h-0 flex-1 flex-col gap-0"
       >
-        <TabsList className="m-2 w-[calc(100%-1rem)]">
+        <TabsList className="m-2 grid h-auto w-[calc(100%-1rem)] grid-cols-3 gap-0.5">
           <TabsTrigger value="outline" className="px-1 text-xs sm:text-sm">{t.outlineTab}</TabsTrigger>
           <TabsTrigger value="thumbnails" className="px-1 text-xs sm:text-sm">{t.thumbnailsTab}</TabsTrigger>
+          <TabsTrigger value="layers" className="px-1 text-xs sm:text-sm">{t.layersTab}</TabsTrigger>
           <TabsTrigger value="attachments" className="px-1 text-xs sm:text-sm">{t.attachmentsTab}</TabsTrigger>
           <TabsTrigger value="redactions" className="px-1 text-xs sm:text-sm">{strings.redaction.tab}</TabsTrigger>
           <TabsTrigger value="annotations" className="px-1 text-xs sm:text-sm">{t.annotationsTab}</TabsTrigger>
@@ -125,7 +146,11 @@ export function Sidebar({
             savePages={savePages}
             sensitive={sensitive}
             shown={active}
+            renderVersion={renderVersion}
           />
+        </TabsContent>
+        <TabsContent value="layers" className="min-h-0 flex-1 overflow-auto px-2 pb-2">
+          <LayersPanel layers={layers} />
         </TabsContent>
         <TabsContent value="attachments" className="min-h-0 flex-1 overflow-auto px-2 pb-2">
           <AttachmentsPanel doc={doc} isSensitive={isSensitive} />
