@@ -2270,6 +2270,18 @@ pub async fn run_batch(
         code: ErrorCode::InvalidArgument,
         message: error.to_string(),
     })?;
+    let ocr_language = match &args.operation {
+        BatchOperation::SearchableCopy { language } => {
+            let ocr = app.state::<Arc<Ocr>>();
+            let configured = app.state::<SettingsStore>().get().ocr_language;
+            Some(batch::resolve_ocr_language(
+                ocr.languages(),
+                language.as_deref(),
+                configured.as_deref(),
+            )?)
+        }
+        _ => None,
+    };
     let picture = match &args.operation {
         BatchOperation::Watermark { watermark } => match &watermark.content {
             WatermarkContent::Picture { .. } => {
@@ -2309,12 +2321,20 @@ pub async fn run_batch(
         let running = batches.start(args.request);
         // For the notification area icon and the report, if the window is closed meanwhile.
         let record = RefCell::new(background::Record::default());
+        let ocr_state = app.state::<Arc<Ocr>>();
+        let batch_ocr = ocr_language.as_deref().map(|language| batch::BatchOcr {
+            languages: ocr_state.languages(),
+            language,
+        });
         let report = batch::run(
             &app.state::<Documents>(),
             &files,
             &folder,
             &args.operation,
-            picture.as_deref(),
+            batch::BatchExtras {
+                picture: picture.as_deref(),
+                ocr: batch_ocr,
+            },
             running.stop(),
             &|event| {
                 record.borrow_mut().hear(&event);

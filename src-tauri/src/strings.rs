@@ -198,6 +198,7 @@ pub struct Strings {
     batch_op_compress_images: &'static str,
     batch_op_sanitize: &'static str,
     batch_op_page_marks: &'static str,
+    batch_op_searchable_copy: &'static str,
     bates_range_separator: &'static str,
     pub batch_not_done: &'static str,
     batch_outcome_done_prefix: &'static str,
@@ -210,6 +211,7 @@ pub struct Strings {
     reason_signed: &'static str,
     reason_bates_overflow: &'static str,
     reason_no_page_to_mark: &'static str,
+    reason_no_recognised_text: &'static str,
     reason_not_pdf: &'static str,
     reason_corrupted: &'static str,
     reason_unsupported_encryption: &'static str,
@@ -474,6 +476,7 @@ impl Strings {
             BatchOperation::CompressImages { .. } => self.batch_op_compress_images,
             BatchOperation::Sanitize { .. } => self.batch_op_sanitize,
             BatchOperation::PageMarks { .. } => self.batch_op_page_marks,
+            BatchOperation::SearchableCopy { .. } => self.batch_op_searchable_copy,
         }
     }
 
@@ -543,6 +546,7 @@ impl Strings {
             ErrorCode::Signed => self.reason_signed,
             ErrorCode::BatesOverflow => self.reason_bates_overflow,
             ErrorCode::NoPageToMark => self.reason_no_page_to_mark,
+            ErrorCode::NoRecognisedText => self.reason_no_recognised_text,
             ErrorCode::NotPdf => self.reason_not_pdf,
             ErrorCode::Corrupted => self.reason_corrupted,
             ErrorCode::UnsupportedEncryption => self.reason_unsupported_encryption,
@@ -816,6 +820,7 @@ pub static ZH_TW: Strings = Strings {
     batch_op_compress_images: "壓縮圖片",
     batch_op_sanitize: "分享前淨化",
     batch_op_page_marks: "頁碼與 Bates 編號",
+    batch_op_searchable_copy: "辨識文字並另存為可搜尋的 PDF",
     bates_range_separator: "～",
     batch_not_done: "沒有處理",
     batch_outcome_done_prefix: "完成：",
@@ -828,6 +833,7 @@ pub static ZH_TW: Strings = Strings {
     reason_signed: "有數位簽章的檔案，這樣處理會讓簽章失效",
     reason_bates_overflow: "這個檔案的 Bates 編號超出位數上限",
     reason_no_page_to_mark: "這個檔案沒有要加標記的頁面，或頁面範圍超出它的頁數",
+    reason_no_recognised_text: "沒有可以寫入的辨識文字（沒有掃描頁，或辨識未產出文字）",
     reason_not_pdf: "不是 PDF 檔案",
     reason_corrupted: "檔案已損毀",
     reason_unsupported_encryption: "使用本程式不支援的加密方式",
@@ -1047,6 +1053,7 @@ pub static EN: Strings = Strings {
     batch_op_compress_images: "Compress images",
     batch_op_sanitize: "Sanitize before sharing",
     batch_op_page_marks: "Page numbers and Bates numbering",
+    batch_op_searchable_copy: "Recognize text and save as searchable PDF",
     bates_range_separator: "–",
     batch_not_done: "Not processed",
     batch_outcome_done_prefix: "Done: ",
@@ -1059,6 +1066,7 @@ pub static EN: Strings = Strings {
     reason_signed: "Digitally signed file; processing would invalidate signature",
     reason_bates_overflow: "Bates numbering for this file exceeds digit capacity",
     reason_no_page_to_mark: "This file has no pages to mark, or range exceeds page count",
+    reason_no_recognised_text: "No recognized text to write (no scanned pages, or recognition produced no text)",
     reason_not_pdf: "Not a PDF file",
     reason_corrupted: "File corrupted",
     reason_unsupported_encryption: "Encryption method not supported by this program",
@@ -1795,6 +1803,29 @@ mod tests {
                 error: ErrorCode::NoPageToMark
             }),
             "失敗：這個檔案沒有要加標記的頁面，或頁面範圍超出它的頁數"
+        );
+        let searchable = BatchOperation::SearchableCopy {
+            language: Some("eng".to_owned()),
+        };
+        assert_eq!(
+            ZH_TW.batch_operation_name(&searchable),
+            "辨識文字並另存為可搜尋的 PDF"
+        );
+        assert_eq!(
+            EN.batch_operation_name(&searchable),
+            "Recognize text and save as searchable PDF"
+        );
+        assert_eq!(
+            ZH_TW.batch_outcome(&BatchOutcome::Failed {
+                error: ErrorCode::NoRecognisedText
+            }),
+            "失敗：沒有可以寫入的辨識文字（沒有掃描頁，或辨識未產出文字）"
+        );
+        assert_eq!(
+            EN.batch_outcome(&BatchOutcome::Failed {
+                error: ErrorCode::NoRecognisedText
+            }),
+            "Failed: No recognized text to write (no scanned pages, or recognition produced no text)"
         );
     }
 

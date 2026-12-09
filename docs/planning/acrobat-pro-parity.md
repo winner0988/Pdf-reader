@@ -238,7 +238,7 @@
 | 轉成可以編輯的文字 | 沒有 | — | P2 | |
 | 修正辨識錯的字 | 沒有 | — | P2 | |
 | 歪斜校正、去雜點、相機照片校正 | 沒有 | — | P1 | [#596] |
-| 批次 OCR | 沒有：等 [#416]（ADR 0024） | — | P1 | |
+| 批次 OCR | 有 | — | P1 | [#833] |
 | 從掃描器掃描 | 沒有 | ADR：0031 已接受 | P1 | [#597] |
 
 ## J. 保護與開檔的安全
@@ -420,3 +420,4 @@
 [#598]: https://github.com/winner0988/Pdf-reader/issues/598
 [#599]: https://github.com/winner0988/Pdf-reader/issues/599
 [#600]: https://github.com/winner0988/Pdf-reader/issues/600
+[#833]: https://github.com/winner0988/Pdf-reader/issues/833

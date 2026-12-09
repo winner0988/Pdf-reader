@@ -1615,7 +1615,8 @@ impl Documents {
         folder: &Path,
         name: &str,
         operation: &BatchOperation,
-        picture: Option<&[u8]>,
+        extras: crate::batch::BatchExtras<'_>,
+        stop: &std::sync::atomic::AtomicBool,
     ) -> Result<(String, u64), IpcError> {
         check_file(source)?;
         let mut host = WorkerHost::new(self.worker.clone(), HostConfig::default());
@@ -1623,6 +1624,30 @@ impl Documents {
         let WorkerResponse::Opened { document, .. } = opened else {
             return Err(unexpected("Open"));
         };
+        if let BatchOperation::SearchableCopy { .. } = operation {
+            let ocr_ctx = extras.ocr.ok_or_else(|| IpcError {
+                code: ErrorCode::InvalidArgument,
+                message: "batch searchable copy requires OCR language context".to_owned(),
+            })?;
+            let mut session = BatchOcrHost {
+                host,
+                doc,
+                page_count: u32::try_from(document.pages.len()).unwrap_or(u32::MAX),
+                encrypted: document.encrypted,
+                signed: document.signed,
+                source,
+                folder,
+                name,
+                temporary: None,
+            };
+            let output = crate::batch::run_searchable_file(
+                &mut session,
+                ocr_ctx,
+                stop,
+                crate::batch::BatchOcrConfig::default(),
+            )?;
+            return Ok((output, 0));
+        }
         if document.encrypted {
             return Err(IpcError {
                 code: ErrorCode::Encrypted,
@@ -1691,7 +1716,7 @@ impl Documents {
                 doc,
                 temporary.file(),
                 watermark.clone(),
-                picture.map(|p| p.to_vec()),
+                extras.picture.map(|p| p.to_vec()),
             ),
             // The worker refuses a signed file, as for one document (its signatures would not
             // hold); when its time for the pictures runs out, the rest stay as they are.
@@ -1716,6 +1741,7 @@ impl Documents {
                     self.strings().page_number_parts,
                 ),
             ),
+            BatchOperation::SearchableCopy { .. } => unreachable!("handled above"),
         }
         .map_err(|error| ipc_error(&error))?;
         let (WorkerResponse::Saved { bytes, .. }
@@ -4489,6 +4515,131 @@ impl OcrLink for Link<'_> {
     fn give_up(&mut self) {
         self.document.host.stop();
         self.document.lost = true;
+    }
+}
+
+/// A single batch file's dedicated worker, implementing [`crate::batch::BatchOcrSession`] with
+/// the exact same OCR and `SearchableCopy` requests as an open document (B8-03, ADR 0024).
+struct BatchOcrHost<'a> {
+    host: WorkerHost,
+    doc: DocumentId,
+    page_count: u32,
+    encrypted: bool,
+    signed: bool,
+    source: &'a Path,
+    folder: &'a Path,
+    name: &'a str,
+    temporary: Option<Temporary>,
+}
+
+impl crate::batch::BatchOcrSession for BatchOcrHost<'_> {
+    fn worker_doc(&self) -> DocumentId {
+        self.doc
+    }
+
+    fn page_count(&self) -> u32 {
+        self.page_count
+    }
+
+    fn is_encrypted(&self) -> bool {
+        self.encrypted
+    }
+
+    fn is_signed(&self) -> bool {
+        self.signed
+    }
+
+    fn load_language(&mut self, language: &str, data: Vec<u8>) -> Result<(), IpcError> {
+        match self
+            .host
+            .request(|request| WorkerRequest::OcrLoad {
+                request,
+                language: language.to_owned(),
+                data,
+            })
+            .map_err(|error| ipc_error(&error))?
+        {
+            WorkerResponse::OcrLoaded { .. } => Ok(()),
+            _ => Err(unexpected("OcrLoad")),
+        }
+    }
+
+    fn check_page(&mut self, page_index: u32) -> Result<OcrPageState, IpcError> {
+        let doc = self.doc;
+        match self
+            .host
+            .request(|request| WorkerRequest::OcrPage {
+                request,
+                doc,
+                page_index,
+                max_millis: PAGE_MILLIS,
+            })
+            .map_err(|error| ipc_error(&error))?
+        {
+            WorkerResponse::OcrChecked { state, .. } => Ok(state),
+            _ => Err(unexpected("OcrPage")),
+        }
+    }
+
+    fn poll(&mut self) -> Result<(Vec<OcrFinished>, u32), IpcError> {
+        match self
+            .host
+            .request(|request| WorkerRequest::OcrPoll { request })
+            .map_err(|error| ipc_error(&error))?
+        {
+            WorkerResponse::OcrPolled {
+                finished, waiting, ..
+            } => Ok((finished, waiting)),
+            _ => Err(unexpected("OcrPoll")),
+        }
+    }
+
+    fn stop_ocr(&mut self) -> Result<(), IpcError> {
+        match self
+            .host
+            .request(|request| WorkerRequest::OcrStop { request })
+            .map_err(|error| ipc_error(&error))?
+        {
+            WorkerResponse::OcrStopped { .. } => Ok(()),
+            _ => Err(unexpected("OcrStop")),
+        }
+    }
+
+    fn searchable_copy(&mut self) -> Result<(u64, u32), IpcError> {
+        let temporary = Temporary::new(&self.folder.join(self.name))?;
+        let response = self
+            .host
+            .searchable_copy(self.doc, temporary.file())
+            .map_err(|error| ipc_error(&error))?;
+        let WorkerResponse::Searchable {
+            bytes, added_pages, ..
+        } = response
+        else {
+            return Err(unexpected("SearchableCopy"));
+        };
+        self.temporary = Some(temporary);
+        Ok((bytes, added_pages))
+    }
+
+    fn place_copy(&mut self, bytes: u64) -> Result<String, IpcError> {
+        let mut temporary = self.temporary.take().ok_or_else(|| IpcError {
+            code: ErrorCode::Internal,
+            message: "no temporary file to place".to_owned(),
+        })?;
+        temporary.check(bytes)?;
+        for number in 1..=MAX_COPY_NUMBER {
+            let destination = self.folder.join(crate::batch::numbered(self.name, number));
+            if same_file(self.source, &destination) {
+                continue;
+            }
+            if temporary.place_new(&destination)? {
+                return Ok(display_name(&destination));
+            }
+        }
+        Err(IpcError {
+            code: ErrorCode::Unwritable,
+            message: "every name for the copy is taken".to_owned(),
+        })
     }
 }
 
@@ -10292,7 +10443,7 @@ mod with_worker {
             files,
             folder,
             operation,
-            picture,
+            crate::batch::BatchExtras { picture, ocr: None },
             &stop,
             &|event| events.borrow_mut().push(event),
         );
@@ -11484,6 +11635,124 @@ mod with_worker {
             }
             std::fs::remove_dir_all(&out).ok();
         }
+    }
+
+    #[test]
+    fn a_batch_makes_searchable_copies_of_scanned_files_and_refuses_signed_or_text_only() {
+        use ipc_contract::types::{BatchEvent, BatchOutcome};
+
+        let documents = Documents::new(worker());
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join(crate::ocr_languages::FOLDER_NAME);
+        let languages = crate::ocr_languages::Languages::new(Some(bundled), None);
+        let language = crate::batch::resolve_ocr_language(&languages, Some("eng"), None).unwrap();
+
+        let files = [
+            corpus_path("benign/scanned-text.pdf"),
+            corpus_path("benign/single-page.pdf"),
+            corpus_path("benign/signed.pdf"),
+            corpus_path("benign/encrypted-aes256.pdf"),
+        ];
+        let before: Vec<Vec<u8>> = files
+            .iter()
+            .map(|file| std::fs::read(file).unwrap())
+            .collect();
+        let out = batch_folder("searchable");
+        let operation = BatchOperation::SearchableCopy {
+            language: Some(language.clone()),
+        };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let events = std::cell::RefCell::new(Vec::new());
+        let report = crate::batch::run(
+            &documents,
+            &files,
+            &out,
+            &operation,
+            crate::batch::BatchExtras {
+                picture: None,
+                ocr: Some(crate::batch::BatchOcr {
+                    languages: &languages,
+                    language: &language,
+                }),
+            },
+            &stop,
+            &|event| events.borrow_mut().push(event),
+        );
+        let events = events.into_inner();
+
+        assert_eq!((report.done, report.failed, report.skipped), (1, 3, 0));
+        let outcome = |index: u32| {
+            events
+                .iter()
+                .find_map(|event| match event {
+                    BatchEvent::File { index: at, outcome } if *at == index => {
+                        Some(outcome.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            outcome(0),
+            BatchOutcome::Done {
+                output: "scanned-text（可搜尋）.pdf".to_owned(),
+                bates: None,
+            }
+        );
+        assert_eq!(
+            outcome(1),
+            BatchOutcome::Failed {
+                error: ErrorCode::NoRecognisedText,
+            }
+        );
+        assert_eq!(
+            outcome(2),
+            BatchOutcome::Failed {
+                error: ErrorCode::Signed,
+            }
+        );
+        assert_eq!(
+            outcome(3),
+            BatchOutcome::Failed {
+                error: ErrorCode::Encrypted,
+            }
+        );
+        // Only the searchable copy exists; failed files left no temporary files.
+        assert_eq!(names_in(&out), ["scanned-text（可搜尋）.pdf"]);
+
+        // Open the copy in a fresh worker (without running OCR) and search for recognised text.
+        let copy_path = out.join("scanned-text（可搜尋）.pdf");
+        let copy_info = open_in(&documents, &copy_path);
+        let text = documents.page_text(copy_info.doc, 0).unwrap();
+        assert!(
+            !text.recognised,
+            "text should come from the embedded PDF text layer, not in-memory OCR"
+        );
+        let joined: String = text
+            .lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            joined.to_ascii_uppercase().contains("PRIVACY"),
+            "expected PRIVACY in embedded text layer, got: {joined}"
+        );
+        let found = documents
+            .search_page(copy_info.doc, 0, "PRIVACY", false, 10)
+            .unwrap();
+        assert!(found.has_text, "copy must have an embedded text layer");
+        assert!(
+            !found.hits.is_empty(),
+            "copy must be searchable for PRIVACY"
+        );
+
+        // All original files remain untouched.
+        for (file, bytes) in files.iter().zip(&before) {
+            assert_eq!(&std::fs::read(file).unwrap(), bytes);
+        }
+        std::fs::remove_dir_all(&out).ok();
     }
 
     #[test]

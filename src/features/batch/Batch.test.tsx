@@ -5,11 +5,15 @@ import { describe, expect, it, vi } from "vitest";
 import type { BatchApi } from "@/features/batch/api";
 import { BatchHost } from "@/features/batch/BatchHost";
 import { describeOutcome, reasonFor } from "@/features/batch/messages";
+import type { OcrApi } from "@/features/ocr/api";
+import { languageLabel } from "@/features/ocr/languages";
+import type { SettingsApi } from "@/features/settings/api";
+import { SettingsProvider } from "@/features/settings/SettingsProvider";
 import { demoDocument } from "@/features/shell/demo";
 import type { ShellState } from "@/features/shell/model";
 import { ReaderShell } from "@/features/shell/ReaderShell";
 import { strings } from "@/i18n";
-import type { BatchEvent, BatchOperation, BatchReport } from "@/ipc/generated/contract";
+import type { BatchEvent, BatchOperation, BatchReport, OcrLanguages, Settings } from "@/ipc/generated/contract";
 
 const t = strings.batch;
 const e = strings.encryption;
@@ -37,13 +41,23 @@ function fakeBatchApi() {
   return { api, state };
 }
 
-function renderShell(api?: BatchApi) {
+function renderShell(
+  api?: BatchApi,
+  options?: { ocrApi?: Pick<OcrApi, "languages">; settingsApi?: SettingsApi },
+) {
   const state: ShellState = { kind: "open", document: { ...demoDocument, doc: 5 } };
   const user = userEvent.setup();
-  render(
-    <BatchHost api={api}>
+  const content = (
+    <BatchHost api={api} ocrApi={options?.ocrApi}>
       <ReaderShell state={state} onOpen={vi.fn()} loadingDelayMs={0} />
-    </BatchHost>,
+    </BatchHost>
+  );
+  render(
+    options?.settingsApi ? (
+      <SettingsProvider api={options.settingsApi}>{content}</SettingsProvider>
+    ) : (
+      content
+    ),
   );
   return { user };
 }
@@ -454,6 +468,84 @@ describe("a batch (B3-04)", () => {
     await act(async () => state.fail({ code: "limitExceeded", message: "" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(t.failed);
   });
+
+  it("recognises scanned pages and saves searchable copies with the chosen OCR language (B8-03)", async () => {
+    const installed: OcrLanguages = {
+      languages: [
+        { code: "chi_tra", bundled: true, bytes: 20_000_000n },
+        { code: "eng", bundled: true, bytes: 4_000_000n },
+      ],
+      automatic: "chi_tra",
+    };
+    const ocrApi: Pick<OcrApi, "languages"> = {
+      languages: vi.fn(() => Promise.resolve(installed)),
+    };
+    const settings: Settings = {
+      theme: "system",
+      language: "zh-TW",
+      recordRecentFiles: true,
+      ocrAuto: true,
+      ocrLanguage: "eng",
+      textIndex: false,
+      speechVoiceId: null,
+      speechRate: 1.0,
+    };
+    const settingsApi: SettingsApi = {
+      get: vi.fn(() => Promise.resolve(settings)),
+      set: vi.fn(() => Promise.resolve()),
+    };
+    const { api, state } = fakeBatchApi();
+    const { user } = renderShell(api, { ocrApi, settingsApi });
+    const dialog = await openDialog(user);
+    expect(dialog).not.toHaveTextContent(t.searchableNote);
+
+    await user.click(within(dialog).getByRole("radio", { name: t.searchableCopy }));
+    expect(dialog).toHaveTextContent(t.searchableNote);
+
+    const select = within(dialog).getByLabelText(t.searchableLanguage);
+    await waitFor(() => expect(select).toHaveValue("eng"));
+    expect(select).toHaveTextContent(languageLabel("chi_tra"));
+    expect(select).toHaveTextContent(languageLabel("eng"));
+
+    // Starts with the language from settings by default.
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(api.run.mock.calls[0]![0]).toEqual({ kind: "searchableCopy", language: "eng" });
+
+    act(() => state.onEvent({ kind: "started", files: ["scan.pdf", "text.pdf", "signed.pdf"] }));
+    act(() => {
+      state.onEvent({ kind: "file", index: 0, outcome: { kind: "done", output: "scan（可搜尋）.pdf", bates: null } });
+      state.onEvent({ kind: "file", index: 1, outcome: { kind: "failed", error: "noRecognisedText" } });
+      state.onEvent({ kind: "file", index: 2, outcome: { kind: "failed", error: "signed" } });
+    });
+    const list = within(dialog).getByRole("list", { name: t.filesLabel });
+    expect(list).toHaveTextContent(t.done("scan（可搜尋）.pdf"));
+    expect(list).toHaveTextContent(t.failedFile(t.reasons.noRecognisedText!));
+    expect(list).toHaveTextContent(t.failedFile(t.reasons.signed!));
+    await act(async () => state.finish({ done: 1, failed: 2, skipped: 0 }));
+    await user.click(within(dialog).getByRole("button", { name: t.close }));
+
+    // Reopening resets to settings, and switching to automatic sends null.
+    const reopened = await openDialog(user);
+    await user.click(within(reopened).getByRole("radio", { name: t.searchableCopy }));
+    const reopenedSelect = within(reopened).getByLabelText(t.searchableLanguage);
+    await waitFor(() => expect(reopenedSelect).toHaveValue("eng"));
+    await user.selectOptions(reopenedSelect, "");
+    await user.click(within(reopened).getByRole("button", { name: t.start }));
+    expect(api.run.mock.calls[1]![0]).toEqual({ kind: "searchableCopy", language: null });
+  });
+
+  it("disables starting batch OCR when no OCR language is installed (B8-03)", async () => {
+    const ocrApi: Pick<OcrApi, "languages"> = {
+      languages: vi.fn(() => Promise.resolve({ languages: [], automatic: null })),
+    };
+    const { api } = fakeBatchApi();
+    const { user } = renderShell(api, { ocrApi });
+    const dialog = await openDialog(user);
+    await user.click(within(dialog).getByRole("radio", { name: t.searchableCopy }));
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: t.start })).toBeDisabled());
+    expect(within(dialog).getByRole("status")).toHaveTextContent(t.searchableNoLanguage);
+    expect(within(dialog).getByLabelText(t.searchableLanguage)).toBeDisabled();
+  });
 });
 
 describe("what a batch says of a file", () => {
@@ -462,6 +554,7 @@ describe("what a batch says of a file", () => {
     expect(reasonFor("signed")).toBe(t.reasons.signed);
     expect(reasonFor("batesOverflow")).toBe(t.reasons.batesOverflow);
     expect(reasonFor("noPageToMark")).toBe(t.reasons.noPageToMark);
+    expect(reasonFor("noRecognisedText")).toBe(t.reasons.noRecognisedText);
     expect(reasonFor("diskFull")).toBe(strings.error.messages.diskFull);
     expect(reasonFor("cancelled")).toBe(strings.error.messages.internal);
     expect(describeOutcome(null)).toBe(t.waiting);

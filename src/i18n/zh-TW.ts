@@ -97,6 +97,7 @@ export const strings = {
       speechNoAudioDevice: "找不到可用的音效輸出裝置，無法朗讀。",
       speechUnknownVoice: "找不到所選的語音（可能已被移除），請選擇另一個語音。",
       speechFailed: "無法朗讀文字，請再試一次。",
+      noRecognisedText: "沒有可以寫入的辨識文字（沒有掃描頁，或辨識未產出文字）。",
       internal: "發生未預期的錯誤。",
     } satisfies Record<ErrorCode, string>,
   },
@@ -983,6 +984,11 @@ export const strings = {
     pageMarks: "頁碼與 Bates 編號（與「頁碼與 Bates 編號」相同）",
     pageMarksNote:
       "有數位簽章的檔案會失敗：加上標記後簽章不會成立。Bates 編號跨檔案依序連號，失敗或略過的檔案不佔號碼；位數超出上限時該檔案會失敗。",
+    searchableCopy: "辨識文字並另存為可搜尋的 PDF（與「另存為可搜尋的 PDF」相同）",
+    searchableLanguage: "辨識語言",
+    searchableNote:
+      "只辨識沒有文字層的掃描頁，已有文字層的頁面維持原樣；直書的行不寫入文字層。有數位簽章的檔案會失敗，沒有任何一頁寫入文字層時不產生副本。文字辨識比其他批次操作慢。",
+    searchableNoLanguage: "尚未安裝 OCR 語言資料，請先在設定中匯入語言資料。",
     watermarkType: "類型",
     watermarkText: "文字",
     watermarkPicture: "圖片",
@@ -1050,6 +1056,7 @@ export const strings = {
       signed: "有數位簽章的檔案，這樣處理會讓簽章失效",
       batesOverflow: "這個檔案的 Bates 編號超出位數上限",
       noPageToMark: "這個檔案沒有要加標記的頁面，或頁面範圍超出它的頁數",
+      noRecognisedText: "沒有可以寫入的辨識文字（沒有掃描頁，或辨識未產出文字）",
     } as Partial<Record<ErrorCode, string>>,
     failed: "無法開始批次處理，請再試一次。",
   },

@@ -312,7 +312,7 @@ export type PageMarksCopyArgs = { doc: DocumentId, marks: PageMarks, };
  * each is written to the folder the user chooses; no file is changed. An operation with fields
  * has those only: any other field is rejected.
  */
-export type BatchOperation = { "kind": "removeMetadata" } | { "kind": "encrypt", openPassword: Password | null, permissionsPassword: Password | null, restrictions: Restrictions, } | { "kind": "removeExif" } | { "kind": "watermark", watermark: Watermark, } | { "kind": "compressImages", quality: ImageQuality, maxSide: number | null, } | { "kind": "sanitize", options: SanitizeOptions, } | { "kind": "pageMarks", marks: PageMarks, };
+export type BatchOperation = { "kind": "removeMetadata" } | { "kind": "encrypt", openPassword: Password | null, permissionsPassword: Password | null, restrictions: Restrictions, } | { "kind": "removeExif" } | { "kind": "watermark", watermark: Watermark, } | { "kind": "compressImages", quality: ImageQuality, maxSide: number | null, } | { "kind": "sanitize", options: SanitizeOptions, } | { "kind": "pageMarks", marks: PageMarks, } | { "kind": "searchableCopy", language: string | null, };
 
 /**
  * Arguments of `run_batch` (B3-04): what to do, never to which files or where; the main process
@@ -1849,7 +1849,7 @@ edges: Array<number>, };
 /**
  * Error codes the frontend maps to localized messages.
  */
-export type ErrorCode = "unknownDocument" | "invalidArgument" | "cancelled" | "notPdf" | "corrupted" | "encrypted" | "unsupportedEncryption" | "notAllowed" | "unreadable" | "tooLarge" | "limitExceeded" | "workerCrashed" | "workerTimeout" | "protocolViolation" | "readOnly" | "diskFull" | "fileInUse" | "changedOnDisk" | "unwritable" | "signed" | "fontUnavailable" | "fontInvalid" | "fontNotTrueType" | "fontVariable" | "fontColour" | "fontNotEmbeddable" | "fontMissingGlyphs" | "textNotSupported" | "networkFailed" | "credentialsUnavailable" | "pictureNotCleaned" | "batesOverflow" | "noPageToMark" | "certificateUnreadable" | "certificateExpired" | "certificateNotYetValid" | "certificateNotForSigning" | "signatureTooLarge" | "signatureNotValid" | "certificateUnavailable" | "signatureImageUnavailable" | "speechNoVoices" | "speechNoAudioDevice" | "speechUnknownVoice" | "speechFailed" | "internal";
+export type ErrorCode = "unknownDocument" | "invalidArgument" | "cancelled" | "notPdf" | "corrupted" | "encrypted" | "unsupportedEncryption" | "notAllowed" | "unreadable" | "tooLarge" | "limitExceeded" | "workerCrashed" | "workerTimeout" | "protocolViolation" | "readOnly" | "diskFull" | "fileInUse" | "changedOnDisk" | "unwritable" | "signed" | "fontUnavailable" | "fontInvalid" | "fontNotTrueType" | "fontVariable" | "fontColour" | "fontNotEmbeddable" | "fontMissingGlyphs" | "textNotSupported" | "networkFailed" | "credentialsUnavailable" | "pictureNotCleaned" | "batesOverflow" | "noPageToMark" | "certificateUnreadable" | "certificateExpired" | "certificateNotYetValid" | "certificateNotForSigning" | "signatureTooLarge" | "signatureNotValid" | "certificateUnavailable" | "signatureImageUnavailable" | "speechNoVoices" | "speechNoAudioDevice" | "speechUnknownVoice" | "speechFailed" | "noRecognisedText" | "internal";
 
 /**
  * Rejection value of every command. `message` is for logs and must not contain paths or
