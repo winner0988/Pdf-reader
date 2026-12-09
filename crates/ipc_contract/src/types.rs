@@ -1405,6 +1405,67 @@ pub struct RedactionSummary {
     pub fields: u32,
 }
 
+/// One of the ten read-only PDF accessibility checks (B8-04, Issue #834).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AccessibilityCheckId {
+    /// 1. Tagged PDF: catalog has `/StructTreeRoot` and `/MarkInfo /Marked` is true.
+    Tagged,
+    /// 2. Document title: Info or XMP has a title and `/ViewerPreferences /DisplayDocTitle` is true.
+    Title,
+    /// 3. Document language: catalog `/Lang` is a non-empty string.
+    Language,
+    /// 4. Extractable text: no scanned pages (image-only pages without text).
+    ExtractableText,
+    /// 5. Figure alt text: `/Figure` structure elements have `/Alt` or `/ActualText`.
+    FigureAltText,
+    /// 6. Bookmarks: documents with more than 20 pages have an outline.
+    Bookmarks,
+    /// 7. Accessibility permissions: encrypted documents allow content extraction for accessibility (`/P` bit 10).
+    Permissions,
+    /// 8. Form field descriptions: form fields have `/TU` (tooltip).
+    FormFieldDescriptions,
+    /// 9. Tab order: pages with annotations or fields set `/Tabs` to `/S`.
+    TabOrder,
+    /// 10. Table headers: `/Table` structure elements contain at least one `/TH` descendant.
+    TableHeaders,
+}
+
+/// Outcome of one accessibility check (B8-04, Issue #834).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AccessibilityStatus {
+    Pass,
+    Fail,
+    NotApplicable,
+    Unchecked,
+}
+
+/// Result of one accessibility check (B8-04, Issue #834).
+///
+/// Contains only status, count, and bounded 0-based page numbers — never any text, title,
+/// alt text, language code, or field name from the document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessibilityCheckItem {
+    pub id: AccessibilityCheckId,
+    pub status: AccessibilityStatus,
+    /// Failing items or pages found (up to the traversal limit); 0 unless `status` is `Fail`.
+    pub count: u32,
+    /// Distinct ascending 0-based page numbers where failures occurred, up to `MAX_ACCESSIBILITY_PAGES`.
+    pub pages: Vec<u32>,
+    /// True when more failing pages existed than `MAX_ACCESSIBILITY_PAGES`.
+    pub pages_truncated: bool,
+}
+
+/// Read-only accessibility check report for an open PDF document (B8-04, Issue #834).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessibilityReport {
+    /// Exactly ten items, one for each [`AccessibilityCheckId`] in canonical order.
+    pub items: Vec<AccessibilityCheckItem>,
+}
+
 /// Category of personal data detected in the document (Issue #302).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

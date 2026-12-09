@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use ipc_contract::frame::encode;
 use ipc_contract::types::{
+    AccessibilityCheckId, AccessibilityCheckItem, AccessibilityReport, AccessibilityStatus,
     AnnotationId, AnnotationKind, AnnotationSummary, AnnotationSummaryItem, AnnotationSummaryKind,
     AttachmentId, AttachmentSource, BatesMark, BlockedAction, BookmarkId, Certification,
     CreateKind, DocumentFontEntry, DocumentFonts, DocumentId, DocumentPermissions, EditableLine,
@@ -245,6 +246,83 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 pages: 2,
                 annotations: 1,
                 fields: 1,
+            },
+        },
+        WorkerResponse::AccessibilityReport {
+            request,
+            report: AccessibilityReport {
+                items: vec![
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::Tagged,
+                        status: AccessibilityStatus::Pass,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::Title,
+                        status: AccessibilityStatus::Pass,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::Language,
+                        status: AccessibilityStatus::Pass,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::ExtractableText,
+                        status: AccessibilityStatus::Fail,
+                        count: 1,
+                        pages: vec![0],
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::FigureAltText,
+                        status: AccessibilityStatus::NotApplicable,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::Bookmarks,
+                        status: AccessibilityStatus::NotApplicable,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::Permissions,
+                        status: AccessibilityStatus::Pass,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::FormFieldDescriptions,
+                        status: AccessibilityStatus::NotApplicable,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::TabOrder,
+                        status: AccessibilityStatus::NotApplicable,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::TableHeaders,
+                        status: AccessibilityStatus::Unchecked,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                ],
             },
         },
         WorkerResponse::PersonalDataMatches {
@@ -1280,6 +1358,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             edit: WorkerEdit::ApplyRedactions,
         },
         WorkerRequest::SummariseRedactions { request, doc },
+        WorkerRequest::CheckAccessibility { request, doc },
         WorkerRequest::Edit {
             request,
             doc,

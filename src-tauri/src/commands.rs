@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use ipc_contract::limits::{MAX_BATCH_FILES, MAX_CREATE_SOURCES};
 use ipc_contract::types::{
-    AddSignatureImageArgs, AnnotationId, AnnotationSummary, AnnotationSummaryFormat,
+    AccessibilityReport, AddSignatureImageArgs, AnnotationId, AnnotationSummary,
+    AnnotationSummaryFormat,
     AnnotationSummaryOutcome, AttachmentId, AttachmentInfo, BatchArgs, BatchEvent, BatchOperation,
     BatchReport, CaptureProtection, CompareExportFormat, CompareTextArgs, CompareTextResult,
     CompressArgs, CompressResult, CreateKind, CreateResult, DecryptArgs, DocumentFonts, DocumentId,
@@ -1072,6 +1073,16 @@ pub async fn get_redaction_summary(
     doc: DocumentId,
 ) -> Result<RedactionSummary, IpcError> {
     blocking(move || app.state::<Documents>().redaction_summary(doc)).await
+}
+
+/// Runs the ten read-only accessibility checks on an open document (B8-04, Issue #834).
+/// Returns only statuses, counts, and bounded 0-based page numbers — never document text.
+#[tauri::command]
+pub async fn check_accessibility(
+    app: AppHandle,
+    doc: DocumentId,
+) -> Result<AccessibilityReport, IpcError> {
+    blocking(move || app.state::<Documents>().check_accessibility(doc)).await
 }
 
 /// Finds personal data matching `query` in `doc` (Issue #302).

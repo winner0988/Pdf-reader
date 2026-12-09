@@ -302,6 +302,17 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     },
                 })
             }
+            WorkerRequest::CheckAccessibility { request, doc } => Some(match documents.get(&doc) {
+                None => error(
+                    request,
+                    WorkerErrorCode::UnknownDocument,
+                    "unknown document",
+                ),
+                Some(document) => match document.accessibility_check() {
+                    Ok(report) => WorkerResponse::AccessibilityReport { request, report },
+                    Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                },
+            }),
             WorkerRequest::FindPersonalData {
                 request,
                 doc,

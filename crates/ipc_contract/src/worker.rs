@@ -10,7 +10,8 @@ use zeroize::Zeroize;
 
 use crate::PROTOCOL_VERSION;
 use crate::types::{
-    AnnotationId, AnnotationSummary, AttachmentId, AttachmentSource, BatesMark, BookmarkId,
+    AccessibilityReport, AnnotationId, AnnotationSummary, AttachmentId, AttachmentSource,
+    BatesMark, BookmarkId,
     CalloutLine, CreateKind, CropMargins, DocumentFonts, DocumentId, DocumentPermissions, Edit,
     ErrorCode, FieldId, FindPersonalDataQuery, FontRefusal, FormField, HeaderFooterMarks,
     HighlightColor, HighlightMark, ImageQuality, InkColor, InkWidth, LayersResult, LinkId,
@@ -1212,6 +1213,12 @@ pub enum WorkerRequest {
         request: RequestId,
         doc: DocumentId,
     },
+    /// Runs the ten read-only accessibility checks on `doc` as currently held in memory
+    /// (B8-04, Issue #834). Answered by `AccessibilityReport`.
+    CheckAccessibility {
+        request: RequestId,
+        doc: DocumentId,
+    },
     /// Finds personal data matching `query` in `doc` (Issue #302). Answered by `PersonalDataMatches`.
     FindPersonalData {
         request: RequestId,
@@ -1683,6 +1690,11 @@ pub enum WorkerResponse {
     RedactionSummary {
         request: RequestId,
         summary: RedactionSummary,
+    },
+    /// `CheckAccessibility` is answered (B8-04, Issue #834).
+    AccessibilityReport {
+        request: RequestId,
+        report: AccessibilityReport,
     },
     /// `FindPersonalData` is answered (Issue #302).
     PersonalDataMatches {
@@ -2501,6 +2513,32 @@ mod tests {
         assert_eq!(
             postcard::from_bytes::<WorkerResponse>(&bytes).unwrap(),
             response
+        );
+        let accessibility_req = WorkerRequest::CheckAccessibility {
+            request: RequestId(11),
+            doc: DocumentId(2),
+        };
+        let bytes = postcard::to_allocvec(&accessibility_req).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<WorkerRequest>(&bytes).unwrap(),
+            accessibility_req
+        );
+        let accessibility_resp = WorkerResponse::AccessibilityReport {
+            request: RequestId(11),
+            report: AccessibilityReport {
+                items: vec![crate::types::AccessibilityCheckItem {
+                    id: crate::types::AccessibilityCheckId::Tagged,
+                    status: crate::types::AccessibilityStatus::Fail,
+                    count: 1,
+                    pages: Vec::new(),
+                    pages_truncated: false,
+                }],
+            },
+        };
+        let bytes = postcard::to_allocvec(&accessibility_resp).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<WorkerResponse>(&bytes).unwrap(),
+            accessibility_resp
         );
         let saved = WorkerResponse::Saved {
             request: RequestId(10),
