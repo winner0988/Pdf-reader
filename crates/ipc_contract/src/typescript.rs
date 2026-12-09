@@ -432,10 +432,7 @@ pub fn bindings() -> String {
             "accessibilityCheckCount",
             ACCESSIBILITY_CHECK_COUNT.to_string(),
         ),
-        (
-            "maxAccessibilityPages",
-            MAX_ACCESSIBILITY_PAGES.to_string(),
-        ),
+        ("maxAccessibilityPages", MAX_ACCESSIBILITY_PAGES.to_string()),
         ("protocolVersion", crate::PROTOCOL_VERSION.to_string()),
     ];
     out.push_str(

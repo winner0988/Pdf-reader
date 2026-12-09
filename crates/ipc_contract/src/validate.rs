@@ -15,25 +15,24 @@ use crate::text::{
     is_forbidden_label_char, is_invisible_format, is_note_text, is_web_address,
 };
 use crate::types::{
-    AccessibilityCheckItem, AccessibilityReport, AccessibilityStatus,
-    AddSignatureImageArgs, AnnotationKind, AnnotationSummary, AnnotationSummaryItem,
-    AnnotationSummaryKind, AttachmentInfo, AttachmentSource, BatchArgs, BatchOperation,
-    CalloutLine, CompareTextArgs, CompareTextResult, CompressArgs, CropMargins, DecryptArgs,
-    DocumentFontEntry, DocumentFonts, DocumentInfo, DocumentProperties, Edit, EditArgs,
-    EncryptArgs, ExportArgs, ExportCompareTextArgs, ExportFormat, FindPersonalDataQuery,
-    FindingKind, FontImport, FontInfo, FormField, IndexSearchArgs, IndexSearchEvent, IndexSnippet,
-    IpcError, LayerEntry, LayerEntryKind, LayersResult, LineEnds, LinkTarget, NewLinkTarget,
-    OcrLanguages, OcrProgress, OpenEvent, OutlineItem, OutlineResult, PageAnnotation, PageLink,
-    PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize,
-    PageText, Password, PdfDate, PersonalDataMatch, PersonalDataMatches, Point,
-    PrepareSignatureStampArgs, PrepareTextBoxArgs, Quad, RasterRegion, RecentFile, Rect,
-    RedactionSummary, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, Restrictions, Rotation,
-    SanitizeArgs, SanitizeOptions, SanitizeReport, SanitizeResult, SaveAttachmentResult,
-    SearchArgs, SearchHit, SearchableCopyArgs, SecurityReport, SensitiveArgs, SensitiveFile,
-    Settings, Shape, SignArgs, SignatureImageArgs, SignatureInfo, SignatureReport, SignatureStatus,
-    SigningFileKey, SigningKey, SpeakArgs, TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine,
-    ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockSourceArgs, Watermark, WatermarkContent,
-    WatermarkPages,
+    AccessibilityCheckItem, AccessibilityReport, AccessibilityStatus, AddSignatureImageArgs,
+    AnnotationKind, AnnotationSummary, AnnotationSummaryItem, AnnotationSummaryKind,
+    AttachmentInfo, AttachmentSource, BatchArgs, BatchOperation, CalloutLine, CompareTextArgs,
+    CompareTextResult, CompressArgs, CropMargins, DecryptArgs, DocumentFontEntry, DocumentFonts,
+    DocumentInfo, DocumentProperties, Edit, EditArgs, EncryptArgs, ExportArgs,
+    ExportCompareTextArgs, ExportFormat, FindPersonalDataQuery, FindingKind, FontImport, FontInfo,
+    FormField, IndexSearchArgs, IndexSearchEvent, IndexSnippet, IpcError, LayerEntry,
+    LayerEntryKind, LayersResult, LineEnds, LinkTarget, NewLinkTarget, OcrLanguages, OcrProgress,
+    OpenEvent, OutlineItem, OutlineResult, PageAnnotation, PageLink, PageMarkPages,
+    PageMarkPosition, PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize, PageText, Password,
+    PdfDate, PersonalDataMatch, PersonalDataMatches, Point, PrepareSignatureStampArgs,
+    PrepareTextBoxArgs, Quad, RasterRegion, RecentFile, Rect, RedactionSummary, RemoveFontArgs,
+    RemoveLanguageArgs, RenderPageArgs, Restrictions, Rotation, SanitizeArgs, SanitizeOptions,
+    SanitizeReport, SanitizeResult, SaveAttachmentResult, SearchArgs, SearchHit,
+    SearchableCopyArgs, SecurityReport, SensitiveArgs, SensitiveFile, Settings, Shape, SignArgs,
+    SignatureImageArgs, SignatureInfo, SignatureReport, SignatureStatus, SigningFileKey,
+    SigningKey, SpeakArgs, TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine, ToggleLayerArgs,
+    UndoArgs, UnlockArgs, UnlockSourceArgs, Watermark, WatermarkContent, WatermarkPages,
 };
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedTextStyle,
@@ -9487,4 +9486,5 @@ mod tests {
         let mut dup_id = valid_report();
         dup_id.items[9].id = AccessibilityCheckId::Tagged;
         assert!(dup_id.validate().is_err());
-    }}
+    }
+}

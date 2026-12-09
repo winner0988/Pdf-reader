@@ -79,7 +79,10 @@ fn corpus_accessibility_fail_fails_all_ten_checks_with_exact_counts_and_pages() 
     assert_eq!(figure.pages, vec![2]);
 
     assert_eq!(find_item(&report, AccessibilityCheckId::Bookmarks).count, 1);
-    assert_eq!(find_item(&report, AccessibilityCheckId::Permissions).count, 1);
+    assert_eq!(
+        find_item(&report, AccessibilityCheckId::Permissions).count,
+        1
+    );
 
     let fields = find_item(&report, AccessibilityCheckId::FormFieldDescriptions);
     assert_eq!(fields.count, 1);
@@ -112,7 +115,12 @@ fn sandboxed_worker_handles_check_accessibility_request() {
         .expect("check accessibility pass");
     match resp {
         WorkerResponse::AccessibilityReport { report, .. } => {
-            assert!(report.items.iter().all(|i| i.status == AccessibilityStatus::Pass));
+            assert!(
+                report
+                    .items
+                    .iter()
+                    .all(|i| i.status == AccessibilityStatus::Pass)
+            );
         }
         other => panic!("expected AccessibilityReport, got {other:?}"),
     }
@@ -128,7 +136,12 @@ fn sandboxed_worker_handles_check_accessibility_request() {
         .expect("check accessibility fail");
     match resp {
         WorkerResponse::AccessibilityReport { report, .. } => {
-            assert!(report.items.iter().all(|i| i.status == AccessibilityStatus::Fail));
+            assert!(
+                report
+                    .items
+                    .iter()
+                    .all(|i| i.status == AccessibilityStatus::Fail)
+            );
         }
         other => panic!("expected AccessibilityReport, got {other:?}"),
     }

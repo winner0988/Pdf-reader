@@ -185,11 +185,7 @@ fn fail_doc(id: AccessibilityCheckId) -> AccessibilityCheckItem {
     }
 }
 
-fn fail_with_pages(
-    id: AccessibilityCheckId,
-    count: u32,
-    pages: PageSet,
-) -> AccessibilityCheckItem {
+fn fail_with_pages(id: AccessibilityCheckId, count: u32, pages: PageSet) -> AccessibilityCheckItem {
     let (pages, pages_truncated) = pages.into_parts();
     AccessibilityCheckItem {
         id,
@@ -284,8 +280,7 @@ fn xmp_has_title(bytes: &[u8]) -> bool {
 /// non-whitespace character remains.
 fn xml_inner_has_non_whitespace_text(inner: &str) -> bool {
     let mut in_tag = false;
-    let mut chars = inner.chars().peekable();
-    while let Some(c) = chars.next() {
+    for c in inner.chars() {
         if in_tag {
             if c == '>' {
                 in_tag = false;
@@ -339,16 +334,14 @@ fn resolve_role(
 }
 
 fn page_index_of(obj: &PdfObject, page_map: &HashMap<i32, u32>) -> Option<u32> {
-    indirect_num(obj).ok()?.and_then(|n| page_map.get(&n).copied())
+    indirect_num(obj)
+        .ok()?
+        .and_then(|n| page_map.get(&n).copied())
 }
 
 /// Inspects direct `/K` children (such as `/MCR` or `/OBJR` dicts) to find a `/Pg` page index when
 /// the structure element itself has none.
-fn first_k_page(
-    elem: &PdfObject,
-    page_map: &HashMap<i32, u32>,
-    max_scan: usize,
-) -> Option<u32> {
+fn first_k_page(elem: &PdfObject, page_map: &HashMap<i32, u32>, max_scan: usize) -> Option<u32> {
     let k = elem.get_dict("K").ok()??;
     if k.is_dict().ok()? {
         return k
@@ -740,10 +733,10 @@ impl PdfDocument {
                 if nodes > limits.max_acroform_nodes || depth > limits.max_acroform_depth {
                     return Err(LimitOrErr::Exceeded);
                 }
-                if let Some(num) = indirect_num(&node)? {
-                    if seen_widgets.contains(&num) || !visited_nodes.insert(num) {
-                        continue;
-                    }
+                if let Some(num) = indirect_num(&node)?
+                    && (seen_widgets.contains(&num) || !visited_nodes.insert(num))
+                {
+                    continue;
                 }
                 if !node.is_dict()? {
                     continue;
@@ -1065,10 +1058,10 @@ fn walk_structure_tree(
                 page: table_page,
             });
             next_table = Some(tid);
-        } else if role.as_slice() == b"TH" {
-            if let Some(tid) = current_table {
-                tables[tid].has_th = true;
-            }
+        } else if role.as_slice() == b"TH"
+            && let Some(tid) = current_table
+        {
+            tables[tid].has_th = true;
         }
 
         if let Some(tid) = current_table
@@ -1111,7 +1104,11 @@ fn walk_structure_tree(
     } else if missing_alt == 0 {
         pass(AccessibilityCheckId::FigureAltText)
     } else {
-        fail_with_pages(AccessibilityCheckId::FigureAltText, missing_alt, figure_pages)
+        fail_with_pages(
+            AccessibilityCheckId::FigureAltText,
+            missing_alt,
+            figure_pages,
+        )
     };
 
     let check_tables = if tables.is_empty() {
@@ -1130,7 +1127,11 @@ fn walk_structure_tree(
         if missing_tables == 0 {
             pass(AccessibilityCheckId::TableHeaders)
         } else {
-            fail_with_pages(AccessibilityCheckId::TableHeaders, missing_tables, table_pages)
+            fail_with_pages(
+                AccessibilityCheckId::TableHeaders,
+                missing_tables,
+                table_pages,
+            )
         }
     };
 
@@ -1254,32 +1255,54 @@ mod tests {
         let untagged = simple_text_pdf(1, "", None, |_, _, _| String::new());
         let doc = PdfDocument::from_bytes(&untagged).unwrap();
         let report = doc.accessibility_check().unwrap();
-        assert_eq!(item(&report, AccessibilityCheckId::Tagged).status, AccessibilityStatus::Fail);
-        assert_eq!(item(&report, AccessibilityCheckId::TableHeaders).status, AccessibilityStatus::NotApplicable);
+        assert_eq!(
+            item(&report, AccessibilityCheckId::Tagged).status,
+            AccessibilityStatus::Fail
+        );
+        assert_eq!(
+            item(&report, AccessibilityCheckId::TableHeaders).status,
+            AccessibilityStatus::NotApplicable
+        );
 
         // Has /StructTreeRoot but /MarkInfo /Marked is false: fails
         let mut pdf = RawPdf::new();
         let cat = pdf.reserve();
         let pages = pdf.reserve();
-        let p0 = pdf.add(format!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"));
+        let p0 = pdf.add(format!(
+            "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"
+        ));
         let st = pdf.add("<< /Type /StructTreeRoot /K [] >>");
-        pdf.set(pages, format!("<< /Type /Pages /Kids [{p0} 0 R] /Count 1 >>"));
+        pdf.set(
+            pages,
+            format!("<< /Type /Pages /Kids [{p0} 0 R] /Count 1 >>"),
+        );
         pdf.set(cat, format!("<< /Type /Catalog /Pages {pages} 0 R /StructTreeRoot {st} 0 R /MarkInfo << /Marked false >> >>"));
         let doc = PdfDocument::from_bytes(&pdf.build(cat, None)).unwrap();
         let report = doc.accessibility_check().unwrap();
-        assert_eq!(item(&report, AccessibilityCheckId::Tagged).status, AccessibilityStatus::Fail);
+        assert_eq!(
+            item(&report, AccessibilityCheckId::Tagged).status,
+            AccessibilityStatus::Fail
+        );
 
         // Both present and /Marked true: passes
         let mut pdf = RawPdf::new();
         let cat = pdf.reserve();
         let pages = pdf.reserve();
-        let p0 = pdf.add(format!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"));
+        let p0 = pdf.add(format!(
+            "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"
+        ));
         let st = pdf.add("<< /Type /StructTreeRoot /K [] >>");
-        pdf.set(pages, format!("<< /Type /Pages /Kids [{p0} 0 R] /Count 1 >>"));
+        pdf.set(
+            pages,
+            format!("<< /Type /Pages /Kids [{p0} 0 R] /Count 1 >>"),
+        );
         pdf.set(cat, format!("<< /Type /Catalog /Pages {pages} 0 R /StructTreeRoot {st} 0 R /MarkInfo << /Marked true >> >>"));
         let doc = PdfDocument::from_bytes(&pdf.build(cat, None)).unwrap();
         let report = doc.accessibility_check().unwrap();
-        assert_eq!(item(&report, AccessibilityCheckId::Tagged).status, AccessibilityStatus::Pass);
+        assert_eq!(
+            item(&report, AccessibilityCheckId::Tagged).status,
+            AccessibilityStatus::Pass
+        );
     }
 
     #[test]
@@ -1291,13 +1314,25 @@ mod tests {
             Some("My Accessible Doc"),
             |_, _, _| String::new(),
         );
-        let report = PdfDocument::from_bytes(&bytes).unwrap().accessibility_check().unwrap();
-        assert_eq!(item(&report, AccessibilityCheckId::Title).status, AccessibilityStatus::Pass);
+        let report = PdfDocument::from_bytes(&bytes)
+            .unwrap()
+            .accessibility_check()
+            .unwrap();
+        assert_eq!(
+            item(&report, AccessibilityCheckId::Title).status,
+            AccessibilityStatus::Pass
+        );
 
         // Info title without DisplayDocTitle -> Fail
         let bytes = simple_text_pdf(1, "", Some("My Doc"), |_, _, _| String::new());
-        let report = PdfDocument::from_bytes(&bytes).unwrap().accessibility_check().unwrap();
-        assert_eq!(item(&report, AccessibilityCheckId::Title).status, AccessibilityStatus::Fail);
+        let report = PdfDocument::from_bytes(&bytes)
+            .unwrap()
+            .accessibility_check()
+            .unwrap();
+        assert_eq!(
+            item(&report, AccessibilityCheckId::Title).status,
+            AccessibilityStatus::Fail
+        );
 
         // DisplayDocTitle true but no title -> Fail
         let bytes = simple_text_pdf(
@@ -1306,41 +1341,76 @@ mod tests {
             None,
             |_, _, _| String::new(),
         );
-        let report = PdfDocument::from_bytes(&bytes).unwrap().accessibility_check().unwrap();
-        assert_eq!(item(&report, AccessibilityCheckId::Title).status, AccessibilityStatus::Fail);
+        let report = PdfDocument::from_bytes(&bytes)
+            .unwrap()
+            .accessibility_check()
+            .unwrap();
+        assert_eq!(
+            item(&report, AccessibilityCheckId::Title).status,
+            AccessibilityStatus::Fail
+        );
 
         // XMP dc:title only + DisplayDocTitle true -> Pass
         let mut pdf = RawPdf::new();
         let cat = pdf.reserve();
         let pages = pdf.reserve();
-        let p0 = pdf.add(format!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"));
+        let p0 = pdf.add(format!(
+            "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"
+        ));
         let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">XMP Title</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"#;
         let meta = pdf.add(format!(
             "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream",
             xmp.len()
         ));
-        pdf.set(pages, format!("<< /Type /Pages /Kids [{p0} 0 R] /Count 1 >>"));
+        pdf.set(
+            pages,
+            format!("<< /Type /Pages /Kids [{p0} 0 R] /Count 1 >>"),
+        );
         pdf.set(
             cat,
             format!("<< /Type /Catalog /Pages {pages} 0 R /Metadata {meta} 0 R /ViewerPreferences << /DisplayDocTitle true >> >>"),
         );
-        let report = PdfDocument::from_bytes(&pdf.build(cat, None)).unwrap().accessibility_check().unwrap();
-        assert_eq!(item(&report, AccessibilityCheckId::Title).status, AccessibilityStatus::Pass);
+        let report = PdfDocument::from_bytes(&pdf.build(cat, None))
+            .unwrap()
+            .accessibility_check()
+            .unwrap();
+        assert_eq!(
+            item(&report, AccessibilityCheckId::Title).status,
+            AccessibilityStatus::Pass
+        );
     }
 
     #[test]
     fn check_3_language_pass_and_fail() {
         let pass_bytes = simple_text_pdf(1, " /Lang (zh-TW)", None, |_, _, _| String::new());
-        let report = PdfDocument::from_bytes(&pass_bytes).unwrap().accessibility_check().unwrap();
-        assert_eq!(item(&report, AccessibilityCheckId::Language).status, AccessibilityStatus::Pass);
+        let report = PdfDocument::from_bytes(&pass_bytes)
+            .unwrap()
+            .accessibility_check()
+            .unwrap();
+        assert_eq!(
+            item(&report, AccessibilityCheckId::Language).status,
+            AccessibilityStatus::Pass
+        );
 
         let empty_bytes = simple_text_pdf(1, " /Lang (   )", None, |_, _, _| String::new());
-        let report = PdfDocument::from_bytes(&empty_bytes).unwrap().accessibility_check().unwrap();
-        assert_eq!(item(&report, AccessibilityCheckId::Language).status, AccessibilityStatus::Fail);
+        let report = PdfDocument::from_bytes(&empty_bytes)
+            .unwrap()
+            .accessibility_check()
+            .unwrap();
+        assert_eq!(
+            item(&report, AccessibilityCheckId::Language).status,
+            AccessibilityStatus::Fail
+        );
 
         let missing_bytes = simple_text_pdf(1, "", None, |_, _, _| String::new());
-        let report = PdfDocument::from_bytes(&missing_bytes).unwrap().accessibility_check().unwrap();
-        assert_eq!(item(&report, AccessibilityCheckId::Language).status, AccessibilityStatus::Fail);
+        let report = PdfDocument::from_bytes(&missing_bytes)
+            .unwrap()
+            .accessibility_check()
+            .unwrap();
+        assert_eq!(
+            item(&report, AccessibilityCheckId::Language).status,
+            AccessibilityStatus::Fail
+        );
     }
 
     #[test]
@@ -1378,7 +1448,10 @@ mod tests {
 
         // Text-only document passes.
         let text_bytes = simple_text_pdf(2, "", None, |_, _, _| String::new());
-        let report = PdfDocument::from_bytes(&text_bytes).unwrap().accessibility_check().unwrap();
+        let report = PdfDocument::from_bytes(&text_bytes)
+            .unwrap()
+            .accessibility_check()
+            .unwrap();
         assert_eq!(
             item(&report, AccessibilityCheckId::ExtractableText).status,
             AccessibilityStatus::Pass
@@ -1391,14 +1464,27 @@ mod tests {
         let mut pdf = RawPdf::new();
         let cat = pdf.reserve();
         let pages = pdf.reserve();
-        let p0 = pdf.add(format!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"));
-        let p1 = pdf.add(format!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"));
-        let f_alt = pdf.add(format!("<< /Type /StructElem /S /Figure /Pg {p0} 0 R /Alt (Chart) >>"));
-        let f_actual = pdf.add(format!("<< /Type /StructElem /S /Figure /Pg {p0} 0 R /ActualText (Logo) >>"));
+        let p0 = pdf.add(format!(
+            "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"
+        ));
+        let p1 = pdf.add(format!(
+            "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"
+        ));
+        let f_alt = pdf.add(format!(
+            "<< /Type /StructElem /S /Figure /Pg {p0} 0 R /Alt (Chart) >>"
+        ));
+        let f_actual = pdf.add(format!(
+            "<< /Type /StructElem /S /Figure /Pg {p0} 0 R /ActualText (Logo) >>"
+        ));
         let f_missing = pdf.add(format!("<< /Type /StructElem /S /Figure /Pg {p1} 0 R >>"));
-        let doc_elem = pdf.add(format!("<< /Type /StructElem /S /Document /K [{f_alt} 0 R {f_actual} 0 R {f_missing} 0 R] >>"));
+        let doc_elem = pdf.add(format!(
+            "<< /Type /StructElem /S /Document /K [{f_alt} 0 R {f_actual} 0 R {f_missing} 0 R] >>"
+        ));
         let st = pdf.add(format!("<< /Type /StructTreeRoot /K {doc_elem} 0 R >>"));
-        pdf.set(pages, format!("<< /Type /Pages /Kids [{p0} 0 R {p1} 0 R] /Count 2 >>"));
+        pdf.set(
+            pages,
+            format!("<< /Type /Pages /Kids [{p0} 0 R {p1} 0 R] /Count 2 >>"),
+        );
         pdf.set(cat, format!("<< /Type /Catalog /Pages {pages} 0 R /StructTreeRoot {st} 0 R /MarkInfo << /Marked true >> >>"));
 
         let doc = PdfDocument::from_bytes(&pdf.build(cat, None)).unwrap();
@@ -1412,10 +1498,17 @@ mod tests {
         let mut pdf2 = RawPdf::new();
         let cat = pdf2.reserve();
         let pages = pdf2.reserve();
-        let p0 = pdf2.add(format!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"));
-        let f_actual = pdf2.add(format!("<< /Type /StructElem /S /Figure /Pg {p0} 0 R /ActualText (Logo text) >>"));
+        let p0 = pdf2.add(format!(
+            "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"
+        ));
+        let f_actual = pdf2.add(format!(
+            "<< /Type /StructElem /S /Figure /Pg {p0} 0 R /ActualText (Logo text) >>"
+        ));
         let st = pdf2.add(format!("<< /Type /StructTreeRoot /K {f_actual} 0 R >>"));
-        pdf2.set(pages, format!("<< /Type /Pages /Kids [{p0} 0 R] /Count 1 >>"));
+        pdf2.set(
+            pages,
+            format!("<< /Type /Pages /Kids [{p0} 0 R] /Count 1 >>"),
+        );
         pdf2.set(cat, format!("<< /Type /Catalog /Pages {pages} 0 R /StructTreeRoot {st} 0 R /MarkInfo << /Marked true >> >>"));
         let doc2 = PdfDocument::from_bytes(&pdf2.build(cat, None)).unwrap();
         let report2 = doc2.accessibility_check().unwrap();
@@ -1430,7 +1523,10 @@ mod tests {
     fn check_6_bookmarks_threshold_20_pages() {
         // 20 pages without outline -> NotApplicable
         let bytes20 = simple_text_pdf(20, "", None, |_, _, _| String::new());
-        let report = PdfDocument::from_bytes(&bytes20).unwrap().accessibility_check().unwrap();
+        let report = PdfDocument::from_bytes(&bytes20)
+            .unwrap()
+            .accessibility_check()
+            .unwrap();
         assert_eq!(
             item(&report, AccessibilityCheckId::Bookmarks).status,
             AccessibilityStatus::NotApplicable
@@ -1438,7 +1534,10 @@ mod tests {
 
         // 21 pages without outline -> Fail
         let bytes21 = simple_text_pdf(21, "", None, |_, _, _| String::new());
-        let report = PdfDocument::from_bytes(&bytes21).unwrap().accessibility_check().unwrap();
+        let report = PdfDocument::from_bytes(&bytes21)
+            .unwrap()
+            .accessibility_check()
+            .unwrap();
         assert_eq!(
             item(&report, AccessibilityCheckId::Bookmarks).status,
             AccessibilityStatus::Fail
@@ -1449,15 +1548,38 @@ mod tests {
         let cat = pdf.reserve();
         let pages = pdf.reserve();
         let p_nums: Vec<usize> = (0..21)
-            .map(|_| pdf.add(format!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>")))
+            .map(|_| {
+                pdf.add(format!(
+                    "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"
+                ))
+            })
             .collect();
         let outlines = pdf.reserve();
-        let first = pdf.add(format!("<< /Title (Chapter 1) /Parent {outlines} 0 R /Dest [{} 0 R /Fit] >>", p_nums[0]));
-        pdf.set(outlines, format!("<< /Type /Outlines /First {first} 0 R /Last {first} 0 R /Count 1 >>"));
-        let kids = p_nums.iter().map(|n| format!("{n} 0 R")).collect::<Vec<_>>().join(" ");
-        pdf.set(pages, format!("<< /Type /Pages /Kids [{kids}] /Count 21 >>"));
-        pdf.set(cat, format!("<< /Type /Catalog /Pages {pages} 0 R /Outlines {outlines} 0 R >>"));
-        let report = PdfDocument::from_bytes(&pdf.build(cat, None)).unwrap().accessibility_check().unwrap();
+        let first = pdf.add(format!(
+            "<< /Title (Chapter 1) /Parent {outlines} 0 R /Dest [{} 0 R /Fit] >>",
+            p_nums[0]
+        ));
+        pdf.set(
+            outlines,
+            format!("<< /Type /Outlines /First {first} 0 R /Last {first} 0 R /Count 1 >>"),
+        );
+        let kids = p_nums
+            .iter()
+            .map(|n| format!("{n} 0 R"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        pdf.set(
+            pages,
+            format!("<< /Type /Pages /Kids [{kids}] /Count 21 >>"),
+        );
+        pdf.set(
+            cat,
+            format!("<< /Type /Catalog /Pages {pages} 0 R /Outlines {outlines} 0 R >>"),
+        );
+        let report = PdfDocument::from_bytes(&pdf.build(cat, None))
+            .unwrap()
+            .accessibility_check()
+            .unwrap();
         assert_eq!(
             item(&report, AccessibilityCheckId::Bookmarks).status,
             AccessibilityStatus::Pass
@@ -1468,15 +1590,20 @@ mod tests {
     fn check_7_permissions_encrypted_bit10() {
         // Unencrypted -> Pass
         let plain = simple_text_pdf(1, "", None, |_, _, _| String::new());
-        let report = PdfDocument::from_bytes(&plain).unwrap().accessibility_check().unwrap();
+        let report = PdfDocument::from_bytes(&plain)
+            .unwrap()
+            .accessibility_check()
+            .unwrap();
         assert_eq!(
             item(&report, AccessibilityCheckId::Permissions).status,
             AccessibilityStatus::Pass
         );
 
         // Encrypted corpus file with bit 10 set (ALL_PERMISSIONS) -> Pass
-        let corpus_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
-        let allow_bytes = std::fs::read(corpus_dir.join("benign/restricted-no-copy-no-print.pdf")).unwrap();
+        let corpus_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
+        let allow_bytes =
+            std::fs::read(corpus_dir.join("benign/restricted-no-copy-no-print.pdf")).unwrap();
         let allow_doc = PdfDocument::open(&allow_bytes, None).unwrap();
         let allow_report = allow_doc.accessibility_check().unwrap();
         assert_eq!(
@@ -1510,7 +1637,10 @@ mod tests {
     fn check_8_and_9_form_field_tu_and_tab_order() {
         // Document with no fields and no annotations -> both NotApplicable
         let bare = simple_text_pdf(1, "", None, |_, _, _| String::new());
-        let report = PdfDocument::from_bytes(&bare).unwrap().accessibility_check().unwrap();
+        let report = PdfDocument::from_bytes(&bare)
+            .unwrap()
+            .accessibility_check()
+            .unwrap();
         assert_eq!(
             item(&report, AccessibilityCheckId::FormFieldDescriptions).status,
             AccessibilityStatus::NotApplicable
@@ -1536,7 +1666,10 @@ mod tests {
                 format!(" /Annots [{w} 0 R] /Tabs /R")
             }
         });
-        let report = PdfDocument::from_bytes(&bytes).unwrap().accessibility_check().unwrap();
+        let report = PdfDocument::from_bytes(&bytes)
+            .unwrap()
+            .accessibility_check()
+            .unwrap();
         let f = item(&report, AccessibilityCheckId::FormFieldDescriptions);
         assert_eq!(f.status, AccessibilityStatus::Fail);
         assert_eq!(f.count, 1);
@@ -1559,7 +1692,10 @@ mod tests {
             );
             format!(" /Annots [{widget} 0 R] /Tabs /S")
         });
-        let report = PdfDocument::from_bytes(&bytes_pass).unwrap().accessibility_check().unwrap();
+        let report = PdfDocument::from_bytes(&bytes_pass)
+            .unwrap()
+            .accessibility_check()
+            .unwrap();
         assert_eq!(
             item(&report, AccessibilityCheckId::FormFieldDescriptions).status,
             AccessibilityStatus::Pass
@@ -1576,23 +1712,39 @@ mod tests {
         let mut pdf = RawPdf::new();
         let cat = pdf.reserve();
         let pages = pdf.reserve();
-        let p0 = pdf.add(format!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"));
-        let p1 = pdf.add(format!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"));
+        let p0 = pdf.add(format!(
+            "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"
+        ));
+        let p1 = pdf.add(format!(
+            "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"
+        ));
 
         let th = pdf.add(format!("<< /Type /StructElem /S /TH /Pg {p0} 0 R >>"));
         let tr1 = pdf.add(format!("<< /Type /StructElem /S /TR /K [{th} 0 R] >>"));
-        let t1 = pdf.add(format!("<< /Type /StructElem /S /Table /Pg {p0} 0 R /K [{tr1} 0 R] >>"));
+        let t1 = pdf.add(format!(
+            "<< /Type /StructElem /S /Table /Pg {p0} 0 R /K [{tr1} 0 R] >>"
+        ));
 
         let td = pdf.add(format!("<< /Type /StructElem /S /TD /Pg {p1} 0 R >>"));
         let tr2 = pdf.add(format!("<< /Type /StructElem /S /TR /K [{td} 0 R] >>"));
-        let t2 = pdf.add(format!("<< /Type /StructElem /S /Table /Pg {p1} 0 R /K [{tr2} 0 R] >>"));
+        let t2 = pdf.add(format!(
+            "<< /Type /StructElem /S /Table /Pg {p1} 0 R /K [{tr2} 0 R] >>"
+        ));
 
-        let root_elem = pdf.add(format!("<< /Type /StructElem /S /Document /K [{t1} 0 R {t2} 0 R] >>"));
+        let root_elem = pdf.add(format!(
+            "<< /Type /StructElem /S /Document /K [{t1} 0 R {t2} 0 R] >>"
+        ));
         let st = pdf.add(format!("<< /Type /StructTreeRoot /K {root_elem} 0 R >>"));
-        pdf.set(pages, format!("<< /Type /Pages /Kids [{p0} 0 R {p1} 0 R] /Count 2 >>"));
+        pdf.set(
+            pages,
+            format!("<< /Type /Pages /Kids [{p0} 0 R {p1} 0 R] /Count 2 >>"),
+        );
         pdf.set(cat, format!("<< /Type /Catalog /Pages {pages} 0 R /StructTreeRoot {st} 0 R /MarkInfo << /Marked true >> >>"));
 
-        let report = PdfDocument::from_bytes(&pdf.build(cat, None)).unwrap().accessibility_check().unwrap();
+        let report = PdfDocument::from_bytes(&pdf.build(cat, None))
+            .unwrap()
+            .accessibility_check()
+            .unwrap();
         let tbl = item(&report, AccessibilityCheckId::TableHeaders);
         assert_eq!(tbl.status, AccessibilityStatus::Fail);
         assert_eq!(tbl.count, 1);
@@ -1604,14 +1756,27 @@ mod tests {
         let mut pdf = RawPdf::new();
         let cat = pdf.reserve();
         let pages = pdf.reserve();
-        let p0 = pdf.add(format!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"));
+        let p0 = pdf.add(format!(
+            "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"
+        ));
         let a = pdf.reserve();
         let b = pdf.reserve();
         // Cycle: a -> b -> a, with a valid /Figure carrying /Alt on b.
-        pdf.set(a, format!("<< /Type /StructElem /S /Document /K [{b} 0 R] >>"));
-        pdf.set(b, format!("<< /Type /StructElem /S /Figure /Pg {p0} 0 R /Alt (Cycle fig) /K [{a} 0 R] >>"));
+        pdf.set(
+            a,
+            format!("<< /Type /StructElem /S /Document /K [{b} 0 R] >>"),
+        );
+        pdf.set(
+            b,
+            format!(
+                "<< /Type /StructElem /S /Figure /Pg {p0} 0 R /Alt (Cycle fig) /K [{a} 0 R] >>"
+            ),
+        );
         let st = pdf.add(format!("<< /Type /StructTreeRoot /K {a} 0 R >>"));
-        pdf.set(pages, format!("<< /Type /Pages /Kids [{p0} 0 R] /Count 1 >>"));
+        pdf.set(
+            pages,
+            format!("<< /Type /Pages /Kids [{p0} 0 R] /Count 1 >>"),
+        );
         pdf.set(cat, format!("<< /Type /Catalog /Pages {pages} 0 R /StructTreeRoot {st} 0 R /MarkInfo << /Marked true >> >>"));
 
         let doc = PdfDocument::from_bytes(&pdf.build(cat, None)).unwrap();
@@ -1629,13 +1794,18 @@ mod tests {
         let mut pdf = RawPdf::new();
         let cat = pdf.reserve();
         let pages = pdf.reserve();
-        let p0 = pdf.add(format!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"));
+        let p0 = pdf.add(format!(
+            "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"
+        ));
         let mut child = pdf.add(format!("<< /Type /StructElem /S /Figure /Pg {p0} 0 R >>"));
         for _ in 0..6 {
             child = pdf.add(format!("<< /Type /StructElem /S /Sect /K {child} 0 R >>"));
         }
         let st = pdf.add(format!("<< /Type /StructTreeRoot /K {child} 0 R >>"));
-        pdf.set(pages, format!("<< /Type /Pages /Kids [{p0} 0 R] /Count 1 >>"));
+        pdf.set(
+            pages,
+            format!("<< /Type /Pages /Kids [{p0} 0 R] /Count 1 >>"),
+        );
         pdf.set(
             cat,
             format!(
@@ -1652,13 +1822,31 @@ mod tests {
         };
         let report = doc.accessibility_check_with(tight).unwrap();
         // Structure-tree checks hit the limit -> Unchecked
-        assert_eq!(item(&report, AccessibilityCheckId::FigureAltText).status, AccessibilityStatus::Unchecked);
-        assert_eq!(item(&report, AccessibilityCheckId::TableHeaders).status, AccessibilityStatus::Unchecked);
+        assert_eq!(
+            item(&report, AccessibilityCheckId::FigureAltText).status,
+            AccessibilityStatus::Unchecked
+        );
+        assert_eq!(
+            item(&report, AccessibilityCheckId::TableHeaders).status,
+            AccessibilityStatus::Unchecked
+        );
         // Other checks still finish cleanly!
-        assert_eq!(item(&report, AccessibilityCheckId::Tagged).status, AccessibilityStatus::Pass);
-        assert_eq!(item(&report, AccessibilityCheckId::Title).status, AccessibilityStatus::Pass);
-        assert_eq!(item(&report, AccessibilityCheckId::Language).status, AccessibilityStatus::Pass);
-        assert_eq!(item(&report, AccessibilityCheckId::Permissions).status, AccessibilityStatus::Pass);
+        assert_eq!(
+            item(&report, AccessibilityCheckId::Tagged).status,
+            AccessibilityStatus::Pass
+        );
+        assert_eq!(
+            item(&report, AccessibilityCheckId::Title).status,
+            AccessibilityStatus::Pass
+        );
+        assert_eq!(
+            item(&report, AccessibilityCheckId::Language).status,
+            AccessibilityStatus::Pass
+        );
+        assert_eq!(
+            item(&report, AccessibilityCheckId::Permissions).status,
+            AccessibilityStatus::Pass
+        );
     }
 
     #[test]
@@ -1693,7 +1881,10 @@ mod tests {
             "<< /Type /StructElem /S /Figure /Pg {p0} 0 R /Alt ({sentinel_alt}) >>"
         ));
         let st = pdf.add(format!("<< /Type /StructTreeRoot /K {fig} 0 R >>"));
-        pdf.set(pages, format!("<< /Type /Pages /Kids [{p0} 0 R] /Count 1 >>"));
+        pdf.set(
+            pages,
+            format!("<< /Type /Pages /Kids [{p0} 0 R] /Count 1 >>"),
+        );
         pdf.set(
             cat,
             format!(
@@ -1716,7 +1907,10 @@ mod tests {
         // Save bytes after check: must be identical (read-only!)
         let mut after = Vec::new();
         doc.doc.write_to(&mut after).unwrap();
-        assert_eq!(before, after, "accessibility_check must not mutate any PDF object");
+        assert_eq!(
+            before, after,
+            "accessibility_check must not mutate any PDF object"
+        );
 
         // Serialized report must not contain any document content
         let json = serde_json::to_string(&report).unwrap();
@@ -1741,16 +1935,25 @@ mod tests {
         let mut pdf = RawPdf::new();
         let cat = pdf.reserve();
         let pages = pdf.reserve();
-        let p0 = pdf.add(format!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"));
+        let p0 = pdf.add(format!(
+            "<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 612 792] >>"
+        ));
         let fig = pdf.add(format!("<< /Type /StructElem /S /MyFig /Pg {p0} 0 R >>"));
         let hdr = pdf.add(format!("<< /Type /StructElem /S /MyHdr /Pg {p0} 0 R >>"));
         let tr = pdf.add(format!("<< /Type /StructElem /S /TR /K [{hdr} 0 R] >>"));
-        let tbl = pdf.add(format!("<< /Type /StructElem /S /MyTbl /Pg {p0} 0 R /K [{tr} 0 R] >>"));
-        let doc_elem = pdf.add(format!("<< /Type /StructElem /S /Document /K [{fig} 0 R {tbl} 0 R] >>"));
+        let tbl = pdf.add(format!(
+            "<< /Type /StructElem /S /MyTbl /Pg {p0} 0 R /K [{tr} 0 R] >>"
+        ));
+        let doc_elem = pdf.add(format!(
+            "<< /Type /StructElem /S /Document /K [{fig} 0 R {tbl} 0 R] >>"
+        ));
         let st = pdf.add(format!(
             "<< /Type /StructTreeRoot /RoleMap << /MyFig /Figure /MyTbl /Table /MyHdr /TH >> /K {doc_elem} 0 R >>"
         ));
-        pdf.set(pages, format!("<< /Type /Pages /Kids [{p0} 0 R] /Count 1 >>"));
+        pdf.set(
+            pages,
+            format!("<< /Type /Pages /Kids [{p0} 0 R] /Count 1 >>"),
+        );
         pdf.set(cat, format!("<< /Type /Catalog /Pages {pages} 0 R /StructTreeRoot {st} 0 R /MarkInfo << /Marked true >> >>"));
         let doc = PdfDocument::from_bytes(&pdf.build(cat, None)).unwrap();
         let report = doc.accessibility_check().unwrap();
@@ -1758,7 +1961,10 @@ mod tests {
         assert_eq!(f.status, AccessibilityStatus::Fail);
         assert_eq!(f.count, 1);
         assert_eq!(f.pages, vec![0]);
-        assert_eq!(item(&report, AccessibilityCheckId::TableHeaders).status, AccessibilityStatus::Pass);
+        assert_eq!(
+            item(&report, AccessibilityCheckId::TableHeaders).status,
+            AccessibilityStatus::Pass
+        );
 
         // Page list cap: 5 pages with bad /Tabs, max_listed_pages = 3
         let bytes5 = simple_text_pdf(5, "", None, |_, pdf, page_num| {
@@ -1784,12 +1990,20 @@ mod tests {
         let bytes21 = simple_text_pdf(21, "", None, |_, _, _| String::new());
         let mut doc21 = PdfDocument::from_bytes(&bytes21).unwrap();
         assert_eq!(
-            item(&doc21.accessibility_check().unwrap(), AccessibilityCheckId::Bookmarks).status,
+            item(
+                &doc21.accessibility_check().unwrap(),
+                AccessibilityCheckId::Bookmarks
+            )
+            .status,
             AccessibilityStatus::Fail
         );
         doc21.add_bookmark(None, 0, "Chapter 1", 0).unwrap();
         assert_eq!(
-            item(&doc21.accessibility_check().unwrap(), AccessibilityCheckId::Bookmarks).status,
+            item(
+                &doc21.accessibility_check().unwrap(),
+                AccessibilityCheckId::Bookmarks
+            )
+            .status,
             AccessibilityStatus::Pass
         );
     }

@@ -2148,7 +2148,6 @@ export const strings: Strings = {
         "pdf/ua",
         "tagged",
         "alt text",
-        "無障礙檢查",
       ],
     },
   },

@@ -11,18 +11,17 @@ use zeroize::Zeroize;
 use crate::PROTOCOL_VERSION;
 use crate::types::{
     AccessibilityReport, AnnotationId, AnnotationSummary, AttachmentId, AttachmentSource,
-    BatesMark, BookmarkId,
-    CalloutLine, CreateKind, CropMargins, DocumentFonts, DocumentId, DocumentPermissions, Edit,
-    ErrorCode, FieldId, FindPersonalDataQuery, FontRefusal, FormField, HeaderFooterMarks,
-    HighlightColor, HighlightMark, ImageQuality, InkColor, InkWidth, LayersResult, LinkId,
-    MergeSourceId, NewLinkTarget, OutlineResult, PageAnnotation, PageCorner, PageLink,
-    PageMarkPages, PageMarkPosition, PageMarks, PageMarksError, PageNumberFormat, PageNumberMark,
-    PageSize, PageText, Password, PdfDate, PersonalDataMatches, Point, RasterRegion, Rect,
-    RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb, Rotation, SanitizeOptions,
-    SanitizeReport, SearchHit, SearchableSkippedPage, SecurityReport, Shape, SignatureReport,
-    SourceId, StampImageId, StampName, TextBoxInfo, TextBoxModelId, TextBoxStyle, TextLine,
-    TextMarkKind, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace, format_bates_value,
-    resolve_marked_pages,
+    BatesMark, BookmarkId, CalloutLine, CreateKind, CropMargins, DocumentFonts, DocumentId,
+    DocumentPermissions, Edit, ErrorCode, FieldId, FindPersonalDataQuery, FontRefusal, FormField,
+    HeaderFooterMarks, HighlightColor, HighlightMark, ImageQuality, InkColor, InkWidth,
+    LayersResult, LinkId, MergeSourceId, NewLinkTarget, OutlineResult, PageAnnotation, PageCorner,
+    PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksError, PageNumberFormat,
+    PageNumberMark, PageSize, PageText, Password, PdfDate, PersonalDataMatches, Point,
+    RasterRegion, Rect, RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb, Rotation,
+    SanitizeOptions, SanitizeReport, SearchHit, SearchableSkippedPage, SecurityReport, Shape,
+    SignatureReport, SourceId, StampImageId, StampName, TextBoxInfo, TextBoxModelId, TextBoxStyle,
+    TextLine, TextMarkKind, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
+    format_bates_value, resolve_marked_pages,
 };
 
 /// An attachment of a document as reported by the worker (B3-20, ADR 0025).

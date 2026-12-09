@@ -21,10 +21,9 @@ use ipc_contract::raster::{check_region, encode_raster, fit_scale};
 use ipc_contract::text::{clean_display_text, is_web_address};
 use ipc_contract::types::{
     AccessibilityReport, AnnotationId, AnnotationSummary, AttachmentId, AttachmentInfo,
-    AttachmentSource,
-    BatchOperation, BlockedAction, Certification, CompressResult, CreateKind, CreateResult,
-    DocumentFonts, DocumentId, DocumentInfo, DocumentPermissions, DocumentProperties, Edit,
-    EditArgs, ErrorCode, FindPersonalDataQuery, FontInfo, FormField, ImageQuality, IpcError,
+    AttachmentSource, BatchOperation, BlockedAction, Certification, CompressResult, CreateKind,
+    CreateResult, DocumentFonts, DocumentId, DocumentInfo, DocumentPermissions, DocumentProperties,
+    Edit, EditArgs, ErrorCode, FindPersonalDataQuery, FontInfo, FormField, ImageQuality, IpcError,
     LayersResult, LinkArgs, LinkPreview, LinkTarget, MarkCheck, NewLinkTarget, NotRemembered,
     OpenEvent, OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksError, PageSize,
     PageText, PagesSource, Password, PersonalDataMatches, PreparedTextBox, Recovery,
@@ -2367,9 +2366,10 @@ impl Documents {
     /// Validates that every reported page index is within the document's page count.
     pub fn check_accessibility(&self, doc: DocumentId) -> Result<AccessibilityReport, IpcError> {
         self.with_document(doc, |document| {
-            let page_count = document.info.page_count;
-            let response = request(document, |request, doc| {
-                WorkerRequest::CheckAccessibility { request, doc }
+            let page_count = document.info.pages.len() as u32;
+            let response = request(document, |request, doc| WorkerRequest::CheckAccessibility {
+                request,
+                doc,
             })?;
             let WorkerResponse::AccessibilityReport { report, .. } = response else {
                 return Err(unexpected_on(document, "CheckAccessibility"));
