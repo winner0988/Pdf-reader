@@ -321,6 +321,27 @@ export const strings: Strings = {
     redactionVerified: "Saved, redacted and verified: the written file contains no text and no removed characters in redacted areas.",
     redactionFailed: (places: number) =>
       `Saved, but redaction failed verification (${places === 1 ? "1 place" : `${places} places`}): the file may still contain redacted content. Please do not share this file yet; use "Save As" and verify again.`,
+    redactionAltTextFailed: (places: number) =>
+      `Saved, but redaction failed verification (${places === 1 ? "1 place" : `${places} places`} in alternate text): the file's alternate text (descriptions read by screen readers) may still contain redacted content. Please do not share this file yet; use "Save As" and verify again.`,
+    redactionAltTextUnchecked:
+      'Saved, but redaction could not be verified: there is too much alternate text or the structure is too complex to finish reading, so it cannot be reported as verified. Please do not share this file yet; use "Save As" and verify again.',
+    redactionCombinedFailed: (places: number, altTextPlaces: number, altTextUnchecked: boolean) => {
+      const reasons: string[] = [];
+      if (places > 0) {
+        reasons.push(
+          `page text may still contain redacted content (${places === 1 ? "1 place" : `${places} places`})`,
+        );
+      }
+      if (altTextPlaces > 0) {
+        reasons.push(
+          `alternate text (descriptions read by screen readers) may still contain redacted content (${altTextPlaces === 1 ? "1 place" : `${altTextPlaces} places`})`,
+        );
+      }
+      if (altTextUnchecked) {
+        reasons.push("there is too much alternate text or the structure is too complex to finish reading");
+      }
+      return `Saved, but redaction failed verification: ${reasons.join("; ")}. Please do not share this file yet; use "Save As" and verify again.`;
+    },
     failedTitle: "Could not save",
     keptChanges: "Changes remain here and have not been lost.",
     trySaveAs: "You can use \"Save As\" to save to a different file instead.",

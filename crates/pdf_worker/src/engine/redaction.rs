@@ -15,13 +15,16 @@ use ipc_contract::types::{Rect, RedactionCheck, RedactionSummary};
 use mupdf::TextPageFlags;
 use mupdf::color::AnnotationColor;
 use mupdf::pdf::{
-    Encryption, PdfAnnotationType, PdfObject, PdfPage, PdfRedactImageMethod,
-    PdfRedactLineArtMethod, PdfRedactOptions, PdfRedactTextMethod, PdfWriteOptions,
+    Encryption, PdfAnnotationType, PdfDocument as MuPdfDocument, PdfObject, PdfPage,
+    PdfRedactImageMethod, PdfRedactLineArtMethod, PdfRedactOptions, PdfRedactTextMethod,
+    PdfWriteOptions,
 };
 use zeroize::Zeroizing;
 
 use super::annotations::binding_rect;
-use super::redaction_alt_text::{ResourceWalk, check_alt_text_limits, strip_parent_tree};
+use super::redaction_alt_text::{
+    AltTextScan, ResourceWalk, check_alt_text_limits, collect_alt_text, strip_parent_tree,
+};
 use super::{EngineError, PdfDocument, write_limited};
 
 /// How the areas are applied (ADR 0016, the POC's options): a black box where something was
@@ -211,12 +214,23 @@ impl PdfDocument {
     }
 
     /// What reading `bytes` (the document just written) again finds of what applying the
-    /// redactions removed since the last save (B2-20, ADR 0016): each redacted area that still has
-    /// text on its page, and each area's removed words (of `MIN_CHECKED_CHARS` letters and more)
-    /// that the file's text still has anywhere. A page that was removed since has no area to
-    /// check. An encrypted document is written again without its encryption, in memory only, to
-    /// be read: the worker keeps no password; the objects are the same.
+    /// redactions removed since the last save (B2-20, ADR 0016, ADR 0038): each redacted area
+    /// that still has text on its page, each area's removed words (of `MIN_CHECKED_CHARS` letters
+    /// and more) that the file's text or object-level alternate text still has anywhere, and each
+    /// redacted page whose named `/Resources /Properties` still carry `/ActualText`, `/Alt`, or
+    /// `/E`. Inline `BDC`/`DP` content-stream dictionaries are not read yet (#803). A page that
+    /// was removed since has no area to check. An encrypted document is written again without its
+    /// encryption, in memory only, to be read: the worker keeps no password; the objects are the
+    /// same.
     pub(super) fn check_removed(&self, bytes: &[u8]) -> Result<RedactionCheck, EngineError> {
+        self.check_removed_with(bytes, collect_alt_text)
+    }
+
+    fn check_removed_with(
+        &self,
+        bytes: &[u8],
+        collect: impl FnOnce(&MuPdfDocument, u32, &[u32]) -> Result<AltTextScan, EngineError>,
+    ) -> Result<RedactionCheck, EngineError> {
         let reread = match PdfDocument::open(bytes, None) {
             Err(EngineError::Encrypted) => {
                 let mut options = PdfWriteOptions::default();
@@ -235,11 +249,13 @@ impl PdfDocument {
         }
         let count = reread.page_count()?;
         let mut places = 0u32;
+        let mut redacted_pages_set = HashSet::new();
         for removed in &self.removed.areas {
             let Some(&index) = index_of.get(&removed.page) else {
                 continue;
             };
             if index < count {
+                redacted_pages_set.insert(index);
                 let page = reread.pdf_page(index)?;
                 let left = text_in_areas(&page, &[removed.area])?;
                 if left.iter().any(|text| !text.trim().is_empty()) {
@@ -253,51 +269,29 @@ impl PdfDocument {
             all.push_str(&page_words(&page)?);
             all.push(' ');
         }
-        let all_collapsed = Zeroizing::new(collapse(&all));
-        let all_no_spaces: Zeroizing<String> =
-            Zeroizing::new(all.chars().filter(|c| !c.is_whitespace()).collect());
+        places = places.saturating_add(count_removed_matches(&all, &self.removed.areas));
 
-        // Standalone marks: checked piece by piece against collapsed text.
-        for removed in &self.removed.areas {
-            if removed.group.is_some() {
-                continue;
-            }
-            let words = Zeroizing::new(collapse(&removed.text));
-            if words.chars().filter(|c| !c.is_whitespace()).count() >= MIN_CHECKED_CHARS
-                && all_collapsed.contains(words.as_str())
-            {
-                places += 1;
-            }
-        }
+        // Read object-level alternate text from the same reopened document (ADR 0038, #803):
+        // named `/Resources /Properties` on every page and all structure elements under
+        // `/StructTreeRoot /K` and `/ParentTree`. Inline `BDC`/`DP` content-stream dictionaries
+        // are not read yet (#803; waiting for the read-only content-filter wrapper in the fork).
+        let mut redacted_pages: Vec<u32> = redacted_pages_set.into_iter().collect();
+        redacted_pages.sort_unstable();
+        let (alt_text_places, alt_text_unchecked) =
+            match collect(&reread.doc, count, &redacted_pages) {
+                Ok(alt) => (
+                    alt.redacted_pages_with_property_keys
+                        .saturating_add(count_removed_matches(&alt.text, &self.removed.areas)),
+                    alt.unchecked,
+                ),
+                Err(_) => (0, true),
+            };
 
-        // Grouped marks: segments joined in addition order, all whitespace stripped, checked as one.
-        let mut groups: HashMap<u64, Vec<(usize, &Zeroizing<String>)>> = HashMap::new();
-        for removed in &self.removed.areas {
-            if let Some((group_id, seg_idx)) = removed.group {
-                groups
-                    .entry(group_id)
-                    .or_default()
-                    .push((seg_idx, &removed.text));
-            }
-        }
-        for (_group_id, mut segments) in groups {
-            segments.sort_by_key(|(seg_idx, _)| *seg_idx);
-            let mut combined = Zeroizing::new(String::new());
-            for (_, text) in segments {
-                for c in text.chars() {
-                    if !c.is_whitespace() {
-                        combined.push(c);
-                    }
-                }
-            }
-            if combined.chars().count() >= MIN_CHECKED_CHARS
-                && all_no_spaces.contains(combined.as_str())
-            {
-                places += 1;
-            }
-        }
-
-        Ok(RedactionCheck { places })
+        Ok(RedactionCheck {
+            places,
+            alt_text_places,
+            alt_text_unchecked,
+        })
     }
 
     /// Forgets what applying the redactions removed: the file that was checked has taken the
@@ -451,6 +445,62 @@ fn page_words(page: &PdfPage) -> Result<Zeroizing<String>, EngineError> {
 /// `text` with every run of white space made one space, and none at either end.
 fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Counts how many standalone removed marks (collapsed, at least `MIN_CHECKED_CHARS` non-space
+/// chars) and grouped removed marks (joined in order with all whitespace stripped, at least
+/// `MIN_CHECKED_CHARS` chars) still appear in `haystack`.
+fn count_removed_matches(haystack: &str, areas: &[RemovedArea]) -> u32 {
+    if haystack.trim().is_empty() {
+        return 0;
+    }
+    let haystack_collapsed = Zeroizing::new(collapse(haystack));
+    let haystack_no_spaces: Zeroizing<String> =
+        Zeroizing::new(haystack.chars().filter(|c| !c.is_whitespace()).collect());
+
+    let mut matches = 0u32;
+
+    // Standalone marks: checked piece by piece against collapsed text.
+    for removed in areas {
+        if removed.group.is_some() {
+            continue;
+        }
+        let words = Zeroizing::new(collapse(&removed.text));
+        if words.chars().filter(|c| !c.is_whitespace()).count() >= MIN_CHECKED_CHARS
+            && haystack_collapsed.contains(words.as_str())
+        {
+            matches = matches.saturating_add(1);
+        }
+    }
+
+    // Grouped marks: segments joined in addition order, all whitespace stripped, checked as one.
+    let mut groups: HashMap<u64, Vec<(usize, &Zeroizing<String>)>> = HashMap::new();
+    for removed in areas {
+        if let Some((group_id, seg_idx)) = removed.group {
+            groups
+                .entry(group_id)
+                .or_default()
+                .push((seg_idx, &removed.text));
+        }
+    }
+    for (_group_id, mut segments) in groups {
+        segments.sort_by_key(|(seg_idx, _)| *seg_idx);
+        let mut combined = Zeroizing::new(String::new());
+        for (_, text) in segments {
+            for c in text.chars() {
+                if !c.is_whitespace() {
+                    combined.push(c);
+                }
+            }
+        }
+        if combined.chars().count() >= MIN_CHECKED_CHARS
+            && haystack_no_spaces.contains(combined.as_str())
+        {
+            matches = matches.saturating_add(1);
+        }
+    }
+
+    matches
 }
 
 struct MarkItem {
@@ -1060,6 +1110,104 @@ mod tests {
             places(&doc),
             Some(0),
             "group fell back to piece by piece after a page was deleted"
+        );
+    }
+
+    #[test]
+    fn check_removed_counts_redacted_page_with_remaining_property_alt_key() {
+        // Hand-crafted document (not passed through apply_redactions) where page 0 is recorded as
+        // redacted and its named `/Resources /Properties` still carries `/Alt` with an unrelated
+        // string: `check_removed` must report 1 in `alt_text_places` and 0 in `places`.
+        let content = "BT /F1 18 Tf 72 700 Td (Public line 0) Tj ET\n";
+        let raw = pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+             /Resources << /Font << /F1 5 0 R >> /Properties << /MC0 6 0 R >> >> >>"
+                .to_owned(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            "<< /MCID 0 /Alt (unrelated alt text) >>".to_owned(),
+        ]);
+        let mut doc = PdfDocument::from_bytes(&raw).expect("open");
+        let page_num = super::page_number(&doc.pdf_page(0).expect("page")).expect("page_number");
+        doc.removed.areas.push(super::RemovedArea {
+            page: page_num,
+            area: mupdf::Rect {
+                x0: 60.0,
+                y0: 120.0,
+                x1: 330.0,
+                y1: 150.0,
+            },
+            text: zeroize::Zeroizing::new(SECRET.to_owned()),
+            group: None,
+        });
+        let check = doc.check_removed(&raw).expect("check_removed");
+        assert_eq!(
+            check,
+            RedactionCheck {
+                places: 0,
+                alt_text_places: 1,
+                alt_text_unchecked: false,
+            }
+        );
+    }
+
+    #[test]
+    fn check_removed_marks_alt_text_unchecked_when_collector_errors_without_failing_save() {
+        // When `collect_alt_text` fails with an error other than `TooComplex`, `check_removed`
+        // keeps `places` from page text and marks `alt_text_unchecked = true` instead of failing.
+        let mut doc = PdfDocument::from_bytes(&pages(&[SECRET])).expect("open");
+        doc.add_redaction(0, AREA).expect("mark");
+        doc.apply_redactions_with(ONLY_COVER).expect("apply");
+        let mut written = Vec::new();
+        super::write_limited(
+            &doc.doc,
+            &mut written,
+            mupdf::pdf::PdfWriteOptions::default(),
+        )
+        .expect("write");
+
+        let check = doc
+            .check_removed_with(&written, |_, _, _| {
+                Err(EngineError::InvalidEdit("simulated alt-text read failure"))
+            })
+            .expect("alt-text error must not fail check_removed");
+        assert_eq!(
+            check,
+            RedactionCheck {
+                places: 2,
+                alt_text_places: 0,
+                alt_text_unchecked: true,
+            }
+        );
+
+        let mut clean_doc = PdfDocument::from_bytes(&pages(&[SECRET])).expect("open");
+        clean_doc.add_redaction(0, AREA).expect("mark");
+        clean_doc.apply_redactions().expect("apply");
+        let mut clean_written = Vec::new();
+        super::write_limited(
+            &clean_doc.doc,
+            &mut clean_written,
+            mupdf::pdf::PdfWriteOptions::default(),
+        )
+        .expect("write");
+
+        let clean_check = clean_doc
+            .check_removed_with(&clean_written, |_, _, _| {
+                Err(EngineError::InvalidEdit("simulated alt-text read failure"))
+            })
+            .expect("alt-text error must not fail check_removed");
+        assert_eq!(
+            clean_check,
+            RedactionCheck {
+                places: 0,
+                alt_text_places: 0,
+                alt_text_unchecked: true,
+            }
         );
     }
 }

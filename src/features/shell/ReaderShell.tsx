@@ -865,10 +865,24 @@ export function ReaderShell({
   const savable = doc !== undefined && savingApi !== undefined;
   const saved = (result: SaveResult | null) => {
     if (!result) return;
-    // After redacting (B2-20): only a file read again without what was removed is said to be done.
+    // After redacting (B2-20, ADR 0016, ADR 0038): only a file read again without what was removed
+    // in visible text or alternate text (and without hitting alt-text limits) is said to be done.
     if (result.redaction) {
-      if (result.redaction.places === 0) showDoneHint(strings.saving.redactionVerified);
-      else showHint(strings.saving.redactionFailed(result.redaction.places));
+      const { places, altTextPlaces, altTextUnchecked } = result.redaction;
+      if (places === 0 && altTextPlaces === 0 && !altTextUnchecked) {
+        showDoneHint(strings.saving.redactionVerified);
+      } else {
+        const failureKinds = Number(places > 0) + Number(altTextPlaces > 0) + Number(altTextUnchecked);
+        if (failureKinds > 1) {
+          showHint(strings.saving.redactionCombinedFailed(places, altTextPlaces, altTextUnchecked));
+        } else if (places > 0) {
+          showHint(strings.saving.redactionFailed(places));
+        } else if (altTextPlaces > 0) {
+          showHint(strings.saving.redactionAltTextFailed(altTextPlaces));
+        } else {
+          showHint(strings.saving.redactionAltTextUnchecked);
+        }
+      }
     } else if (result.incremental) {
       // The removed text is still in the file: a warning, not a success.
       showHint(strings.saving.savedIncremental);

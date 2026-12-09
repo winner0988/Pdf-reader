@@ -324,10 +324,22 @@ export const strings = {
   saving: {
     saved: "已儲存。",
     savedIncremental: "已儲存。為了保留數位簽章，變更附加在檔案後面：刪除的內容仍會留在檔案中。",
-    /** After redacting (B2-20, ADR 0016): the saved file was read again. */
+    /** After redacting (B2-20, ADR 0016, ADR 0038): the saved file was read again. */
     redactionVerified: "已儲存，已遮蔽並驗證：寫出的檔案裡，遮蔽的範圍沒有文字，也找不到被移除的字。",
     redactionFailed: (places: number) =>
       `已儲存，但遮蔽沒有通過驗證（${places} 處）：檔案可能仍含有被遮蔽的內容。請先不要分享這個檔案，改用「另存新檔」後再檢查。`,
+    redactionAltTextFailed: (places: number) =>
+      `已儲存，但遮蔽沒有通過驗證（替代文字 ${places} 處）：檔案的替代文字（螢幕閱讀器會讀出的說明文字）可能還含有被遮蔽的內容。請先不要分享這個檔案，改用「另存新檔」後再檢查。`,
+    redactionAltTextUnchecked:
+      "已儲存，但無法完成遮蔽驗證：替代文字太多或結構太複雜，沒辦法讀完，所以不能說已驗證。請先不要分享這個檔案，改用「另存新檔」後再檢查。",
+    redactionCombinedFailed: (places: number, altTextPlaces: number, altTextUnchecked: boolean) => {
+      const reasons: string[] = [];
+      if (places > 0) reasons.push(`頁面文字還有 ${places} 處可能含有被遮蔽的內容`);
+      if (altTextPlaces > 0)
+        reasons.push(`替代文字（螢幕閱讀器會讀出的說明文字）還有 ${altTextPlaces} 處可能含有被遮蔽的內容`);
+      if (altTextUnchecked) reasons.push("替代文字太多或結構太複雜、沒辦法讀完");
+      return `已儲存，但遮蔽沒有通過驗證：${reasons.join("；")}。請先不要分享這個檔案，改用「另存新檔」後再檢查。`;
+    },
     failedTitle: "無法儲存",
     /** After the reason: what the user still has, and what to try. */
     keptChanges: "變更仍保留在這裡，沒有遺失。",
