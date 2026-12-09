@@ -64,7 +64,7 @@ windows = { version = "0.62", features = [
 # Windows is told to keep out of its clipboard history (src/clipboard.rs, B3-05); CryptoAPI, to sign
 # a document with a certificate file the user chose (src/signing.rs, B3-06, ADR 0020);
 # GetUserPreferredUILanguages, to choose the interface language by Windows' language (ADR 0029, #683).
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Networking_WinHttp",

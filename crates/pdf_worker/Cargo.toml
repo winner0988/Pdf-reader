@@ -39,7 +39,7 @@ zeroize = "1.9"
 # Verifies the signatures of a document with Windows' own cryptography (ADR 0014, src/crypt.rs).
 # Already in the workspace; only the features it needs.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [dev-dependencies]
 # Reads tests/corpus/manifest.json (already in the workspace through ipc_contract).
@@ -47,7 +47,7 @@ serde_json = "1"
 worker_host = { path = "../worker_host", features = ["sweep"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     # The signature verification POC of ADR 0014 (tests/signature_poc.rs).
