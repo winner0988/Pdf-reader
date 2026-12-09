@@ -922,6 +922,7 @@ OPEN_PASSWORD_TEXT = "Restricted sample with an open password (user: user, owner
 PERM_PRINT = 1 << 2
 PERM_MODIFY = 1 << 3
 PERM_COPY = 1 << 4
+PERM_ACCESSIBILITY = 1 << 9
 PERM_PRINT_HQ = 1 << 11
 ALL_PERMISSIONS = -4
 
@@ -3061,6 +3062,175 @@ def benign_recognised_text_layer() -> bytes:
     return doc.build()
 
 
+def benign_accessibility_pass() -> bytes:
+    """21-page tagged PDF that passes all ten accessibility checks (#834)."""
+    doc = Document("accessibility-pass")
+    page_nums = doc.reserve_pages(21)
+
+    widget = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /TU (Full name)"
+        f" /Rect [72 640 240 660] /P {page_nums[0]} 0 R /DA (/F1 12 Tf 0 g) >>"
+    )
+    acroform = doc.pdf.add(
+        f"<< /Fields [{widget} 0 R] /DR << /Font << /F1 {doc.font} 0 R >> >> /DA (/F1 12 Tf 0 g) >>"
+    )
+
+    for i in range(21):
+        if i == 0:
+            doc.set_page(
+                i,
+                Page(
+                    lines=[(72, 720, 16, "Accessible PDF sample (all checks pass)")],
+                    annots=[widget],
+                    extra=" /Tabs /S",
+                ),
+            )
+        else:
+            doc.set_page(i, Page(lines=[(72, 720, 14, f"Accessible page {i + 1} of 21")]))
+
+    fig = doc.pdf.add(
+        f"<< /Type /StructElem /S /Figure /Pg {page_nums[0]} 0 R /Alt (Sample diagram) >>"
+    )
+    th = doc.pdf.add(f"<< /Type /StructElem /S /TH /Pg {page_nums[0]} 0 R >>")
+    tr = doc.pdf.add(f"<< /Type /StructElem /S /TR /K [{th} 0 R] >>")
+    table = doc.pdf.add(
+        f"<< /Type /StructElem /S /Table /Pg {page_nums[0]} 0 R /K [{tr} 0 R] >>"
+    )
+    root_elem = doc.pdf.add(
+        f"<< /Type /StructElem /S /Document /K [{fig} 0 R {table} 0 R] >>"
+    )
+    struct_root = doc.pdf.add(f"<< /Type /StructTreeRoot /K {root_elem} 0 R >>")
+
+    outlines = doc.pdf.reserve()
+    first_bm = doc.pdf.add(
+        f"<< /Title (Introduction) /Parent {outlines} 0 R /Dest [{page_nums[0]} 0 R /Fit] >>"
+    )
+    doc.pdf.set(
+        outlines,
+        f"<< /Type /Outlines /First {first_bm} 0 R /Last {first_bm} 0 R /Count 1 >>",
+    )
+
+    doc.catalog_extra = (
+        f" /StructTreeRoot {struct_root} 0 R"
+        " /MarkInfo << /Marked true >>"
+        " /Lang (zh-TW)"
+        " /ViewerPreferences << /DisplayDocTitle true >>"
+        f" /Outlines {outlines} 0 R"
+        f" /AcroForm {acroform} 0 R"
+    )
+    info = doc.pdf.add("<< /Title (Accessible Sample Document) >>")
+    return doc.build(info=info)
+
+
+def benign_accessibility_fail() -> bytes:
+    """21-page encrypted PDF (no open password) that fails all ten accessibility checks (#834)."""
+    name = "accessibility-fail"
+    permissions = ALL_PERMISSIONS & ~PERM_ACCESSIBILITY
+    stream = DeterministicBytes(f"Pdf-reader corpus {name}".encode("ascii"))
+    file_key = stream.take(32)
+    user_validation, user_key_salt = stream.take(8), stream.take(8)
+    owner_validation, owner_key_salt = stream.take(8), stream.take(8)
+    user_password = b""
+    owner_password = b"owner"
+    u_value = r6_hash(user_password, user_validation, b"") + user_validation + user_key_salt
+    ue_value = aes_cbc_encrypt(r6_hash(user_password, user_key_salt, b""), bytes(16), file_key)
+    o_value = r6_hash(owner_password, owner_validation, u_value) + owner_validation + owner_key_salt
+    oe_value = aes_cbc_encrypt(r6_hash(owner_password, owner_key_salt, u_value), bytes(16), file_key)
+    perms_block = permissions.to_bytes(4, "little", signed=True) + b"\xff" * 4 + b"Tadb" + stream.take(4)
+    perms_value = aes_cbc_encrypt(file_key, bytes(16), perms_block)
+
+    def enc_bytes(plain: bytes) -> bytes:
+        iv = stream.take(16)
+        return iv + aes_cbc_encrypt(file_key, iv, pkcs7_pad(plain))
+
+    doc = Document(name)
+    page_nums = doc.reserve_pages(21)
+
+    # Page 1 (index 0): form field without /TU and page without /Tabs /S.
+    field_name_enc = hex_string(enc_bytes(b"email"))
+    widget = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Tx /T {field_name_enc}"
+        f" /Rect [72 640 240 660] /P {page_nums[0]} 0 R >>"
+    )
+    acroform = doc.pdf.add(f"<< /Fields [{widget} 0 R] >>")
+
+    # Page 2 (index 1): full-page grayscale image with no text (scan page).
+    scan_img = doc.pdf.add(
+        Pdf.stream(
+            "/Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceGray /BitsPerComponent 8",
+            enc_bytes(bytes([200] * (64 * 64))),
+        )
+    )
+
+    # Page 3 (index 2): annotation without /Tabs /S, plus figure without /Alt and table without /TH.
+    note_annot = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Text /Rect [72 600 92 620] /P {page_nums[2]} 0 R >>"
+    )
+
+    for i in range(21):
+        if i == 0:
+            plain = text_ops([(72, 720, 16, "Accessibility fail sample page 1")])
+            content = doc.pdf.add(Pdf.stream("", enc_bytes(plain)))
+            doc.pdf.set(
+                page_nums[i],
+                f"<< /Type /Page /Parent {doc.pages_root} 0 R /MediaBox [0 0 612 792]"
+                f" /Resources << /Font << /F1 {doc.font} 0 R >> >> /Contents {content} 0 R"
+                f" /Annots [{widget} 0 R] >>",
+            )
+        elif i == 1:
+            plain = b"q 612 0 0 792 0 0 cm /Im1 Do Q\n"
+            content = doc.pdf.add(Pdf.stream("", enc_bytes(plain)))
+            doc.pdf.set(
+                page_nums[i],
+                f"<< /Type /Page /Parent {doc.pages_root} 0 R /MediaBox [0 0 612 792]"
+                f" /Resources << /XObject << /Im1 {scan_img} 0 R >> >> /Contents {content} 0 R >>",
+            )
+        elif i == 2:
+            plain = text_ops([(72, 720, 14, "Accessibility fail sample page 3")])
+            content = doc.pdf.add(Pdf.stream("", enc_bytes(plain)))
+            doc.pdf.set(
+                page_nums[i],
+                f"<< /Type /Page /Parent {doc.pages_root} 0 R /MediaBox [0 0 612 792]"
+                f" /Resources << /Font << /F1 {doc.font} 0 R >> >> /Contents {content} 0 R"
+                f" /Annots [{note_annot} 0 R] /Tabs /R >>",
+            )
+        else:
+            plain = text_ops([(72, 720, 14, f"Accessibility fail sample page {i + 1}")])
+            content = doc.pdf.add(Pdf.stream("", enc_bytes(plain)))
+            doc.pdf.set(
+                page_nums[i],
+                f"<< /Type /Page /Parent {doc.pages_root} 0 R /MediaBox [0 0 612 792]"
+                f" /Resources << /Font << /F1 {doc.font} 0 R >> >> /Contents {content} 0 R >>",
+            )
+
+    # /StructTreeRoot without /MarkInfo /Marked true -> Check 1 fails, Checks 5 & 10 still inspect and fail.
+    fig = doc.pdf.add(f"<< /Type /StructElem /S /Figure /Pg {page_nums[2]} 0 R >>")
+    td = doc.pdf.add(f"<< /Type /StructElem /S /TD /Pg {page_nums[2]} 0 R >>")
+    tr = doc.pdf.add(f"<< /Type /StructElem /S /TR /K [{td} 0 R] >>")
+    table = doc.pdf.add(
+        f"<< /Type /StructElem /S /Table /Pg {page_nums[2]} 0 R /K [{tr} 0 R] >>"
+    )
+    root_elem = doc.pdf.add(
+        f"<< /Type /StructElem /S /Document /K [{fig} 0 R {table} 0 R] >>"
+    )
+    struct_root = doc.pdf.add(f"<< /Type /StructTreeRoot /K {root_elem} 0 R >>")
+
+    doc.catalog_extra = (
+        f" /StructTreeRoot {struct_root} 0 R"
+        " /MarkInfo << /Marked false >>"
+        f" /AcroForm {acroform} 0 R"
+    )
+    encrypt = doc.pdf.add(
+        "<< /Filter /Standard /V 5 /R 6 /Length 256"
+        " /CF << /StdCF << /Type /CryptFilter /CFM /AESV3 /AuthEvent /DocOpen /Length 32 >> >>"
+        " /StmF /StdCF /StrF /StdCF"
+        f" /O {hex_string(o_value)} /U {hex_string(u_value)}"
+        f" /OE {hex_string(oe_value)} /UE {hex_string(ue_value)}"
+        f" /P {permissions} /Perms {hex_string(perms_value)} /EncryptMetadata true >>"
+    )
+    return doc.build(encrypt=encrypt)
+
+
 @dataclass
 class Sample:
     path: str
@@ -3293,6 +3463,17 @@ SAMPLES = [
            "Opens; correcting the 3 Tr word leaves visible, clipped, alpha-0 text, link and note intact "
            "and keeps the page pixel-identical.",
            1, text=RECOGNISED_TEXT_LAYER_WORDS),
+    Sample("benign/accessibility-pass.pdf", benign_accessibility_pass,
+           "21-page tagged PDF with title, /DisplayDocTitle, /Lang, bookmarks, figure /Alt, table /TH, "
+           "form field /TU, /Tabs /S, extractable text, and unrestricted permissions (#834).",
+           "Opens; all ten read-only accessibility checks pass.",
+           21, text=["Accessible PDF sample (all checks pass)"]),
+    Sample("benign/accessibility-fail.pdf", benign_accessibility_fail,
+           "21-page AES-256 PDF (no open password, /P bit 10 cleared) with /MarkInfo /Marked false, "
+           "no title, no /Lang, scan page 2, /Figure without /Alt on page 3, no bookmarks, "
+           "form field without /TU on page 1, wrong /Tabs on pages 1 and 3, and /Table without /TH on page 3 (#834).",
+           "Opens without password; all ten read-only accessibility checks fail with exact counts and page numbers.",
+           21, text=["Accessibility fail sample page 1", "Accessibility fail sample page 3"]),
     # malicious
     Sample("malicious/js-document-level.pdf", malicious_js_document, "Document-level JavaScript in the names tree.",
            "No script runs; finding reported.", 1, ["javaScript"]),
