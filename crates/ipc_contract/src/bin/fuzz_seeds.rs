@@ -12,15 +12,16 @@ use ipc_contract::types::{
     CreateKind, DocumentFontEntry, DocumentFonts, DocumentId, DocumentPermissions, EditableLine,
     EditableLineFont, EditableLinesPage, EditableLinesUnusable, FieldId, FieldKind, FieldOption,
     FindPersonalDataQuery, FindingKind, FontRefusal, FormField, HeaderFooterMarks, HighlightColor,
-    HighlightMark, ImageQuality, InkColor, InkWidth, LinkId, LinkTarget, OutlineItem,
-    OutlineResult, PageAnnotation, PageCorner, PageLink, PageMarkPages, PageMarkPosition,
-    PageMarks, PageNumberFormat, PageNumberMark, PageSize, PageText, Password, PdfDate,
-    PersonalDataCategory, PersonalDataMatch, PersonalDataMatches, PictureView, Point, Quad,
-    RasterRegion, RecognisedWord, RecognisedWordsPage, RecognisedWordsUnusable, Rect,
-    RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb, Rotation, SanitizeOptions,
-    SanitizeReport, SearchHit, SecurityFinding, SecurityReport, Shape, SignatureInfo,
-    SignatureReport, SignatureStatus, StampName, TextAlign, TextBoxInfo, TextBoxStyle, TextLine,
-    TextMarkKind, UnverifiableReason, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
+    HighlightMark, ImageQuality, InkColor, InkWidth, LayerEntry, LayerEntryKind, LayersResult,
+    LinkId, LinkTarget, OutlineItem, OutlineResult, PageAnnotation, PageCorner, PageLink,
+    PageMarkPages, PageMarkPosition, PageMarks, PageNumberFormat, PageNumberMark, PageSize,
+    PageText, Password, PdfDate, PersonalDataCategory, PersonalDataMatch, PersonalDataMatches,
+    PictureView, Point, Quad, RasterRegion, RecognisedWord, RecognisedWordsPage,
+    RecognisedWordsUnusable, Rect, RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb,
+    Rotation, SanitizeOptions, SanitizeReport, SearchHit, SecurityFinding, SecurityReport, Shape,
+    SignatureInfo, SignatureReport, SignatureStatus, StampName, TextAlign, TextBoxInfo,
+    TextBoxStyle, TextLine, TextMarkKind, UnverifiableReason, Watermark, WatermarkContent,
+    WatermarkPages, WatermarkPlace,
 };
 use ipc_contract::worker::{
     CreateSource, EditableLineCheck, FileHandle, FontData, InsertedTextBox, ModelGlyph,
@@ -175,6 +176,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 signed: true,
                 identifier: Some([0x5a; 16]),
                 page_labels: Some(vec!["i".to_owned(), "ii".to_owned(), "1".to_owned()]),
+                hidden_layer_count: 1,
+                hidden_layers_truncated: false,
             },
         },
         WorkerResponse::Rendered {
@@ -199,6 +202,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     })
                     .collect(),
                 truncated: true,
+            },
+        },
+        WorkerResponse::Layers {
+            request,
+            layers: LayersResult {
+                entries: vec![
+                    LayerEntry {
+                        index: 0,
+                        name: "Group".to_owned(),
+                        depth: 0,
+                        kind: LayerEntryKind::Label,
+                        visible: false,
+                        locked: true,
+                    },
+                    LayerEntry {
+                        index: 1,
+                        name: "Visible Layer".to_owned(),
+                        depth: 1,
+                        kind: LayerEntryKind::Checkbox,
+                        visible: true,
+                        locked: false,
+                    },
+                    LayerEntry {
+                        index: 2,
+                        name: "Radio Option A".to_owned(),
+                        depth: 1,
+                        kind: LayerEntryKind::Radiobox,
+                        visible: false,
+                        locked: false,
+                    },
+                ],
+                truncated: false,
+                unlisted_hidden_count: 1,
+                scan_truncated: false,
             },
         },
         WorkerResponse::RedactionSummary {
@@ -1000,6 +1037,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             scale: 300.0 / 72.0,
         },
         WorkerRequest::GetOutline { request, doc },
+        WorkerRequest::GetLayers { request, doc },
+        WorkerRequest::ToggleLayer {
+            request,
+            doc,
+            index: 1,
+        },
         WorkerRequest::GetPageLinks {
             request,
             doc,

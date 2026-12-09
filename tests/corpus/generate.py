@@ -2948,6 +2948,82 @@ def benign_layers_empty_ocgs() -> bytes:
     return doc.build()
 
 
+def _pdf_utf16be(text: str) -> str:
+    return "<FEFF" + text.encode("utf-16-be").hex().upper() + ">"
+
+
+def benign_layers_panel() -> bytes:
+    """One page covering layer UI entries and hidden OCGs (#442):
+    a label, nested visible & hidden checkboxes, a 2-option radio group, a locked layer,
+    a Traditional Chinese name, a control-character name, an over-length name (>200 chars),
+    and a default-hidden OCG omitted from /Order."""
+    doc = Document("layers-panel")
+    doc.reserve_pages(1)
+    ocg_visible = doc.pdf.add("<< /Type /OCG /Name (Visible Layer) >>")
+    ocg_hidden = doc.pdf.add("<< /Type /OCG /Name (Hidden Layer) >>")
+    ocg_radio_a = doc.pdf.add("<< /Type /OCG /Name (Radio Option A) >>")
+    ocg_radio_b = doc.pdf.add("<< /Type /OCG /Name (Radio Option B) >>")
+    ocg_locked = doc.pdf.add("<< /Type /OCG /Name (Locked Layer) >>")
+    ocg_cjk = doc.pdf.add(f"<< /Type /OCG /Name {_pdf_utf16be('中文圖層')} >>")
+    ocg_ctrl = doc.pdf.add(f"<< /Type /OCG /Name {_pdf_utf16be('Ctrl\x07\x1f\r\n\u202eName')} >>")
+    ocg_long = doc.pdf.add(f"<< /Type /OCG /Name ({'L' * 260}) >>")
+    ocg_unlisted_hidden = doc.pdf.add("<< /Type /OCG /Name (Unlisted Hidden) >>")
+
+    all_ocgs = (
+        f"{ocg_visible} 0 R {ocg_hidden} 0 R {ocg_radio_a} 0 R {ocg_radio_b} 0 R "
+        f"{ocg_locked} 0 R {ocg_cjk} 0 R {ocg_ctrl} 0 R {ocg_long} 0 R {ocg_unlisted_hidden} 0 R"
+    )
+    off_ocgs = f"{ocg_hidden} 0 R {ocg_radio_b} 0 R {ocg_unlisted_hidden} 0 R"
+    order = (
+        f"(Layers Group) [{ocg_visible} 0 R {ocg_hidden} 0 R] "
+        f"{ocg_radio_a} 0 R {ocg_radio_b} 0 R {ocg_locked} 0 R "
+        f"{ocg_cjk} 0 R {ocg_ctrl} 0 R {ocg_long} 0 R"
+    )
+    doc.catalog_extra = (
+        f" /OCProperties << /OCGs [{all_ocgs}]"
+        f" /D << /BaseState /ON /OFF [{off_ocgs}]"
+        f" /Order [{order}]"
+        f" /RBGroups [[{ocg_radio_a} 0 R {ocg_radio_b} 0 R]]"
+        f" /Locked [{ocg_locked} 0 R] >> >>"
+    )
+    extra_content = (
+        b"q /OC /OCVis BDC\n"
+        b"0 0 1 rg 100 350 180 180 re f\n"
+        b"0 0 0 rg BT /F1 14 Tf 100 560 Td (VisibleLayerText) Tj ET\n"
+        b"EMC Q\n"
+        b"q /OC /OCHid BDC\n"
+        b"1 0 0 rg 320 350 180 180 re f\n"
+        b"0 0 0 rg BT /F1 14 Tf 320 560 Td (HiddenLayerSecretText) Tj ET\n"
+        b"EMC Q\n"
+        b"q /OC /OCRadA BDC\n"
+        b"0 0.7 0 rg 100 120 120 120 re f\n"
+        b"EMC Q\n"
+        b"q /OC /OCRadB BDC\n"
+        b"1 0.8 0 rg 260 120 120 120 re f\n"
+        b"EMC Q\n"
+        b"q /OC /OCLock BDC\n"
+        b"0.4 0.4 0.4 rg 420 120 80 80 re f\n"
+        b"EMC Q\n"
+        b"q /OC /OCUnl BDC\n"
+        b"0.8 0 0.8 rg 100 600 80 40 re f\n"
+        b"0 0 0 rg BT /F1 14 Tf 100 660 Td (UnlistedHiddenSecret) Tj ET\n"
+        b"EMC Q\n"
+    )
+    doc.set_page(
+        0,
+        Page(
+            lines=[(72, 720, 20, "Document with layers panel fixture.")],
+            extra_content=extra_content,
+            resources=(
+                f"/Properties << /OCVis {ocg_visible} 0 R /OCHid {ocg_hidden} 0 R "
+                f"/OCRadA {ocg_radio_a} 0 R /OCRadB {ocg_radio_b} 0 R "
+                f"/OCLock {ocg_locked} 0 R /OCUnl {ocg_unlisted_hidden} 0 R >> "
+            ),
+        ),
+    )
+    return doc.build()
+
+
 RECOGNISED_TEXT_LAYER_WORDS = [
     "Recognised text layer test",
     "Hel1o W0rld",
@@ -3207,6 +3283,10 @@ SAMPLES = [
            "One page with /OCProperties /OCGs as an empty array (#703).",
            "Opens; reported as having no layers.",
            1, text=["Document with empty OCGs array."]),
+    Sample("benign/layers-panel.pdf", benign_layers_panel,
+           "One page with visible, hidden, radio-group, locked, CJK, control-char, long, and unlisted hidden layers (#442).",
+           "Opens with 3 default-hidden layers (1 unlisted); toggling updates rendering without modifying the file.",
+           1, text=["Document with layers panel fixture.", "VisibleLayerText"]),
     Sample("benign/recognised-text-layer.pdf", benign_recognised_text_layer,
            "One page with 3 Tr invisible text plus same-box 0 Tr visible text, 7 Tr clip text, alpha-0 text, "
            "an overlapping link and a sticky note (#749).",

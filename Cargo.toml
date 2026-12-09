@@ -39,12 +39,15 @@ strip = true
 # PdfPage::filter_text, #748), for editing text already on a page without deleting the links and
 # annotations over it as pdf_redact_page does, and safe wrappers of the layer configuration UI
 # (pdf_count_layer_config_ui, pdf_layer_config_ui_info and pdf_toggle_layer_config_ui, #442) and
-# of pdf_set_annot_hidden_for_editing (#445, ADR 0035).
+# of pdf_set_annot_hidden_for_editing (#445, ADR 0035). A patch of MuPDF's content filter and
+# redaction lets a redaction also remove /ActualText, /Alt and /E from the inline property lists
+# of BDC and DP (PdfRedactOptions::remove_marked_content_alt_text), and
+# PdfPage::inline_marked_content_alt_text reads them without changing anything (#803, ADR 0038).
 # OpenJPEG (#539) and Little CMS (#562) fixes are already present in MuPDF 1.28.6.
 # See docs/architecture/mupdf-binding.md. fuzz/Cargo.toml has the same patch and
 # deny.toml allows this one repository. Remove the patches when releases on crates.io
 # of mupdf and mupdf-sys bundle a MuPDF that includes Tesseract 5.5.4 and
 # FreeType 2.15.0 or later.
 [patch.crates-io]
-mupdf = { git = "https://github.com/winner0988/mupdf-rs", rev = "bb6db3a3692ceb627a8757634afc1c7e88adc4da" }
-mupdf-sys = { git = "https://github.com/winner0988/mupdf-rs", rev = "bb6db3a3692ceb627a8757634afc1c7e88adc4da" }
+mupdf = { git = "https://github.com/winner0988/mupdf-rs", rev = "1b803e42afb4b2818fac2bbbc46b0bfbf8790a93" }
+mupdf-sys = { git = "https://github.com/winner0988/mupdf-rs", rev = "1b803e42afb4b2818fac2bbbc46b0bfbf8790a93" }

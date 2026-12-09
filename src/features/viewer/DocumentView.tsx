@@ -204,6 +204,8 @@ type DocumentViewProps = {
   continuous?: boolean;
   /** Whether the view is in the active tab; hidden tabs keep their layout and reading position without measuring (#510). */
   active?: boolean;
+  /** Incremented when view-only state (such as layer visibility, #442) changes without a new `doc`. */
+  renderVersion?: number;
   /** Delay before a newly mounted page asks for a render; tests pass 0. */
   requestDelayMs?: number;
   ref?: Ref<DocumentViewHandle>;
@@ -336,6 +338,7 @@ export function DocumentView({
   forms,
   onFieldEdit,
   onFieldScript,
+  renderVersion = 0,
   requestDelayMs = REQUEST_DELAY_MS,
   ref,
 }: DocumentViewProps) {
@@ -996,6 +999,7 @@ export function DocumentView({
         }
         doc={doc}
         renderer={renderer}
+        renderVersion={renderVersion}
         scale={renderAt}
         // While zooming, nothing new is requested: the scale is about to change again.
         paused={scale !== renderAt}
@@ -1011,7 +1015,7 @@ export function DocumentView({
           source={text}
           doc={doc}
           index={index}
-          version={textVersions?.get(index) ?? 0}
+          version={(textVersions?.get(index) ?? 0) + renderVersion * 1_000_000}
           onRecognised={onRecognised}
           page={pages[index]!}
           rotation={rotation}
@@ -1225,7 +1229,7 @@ export function DocumentView({
 
 type SlotState =
   | { kind: "loading" }
-  | { kind: "ready"; doc: DocumentId; scale: number; rotation: ContractRotation }
+  | { kind: "ready"; doc: DocumentId; scale: number; rotation: ContractRotation; renderVersion: number }
   | { kind: "failed"; message: string };
 
 /** A part of a page drawn sharp over the whole page (B3-09): `region` of the raster `whole`. */
@@ -1233,6 +1237,7 @@ type Detail = {
   doc: DocumentId;
   scale: number;
   rotation: ContractRotation;
+  renderVersion: number;
   region: RasterRegion;
   whole: RasterSize;
 };
@@ -1246,6 +1251,7 @@ type PageSlotProps = {
   view: BoxRect | null;
   doc?: DocumentId;
   renderer?: PageRenderer;
+  renderVersion: number;
   scale: number;
   /**
    * For a page zoomed far in (B3-09), the scale of the whole page underneath the part drawn
@@ -1270,6 +1276,7 @@ function PageSlot({
   view,
   doc,
   renderer,
+  renderVersion,
   scale,
   baseScale,
   paused,
@@ -1281,7 +1288,12 @@ function PageSlot({
 }: PageSlotProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // What the canvas has in it, which is stretched until the next one comes; null after a failure.
-  const drawnAt = useRef<{ doc: DocumentId; scale: number; rotation: ContractRotation } | null>(null);
+  const drawnAt = useRef<{
+    doc: DocumentId;
+    scale: number;
+    rotation: ContractRotation;
+    renderVersion: number;
+  } | null>(null);
   const [state, setState] = useState<SlotState>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
 
@@ -1316,15 +1328,23 @@ function PageSlot({
     if (!renderer || doc === undefined || paused) return;
     // Already drawn so, such as at the zoom the view had before zooming in far.
     const drawn = drawnAt.current;
-    if (drawn && drawn.doc === doc && drawn.scale === wholeAt && drawn.rotation === rotation) return;
+    if (
+      drawn &&
+      drawn.doc === doc &&
+      drawn.scale === wholeAt &&
+      drawn.rotation === rotation &&
+      drawn.renderVersion === renderVersion
+    ) {
+      return;
+    }
     let job: RenderJob | null = null;
     const start = () => {
       job = renderer.render({ doc, pageIndex: index, scale: wholeAt, rotation });
       job.result.then(
         (raster) => {
           drawRaster(canvasRef.current, raster);
-          drawnAt.current = { doc, scale: wholeAt, rotation };
-          setState({ kind: "ready", doc, scale: wholeAt, rotation });
+          drawnAt.current = { doc, scale: wholeAt, rotation, renderVersion };
+          setState({ kind: "ready", doc, scale: wholeAt, rotation, renderVersion });
         },
         (error: unknown) => {
           const code = errorCodeOf(error);
@@ -1345,7 +1365,7 @@ function PageSlot({
       window.clearTimeout(timer);
       (job as RenderJob | null)?.cancel();
     };
-  }, [renderer, doc, index, wholeAt, paused, rotation, attempt, requestDelayMs, redrawDelayMs]);
+  }, [renderer, doc, index, wholeAt, paused, rotation, renderVersion, attempt, requestDelayMs, redrawDelayMs]);
 
   // Zoomed far in (B3-09): the part on screen, sharp, over the whole page. A new part is asked
   // for when the view leaves the one asked for last; it replaces the old one once drawn.
@@ -1358,18 +1378,21 @@ function PageSlot({
     part.doc === doc &&
     part.scale === scale &&
     part.rotation === rotation &&
+    part.renderVersion === renderVersion &&
     onScreen !== null &&
     covers(part.region, onScreen);
   const region = !paused && onScreen && view && !sharpIn(asked) ? detailRegion(view, box, whole) : null;
   const wanted: Detail | null =
-    region && doc !== undefined ? { doc, scale, rotation, region, whole } : null;
+    region && doc !== undefined ? { doc, scale, rotation, renderVersion, region, whole } : null;
   // Comparable between renders, so that only a new part restarts the wait.
   const wantedKey = wanted && JSON.stringify(wanted);
   // A part asked for at another zoom or turn is no longer wanted once the view has settled.
-  const stale = asked !== null && (asked.doc !== doc || asked.scale !== scale || asked.rotation !== rotation);
+  const stale =
+    asked !== null &&
+    (asked.doc !== doc || asked.scale !== scale || asked.rotation !== rotation || asked.renderVersion !== renderVersion);
   // Right after zooming, at once; while scrolling, once the view rests.
   const scrolling = asked !== null && !stale;
-  const drawnHere = state.kind === "ready" && state.doc === doc;
+  const drawnHere = state.kind === "ready" && state.doc === doc && state.renderVersion === renderVersion;
   const detailDelay = scrolling ? DETAIL_DELAY_MS : drawnHere ? 0 : requestDelayMs;
   useEffect(() => {
     if (!wantedKey) return;
@@ -1406,7 +1429,11 @@ function PageSlot({
   const wholeSharp = drawnHere && state.scale === scale && state.rotation === rotation;
   // Shown while zoomed far in, and after zooming out until the whole page is drawn sharp.
   const shownDetail =
-    detail !== null && detail.doc === doc && detail.rotation === rotation && (baseScale !== null || !wholeSharp)
+    detail !== null &&
+    detail.doc === doc &&
+    detail.rotation === rotation &&
+    detail.renderVersion === renderVersion &&
+    (baseScale !== null || !wholeSharp)
       ? detail
       : null;
   const sharp = !paused && (baseScale === null ? wholeSharp : sharpIn(detail));

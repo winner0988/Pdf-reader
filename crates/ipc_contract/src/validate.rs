@@ -21,17 +21,18 @@ use crate::types::{
     DocumentFontEntry, DocumentFonts, DocumentInfo, DocumentProperties, Edit, EditArgs,
     EncryptArgs, ExportArgs, ExportCompareTextArgs, ExportFormat, FindPersonalDataQuery,
     FindingKind, FontImport, FontInfo, FormField, IndexSearchArgs, IndexSearchEvent, IndexSnippet,
-    IpcError, LineEnds, LinkTarget, NewLinkTarget, OcrLanguages, OcrProgress, OpenEvent,
-    OutlineItem, OutlineResult, PageAnnotation, PageLink, PageMarkPages, PageMarkPosition,
-    PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize, PageText, Password, PdfDate,
-    PersonalDataMatch, PersonalDataMatches, Point, PrepareSignatureStampArgs, PrepareTextBoxArgs,
-    Quad, RasterRegion, RecentFile, Rect, RedactionSummary, RemoveFontArgs, RemoveLanguageArgs,
-    RenderPageArgs, Restrictions, Rotation, SanitizeArgs, SanitizeOptions, SanitizeReport,
-    SanitizeResult, SaveAttachmentResult, SearchArgs, SearchHit, SearchableCopyArgs,
-    SecurityReport, SensitiveArgs, SensitiveFile, Settings, Shape, SignArgs, SignatureImageArgs,
-    SignatureInfo, SignatureReport, SignatureStatus, SigningFileKey, SigningKey, SpeakArgs,
-    TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine, UndoArgs, UnlockArgs, UnlockSourceArgs,
-    Watermark, WatermarkContent, WatermarkPages,
+    IpcError, LayerEntry, LayerEntryKind, LayersResult, LineEnds, LinkTarget, NewLinkTarget,
+    OcrLanguages, OcrProgress, OpenEvent, OutlineItem, OutlineResult, PageAnnotation, PageLink,
+    PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize,
+    PageText, Password, PdfDate, PersonalDataMatch, PersonalDataMatches, Point,
+    PrepareSignatureStampArgs, PrepareTextBoxArgs, Quad, RasterRegion, RecentFile, Rect,
+    RedactionSummary, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, Restrictions, Rotation,
+    SanitizeArgs, SanitizeOptions, SanitizeReport, SanitizeResult, SaveAttachmentResult,
+    SearchArgs, SearchHit, SearchableCopyArgs, SecurityReport, SensitiveArgs, SensitiveFile,
+    Settings, Shape, SignArgs, SignatureImageArgs, SignatureInfo, SignatureReport, SignatureStatus,
+    SigningFileKey, SigningKey, SpeakArgs, TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine,
+    ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockSourceArgs, Watermark, WatermarkContent,
+    WatermarkPages,
 };
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedTextStyle,
@@ -492,10 +493,82 @@ impl Validate for SearchHit {
     }
 }
 
+impl Validate for LayerEntry {
+    fn validate(&self) -> Result<(), ValidationError> {
+        if self.index >= MAX_LAYERS {
+            return Err(ValidationError::OutOfRange {
+                what: "layer index",
+            });
+        }
+        if self.name.chars().count() > MAX_LAYER_NAME_CHARS as usize {
+            return Err(ValidationError::TooLong {
+                what: "layer name",
+                len: self.name.chars().count(),
+                max: MAX_LAYER_NAME_CHARS as usize,
+            });
+        }
+        if !is_clean_display_text(&self.name) {
+            return Err(ValidationError::Invalid {
+                what: "layer name",
+                reason: "contains forbidden control or formatting characters",
+            });
+        }
+        if self.depth > MAX_LAYER_DEPTH {
+            return Err(ValidationError::OutOfRange {
+                what: "layer depth",
+            });
+        }
+        if self.kind == LayerEntryKind::Label && (self.visible || !self.locked) {
+            return Err(ValidationError::Invalid {
+                what: "layer label",
+                reason: "label must be locked and not selected",
+            });
+        }
+        Ok(())
+    }
+}
+
+impl Validate for LayersResult {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_count("layers", self.entries.len(), MAX_LAYERS)?;
+        for (pos, entry) in self.entries.iter().enumerate() {
+            entry.validate()?;
+            if entry.index as usize != pos {
+                return Err(ValidationError::Invalid {
+                    what: "layers",
+                    reason: "entry index does not match position",
+                });
+            }
+        }
+        if self.unlisted_hidden_count > MAX_LAYER_OCG_INSPECT {
+            return Err(ValidationError::OutOfRange {
+                what: "unlisted hidden layer count",
+            });
+        }
+        Ok(())
+    }
+}
+
+impl Validate for ToggleLayerArgs {
+    fn validate(&self) -> Result<(), ValidationError> {
+        if self.index >= MAX_LAYERS {
+            return Err(ValidationError::OutOfRange {
+                what: "layer index",
+            });
+        }
+        Ok(())
+    }
+}
+
 impl Validate for OpenedDocument {
     fn validate(&self) -> Result<(), ValidationError> {
         check_pages(&self.pages)?;
         check_page_labels(self.page_labels.as_deref(), self.pages.len())?;
+        if self.hidden_layer_count > MAX_LAYER_OCG_INSPECT {
+            return Err(ValidationError::OutOfRange {
+                what: "hidden layer count",
+            });
+        }
         self.security.validate()
     }
 }
@@ -584,6 +657,7 @@ impl Validate for WorkerResponse {
             WorkerResponse::Opened { document, .. } => document.validate(),
             WorkerResponse::Rendered { raster, .. } => raster.validate(),
             WorkerResponse::Outline { outline, .. } => outline.validate(),
+            WorkerResponse::Layers { layers, .. } => layers.validate(),
             WorkerResponse::PageLinks {
                 page_index, links, ..
             } => {
@@ -3511,6 +3585,11 @@ impl Validate for DocumentInfo {
         check_count("pages", self.pages.len(), MAX_PAGE_COUNT)?;
         self.pages.iter().try_for_each(PageSize::validate)?;
         check_page_labels(self.page_labels.as_deref(), self.pages.len())?;
+        if self.hidden_layer_count > MAX_LAYER_OCG_INSPECT {
+            return Err(ValidationError::OutOfRange {
+                what: "hidden layer count",
+            });
+        }
         self.security.validate()
     }
 }
@@ -3960,6 +4039,8 @@ mod tests {
             signed: false,
             identifier: None,
             page_labels: None,
+            hidden_layer_count: 0,
+            hidden_layers_truncated: false,
         };
         assert!(doc(vec![page(612.0, 792.0)]).validate().is_ok());
         assert!(doc(vec![]).validate().is_err());
@@ -7739,6 +7820,8 @@ mod tests {
             password_recalled: false,
             sensitive: false,
             page_labels: None,
+            hidden_layer_count: 0,
+            hidden_layers_truncated: false,
         };
         assert!(info("報告.pdf").validate().is_ok());
         assert!(info(r"C:\Users\someone\報告.pdf").validate().is_err());

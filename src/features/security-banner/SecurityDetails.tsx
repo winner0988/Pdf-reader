@@ -18,6 +18,11 @@ type SecurityDetailsProps = {
   addresses?: readonly string[];
   /** Asks to open the address at `index` in the browser; the confirmation comes first. */
   onOpenAddress?: (index: number) => void;
+  /** Default-hidden layers count (B5-05, #442). */
+  hiddenLayerCount?: number;
+  hiddenLayersTruncated?: boolean;
+  /** Opens the sidebar Layers tab. */
+  onOpenLayers?: () => void;
   onClose: () => void;
 };
 
@@ -33,11 +38,15 @@ export function SecurityDetails({
   scanComplete,
   addresses = [],
   onOpenAddress,
+  hiddenLayerCount = 0,
+  hiddenLayersTruncated = false,
+  onOpenLayers,
   onClose,
 }: SecurityDetailsProps) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const addressesId = useId();
+  const hiddenLayersId = useId();
   // Opening the panel moves focus into it.
   useEffect(() => {
     closeRef.current?.focus();
@@ -111,6 +120,21 @@ export function SecurityDetails({
                 </li>
               ))}
             </ul>
+          </section>
+        )}
+        {hiddenLayerCount > 0 && (
+          <section aria-labelledby={hiddenLayersId} className="mt-3 border-t pt-3">
+            <h3 id={hiddenLayersId} className="text-sm font-medium">
+              {t.hiddenLayersTitle}
+            </h3>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {t.hiddenLayersNote(hiddenLayerCount, hiddenLayersTruncated)}
+            </p>
+            {onOpenLayers && (
+              <Button variant="outline" size="sm" className="mt-2" onClick={onOpenLayers}>
+                {t.openLayersPanel}
+              </Button>
+            )}
           </section>
         )}
         {!scanComplete && (

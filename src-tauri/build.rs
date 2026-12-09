@@ -16,6 +16,8 @@ fn main() {
         "render_page",
         "cancel",
         "get_outline",
+        "get_layers",
+        "toggle_layer",
         "get_attachments",
         "save_attachment",
         "get_document_properties",

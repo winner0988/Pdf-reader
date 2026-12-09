@@ -55,6 +55,8 @@ const info = (doc: number, displayName: string, pages = 10): DocumentInfo => ({
   passwordRecalled: false,
   sensitive: false,
   pageLabels: null,
+  hiddenLayerCount: 0,
+  hiddenLayersTruncated: false,
 });
 
 const opening = (tab: number, displayName: string): OpenEvent => ({ kind: "opening", tab, displayName });

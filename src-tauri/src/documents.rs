@@ -24,13 +24,13 @@ use ipc_contract::types::{
     BatchOperation, BlockedAction, Certification, CompressResult, CreateKind, CreateResult,
     DocumentFonts, DocumentId, DocumentInfo, DocumentPermissions, DocumentProperties, Edit,
     EditArgs, ErrorCode, FindPersonalDataQuery, FontInfo, FormField, ImageQuality, IpcError,
-    LinkArgs, LinkPreview, LinkTarget, MarkCheck, NewLinkTarget, NotRemembered, OpenEvent,
-    OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksError, PageSize, PageText,
-    PagesSource, Password, PersonalDataMatches, PreparedTextBox, Recovery, RedactionSummary,
-    RememberedPasswords, RemoteAddressArgs, RenderPageArgs, Restrictions, SanitizeOptions,
-    SanitizeResult, SaveAttachmentResult, SaveResult, SearchHit, SearchableCopyResult,
-    SecurityReport, SignCheck, SignatureReport, SignatureStatus, SourceId, StampImageInfo, TabId,
-    TextBoxInfo, UnlockOutcome,
+    LayersResult, LinkArgs, LinkPreview, LinkTarget, MarkCheck, NewLinkTarget, NotRemembered,
+    OpenEvent, OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksError, PageSize,
+    PageText, PagesSource, Password, PersonalDataMatches, PreparedTextBox, Recovery,
+    RedactionSummary, RememberedPasswords, RemoteAddressArgs, RenderPageArgs, Restrictions,
+    SanitizeOptions, SanitizeResult, SaveAttachmentResult, SaveResult, SearchHit,
+    SearchableCopyResult, SecurityReport, SignCheck, SignatureReport, SignatureStatus, SourceId,
+    StampImageInfo, TabId, TextBoxInfo, ToggleLayerArgs, UnlockOutcome,
 };
 use ipc_contract::validate::{
     Validate, check_editable_line_text, check_page_index, check_prepared_text_boxes_count,
@@ -1920,6 +1920,38 @@ impl Documents {
                 }
                 _ => Err(unexpected_on(document, "SearchPage")),
             }
+        })
+    }
+
+    /// The document's layers from `/OCProperties /D /Order` and unlisted hidden layer count
+    /// (B5-05, Issue #442).
+    pub fn layers(&self, doc: DocumentId) -> Result<LayersResult, IpcError> {
+        self.with_document(doc, |document| {
+            let response = request(document, |request, doc| WorkerRequest::GetLayers {
+                request,
+                doc,
+            })?;
+            let WorkerResponse::Layers { layers, .. } = response else {
+                return Err(unexpected_on(document, "GetLayers"));
+            };
+            Ok(layers)
+        })
+    }
+
+    /// Toggles one layer entry in the worker's in-memory view state (not an edit, never saved),
+    /// returning the updated layer list (B5-05, Issue #442).
+    pub fn toggle_layer(&self, args: ToggleLayerArgs) -> Result<LayersResult, IpcError> {
+        args.validate().map_err(invalid_argument)?;
+        self.with_document(args.doc, |document| {
+            let response = request(document, |request, doc| WorkerRequest::ToggleLayer {
+                request,
+                doc,
+                index: args.index,
+            })?;
+            let WorkerResponse::Layers { layers, .. } = response else {
+                return Err(unexpected_on(document, "ToggleLayer"));
+            };
+            Ok(layers)
         })
     }
 
@@ -4308,6 +4340,8 @@ fn document_info(
         password_recalled: false,
         sensitive: facts.identifier.is_some(),
         page_labels: document.page_labels,
+        hidden_layer_count: document.hidden_layer_count,
+        hidden_layers_truncated: document.hidden_layers_truncated,
     };
     info.validate().map_err(|error| IpcError {
         code: ErrorCode::Internal,
@@ -13690,6 +13724,104 @@ mod with_worker {
             assert!(
                 !export_result.empty_a,
                 "exported result must not mark side A as empty after OCR has recognised text"
+            );
+        }
+
+        #[test]
+        fn layers_list_toggle_validation_unknown_doc_and_undo_reset() {
+            let documents = Documents::new(worker());
+            let info = open_in(&documents, &corpus("benign/layers-panel.pdf"));
+            assert_eq!(info.hidden_layer_count, 3);
+            assert!(!info.hidden_layers_truncated);
+
+            let initial = documents.layers(info.doc).expect("get layers");
+            assert_eq!(initial.entries.len(), 9);
+            assert_eq!(initial.unlisted_hidden_count, 1);
+            assert!(!initial.entries[2].visible);
+
+            // Toggling updates visibility and rendered bytes without marking the document unsaved.
+            let docs_arc = Arc::new(documents);
+            let renderer = {
+                let docs_for_render = Arc::clone(&docs_arc);
+                crate::render::Renderer::start(crate::render::DEFAULT_CACHE_BYTES, move |args| {
+                    docs_for_render.render(args)
+                })
+            };
+            let render_before = tauri::async_runtime::block_on(renderer.render(RenderPageArgs {
+                request: RequestId(1),
+                doc: info.doc,
+                page_index: 0,
+                scale: 1.0,
+                rotation: Rotation::None,
+                region: None,
+                without_annotations: false,
+            }))
+            .expect("render before");
+            let toggled = docs_arc
+                .toggle_layer(ToggleLayerArgs {
+                    doc: info.doc,
+                    index: 2,
+                })
+                .expect("toggle layer");
+            renderer.invalidate_document(info.doc);
+            assert!(toggled.entries[2].visible);
+            assert!(!docs_arc.active_unsaved());
+            let render_after = tauri::async_runtime::block_on(renderer.render(RenderPageArgs {
+                request: RequestId(2),
+                doc: info.doc,
+                page_index: 0,
+                scale: 1.0,
+                rotation: Rotation::None,
+                region: None,
+                without_annotations: false,
+            }))
+            .expect("render after");
+            assert!(
+                render_before != render_after,
+                "rendered page bytes must differ after toggling a layer and invalidating the render cache"
+            );
+
+            // Out-of-range index (both within MAX_LAYERS and past MAX_LAYERS) is InvalidArgument.
+            let oob_err = docs_arc
+                .toggle_layer(ToggleLayerArgs {
+                    doc: info.doc,
+                    index: 99,
+                })
+                .unwrap_err();
+            assert_eq!(oob_err.code, ErrorCode::InvalidArgument);
+
+            let over_limit_err = docs_arc
+                .toggle_layer(ToggleLayerArgs {
+                    doc: info.doc,
+                    index: ipc_contract::limits::MAX_LAYERS,
+                })
+                .unwrap_err();
+            assert_eq!(over_limit_err.code, ErrorCode::InvalidArgument);
+
+            // Unknown document returns UnknownDocument for both get_layers and toggle_layer.
+            let missing_doc = DocumentId(999_999);
+            assert_eq!(
+                docs_arc.layers(missing_doc).unwrap_err().code,
+                ErrorCode::UnknownDocument
+            );
+            assert_eq!(
+                docs_arc
+                    .toggle_layer(ToggleLayerArgs {
+                        doc: missing_doc,
+                        index: 0,
+                    })
+                    .unwrap_err()
+                    .code,
+                ErrorCode::UnknownDocument
+            );
+
+            // After an edit and undo (worker reopens from original bytes), layers reset to defaults.
+            let edited = opened_info(docs_arc.apply_edit(&rotate(info.doc, vec![0])).unwrap());
+            let undone = opened_info(docs_arc.undo(edited.doc, None).unwrap());
+            let after_undo = docs_arc.layers(undone.doc).expect("layers after undo");
+            assert!(
+                !after_undo.entries[2].visible,
+                "undo reopens the file and resets layer visibility to file defaults"
             );
         }
     }

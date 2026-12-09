@@ -473,3 +473,27 @@ devicePixelRatio 2 時，看得到的那一塊約 2040 × 1510 px（12 MB；dpr 
   - **預先載入**：目前頁繪製完成後，自動預先發送下一頁的渲染請求，命中主行程 LRU 快取，換頁時無縫呈現。
   - **連結處理**：頁面上方覆蓋連結透明點擊區，點擊內部連結直接跳頁，點擊外部網址彈出 `LinkConfirmDialog`（`z-50` 覆蓋於黑底之上）。
   - **結束還原**：退出簡報模式時完整還原進入前的目前頁碼、縮放比例與捲動位置；並依進入前的全螢幕狀態決定是否退出視窗全螢幕。
+
+## 圖層（OCG，B5-05、#442）
+
+PDF 的選用內容群組（Optional Content Groups，圖層）透過 `mupdf` fork 提供的安全包裝 `PdfDocument::count_layer_config_ui`、`layer_config_ui_info`、`toggle_layer_config_ui` 操作（worker 不寫 `unsafe`，不直接呼叫 `mupdf_sys`）：
+
+- **只改檢視、不改檔案**：切換圖層只更新 MuPDF 記憶體中的圖層狀態，不進復原／重做、不標記未儲存、不寫入崩潰復原日誌，存檔（一般重寫與增量儲存）皆維持檔案原本的 `/OCProperties` 預設值。worker 重新開啟文件（例如復原編輯時重開）後圖層回到檔案預設，前端於收到新的 `OpenEvent::Opened`（新 `DocumentId`）後重新取得圖層清單。
+- **快取清除**：切換成功後，worker 呼叫 `clear_text_cache()` 清空文字快取，主行程呼叫 `Renderer::invalidate_document(doc)` 清空該文件的渲染快取與排隊請求（並避免切換前已啟動的渲染回填快取），同步呼叫 `CompareCache::invalidate_doc(doc)`；前端遞增 `renderVersion` 讓可見頁面、放大分塊與縮圖重畫，並清空 `TextSource` 快取（若搜尋列開著則重新搜尋）。
+- **開檔統計與上限**：開檔時讀取 `/OCProperties /OCGs` 與 `/D`（`/BaseState`、`/ON`、`/OFF`、`/Order`），依與 MuPDF `pdf_select_layer_config` 相同的順序（先 `/BaseState`，再 `/ON`，最後 `/OFF`）計算預設隱藏的 OCG 個數（含不在 `/Order` 裡的 OCG）。上限為 `MAX_LAYERS = 1,000` 項、`MAX_LAYER_NAME_CHARS = 200` 字（移除控制字元與隱藏格式字元）、`MAX_LAYER_DEPTH = 64` 層、`MAX_LAYER_OCG_INSPECT = 10,000` 筆。
+
+### 隱藏圖層在各功能中的實測行為（MuPDF 1.28.7）
+
+以下結果均由 `crates/pdf_worker/tests/layers.rs` 在 `tests/corpus/benign/layers-panel.pdf` 上實測確認：
+
+| 功能 | 隱藏圖層（預設 OFF）時找不找得到／會不會畫出 | 切換為 ON 之後是否改變 | 備註 |
+|---|---|---|---|
+| **頁面與縮圖渲染**（`Render`／`RenderRegion`） | 不會畫出 | **會改變**（清快取重畫） | 切換只改檢視，不影響存檔 |
+| **搜尋**（`search_page`） | **找不到** | **會改變**（切 ON 後立刻找得到） | MuPDF 結構化文字依目前圖層狀態；切換後 worker 清文字快取 |
+| **選取與複製**（`page_text`） | **選不到、複製不到** | **會改變**（切 ON 後可選取複製） | 前端同步清 `TextSource` 快取 |
+| **比較分頁文字**（`compare_text`，底層走 `page_text`） | **不包含**隱藏圖層文字 | **會改變**（切 ON 後納入比較） | 主行程切換時清 `CompareCache` |
+| **安全遮蔽 — 找出個資**（`find_personal_data`） | **找不到** | **會改變**（切 ON 後找得到；但不在 `/Order` 裡的隱藏圖層無法在介面切 ON） | 已知限制，已另開 #825 追蹤 |
+| **安全遮蔽 — 套用遮蔽**（`apply_redactions`） | **會清除**（即使圖層維持 OFF，遮蔽範圍內隱藏圖層與不在 `/Order` 裡的圖層之文字與圖形都會從內容串流移除） | 套用後就算重開並切 ON 也不復存在 | 存檔後驗證於預設狀態讀回文字層，獨立驗證缺口一併記於 #825 |
+| **OCR 渲染與掃描判斷**（`ocr_picture`、`ocr_is_scan`） | **不畫出**隱藏圖層內容（依目前圖層狀態） | **會改變**（切 ON 後 `ocr_picture` 輸出像素不同） | 自動 OCR 於開檔時依檔案預設執行，切換圖層不會自動重跑已完成的 OCR |
+| **列印**（`renderForPrint` → `render_page`） | **跟著目前切換的狀態** | **會改變**（印出目前畫面上切換後的顯示狀態） | 不採用 PDF 的 `Print` 用途圖層設定（#442 範圍外） |
+| **匯出圖片**（`RenderPng`、`RenderJpeg`） | **跟著目前切換的狀態** | **會改變**（實測 `render_png` 與 `render_jpeg` 輸出皆不同） | 與目前檢視狀態一致 |
