@@ -2478,6 +2478,21 @@ mod tests {
             postcard::from_bytes::<WorkerResponse>(&bytes).unwrap(),
             response
         );
+        let saved = WorkerResponse::Saved {
+            request: RequestId(10),
+            bytes: 4096,
+            incremental: false,
+            redaction: Some(RedactionCheck {
+                places: 1,
+                alt_text_places: 2,
+                alt_text_unchecked: true,
+            }),
+        };
+        let bytes = postcard::to_allocvec(&saved).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<WorkerResponse>(&bytes).unwrap(),
+            saved
+        );
     }
 
     #[test]

@@ -1,33 +1,40 @@
-//! Strips alternate text (`/ActualText`, `/Alt`, `/E`, `/T`) from PDF objects on redacted pages
-//! (ADR 0038, Issue #803).
+//! Strips and reads alternate text (`/ActualText`, `/Alt`, `/E`, `/T`) from PDF objects for
+//! redaction and its post-save check (ADR 0038, Issue #803).
 //!
-//! Two object-level places carry alternate text on a redacted page:
-//! 1. Named property lists in `/Resources /Properties` of the page itself, every ancestor `/Pages`
+//! Two object-level places carry alternate text:
+//! 1. Named property lists in `/Resources /Properties` of a page itself, every ancestor `/Pages`
 //!    node along its `/Parent` chain (inherited `/Resources`), and every Form XObject drawn by
-//!    those resources (recursively): `/ActualText`, `/Alt`, and `/E` are deleted while every other
-//!    key (`/MCID`, `/Lang`, `/OC` and its OCG) stays untouched.
-//! 2. Structure elements in `/StructTreeRoot /ParentTree` (walking both `/Kids` and `/Nums`)
-//!    referenced by `/StructParents` of the page and its Form XObjects: `/ActualText`, `/Alt`,
-//!    `/E`, and `/T` are deleted while `/K`, `/P`, `/S`, and element count stay unchanged
-//!    (ADR 0038 option S1).
+//!    those resources (recursively): `/ActualText`, `/Alt`, and `/E` are deleted on redacted pages
+//!    while every other key (`/MCID`, `/Lang`, `/OC` and its OCG) stays untouched.
+//! 2. Structure elements under `/StructTreeRoot`:
+//!    - On apply, elements in `/StructTreeRoot /ParentTree` (walking both `/Kids` and `/Nums`)
+//!      referenced by `/StructParents` of redacted pages and their Form XObjects lose
+//!      `/ActualText`, `/Alt`, `/E`, and `/T` while `/K`, `/P`, `/S`, and element count stay
+//!      unchanged (ADR 0038 option S1).
+//!    - On post-save verification (B2-20), every page's named `/Resources /Properties` and every
+//!      structure element reachable from `/StructTreeRoot /K` or `/StructTreeRoot /ParentTree` are
+//!      read using the same traversal and bounds.
 //!
-//! Inline marked-content dictionaries (`BDC` / `DP` directly in content streams) are handled
-//! separately in MuPDF's content filter.
+//! Inline marked-content dictionaries (`BDC` / `DP` directly in content streams) are neither
+//! stripped here nor read yet (#803): that waits for the read-only content-filter wrapper in the
+//! MuPDF fork.
 //!
 //! Every traversal bound fails closed with [`EngineError::TooComplex`]: callers pre-check all
-//! marked pages before mutating any page so hitting a limit leaves the document unchanged, and the
-//! post-redaction strip enforces the same bounds and never truncates silently.
+//! marked pages before mutating any page so hitting a limit leaves the document unchanged, the
+//! post-redaction strip enforces the same bounds and never truncates silently, and post-save
+//! verification marks `alt_text_unchecked = true` instead of failing the save.
 
 use std::collections::HashSet;
 
 use mupdf::pdf::{PdfDocument as MuPdfDocument, PdfObject};
+use zeroize::Zeroizing;
 
 use super::{EngineError, MAX_PAGE_TREE_DEPTH};
 
 /// Maximum Form XObject nesting depth walked from a page's `/Resources`.
 pub(super) const MAX_RESOURCE_DEPTH: usize = 32;
 /// Maximum number of resource dictionaries, `/Properties` entries, and `/XObject` entries visited
-/// across all redacted pages of one apply operation.
+/// across one walk.
 pub(super) const MAX_RESOURCE_NODES: usize = 10_000;
 /// Maximum depth of `/StructTreeRoot /ParentTree`.
 pub(super) const MAX_PARENT_TREE_DEPTH: usize = 64;
@@ -35,6 +42,14 @@ pub(super) const MAX_PARENT_TREE_DEPTH: usize = 64;
 pub(super) const MAX_PARENT_TREE_NODES: usize = 100_000;
 /// Maximum number of `/Kids`, `/Nums`, and MCID array entries inspected in `/ParentTree`.
 pub(super) const MAX_PARENT_TREE_ITEMS: usize = 1_000_000;
+/// Maximum nesting depth of structure elements walked from `/StructTreeRoot /K` or `/ParentTree`.
+pub(super) const MAX_STRUCT_TREE_DEPTH: usize = 64;
+/// Maximum number of structure elements visited during the post-save verification walk.
+pub(super) const MAX_STRUCT_TREE_NODES: usize = 100_000;
+/// Maximum number of `/K` entries inspected during the post-save verification walk.
+pub(super) const MAX_STRUCT_TREE_ITEMS: usize = 1_000_000;
+/// Maximum total UTF-8 bytes of alternate text collected during the post-save verification walk.
+pub(super) const MAX_ALT_TEXT_BYTES: usize = 16 * 1024 * 1024;
 
 const PROPERTY_ALT_KEYS: &[&str] = &["ActualText", "Alt", "E"];
 const STRUCT_ELEM_ALT_KEYS: &[&str] = &["ActualText", "Alt", "E", "T"];
@@ -47,6 +62,10 @@ struct Limits {
     max_parent_tree_depth: usize,
     max_parent_tree_nodes: usize,
     max_parent_tree_items: usize,
+    max_struct_tree_depth: usize,
+    max_struct_tree_nodes: usize,
+    max_struct_tree_items: usize,
+    max_alt_text_bytes: usize,
 }
 
 const DEFAULT_LIMITS: Limits = Limits {
@@ -56,16 +75,67 @@ const DEFAULT_LIMITS: Limits = Limits {
     max_parent_tree_depth: MAX_PARENT_TREE_DEPTH,
     max_parent_tree_nodes: MAX_PARENT_TREE_NODES,
     max_parent_tree_items: MAX_PARENT_TREE_ITEMS,
+    max_struct_tree_depth: MAX_STRUCT_TREE_DEPTH,
+    max_struct_tree_nodes: MAX_STRUCT_TREE_NODES,
+    max_struct_tree_items: MAX_STRUCT_TREE_ITEMS,
+    max_alt_text_bytes: MAX_ALT_TEXT_BYTES,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    CheckOnly,
-    Strip,
+/// Result of reading object-level alternate text from a saved PDF for the post-save check (B2-20,
+/// ADR 0038, #803). Inline `BDC`/`DP` content-stream dictionaries are not read yet (#803).
+pub(super) struct AltTextScan {
+    /// All alternate-text strings collected from named `/Resources /Properties` across every page
+    /// and from every structure element under `/StructTreeRoot /K` and `/ParentTree`, separated by
+    /// spaces. Wiped on drop.
+    pub(super) text: Zeroizing<String>,
+    /// Number of redacted pages whose named `/Resources /Properties` (page, inherited `/Parent`,
+    /// or Form XObjects) still contain `/ActualText`, `/Alt`, or `/E` (regardless of value).
+    pub(super) redacted_pages_with_property_keys: u32,
+    /// True when any resource, structure-tree, `/ParentTree`, or collected-byte limit was hit
+    /// before finishing.
+    pub(super) unchecked: bool,
 }
 
-/// Shared state for walking `/Resources` and Form XObjects across the redacted pages of one apply
-/// operation so indirect objects are visited once and one total node budget bounds the whole pass.
+struct AltTextCollector {
+    text: Zeroizing<String>,
+    max_bytes: usize,
+    found_property_alt_key: bool,
+}
+
+impl AltTextCollector {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            text: Zeroizing::new(String::new()),
+            max_bytes,
+            found_property_alt_key: false,
+        }
+    }
+
+    fn push_text(&mut self, value: &str) -> Result<(), EngineError> {
+        if value.is_empty() {
+            return Ok(());
+        }
+        let extra = usize::from(!self.text.is_empty()) + value.len();
+        if self.text.len().saturating_add(extra) > self.max_bytes {
+            return Err(EngineError::TooComplex);
+        }
+        if !self.text.is_empty() {
+            self.text.push(' ');
+        }
+        self.text.push_str(value);
+        Ok(())
+    }
+}
+
+enum Mode<'a> {
+    CheckOnly,
+    Strip,
+    Collect(&'a mut AltTextCollector),
+    DetectPropertyAltKey(&'a mut bool),
+}
+
+/// Shared state for walking `/Resources` and Form XObjects across pages so indirect objects are
+/// visited once and one total node budget bounds the whole pass.
 #[derive(Default)]
 pub(super) struct ResourceWalk {
     visited_parents: HashSet<i32>,
@@ -86,16 +156,23 @@ impl ResourceWalk {
         page_index: u32,
         struct_parents: &mut HashSet<i32>,
     ) -> Result<(), EngineError> {
-        self.walk_page(doc, page_index, struct_parents, DEFAULT_LIMITS, Mode::Strip)
+        let mut mode = Mode::Strip;
+        self.walk_page(
+            doc,
+            page_index,
+            Some(struct_parents),
+            DEFAULT_LIMITS,
+            &mut mode,
+        )
     }
 
     fn walk_page(
         &mut self,
         doc: &MuPdfDocument,
         page_index: u32,
-        struct_parents: &mut HashSet<i32>,
+        mut struct_parents: Option<&mut HashSet<i32>>,
         limits: Limits,
-        mode: Mode,
+        mode: &mut Mode<'_>,
     ) -> Result<(), EngineError> {
         let index =
             i32::try_from(page_index).map_err(|_| EngineError::PageOutOfRange(page_index))?;
@@ -104,8 +181,9 @@ impl ResourceWalk {
 
         if let Some(sp) = page_obj.get_dict("StructParents")?
             && sp.is_int()?
+            && let Some(set) = struct_parents.as_deref_mut()
         {
-            struct_parents.insert(sp.as_int()?);
+            set.insert(sp.as_int()?);
         }
 
         let mut stack: Vec<(PdfObject, usize)> = Vec::new();
@@ -114,8 +192,8 @@ impl ResourceWalk {
         }
 
         // Also walk inherited `/Resources` along the `/Parent` chain so shared `/Pages /Resources`
-        // dictionaries are checked and stripped even after `pdf_redact_page` materializes a
-        // page-local `/Resources` dictionary.
+        // dictionaries are checked, stripped, and verified even after `pdf_redact_page`
+        // materializes a page-local `/Resources` dictionary.
         let mut seen_in_chain = HashSet::new();
         if let Some(num) = indirect_num(&page_obj)? {
             seen_in_chain.insert(num);
@@ -169,9 +247,34 @@ impl ResourceWalk {
                             return Err(EngineError::TooComplex);
                         }
                         let (_, mut value) = entry?;
-                        if mode == Mode::Strip && value.is_dict()? {
-                            for &key in PROPERTY_ALT_KEYS {
-                                value.dict_delete(key)?;
+                        if !value.is_dict()? {
+                            continue;
+                        }
+                        match mode {
+                            Mode::CheckOnly => {}
+                            Mode::Strip => {
+                                for &key in PROPERTY_ALT_KEYS {
+                                    value.dict_delete(key)?;
+                                }
+                            }
+                            Mode::Collect(collector) => {
+                                for &key in PROPERTY_ALT_KEYS {
+                                    if let Some(obj) = value.get_dict(key)? {
+                                        collector.found_property_alt_key = true;
+                                        if obj.is_string()? {
+                                            let text = Zeroizing::new(obj.as_string()?);
+                                            collector.push_text(&text)?;
+                                        }
+                                    }
+                                }
+                            }
+                            Mode::DetectPropertyAltKey(found) => {
+                                for &key in PROPERTY_ALT_KEYS {
+                                    if value.get_dict(key)?.is_some() {
+                                        **found = true;
+                                        return Ok(());
+                                    }
+                                }
                             }
                         }
                     }
@@ -207,8 +310,9 @@ impl ResourceWalk {
                     }
                     if let Some(sp) = xobj.get_dict("StructParents")?
                         && sp.is_int()?
+                        && let Some(set) = struct_parents.as_deref_mut()
                     {
-                        struct_parents.insert(sp.as_int()?);
+                        set.insert(sp.as_int()?);
                     }
                     if let Some(form_resources) = xobj.get_dict("Resources")? {
                         stack.push((form_resources, depth + 1));
@@ -241,16 +345,18 @@ fn check_alt_text_limits_with(
 ) -> Result<HashSet<i32>, EngineError> {
     let mut walk = ResourceWalk::default();
     let mut struct_parents = HashSet::new();
+    let mut mode = Mode::CheckOnly;
     for &page_index in marked_pages {
         walk.walk_page(
             doc,
             page_index,
-            &mut struct_parents,
+            Some(&mut struct_parents),
             limits,
-            Mode::CheckOnly,
+            &mut mode,
         )?;
     }
-    walk_parent_tree(doc, &struct_parents, limits, Mode::CheckOnly)?;
+    let mut action = ParentTreeAction::CheckOnly;
+    walk_parent_tree(doc, Some(&struct_parents), limits, &mut action)?;
     Ok(struct_parents)
 }
 
@@ -261,16 +367,281 @@ pub(super) fn strip_parent_tree(
     doc: &MuPdfDocument,
     struct_parents: &HashSet<i32>,
 ) -> Result<(), EngineError> {
-    walk_parent_tree(doc, struct_parents, DEFAULT_LIMITS, Mode::Strip)
+    let mut action = ParentTreeAction::Strip {
+        visited_elems: HashSet::new(),
+    };
+    walk_parent_tree(doc, Some(struct_parents), DEFAULT_LIMITS, &mut action)
+}
+
+/// Reads object-level alternate text across `doc` for the post-save redaction check (B2-20, ADR
+/// 0038, #803):
+/// 1. Named `/Resources /Properties` of every page (`0..page_count`), inherited `/Parent`
+///    resources, and Form XObjects (recursively) using [`ResourceWalk`] in `Mode::Collect`.
+/// 2. Redacted pages (`redacted_pages`) that still have `/ActualText`, `/Alt`, or `/E` in any
+///    named `/Resources /Properties` dictionary (regardless of value).
+/// 3. All structure elements reachable from `/StructTreeRoot /K` and every entry in
+///    `/StructTreeRoot /ParentTree`.
+///
+/// Inline `BDC`/`DP` content-stream dictionaries are not read yet (#803; waiting for the
+/// read-only content-filter wrapper in the MuPDF fork).
+///
+/// Hitting any traversal or collected-byte limit, or any read error, sets `unchecked = true`
+/// without failing the save, preserving everything already collected.
+pub(super) fn collect_alt_text(
+    doc: &MuPdfDocument,
+    page_count: u32,
+    redacted_pages: &[u32],
+) -> Result<AltTextScan, EngineError> {
+    collect_alt_text_with(doc, page_count, redacted_pages, DEFAULT_LIMITS)
+}
+
+fn collect_alt_text_with(
+    doc: &MuPdfDocument,
+    page_count: u32,
+    redacted_pages: &[u32],
+    limits: Limits,
+) -> Result<AltTextScan, EngineError> {
+    let mut collector = AltTextCollector::new(limits.max_alt_text_bytes);
+    let mut unchecked = false;
+
+    // 1. Collect alternate-text strings from named `/Resources /Properties` across every page.
+    let mut walk = ResourceWalk::default();
+    let mut resource_walk_complete = true;
+    for page_index in 0..page_count {
+        let mut mode = Mode::Collect(&mut collector);
+        match walk.walk_page(doc, page_index, None, limits, &mut mode) {
+            Ok(()) => {}
+            Err(_) => {
+                unchecked = true;
+                resource_walk_complete = false;
+                break;
+            }
+        }
+    }
+
+    // 2. Check each redacted page for any remaining `/ActualText`, `/Alt`, or `/E` key in its
+    //    named `/Resources /Properties` (page, inherited `/Parent`, or Form XObjects).
+    let mut redacted_pages_with_property_keys = 0u32;
+    if !redacted_pages.is_empty() && (collector.found_property_alt_key || !resource_walk_complete) {
+        let mut detect_nodes = 0usize;
+        for &page_index in redacted_pages {
+            let mut page_walk = ResourceWalk {
+                resource_nodes: detect_nodes,
+                ..ResourceWalk::default()
+            };
+            let mut found = false;
+            let mut mode = Mode::DetectPropertyAltKey(&mut found);
+            match page_walk.walk_page(doc, page_index, None, limits, &mut mode) {
+                Ok(()) => {
+                    detect_nodes = page_walk.resource_nodes;
+                    if found {
+                        redacted_pages_with_property_keys =
+                            redacted_pages_with_property_keys.saturating_add(1);
+                    }
+                }
+                Err(_) => {
+                    unchecked = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    // 3. Collect alternate-text strings from all structure elements under `/StructTreeRoot /K`
+    //    and `/StructTreeRoot /ParentTree`.
+    if collect_struct_tree_alt_text(doc, limits, &mut collector) {
+        unchecked = true;
+    }
+
+    Ok(AltTextScan {
+        text: collector.text,
+        redacted_pages_with_property_keys,
+        unchecked,
+    })
+}
+
+fn collect_struct_tree_alt_text(
+    doc: &MuPdfDocument,
+    limits: Limits,
+    collector: &mut AltTextCollector,
+) -> bool {
+    let Ok(catalog) = doc.catalog() else {
+        return true;
+    };
+    let struct_root = match catalog.get_dict("StructTreeRoot") {
+        Ok(Some(root)) => root,
+        Ok(None) => return false,
+        Err(_) => return true,
+    };
+    match struct_root.is_dict() {
+        Ok(true) => {}
+        Ok(false) => return false,
+        Err(_) => return true,
+    }
+
+    let mut unchecked = false;
+    let mut visited_elems = HashSet::new();
+    let mut struct_nodes = 0usize;
+    let mut struct_items = 0usize;
+
+    // Walk `/StructTreeRoot /K` downward through the structure tree.
+    let mut initial_roots = Vec::new();
+    match struct_root.get_dict("K") {
+        Ok(Some(k)) => match (k.is_array(), k.is_dict()) {
+            (Ok(true), _) => match k.array_iter() {
+                Ok(iter) => {
+                    for item in iter {
+                        struct_items = struct_items.saturating_add(1);
+                        if struct_items > limits.max_struct_tree_items {
+                            unchecked = true;
+                            break;
+                        }
+                        match item {
+                            Ok(elem) => {
+                                if matches!(elem.is_dict(), Ok(true)) {
+                                    initial_roots.push(elem);
+                                }
+                            }
+                            Err(_) => {
+                                unchecked = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                Err(_) => unchecked = true,
+            },
+            (Ok(false), Ok(true)) => {
+                struct_items = struct_items.saturating_add(1);
+                if struct_items > limits.max_struct_tree_items {
+                    unchecked = true;
+                } else {
+                    initial_roots.push(k);
+                }
+            }
+            (Ok(false), Ok(false)) => {}
+            _ => unchecked = true,
+        },
+        Ok(None) => {}
+        Err(_) => unchecked = true,
+    }
+
+    if walk_struct_elems(
+        initial_roots,
+        limits,
+        &mut visited_elems,
+        &mut struct_nodes,
+        &mut struct_items,
+        collector,
+    )
+    .is_err()
+    {
+        unchecked = true;
+    }
+
+    // Also walk every value in `/StructTreeRoot /ParentTree` so structure elements reachable only
+    // via `/ParentTree` (not under `/StructTreeRoot /K`) are read as well.
+    let mut action = ParentTreeAction::Collect {
+        visited_elems: &mut visited_elems,
+        struct_nodes: &mut struct_nodes,
+        struct_items: &mut struct_items,
+        collector,
+    };
+    if walk_parent_tree(doc, None, limits, &mut action).is_err() {
+        unchecked = true;
+    }
+
+    unchecked
+}
+
+fn walk_struct_elems(
+    roots: Vec<PdfObject>,
+    limits: Limits,
+    visited_elems: &mut HashSet<i32>,
+    struct_nodes: &mut usize,
+    struct_items: &mut usize,
+    collector: &mut AltTextCollector,
+) -> Result<(), EngineError> {
+    let mut stack: Vec<(PdfObject, usize)> = roots.into_iter().map(|elem| (elem, 0)).collect();
+    while let Some((elem, depth)) = stack.pop() {
+        *struct_nodes = struct_nodes.saturating_add(1);
+        if *struct_nodes > limits.max_struct_tree_nodes {
+            return Err(EngineError::TooComplex);
+        }
+        if let Some(num) = indirect_num(&elem)?
+            && !visited_elems.insert(num)
+        {
+            continue;
+        }
+        if depth > limits.max_struct_tree_depth {
+            return Err(EngineError::TooComplex);
+        }
+        if !elem.is_dict()? || is_mcr_or_objr(&elem)? {
+            continue;
+        }
+        for &key in STRUCT_ELEM_ALT_KEYS {
+            if let Some(obj) = elem.get_dict(key)?
+                && obj.is_string()?
+            {
+                let text = Zeroizing::new(obj.as_string()?);
+                collector.push_text(&text)?;
+            }
+        }
+        if let Some(k) = elem.get_dict("K")? {
+            if k.is_array()? {
+                for item in k.array_iter()? {
+                    *struct_items = struct_items.saturating_add(1);
+                    if *struct_items > limits.max_struct_tree_items {
+                        return Err(EngineError::TooComplex);
+                    }
+                    let child = item?;
+                    if child.is_dict()? && !is_mcr_or_objr(&child)? {
+                        stack.push((child, depth + 1));
+                    }
+                }
+            } else if k.is_dict()? {
+                *struct_items = struct_items.saturating_add(1);
+                if *struct_items > limits.max_struct_tree_items {
+                    return Err(EngineError::TooComplex);
+                }
+                if !is_mcr_or_objr(&k)? {
+                    stack.push((k, depth + 1));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_mcr_or_objr(obj: &PdfObject) -> Result<bool, mupdf::Error> {
+    Ok(match obj.get_dict("Type")? {
+        Some(ty) if ty.is_name()? => matches!(ty.as_name()?.as_slice(), b"MCR" | b"OBJR"),
+        _ => false,
+    })
+}
+
+enum ParentTreeAction<'a> {
+    CheckOnly,
+    Strip {
+        visited_elems: HashSet<i32>,
+    },
+    Collect {
+        visited_elems: &'a mut HashSet<i32>,
+        struct_nodes: &'a mut usize,
+        struct_items: &'a mut usize,
+        collector: &'a mut AltTextCollector,
+    },
 }
 
 fn walk_parent_tree(
     doc: &MuPdfDocument,
-    target_keys: &HashSet<i32>,
+    target_keys: Option<&HashSet<i32>>,
     limits: Limits,
-    mode: Mode,
+    action: &mut ParentTreeAction<'_>,
 ) -> Result<(), EngineError> {
-    if target_keys.is_empty() {
+    if let Some(keys) = target_keys
+        && keys.is_empty()
+    {
         return Ok(());
     }
     let Some(struct_root) = doc.catalog()?.get_dict("StructTreeRoot")? else {
@@ -281,7 +652,6 @@ fn walk_parent_tree(
     };
 
     let mut visited_nodes = HashSet::new();
-    let mut visited_elems = HashSet::new();
     let mut total_nodes = 0usize;
     let mut total_items = 0usize;
     let mut stack = vec![(parent_tree, 0usize)];
@@ -329,7 +699,9 @@ fn walk_parent_tree(
                 };
                 let key = key_res?;
                 let val = val_res?;
-                if !key.is_int()? || !target_keys.contains(&key.as_int()?) {
+                if let Some(keys) = target_keys
+                    && (!key.is_int()? || !keys.contains(&key.as_int()?))
+                {
                     continue;
                 }
                 if val.is_array()? {
@@ -338,19 +710,52 @@ fn walk_parent_tree(
                         if total_items > limits.max_parent_tree_items {
                             return Err(EngineError::TooComplex);
                         }
-                        let mut elem = item?;
-                        if mode == Mode::Strip {
-                            strip_struct_elem(&mut elem, &mut visited_elems)?;
-                        }
+                        handle_parent_tree_elem(item?, limits, action)?;
                     }
-                } else if mode == Mode::Strip {
-                    let mut elem = val;
-                    strip_struct_elem(&mut elem, &mut visited_elems)?;
+                } else {
+                    handle_parent_tree_elem(val, limits, action)?;
                 }
             }
         }
     }
     Ok(())
+}
+
+fn handle_parent_tree_elem(
+    mut elem: PdfObject,
+    limits: Limits,
+    action: &mut ParentTreeAction<'_>,
+) -> Result<(), EngineError> {
+    match action {
+        ParentTreeAction::CheckOnly => Ok(()),
+        ParentTreeAction::Strip { visited_elems } => {
+            strip_struct_elem(&mut elem, visited_elems)?;
+            Ok(())
+        }
+        ParentTreeAction::Collect {
+            visited_elems,
+            struct_nodes,
+            struct_items,
+            collector,
+        } => {
+            if !elem.is_dict()? {
+                return Ok(());
+            }
+            if let Some(num) = indirect_num(&elem)?
+                && visited_elems.contains(&num)
+            {
+                return Ok(());
+            }
+            walk_struct_elems(
+                vec![elem],
+                limits,
+                visited_elems,
+                struct_nodes,
+                struct_items,
+                collector,
+            )
+        }
+    }
 }
 
 fn strip_struct_elem(elem: &mut PdfObject, visited: &mut HashSet<i32>) -> Result<(), mupdf::Error> {
@@ -384,7 +789,8 @@ mod tests {
     use mupdf::pdf::PdfDocument as MuPdfDocument;
 
     use super::{
-        DEFAULT_LIMITS, Limits, Mode, ResourceWalk, check_alt_text_limits_with, walk_parent_tree,
+        DEFAULT_LIMITS, Limits, Mode, ParentTreeAction, ResourceWalk, check_alt_text_limits_with,
+        collect_alt_text, collect_alt_text_with, walk_parent_tree,
     };
     use crate::engine::EngineError;
 
@@ -440,8 +846,9 @@ mod tests {
         ));
         let mut walk = ResourceWalk::default();
         let mut sp = HashSet::new();
+        let mut strip_mode = Mode::Strip;
         assert!(matches!(
-            walk.walk_page(&doc, 0, &mut sp, tight_resources, Mode::Strip),
+            walk.walk_page(&doc, 0, Some(&mut sp), tight_resources, &mut strip_mode),
             Err(EngineError::TooComplex)
         ));
 
@@ -452,11 +859,23 @@ mod tests {
         };
         let keys = HashSet::from([0]);
         assert!(matches!(
-            walk_parent_tree(&doc, &keys, tight_pt_nodes, Mode::CheckOnly),
+            walk_parent_tree(
+                &doc,
+                Some(&keys),
+                tight_pt_nodes,
+                &mut ParentTreeAction::CheckOnly
+            ),
             Err(EngineError::TooComplex)
         ));
         assert!(matches!(
-            walk_parent_tree(&doc, &keys, tight_pt_nodes, Mode::Strip),
+            walk_parent_tree(
+                &doc,
+                Some(&keys),
+                tight_pt_nodes,
+                &mut ParentTreeAction::Strip {
+                    visited_elems: HashSet::new(),
+                }
+            ),
             Err(EngineError::TooComplex)
         ));
 
@@ -465,12 +884,159 @@ mod tests {
             ..DEFAULT_LIMITS
         };
         assert!(matches!(
-            walk_parent_tree(&doc, &keys, tight_pt_items, Mode::CheckOnly),
+            walk_parent_tree(
+                &doc,
+                Some(&keys),
+                tight_pt_items,
+                &mut ParentTreeAction::CheckOnly
+            ),
             Err(EngineError::TooComplex)
         ));
         assert!(matches!(
-            walk_parent_tree(&doc, &keys, tight_pt_items, Mode::Strip),
+            walk_parent_tree(
+                &doc,
+                Some(&keys),
+                tight_pt_items,
+                &mut ParentTreeAction::Strip {
+                    visited_elems: HashSet::new(),
+                }
+            ),
             Err(EngineError::TooComplex)
         ));
+    }
+
+    #[test]
+    fn redacted_page_with_remaining_property_alt_key_counts_as_one_place() {
+        // Hand-crafted PDF (not passed through apply_redactions) where a redacted page's named
+        // `/Properties` still has `/Alt`, even with an unrelated/empty value.
+        let bytes = pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+             /Resources << /Properties << /MC0 5 0 R /MC1 6 0 R >> >> >>"
+                .into(),
+            "<< /Length 0 >>\nstream\n\nendstream".into(),
+            "<< /MCID 0 /Alt (unrelated description) >>".into(),
+            "<< /MCID 1 /ActualText () >>".into(),
+        ]);
+        let doc = MuPdfDocument::from_bytes(&bytes).expect("open");
+        let scan = collect_alt_text(&doc, 1, &[0]).expect("collect");
+        assert_eq!(scan.redacted_pages_with_property_keys, 1);
+        assert!(!scan.unchecked);
+
+        // When page 0 is not listed as redacted, its property keys are not counted as leftover
+        // redacted-page keys (only their text is collected).
+        let unredacted = collect_alt_text(&doc, 1, &[]).expect("collect");
+        assert_eq!(unredacted.redacted_pages_with_property_keys, 0);
+        assert!(unredacted.text.contains("unrelated description"));
+    }
+
+    #[test]
+    fn struct_tree_limits_set_unchecked_without_failing() {
+        // Three nested structure elements: Elem 1 -> Elem 2 -> Elem 3.
+        let bytes = pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".into(),
+            "<< /Length 0 >>\nstream\n\nendstream".into(),
+            "<< /Type /StructTreeRoot /K [6 0 R] >>".into(),
+            "<< /Type /StructElem /S /Sect /P 5 0 R /K [7 0 R] /Alt (FIRST-SECRET) >>".into(),
+            "<< /Type /StructElem /S /P /P 6 0 R /K [8 0 R] /Alt (SECOND-SECRET) >>".into(),
+            "<< /Type /StructElem /S /Span /P 7 0 R /K 0 /Alt (THIRD-SECRET) >>".into(),
+        ]);
+        let doc = MuPdfDocument::from_bytes(&bytes).expect("open");
+
+        // Node limit exceeded: unchecked is true, and already-collected text is kept.
+        let tight_nodes = Limits {
+            max_struct_tree_nodes: 2,
+            ..DEFAULT_LIMITS
+        };
+        let scan = collect_alt_text_with(&doc, 1, &[], tight_nodes).expect("collect");
+        assert!(scan.unchecked, "exceeding struct node limit sets unchecked");
+        assert!(
+            scan.text.contains("FIRST-SECRET"),
+            "text collected before limit is preserved: {:?}",
+            scan.text.as_str()
+        );
+
+        // Depth limit exceeded: unchecked is true, and text collected at shallower depths is kept.
+        let tight_depth = Limits {
+            max_struct_tree_depth: 1,
+            ..DEFAULT_LIMITS
+        };
+        let scan = collect_alt_text_with(&doc, 1, &[], tight_depth).expect("collect");
+        assert!(
+            scan.unchecked,
+            "exceeding struct depth limit sets unchecked"
+        );
+        assert!(scan.text.contains("FIRST-SECRET"));
+        assert!(scan.text.contains("SECOND-SECRET"));
+
+        // Byte limit exceeded: unchecked is true, and earlier text is kept.
+        let tight_bytes = Limits {
+            max_alt_text_bytes: 16,
+            ..DEFAULT_LIMITS
+        };
+        let scan = collect_alt_text_with(&doc, 1, &[], tight_bytes).expect("collect");
+        assert!(scan.unchecked, "exceeding byte limit sets unchecked");
+        assert!(scan.text.contains("FIRST-SECRET"));
+
+        // Resource node limit and ParentTree node limit also set unchecked without failing.
+        let prop_pt_bytes = pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+             /Resources << /Properties << /MC0 5 0 R /MC1 5 0 R /MC2 5 0 R >> >> /StructParents 0 >>"
+                .into(),
+            "<< /Length 0 >>\nstream\n\nendstream".into(),
+            "<< /MCID 0 /ActualText (PROP-SECRET) >>".into(),
+            "<< /Type /StructTreeRoot /K [] /ParentTree 7 0 R >>".into(),
+            "<< /Kids [8 0 R] >>".into(),
+            "<< /Nums [0 [9 0 R]] >>".into(),
+            "<< /Type /StructElem /S /Span /P 6 0 R /Pg 3 0 R /K 0 /Alt (PT-SECRET) >>".into(),
+        ]);
+        let prop_pt_doc = MuPdfDocument::from_bytes(&prop_pt_bytes).expect("open");
+        let tight_res = Limits {
+            max_resource_nodes: 2,
+            ..DEFAULT_LIMITS
+        };
+        let scan = collect_alt_text_with(&prop_pt_doc, 1, &[], tight_res).expect("collect");
+        assert!(
+            scan.unchecked,
+            "exceeding resource node limit sets unchecked"
+        );
+        // Structure tree is still walked even when resource walk hits its limit.
+        assert!(scan.text.contains("PT-SECRET"));
+
+        let tight_pt = Limits {
+            max_parent_tree_nodes: 1,
+            ..DEFAULT_LIMITS
+        };
+        let scan = collect_alt_text_with(&prop_pt_doc, 1, &[], tight_pt).expect("collect");
+        assert!(
+            scan.unchecked,
+            "exceeding ParentTree node limit sets unchecked"
+        );
+        assert!(scan.text.contains("PROP-SECRET"));
+    }
+
+    #[test]
+    fn cyclic_struct_tree_k_pointing_to_ancestor_terminates() {
+        // Elem 6 -> Elem 7 -> Elem 6 (cycle back to ancestor).
+        let bytes = pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".into(),
+            "<< /Length 0 >>\nstream\n\nendstream".into(),
+            "<< /Type /StructTreeRoot /K [6 0 R] >>".into(),
+            "<< /Type /StructElem /S /Sect /P 5 0 R /K [7 0 R] /Alt (ANCESTOR-ALT) >>".into(),
+            "<< /Type /StructElem /S /Span /P 6 0 R /K [6 0 R] /ActualText (CHILD-ACTUAL) >>"
+                .into(),
+        ]);
+        let doc = MuPdfDocument::from_bytes(&bytes).expect("open");
+        let scan = collect_alt_text(&doc, 1, &[]).expect("collect");
+        assert!(!scan.unchecked);
+        assert!(scan.text.contains("ANCESTOR-ALT"));
+        assert!(scan.text.contains("CHILD-ACTUAL"));
     }
 }

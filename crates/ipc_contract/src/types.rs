@@ -1787,14 +1787,23 @@ pub struct SaveResult {
 }
 
 /// What the document's worker found when it read the file it had just written again, after
-/// redactions were applied (B2-20, ADR 0016). It checks text only: pictures and vector graphics
-/// rest on the options redaction is applied with.
+/// redactions were applied (B2-20, ADR 0016, ADR 0038). It checks visible text and object-level
+/// alternate text (`/ActualText`, `/Alt`, `/E`, `/T` in named `/Resources /Properties` and
+/// structure elements; inline `BDC`/`DP` content-stream dictionaries are not read yet, #803).
+/// Pictures and vector graphics rest on the options redaction is applied with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RedactionCheck {
     /// Redacted areas that still have text in the written file, and removed words that the
-    /// file's text still has anywhere: 0 when the redaction holds ("已遮蔽並驗證").
+    /// file's text still has anywhere: 0 when the visible-text check holds.
     pub places: u32,
+    /// Places where removed words were still found in alternate text, plus redacted pages whose
+    /// named `/Resources /Properties` still carry `/ActualText`, `/Alt`, or `/E`: 0 when the
+    /// alternate-text check holds (ADR 0038, #803).
+    pub alt_text_places: u32,
+    /// True when reading alternate text hit a traversal or size limit before finishing, so the
+    /// file cannot be reported as verified (ADR 0038, #803).
+    pub alt_text_unchecked: bool,
 }
 
 /// How hard the pictures of a compressed copy are squeezed (B3-01,
