@@ -6,10 +6,10 @@ import { corpus, expect, test } from "./app";
 const t = strings.accessibilityCheck;
 
 test.describe("PDF accessibility check (B8-04, #834)", () => {
-  test("lists all ten failing checks on accessibility-fail.pdf and jumps to a failing page", async ({
+  test("lists all ten failing checks on accessibility-fail-restricted.pdf and jumps to a failing page", async ({
     launch,
   }) => {
-    const page = await launch(corpus("benign/accessibility-fail.pdf"));
+    const page = await launch(corpus("benign/accessibility-fail-restricted.pdf"));
 
     await expect(page.getByRole("img", { name: strings.canvas.page(1) }).first()).toHaveAttribute(
       "data-state",

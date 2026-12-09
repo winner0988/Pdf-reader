@@ -49,7 +49,8 @@ fn corpus_accessibility_pass_passes_all_ten_checks() {
 
 #[test]
 fn corpus_accessibility_fail_fails_all_ten_checks_with_exact_counts_and_pages() {
-    let bytes = std::fs::read(corpus("benign/accessibility-fail.pdf")).expect("read fail sample");
+    let bytes = std::fs::read(corpus("benign/accessibility-fail-restricted.pdf"))
+        .expect("read fail sample");
     let doc = PdfDocument::open(&bytes, None).expect("open fail sample without password");
     let report = doc.accessibility_check().expect("accessibility check");
 
@@ -126,7 +127,7 @@ fn sandboxed_worker_handles_check_accessibility_request() {
     }
 
     let (fail_doc, _) = host
-        .open(&corpus("benign/accessibility-fail.pdf"))
+        .open(&corpus("benign/accessibility-fail-restricted.pdf"))
         .expect("open fail sample");
     let resp = host
         .request(|request| WorkerRequest::CheckAccessibility {

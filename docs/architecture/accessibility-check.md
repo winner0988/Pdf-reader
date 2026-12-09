@@ -58,6 +58,6 @@
 ## 測試
 
 - **Worker 單元測試**（`crates/pdf_worker/src/engine/accessibility.rs`）：涵蓋十項各自的通過與沒通過、`/ActualText` 通過第 5 項、`/RoleMap`、循環結構樹由 `visited` 正常結束、超出深度上限僅影響結構樹檢查、頁碼截斷、未存檔記憶體編輯即時反映、不含文件內容與不修改存檔位元組。
-- **語料樣本與整合測試**（`tests/corpus/generate.py`、`crates/pdf_worker/tests/accessibility.rs`）：`benign/accessibility-pass.pdf`（十項全過）與 `benign/accessibility-fail.pdf`（十項全沒過並驗證精確數量與頁碼），含真實沙盒 worker 測試。
+- **語料樣本與整合測試**（`tests/corpus/generate.py`、`crates/pdf_worker/tests/accessibility.rs`）：`benign/accessibility-pass.pdf`（十項全過）與 `benign/accessibility-fail-restricted.pdf`（十項全沒過並驗證精確數量與頁碼），含真實沙盒 worker 測試。
 - **IPC 驗證測試**（`crates/ipc_contract/src/validate.rs`）：`accessibility_report_validates_bounds_and_invariants`。
 - **前端測試與 E2E**（`src/features/accessibility/AccessibilityCheckDialog.test.tsx`、`tests/e2e/accessibility-check.spec.ts`）：對話框各狀態顯示、鍵盤操作跳頁、axe 無障礙檢查與端對端跳頁驗證。

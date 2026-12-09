@@ -3124,7 +3124,7 @@ def benign_accessibility_pass() -> bytes:
 
 def benign_accessibility_fail() -> bytes:
     """21-page encrypted PDF (no open password) that fails all ten accessibility checks (#834)."""
-    name = "accessibility-fail"
+    name = "accessibility-fail-restricted"
     permissions = ALL_PERMISSIONS & ~PERM_ACCESSIBILITY
     stream = DeterministicBytes(f"Pdf-reader corpus {name}".encode("ascii"))
     file_key = stream.take(32)
@@ -3468,7 +3468,7 @@ SAMPLES = [
            "form field /TU, /Tabs /S, extractable text, and unrestricted permissions (#834).",
            "Opens; all ten read-only accessibility checks pass.",
            21, text=["Accessible PDF sample (all checks pass)"]),
-    Sample("benign/accessibility-fail.pdf", benign_accessibility_fail,
+    Sample("benign/accessibility-fail-restricted.pdf", benign_accessibility_fail,
            "21-page AES-256 PDF (no open password, /P bit 10 cleared) with /MarkInfo /Marked false, "
            "no title, no /Lang, scan page 2, /Figure without /Alt on page 3, no bookmarks, "
            "form field without /TU on page 1, wrong /Tabs on pages 1 and 3, and /Table without /TH on page 3 (#834).",
