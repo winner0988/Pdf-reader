@@ -1557,6 +1557,7 @@ export const strings = {
     setDefault: "設為預設 PDF 閱讀器",
     print: "列印…",
     documentProperties: "文件內容…",
+    accessibilityCheck: "無障礙檢查…",
     export: "匯出…",
     exportAnnotations: "匯出註解摘要…",
     exportXfdf: "匯出註解（XFDF）…",
@@ -2178,6 +2179,16 @@ export const strings = {
       themeDark: ["深色模式", "暗色主題", "夜間模式", "dark theme"],
       commandPalette: ["命令列", "快捷面板", "command palette"],
       documentProperties: ["文件內容", "檔案內容", "文件屬性", "檔案屬性", "properties", "metadata"],
+      accessibilityCheck: [
+        "無障礙檢查",
+        "無障礙",
+        "PDF/UA",
+        "標籤檢查",
+        "替代文字",
+        "accessibility",
+        "accessibility check",
+        "a11y",
+      ],
     },
   },
   /** Document properties dialog (B5-04). */
@@ -2242,6 +2253,85 @@ export const strings = {
     loadingFonts: "正在掃描字型…",
     loadPropertiesError: "無法讀取文件內容",
     loadFontsError: "無法載入字型清單",
+    close: "關閉",
+  },
+  /** PDF accessibility check dialog (B8-04, #834). */
+  accessibilityCheck: {
+    title: "無障礙檢查",
+    description: "檢查這份文件（含尚未儲存的編輯）是否缺少無障礙資訊。只讀不改。",
+    loading: "正在檢查這份文件的無障礙資訊…",
+    loadError: "無法完成無障礙檢查",
+    summary: (passed: number, failed: number, notApplicable: number, unchecked: number) =>
+      `通過 ${passed} 項 · 沒通過 ${failed} 項 · 不適用 ${notApplicable} 項 · 無法檢查 ${unchecked} 項`,
+    status: {
+      pass: "通過",
+      fail: "沒通過",
+      notApplicable: "不適用",
+      unchecked: "無法檢查",
+    },
+    uncheckedReason: "文件太複雜或超過檢查上限，無法完成此項檢查；其餘項目仍已完成。",
+    howToFixLabel: "怎麼修：",
+    pagesLabel: "相關頁碼：",
+    pageButton: (page: number) => `第 ${page} 頁`,
+    jumpToPageLabel: (page: number) => `跳到第 ${page} 頁`,
+    morePages: (limit: number) => `僅列出前 ${limit} 頁`,
+    countPages: (n: number) => `${n} 頁`,
+    countItems: (n: number) => `${n} 個`,
+    manualTitle: "需要人工檢查的項目",
+    manualNote:
+      "閱讀順序是否符合視覺邏輯、文字與背景的色彩對比、替代文字與標題的語意是否恰當，無法只靠程式判斷，請另行人工檢查。",
+    items: {
+      tagged: {
+        name: "有標籤（Tagged PDF）",
+        description: "文件目錄包含結構樹（/StructTreeRoot），且 /MarkInfo 的 /Marked 為 true。",
+        fix: "在原編輯軟體（如 Word、LibreOffice 或排版軟體）重新匯出為「已標記的 PDF（Tagged PDF）」。",
+      },
+      title: {
+        name: "文件標題",
+        description: "文件資訊或 XMP 中繼資料有非空白標題，且設定開啟時顯示文件標題（/DisplayDocTitle）。",
+        fix: "在原編輯軟體的文件屬性設定標題，並啟用「顯示文件標題」選項後重新匯出 PDF。",
+      },
+      language: {
+        name: "文件語言",
+        description: "文件目錄的 /Lang 指定了主要語言代碼，協助螢幕閱讀器選擇正確語音。",
+        fix: "在原編輯軟體設定文件主要語言（例如 zh-TW 或 en-US）後重新匯出，或在支援標籤編輯的 PDF 工具中補上語言設定。",
+      },
+      extractableText: {
+        name: "文字可以擷取",
+        description: "檢查是否有只有圖片、沒有文字層的掃描頁。",
+        fix: "可使用「⋯」→「另存為可搜尋的 PDF…」為掃描頁寫入隱藏文字層，讓螢幕閱讀器可以讀出文字。",
+      },
+      figureAltText: {
+        name: "圖片的替代文字",
+        description: "所有 /Figure 結構元素都提供 /Alt 替代文字或 /ActualText。",
+        fix: "在原編輯軟體為每張圖片加上替代文字（純裝飾圖設為裝飾／Artifact），再重新匯出為已標記的 PDF。",
+      },
+      bookmarks: {
+        name: "書籤（目錄）",
+        description: "超過 20 頁的文件應提供目錄書籤以方便快速跳轉。",
+        fix: "開啟左側「目錄」面板新增各章節書籤（Ctrl+B），或在原編輯軟體匯出 PDF 時勾選「從標題建立書籤」。",
+      },
+      permissions: {
+        name: "無障礙擷取權限",
+        description: "加密文件不得停用無障礙內容擷取權限（/P 第 10 位元）。",
+        fix: "重新設定加密權限時允許「為螢幕閱讀器啟用文字存取」，或使用「⋯」→「另存沒有密碼的副本…」移除限制。",
+      },
+      formFieldDescriptions: {
+        name: "表單欄位的說明",
+        description: "每個可見表單欄位都應有 /TU（工具提示），讓螢幕閱讀器說明欄位用途。",
+        fix: "在原表單製作工具中為每個缺少說明的欄位填入工具提示（Tooltip / 描述）。",
+      },
+      tabOrder: {
+        name: "Tab 順序",
+        description: "含有註解或表單欄位的頁面，/Tabs 應設為 /S（依文件結構順序）。",
+        fix: "在原編輯或表單製作工具中將頁面屬性裡的 Tab 順序改為「依文件結構」。",
+      },
+      tableHeaders: {
+        name: "表格的表頭",
+        description: "已標記文件中的每個 /Table 結構元素都應包含至少一個 /TH 表頭儲存格。",
+        fix: "在原編輯軟體將表格第一列或第一欄標記為標題列／標題欄，再重新匯出為已標記的 PDF。",
+      },
+    },
     close: "關閉",
   },
   /** Read aloud control bar (B6-14, #599). */
