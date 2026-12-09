@@ -557,7 +557,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             request,
             bytes: 8192,
             incremental: false,
-            redaction: Some(RedactionCheck { places: 2 }),
+            redaction: Some(RedactionCheck {
+                places: 2,
+                alt_text_places: 1,
+                alt_text_unchecked: false,
+            }),
         },
         WorkerResponse::Compressed {
             request,
