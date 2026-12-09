@@ -75,6 +75,9 @@ import { useTextIndex } from "@/features/textIndex/useTextIndex";
 import { useSettings } from "@/features/settings/useSettings";
 import { RecalledBanner } from "@/features/passwords/RecalledBanner";
 import { RecoveryBanner } from "@/features/recovery/RecoveryBanner";
+import { LayersBanner } from "@/features/layers/LayersBanner";
+import type { LayersApi } from "@/features/layers/api";
+import { useLayers } from "@/features/layers/useLayers";
 import { SecurityBanner } from "@/features/security-banner/SecurityBanner";
 import { SecurityDetails } from "@/features/security-banner/SecurityDetails";
 import { SignatureBanner } from "@/features/signatures/SignatureBanner";
@@ -93,7 +96,7 @@ import { PrintDialog, type PrintJob } from "@/features/print/PrintDialog";
 import { PrintPages } from "@/features/print/PrintPages";
 import { freePrintPages, LOW_RES_PRINT_DPI, PRINT_DPI, renderForPrint } from "@/features/print/render";
 import { SearchBar } from "@/features/shell/SearchBar";
-import { Sidebar } from "@/features/shell/Sidebar";
+import { Sidebar, type SidebarTab } from "@/features/shell/Sidebar";
 import { EmptyState, ErrorState, LoadingState, PasswordState } from "@/features/shell/states";
 import { StatusBar } from "@/features/shell/StatusBar";
 import { Toolbar } from "@/features/shell/Toolbar";
@@ -255,6 +258,8 @@ type ReaderShellProps = {
   loadingDelayMs?: number;
   /** Document properties and font discovery (B5-04). */
   propertiesApi?: PropertiesApi;
+  /** Document layers listing and view-only toggling (B5-05, #442). */
+  layersApi?: LayersApi;
   /** Read-aloud offline Windows speech API (B6-14, #599); without it (demo data, tests) the button is hidden. */
   speechApi?: SpeechApi;
 };
@@ -335,10 +340,14 @@ export function ReaderShell({
   loadingDelayMs,
   windowApi = tauriWindowApi,
   propertiesApi,
+  layersApi,
   speechApi,
 }: ReaderShellProps) {
   const [theme, setTheme] = useTheme();
   const [sidebarOpen, setSidebarOpen] = useState(() => !isNarrowWindow());
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("outline");
+  const [layersBannerDismissed, setLayersBannerDismissed] = useState(false);
+  const [layerRevision, setLayerRevision] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
   const [presentation, setPresentation] = useState<{ page: number } | null>(null);
   const wasAlreadyFullscreen = useRef(false);
@@ -458,6 +467,21 @@ export function ReaderShell({
   const search = useSearch({ api: searchApi, doc: document_?.doc, active: searchOpen });
   const linkSource = useMemo(() => (linksApi ? createLinkSource(linksApi) : undefined), [linksApi]);
   const textSource = useMemo(() => (textApi ? createTextSource(textApi) : undefined), [textApi]);
+  const handleLayersToggled = useCallback(() => {
+    textSource?.invalidate(document_?.doc);
+    setLayerRevision((rev) => rev + 1);
+    if (searchOpen) refreshSearch.current();
+  }, [textSource, document_?.doc, searchOpen]);
+  const layers = useLayers(
+    layersApi,
+    document_?.doc ?? null,
+    document_?.session,
+    handleLayersToggled,
+  );
+  const openLayersTab = useCallback(() => {
+    setSidebarOpen(true);
+    setSidebarTab("layers");
+  }, []);
   const getReadAloudSelection = useCallback(() => viewRef.current?.selection() ?? null, []);
   const scrollToReadAloudPage = useCallback((page: number) => {
     setCurrentPage(page);
@@ -496,6 +520,9 @@ export function ReaderShell({
     setCurrentPage(1);
     setNavHistory(createNavigationHistory());
     setBannerDismissed([]);
+    setLayersBannerDismissed(false);
+    setLayerRevision(0);
+    setSidebarTab("outline");
     setRecoveryDismissed(false);
     setRecalledDismissed(false);
     setRememberPassword(false);
@@ -2371,6 +2398,10 @@ export function ReaderShell({
               }}
               onJumpToAnnotation={jumpToAnnotation}
               active={active}
+              layers={layers}
+              renderVersion={layerRevision}
+              activeTab={sidebarTab}
+              onTabChange={setSidebarTab}
             />
           )}
           <div className="flex min-w-0 flex-1 flex-col">
@@ -2430,6 +2461,17 @@ export function ReaderShell({
                 onDismiss={() => {
                   setBannerDismissed((said) => [...said, bannerSays]);
                   setDetailsOpen(false);
+                  canvasRef.current?.focus();
+                }}
+              />
+            )}
+            {document_ && (document_.hiddenLayerCount ?? 0) > 0 && !layersBannerDismissed && (
+              <LayersBanner
+                hiddenCount={document_.hiddenLayerCount ?? 0}
+                truncated={document_.hiddenLayersTruncated === true}
+                onOpenLayers={openLayersTab}
+                onDismiss={() => {
+                  setLayersBannerDismissed(true);
                   canvasRef.current?.focus();
                 }}
               />
@@ -2545,6 +2587,7 @@ export function ReaderShell({
                       active={active}
                       doc={document_.doc}
                       renderer={renderer}
+                      renderVersion={layerRevision}
                       onCurrentPageChange={setCurrentPage}
                       onEffectiveZoomChange={setFitPercent}
                       onZoomStep={(direction) => setZoom((z) => stepZoom(z, direction, fitPercent))}
@@ -2726,6 +2769,9 @@ export function ReaderShell({
               scanComplete={scanComplete}
               addresses={document_?.remoteAddresses}
               onOpenAddress={linksApi && document_?.doc !== undefined ? openRemoteAddress : undefined}
+              hiddenLayerCount={document_?.hiddenLayerCount ?? 0}
+              hiddenLayersTruncated={document_?.hiddenLayersTruncated === true}
+              onOpenLayers={openLayersTab}
               onClose={closeDetails}
             />
           )}
@@ -2958,6 +3004,8 @@ export function ReaderShell({
           onOpenChange={(open) => setDialog(open ? "sanitize" : null)}
           doc={doc}
           sensitive={document_?.sensitive === true}
+          hiddenLayerCount={document_?.hiddenLayerCount ?? 0}
+          hiddenLayersTruncated={document_?.hiddenLayersTruncated === true}
           onSanitize={(args) =>
             savingApi.sanitizeCopy ? savingApi.sanitizeCopy(args) : Promise.resolve(null)
           }

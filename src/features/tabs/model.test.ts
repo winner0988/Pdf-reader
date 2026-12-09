@@ -28,6 +28,8 @@ const info = (doc: number, displayName: string): DocumentInfo => ({
   passwordRecalled: false,
   sensitive: false,
   pageLabels: null,
+  hiddenLayerCount: 0,
+  hiddenLayersTruncated: false,
 });
 
 const event = (e: OpenEvent): TabsAction => ({ type: "event", event: e });

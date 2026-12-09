@@ -509,3 +509,18 @@ pub const MAX_EDITABLE_LINE_BYTES: u32 = 4_096;
 /// allocation and journal serialization well below `MAX_JOURNAL_BYTES` (4 MiB). Total characters
 /// are additionally capped at `MAX_PAGE_TEXT_CHARS` (100,000).
 pub const MAX_OCR_EDIT_LINES: u32 = 5_000;
+
+/// Most layer entries returned from `/OCProperties /D /Order` (B5-05, Issue #442).
+/// Further entries are omitted and `LayersResult::truncated` is set.
+pub const MAX_LAYERS: u32 = 1_000;
+
+/// Longest cleaned display name of one layer entry (Unicode scalar values, B5-05, Issue #442).
+pub const MAX_LAYER_NAME_CHARS: u32 = 200;
+
+/// Deepest nesting level reported for a layer entry in `/D /Order` (B5-05, Issue #442).
+pub const MAX_LAYER_DEPTH: u32 = 64;
+
+/// Maximum number of entries inspected in `/OCProperties` (`/OCGs`, `/D /ON`, `/D /OFF`,
+/// `/D /Order`) when counting default-hidden layers (B5-05, Issue #442). When exceeded,
+/// scanning stops and marks the count as truncated.
+pub const MAX_LAYER_OCG_INSPECT: u32 = 10_000;

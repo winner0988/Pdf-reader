@@ -156,6 +156,8 @@ pub fn run() {
             commands::render_page,
             commands::cancel,
             commands::get_outline,
+            commands::get_layers,
+            commands::toggle_layer,
             commands::get_attachments,
             commands::save_attachment,
             commands::get_document_properties,

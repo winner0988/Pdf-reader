@@ -30,12 +30,16 @@ use super::{EngineError, PdfDocument, write_limited};
 /// How the areas are applied (ADR 0016, the POC's options): a black box where something was
 /// removed, the pixels of pictures in the area blanked, vector graphics removed when the area
 /// touches them, and text removed whether it is seen or not. None of the options that only cover
-/// what is there (POC 4).
+/// what is there (POC 4). The alternate text written inline in the page's marked content
+/// (`/Span <</ActualText (...)>> BDC`, and in the forms it draws) goes too (ADR 0038, #803): an
+/// option of the fork's MuPDF patch; the named property lists and structure elements are
+/// `redaction_alt_text`'s.
 const APPLY: PdfRedactOptions = PdfRedactOptions {
     black_boxes: true,
     image_method: PdfRedactImageMethod::Pixels,
     line_art: PdfRedactLineArtMethod::RemoveIfTouched,
     text: PdfRedactTextMethod::Remove,
+    remove_marked_content_alt_text: true,
 };
 
 /// A mark until it is applied: MuPDF draws it as a red outline over a pale area (a `Redact`

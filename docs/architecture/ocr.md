@@ -63,6 +63,7 @@ sequenceDiagram
 - **圖片**：頁面（不含註解與表單欄位，那些不是掃描的內容）以灰階、200 dpi 畫出；太大的頁面縮小到不超過 1,600 萬像素、一邊不超過 12,000 像素（`engine/ocr.rs`）。辨識器本身也拒絕大於 4,000 萬像素或一邊超過 12,000 的圖片。
 - **時間**：每頁最多 `max_millis`（上限 `MAX_OCR_PAGE_MILLIS`，5 分鐘），用 Tesseract 的 monitor 的 deadline；逾時的頁面回 `TimedOut`，不保留部分結果。另有取消旗標：`OcrStop`、換語言、關閉時，Tesseract 在下一個字就停。
 - **每個字元的位置**：以結果迭代器逐字取得文字與外框（像素），除以解析度、加上頁面的左上角，換成頁面座標（原點在左上、y 向下，與文字層、搜尋相同）。LSTM 的字元外框是估計的，寬度不精準，但由左至右不倒退；選取與搜尋標示夠用。
+- **直書行的字元外框**（#828）：在內附的 Tesseract 5.5.2（`OEM_LSTM_ONLY`）中，直書區塊（`TessPageIteratorOrientation` 回報 `WRITING_DIRECTION_TOP_TO_BOTTOM`）於 `PAGE_RES_IT::ReplaceCurrentWord` 建立 `box_word` 時留在旋轉後的內部座標，而 `PageIterator::BoundingBoxInternal` 對 `RIL_SYMBOL` 跳過 `re_rotation()`，導致負座標被截成 `left = right = 0`、`top..bottom` 帶出欄位的 x 範圍；相對地 `RIL_TEXTLINE` 有套用 `re_rotation()`，在頁面座標中正確。因此每一行先查 `TessPageIteratorOrientation`，橫書完全維持逐字外框；直書若逐字外框不可信（寬或高為 0、超出圖片或行框、或未由上往下遞增），改以該行的 `RIL_TEXTLINE` 外框維持欄位寬度並沿寫字方向由上往下均分給每個字（非中日韓字詞之間補空白）；若連 `RIL_TEXTLINE` 也缺失或退化，則略過該行而不輸出位置錯誤的字框。
 - **空白**：字詞之間補一個空白（寬度為字詞間的空隙）。Tesseract 把中日韓的文字切成「詞」，詞之間並沒有空隙；有中日韓字元的交界，空隙小於行高的四分之一就不補空白，所以「隱私優先的 PDF 閱讀器」不會變成「隱 私 優 先 的…」。
 - 辨識出的行交給與一般文字層相同的 `TextLayerBuilder`（清除控制字元與雙向文字控制、限制字數 `MAX_PAGE_TEXT_CHARS`），所以主行程用同一套 `validate` 檢查。
 
@@ -118,7 +119,7 @@ Tesseract 與 Leptonica 隨 `mupdf-sys` 建置，版本由 fork 的 `mupdf` =0.8
 
 ## 測試
 
-- `ocr.rs`：英文與中文的辨識、每個字元都有在圖片內的外框、空白圖片、尺寸不合的圖片、壞的語言資料（空的、全零、全 255、檔名文字）、載入子語言時只載入自己、一次一個、逾時與取消後可以再辨識。
+- `ocr.rs`：英文與中文的辨識、每個字元都有在圖片內的外框、直書行字框分配與退化行框略過（合成輸入，不依賴 Tesseract）、橫書與空行行為、空白圖片、尺寸不合的圖片、壞的語言資料（空的、全零、全 255、檔名文字）、載入子語言時只載入自己、一次一個、逾時與取消後可以再辨識。
 - `ocr_worker.rs`：頁面座標的換算、背景辨識、佇列與取走、換語言、停止、逾時。
 - `ipc_contract` 的 `ocr`：語言資料格式的各種壞法、語言設定白名單與各項限制、內附資料的雜湊值；`validate`：`OcrPolled` 的上限。
 - `src-tauri` 的 `ocr_languages.rs`：帶有不接受設定的檔案拒絕（`UnsupportedSetting`）且不留檔案。

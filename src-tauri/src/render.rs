@@ -112,6 +112,23 @@ impl RasterCache {
         );
     }
 
+    /// Drops every cached page of `doc`, increments the epoch, and removes `doc` from
+    /// `retained_docs` so any in-flight render of `doc` started before this call will not be
+    /// cached when it finishes (B5-05, Issue #442). Other documents remain cached.
+    pub fn invalidate_document(&mut self, doc: DocumentId) {
+        self.epoch += 1;
+        let stale: Vec<CacheKey> = self
+            .entries
+            .keys()
+            .filter(|key| key.doc == doc)
+            .copied()
+            .collect();
+        for key in stale {
+            self.remove(&key);
+        }
+        self.retained_docs.remove(&doc);
+    }
+
     /// Drops every page that does not belong to one of `docs`, increments the epoch, and records
     /// the retained documents so that late-arriving renders for closed documents are not cached.
     pub fn retain_documents(&mut self, docs: &[DocumentId]) {
@@ -243,6 +260,26 @@ impl Renderer {
             cancelled
         };
         for job in cancelled {
+            let _ = job.reply.send(Err(IpcError {
+                code: ErrorCode::Cancelled,
+                message: "cancelled".to_owned(),
+            }));
+        }
+    }
+
+    /// Drops cached pages and cancels queued renders for `doc` without touching other open
+    /// documents (e.g. after toggling a layer's visibility, B5-05, Issue #442).
+    pub fn invalidate_document(&self, doc: DocumentId) {
+        let dropped: VecDeque<Job> = {
+            let mut state = self.shared.lock();
+            state.cache.invalidate_document(doc);
+            let (kept, dropped) = std::mem::take(&mut state.queue)
+                .into_iter()
+                .partition(|job| job.args.doc != doc);
+            state.queue = kept;
+            dropped
+        };
+        for job in dropped {
             let _ = job.reply.send(Err(IpcError {
                 code: ErrorCode::Cancelled,
                 message: "cancelled".to_owned(),
@@ -753,5 +790,56 @@ mod tests {
         }
         assert_eq!(calls.load(Ordering::SeqCst), 2, "a retry renders again");
         assert_eq!(renderer.cached_bytes(), 0);
+    }
+
+    #[test]
+    fn invalidate_document_drops_only_that_document_and_skips_its_in_flight_render() {
+        let (renderer, gate) = gated_renderer();
+        let spawn = |request, doc| {
+            let renderer = renderer.clone();
+            std::thread::spawn(move || block_on(renderer.render(args(request, doc, 0))))
+        };
+        renderer.retain_documents(&[DocumentId(1), DocumentId(2)]);
+
+        // Cache one page for document 2 first.
+        let doc2 = spawn(1, 2);
+        while gate.calls() < 1 {
+            std::thread::yield_now();
+        }
+        gate.release();
+        assert!(doc2.join().unwrap().is_ok());
+        assert!(renderer.shared.lock().cache.get(&key(2, 0)).is_some());
+
+        // Start an in-flight render for document 1, plus a queued render for document 1.
+        let running = spawn(2, 1);
+        while gate.calls() < 2 {
+            std::thread::yield_now();
+        }
+        let queued = spawn(3, 1);
+        while renderer.shared.lock().queue.is_empty() {
+            std::thread::yield_now();
+        }
+
+        // Invalidate only document 1 (e.g. layer toggled).
+        renderer.invalidate_document(DocumentId(1));
+
+        // Queued render for document 1 is cancelled; document 2's cache stays intact.
+        let queued_err = queued.join().unwrap().unwrap_err();
+        assert_eq!(queued_err.code, ErrorCode::Cancelled);
+        assert!(renderer.shared.lock().cache.get(&key(2, 0)).is_some());
+
+        // In-flight render for document 1 finishes, but is NOT cached.
+        gate.release();
+        assert!(running.join().unwrap().is_ok());
+        assert!(renderer.shared.lock().cache.get(&key(1, 0)).is_none());
+
+        // A fresh render for document 1 started after invalidation IS cached.
+        let fresh = spawn(4, 1);
+        while gate.calls() < 3 {
+            std::thread::yield_now();
+        }
+        gate.release();
+        assert!(fresh.join().unwrap().is_ok());
+        assert!(renderer.shared.lock().cache.get(&key(1, 0)).is_some());
     }
 }

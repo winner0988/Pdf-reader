@@ -26,6 +26,8 @@ export type TextSource = {
    * it, so that copying many pages does not push out the pages being read.
    */
   textOnce(doc: DocumentId, pageIndex: number): Promise<PageText>;
+  /** Drops cached page text (e.g. after toggling a layer, B5-05, #442). */
+  invalidate(doc?: DocumentId): void;
 };
 
 /** Pages kept: the ones on screen and around them, with room for going back and forth. */
@@ -77,6 +79,11 @@ export function createTextSource(api: Pick<TextApi, "getPageText">, keep = KEPT_
     textOnce(doc, pageIndex) {
       const kept = doc === cachedDoc ? pages.get(pageIndex) : undefined;
       return kept ? kept.answer : api.getPageText(doc, pageIndex);
+    },
+    invalidate(doc) {
+      if (doc === undefined || doc === cachedDoc) {
+        pages.clear();
+      }
     },
   };
 }

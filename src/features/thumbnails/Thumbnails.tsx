@@ -106,6 +106,8 @@ type ThumbnailsProps = {
    * When false (tab hidden), measurements and scroll adjustments are skipped.
    */
   shown?: boolean;
+  /** Incremented when view-only state (such as layer visibility, #442) changes without a new `doc`. */
+  renderVersion?: number;
 };
 
 /** Like the pages: thumbnails that only flash by while scrolling are never rendered. */
@@ -148,6 +150,7 @@ export function Thumbnails({
   sensitive = false,
   requestDelayMs = REQUEST_DELAY_MS,
   shown = true,
+  renderVersion = 0,
 }: ThumbnailsProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -439,6 +442,7 @@ export function Thumbnails({
         page={pages[index]!}
         doc={doc}
         renderer={renderer}
+        renderVersion={renderVersion}
         sensitive={sensitive}
         current={index === currentPage - 1}
         selected={selected.includes(index)}
@@ -625,6 +629,7 @@ type ThumbnailProps = {
   page: PageSize;
   doc?: DocumentId;
   renderer?: PageRenderer;
+  renderVersion: number;
   /** Not rendered: a blank page with an icon (B3-10). */
   sensitive: boolean;
   current: boolean;
@@ -645,6 +650,7 @@ function Thumbnail({
   page,
   doc,
   renderer,
+  renderVersion,
   sensitive,
   current,
   selected,
@@ -697,7 +703,7 @@ function Thumbnail({
       window.clearTimeout(timer);
       (job as RenderJob | null)?.cancel();
     };
-  }, [sensitive, renderer, doc, index, box.width, page.widthPt, delayMs]);
+  }, [sensitive, renderer, doc, index, box.width, page.widthPt, delayMs, renderVersion]);
 
   return (
     <div

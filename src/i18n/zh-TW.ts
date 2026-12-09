@@ -171,6 +171,7 @@ export const strings = {
     label: "側欄",
     outlineTab: "目錄",
     thumbnailsTab: "縮圖",
+    layersTab: "圖層",
     attachmentsTab: "附件",
     annotationsTab: "註解",
     /** A sensitive document's pages are never drawn small (B3-10). */
@@ -672,8 +673,10 @@ export const strings = {
     kept: [
       "頁面上的文字與圖片內容",
       "圖片本身的 EXIF 中繼資料（如相片中的 GPS 位置）",
-      "隱藏圖層（選用內容群組 OCG）中的內容",
+      "隱藏圖層（選用內容群組 OCG）中的內容仍留在檔案裡，淨化不會清除",
     ],
+    hiddenLayersNote: (count: number, truncated: boolean) =>
+      `這份文件有${truncated ? "至少" : ""} ${count} 個隱藏的圖層；隱藏圖層的內容還在檔案裡，淨化不會清除。`,
     sensitiveNote: "這份文件標記為機敏文件；清除隱藏資料時，淨化後的副本不會帶有機敏標記。",
     /** The same, when hidden data is not cleared: the mark is part of the document information. */
     sensitiveKeptNote: "這份文件標記為機敏文件；沒有清除隱藏資料時，副本仍會帶有機敏標記。",
@@ -1494,6 +1497,30 @@ export const strings = {
     addressesNote:
       "本程式不會載入這些網址。要看它們的內容，可以一個一個交給瀏覽器開啟：會先顯示完整網址，確認後才開啟。開啟後，那個網站會知道你的 IP 位址與開啟的時間。",
     openAddress: "在瀏覽器開啟…",
+    hiddenLayersTitle: "隱藏的圖層",
+    hiddenLayersNote: (count: number, truncated: boolean) =>
+      `這份文件有${truncated ? "至少" : ""} ${count} 個隱藏的圖層。隱藏圖層的內容還在檔案裡，「分享前淨化」不會清除。`,
+    openLayersPanel: "開啟圖層分頁",
+  },
+  /** Optional content group layers panel & banner (B5-05, #442). */
+  layers: {
+    bannerLabel: "隱藏圖層提示",
+    bannerText: (count: number, truncated: boolean) =>
+      `這份文件有${truncated ? "至少" : ""} ${count} 個隱藏的圖層。隱藏圖層的內容還在檔案裡，「分享前淨化」不會清除。`,
+    openTab: "開啟圖層分頁",
+    dismiss: "關閉隱藏圖層提示",
+    loading: "正在讀取圖層…",
+    failed: "無法讀取這份文件的圖層",
+    toggleFailed: "無法切換這個圖層，請再試一次。",
+    empty: "這份文件沒有圖層",
+    viewOnlyNote: "切換圖層只改變目前檢視，不會修改檔案。",
+    listLabel: "圖層清單",
+    unnamed: "（未命名圖層）",
+    locked: "已鎖定",
+    truncatedNote: (limit: number) => `圖層項目過多，只列出前 ${limit.toLocaleString("en-US")} 項，還有未列出的圖層。`,
+    unlistedHiddenNote: (count: number, truncated: boolean) =>
+      `另有${truncated ? "至少" : ""} ${count} 個預設隱藏的圖層未出現在圖層清單中，無法在此切換；其內容仍留在檔案裡。`,
+    scanTruncatedNote: "圖層結構項目超過掃描上限，隱藏圖層數目可能未完全統計。",
   },
   findings: {
     javaScript: { name: "JavaScript 腳本", description: "文件內嵌的程式碼" },

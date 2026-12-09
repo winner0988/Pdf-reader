@@ -128,6 +128,7 @@ fn the_check_fails_when_redaction_removes_the_line() {
         image_method: PdfRedactImageMethod::None,
         line_art: PdfRedactLineArtMethod::None,
         text: PdfRedactTextMethod::Remove,
+        remove_marked_content_alt_text: false,
     })
     .expect("redact");
 

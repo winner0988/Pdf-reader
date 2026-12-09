@@ -62,6 +62,36 @@ pub fn clean_display_text(input: &str, max_bytes: usize) -> String {
     out
 }
 
+/// Plain display text bounded by Unicode scalar value count (`max_chars`) rather than UTF-8
+/// bytes (B5-05, Issue #442): control characters and whitespace collapse to single spaces,
+/// invisible formatting characters are removed, and the result is trimmed and cut at `max_chars`.
+pub fn clean_layer_name(input: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut chars_written = 0usize;
+    let mut pending_space = false;
+    for c in input.chars() {
+        if is_invisible_format(c) {
+            continue;
+        }
+        if c.is_control() || c.is_whitespace() {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        let needed = 1 + usize::from(pending_space);
+        if chars_written + needed > max_chars {
+            break;
+        }
+        if pending_space {
+            out.push(' ');
+            chars_written += 1;
+            pending_space = false;
+        }
+        out.push(c);
+        chars_written += 1;
+    }
+    out
+}
+
 /// Whether `text` is already what [`clean_display_text`] would produce.
 pub fn is_clean_display_text(text: &str) -> bool {
     !text
@@ -745,5 +775,22 @@ mod tests {
         assert!(!is_clean_page_label("bad\u{0000}"));
         assert!(!is_clean_page_label("bad\u{202E}"));
         assert!(!is_clean_page_label(&long));
+    }
+
+    #[test]
+    fn layer_name_cleaning_strips_controls_and_bounds_by_chars() {
+        assert_eq!(
+            clean_layer_name("  圖層\r\n\u{0007}\u{202E}名稱\t1  ", 200),
+            "圖層 名稱 1"
+        );
+        assert!(is_clean_display_text(&clean_layer_name(
+            "a\u{0000}\u{001F}\u{007F}\u{200B}b",
+            200
+        )));
+        let long_cjk = "層".repeat(250);
+        let cut = clean_layer_name(&long_cjk, 200);
+        assert_eq!(cut.chars().count(), 200);
+        assert!(is_clean_display_text(&cut));
+        assert_eq!(clean_layer_name("\u{0000}\u{0007}\r\n\u{202E}", 200), "");
     }
 }

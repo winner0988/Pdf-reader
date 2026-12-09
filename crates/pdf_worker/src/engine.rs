@@ -82,6 +82,7 @@ mod docx;
 mod edit_text;
 mod forms;
 mod identifier;
+mod layers;
 mod merge_annotations;
 mod ocr;
 mod page_labels;
@@ -180,6 +181,8 @@ pub enum EngineError {
     UnsupportedEncryption,
     #[error("page {0} does not exist")]
     PageOutOfRange(u32),
+    #[error("layer {0} does not exist")]
+    InvalidLayerIndex(u32),
     #[error("render scale must be between {MIN_RENDER_SCALE} and {MAX_RENDER_SCALE}")]
     InvalidScale,
     #[error("rotation must be 0, 90, 180 or 270 degrees")]
