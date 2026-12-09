@@ -63,6 +63,8 @@ export type ToolbarProps = {
   theme: ThemePreference;
   layoutMode?: PageLayoutMode;
   onLayoutModeChange?: (mode: PageLayoutMode) => void;
+  continuous?: boolean;
+  onContinuousChange?: (continuous: boolean) => void;
   pageInputRef?: Ref<HTMLInputElement>;
   onHint?: (text: string) => void;
   canGoBack?: boolean;
@@ -803,18 +805,28 @@ function MoreMenu(props: ToolbarProps) {
         <MoreHorizontal />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
-        {props.onLayoutModeChange && (
+        {(props.onLayoutModeChange || props.onContinuousChange) && (
           <>
             <DropdownMenuGroup>
               <DropdownMenuLabel>{menu.pageLayout}</DropdownMenuLabel>
-              <DropdownMenuRadioGroup
-                value={props.layoutMode ?? "single"}
-                onValueChange={(value) => props.onLayoutModeChange?.(value as PageLayoutMode)}
-              >
-                <DropdownMenuRadioItem value="single">{byId.get("layoutSingle")?.name ?? menu.layoutSingle}</DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="twoPage">{byId.get("layoutTwoPage")?.name ?? menu.layoutTwoPage}</DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="twoPageCover">{byId.get("layoutTwoPageCover")?.name ?? menu.layoutTwoPageCover}</DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
+              {props.onLayoutModeChange && (
+                <DropdownMenuRadioGroup
+                  value={props.layoutMode ?? "single"}
+                  onValueChange={(value) => props.onLayoutModeChange?.(value as PageLayoutMode)}
+                >
+                  <DropdownMenuRadioItem value="single">{byId.get("layoutSingle")?.name ?? menu.layoutSingle}</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="twoPage">{byId.get("layoutTwoPage")?.name ?? menu.layoutTwoPage}</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="twoPageCover">{byId.get("layoutTwoPageCover")?.name ?? menu.layoutTwoPageCover}</DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+              )}
+              {props.onContinuousChange && (
+                <DropdownMenuCheckboxItem
+                  checked={props.continuous ?? true}
+                  onCheckedChange={(checked) => props.onContinuousChange?.(Boolean(checked))}
+                >
+                  {byId.get("continuousScrolling")?.name ?? menu.continuousScrolling}
+                </DropdownMenuCheckboxItem>
+              )}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
           </>

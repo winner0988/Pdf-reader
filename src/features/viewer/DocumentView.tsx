@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { PageSize, Rotation, Zoom } from "@/features/shell/model";
 import {
+  adjacentRow,
   anchorAt,
   boxToPage,
   contentWidth,
@@ -28,9 +29,11 @@ import {
   rectToBox,
   renderScale,
   rotateAnchor,
+  rowEndScrollTop,
   rowForPage,
   scrollForAnchor,
   scrollTopFor,
+  singleRowLayout,
   visibleRange,
   zoomFactor,
   type Layout,
@@ -197,6 +200,8 @@ type DocumentViewProps = {
   onToolDone?: () => void;
   /** Page layout arrangement: single, twoPage, or twoPageCover. */
   layoutMode?: PageLayoutMode;
+  /** Whether pages scroll continuously (true, default) or one row at a time (false). */
+  continuous?: boolean;
   /** Whether the view is in the active tab; hidden tabs keep their layout and reading position without measuring (#510). */
   active?: boolean;
   /** Delay before a newly mounted page asks for a render; tests pass 0. */
@@ -223,6 +228,12 @@ const NEARBY_EXTRA_DELAY_MS = 150;
 const DETAIL_DELAY_MS = 100;
 /** Wheel distance (in pixels) for one zoom step; a mouse notch is about 100. */
 const WHEEL_STEP_PX = 50;
+/** Wheel distance (in pixels) past an edge to turn to the next or previous row when continuous scrolling is off. */
+const WHEEL_PAGE_PX = 50;
+/** Pause (in ms) between wheel events that separates distinct trackpad or mouse-wheel gestures. */
+const WHEEL_GESTURE_GAP_MS = 250;
+/** Pixel tolerance for edge detection at fractional display scaling. */
+const EDGE_TOLERANCE_PX = 1.5;
 /** How far a press may move and still be a click, not a text selection (B2-07). */
 const CLICK_SLOP_PX = 4;
 
@@ -247,13 +258,36 @@ function scrollElement(element: HTMLElement, position: { top: number; left?: num
   if (position.left !== undefined) element.scrollLeft = position.left;
 }
 
+function resolveLocationScrollTop(
+  targetLayout: Layout,
+  page: number,
+  scrollTop: number | undefined,
+  viewportHeight: number,
+  continuous: boolean,
+): number {
+  if (scrollTop === undefined) {
+    return continuous ? scrollTopFor(targetLayout, page) : 0;
+  }
+  if (!continuous) {
+    const maxTop = rowEndScrollTop(targetLayout, viewportHeight);
+    return scrollTop >= 0 && scrollTop <= maxTop + 1 ? Math.min(scrollTop, maxTop) : 0;
+  }
+  const rowForTarget = rowForPage(targetLayout, page - 1);
+  const rowForScroll = currentRowAt(targetLayout, { top: scrollTop, height: viewportHeight });
+  return rowForScroll === rowForTarget ? scrollTop : scrollTopFor(targetLayout, page);
+}
+
 /** What the view looked like at the last commit, to keep the reading position when it changes. */
 type Snapshot = {
   pages: PageSize[];
   rotation: Rotation;
+  factor: number;
   layout: Layout;
+  viewportWidth: number;
   width: number;
-  layoutMode?: PageLayoutMode;
+  layoutMode: PageLayoutMode;
+  continuous: boolean;
+  activeRow: number;
 };
 
 /**
@@ -266,6 +300,7 @@ export function DocumentView({
   zoom,
   rotation,
   layoutMode = "single",
+  continuous = true,
   scrollContainer,
   active = true,
   doc,
@@ -318,6 +353,12 @@ export function DocumentView({
   const [scrollIntent, setScrollIntent] = useState<{ top: number; left: number } | null>(null);
   /** The target page when jumped to via scrollToPage, scrollToLocation, or revealHit. */
   const [jumped, setJumped] = useState<{ page: number; arrived: boolean } | null>(null);
+  /** 0-based row shown when `continuous` is false. */
+  const [activeRow, setActiveRow] = useState(0);
+  /** Pending explicit jump (scrollToPage / scrollToLocation) in case layout props change in the same commit. */
+  const [explicitJump, setExplicitJump] = useState<
+    { kind: "page"; page: number } | { kind: "location"; page: number; scrollTop?: number } | null
+  >(null);
   const zoomStep = useRef(onZoomStep);
   useEffect(() => {
     zoomStep.current = onZoomStep;
@@ -349,61 +390,77 @@ export function DocumentView({
     wasActive.current = active;
   }, [active, scrollContainer]);
 
-  useEffect(() => {
-    const element = scrollContainer.current;
-    if (!element) return;
-    const update = () => {
-      if (!activeRef.current) return;
-      setMeasured(measure(element));
-    };
-    update();
-    let wheel = 0;
-    const onWheel = (event: WheelEvent) => {
-      if (!activeRef.current) return;
-      if (!event.ctrlKey) return;
-      // Ours, not the WebView's page zoom.
-      event.preventDefault();
-      wheel += event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? event.deltaY : event.deltaY * WHEEL_STEP_PX;
-      if (Math.abs(wheel) < WHEEL_STEP_PX) return;
-      const rect = element.getBoundingClientRect();
-      setZoomPoint({ x: event.clientX - rect.left, y: event.clientY - rect.top });
-      zoomStep.current?.(wheel < 0 ? 1 : -1);
-      wheel = 0;
-    };
-    element.addEventListener("scroll", update, { passive: true });
-    element.addEventListener("wheel", onWheel, { passive: false });
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
-    observer?.observe(element);
-    return () => {
-      element.removeEventListener("scroll", update);
-      element.removeEventListener("wheel", onWheel);
-      observer?.disconnect();
-    };
-  }, [scrollContainer]);
-
   const factor = zoomFactor(zoom, pages, rotation, viewport, layoutMode);
-  const layout = useMemo(() => layoutPages(pages, rotation, factor, layoutMode), [pages, rotation, factor, layoutMode]);
-  const width = contentWidth(layout, viewport.width);
+  const fullLayout = useMemo(() => layoutPages(pages, rotation, factor, layoutMode), [pages, rotation, factor, layoutMode]);
+  const clampedRow = Math.min(Math.max(activeRow, 0), Math.max(fullLayout.rows.length - 1, 0));
 
   // Keep the reading position: when the layout changes for the same document (zoom, rotation,
-  // a fit mode following the window size), the place under the anchor must stay put. The new
-  // scroll position is worked out during render, and state is adjusted during render (React
-  // then renders again before committing), so no commit ever pairs the new layout with the old
-  // scroll position: the pages being read never unmount and keep their bitmaps.
-  const layoutChanged = base !== null && (base.layout !== layout || base.width !== width || base.layoutMode !== layoutMode);
+  // layoutMode, continuous toggle, or viewport resize), the place under the anchor must stay put.
+  // Explicit row turns (`activeRow` changes) do not trigger anchor preservation.
+  const preserveInputsChanged =
+    base !== null &&
+    base.pages === pages &&
+    (base.rotation !== rotation ||
+      base.factor !== factor ||
+      base.layoutMode !== layoutMode ||
+      base.continuous !== continuous ||
+      base.viewportWidth !== viewport.width);
+
+  let effectiveRow = clampedRow;
   let anchored: { top: number; left: number } | null = null;
-  if (measured && base && layoutChanged && base.pages === pages) {
-    const point = zoomPoint ?? { x: measured.width / 2, y: measured.height / 2 };
-    const anchor = anchorAt(base.layout, base.width, measured, point);
-    if (anchor) {
-      anchored = scrollForAnchor(layout, width, rotateAnchor(anchor, base.rotation, rotation), point, measured);
+  if (measured && base && preserveInputsChanged) {
+    const jump = explicitJump;
+    if (
+      jump &&
+      (base.continuous !== continuous ||
+        base.layoutMode !== layoutMode ||
+        base.rotation !== rotation ||
+        base.factor !== factor)
+    ) {
+      const targetRow = rowForPage(fullLayout, jump.page - 1);
+      if (!continuous) effectiveRow = targetRow;
+      const nextLayout = continuous ? fullLayout : singleRowLayout(fullLayout, effectiveRow, layoutMode);
+      const top = resolveLocationScrollTop(
+        nextLayout,
+        jump.page,
+        jump.kind === "location" ? jump.scrollTop : undefined,
+        measured.height,
+        continuous,
+      );
+      anchored = { top, left: measured.left };
+    } else {
+      const point = zoomPoint ?? { x: measured.width / 2, y: measured.height / 2 };
+      const anchor = anchorAt(base.layout, base.width, measured, point);
+      if (!continuous && (base.continuous !== continuous || base.layoutMode !== layoutMode)) {
+        const fallbackPage = currentPageAt(base.layout, measured, jumped?.page);
+        const anchorPageIndex = anchor ? anchor.pageIndex : Math.max(0, fallbackPage - 1);
+        effectiveRow = rowForPage(fullLayout, anchorPageIndex);
+      }
+      const nextLayout = continuous ? fullLayout : singleRowLayout(fullLayout, effectiveRow, layoutMode);
+      const nextWidth = contentWidth(nextLayout, viewport.width);
+      if (anchor) {
+        anchored = scrollForAnchor(
+          nextLayout,
+          nextWidth,
+          rotateAnchor(anchor, base.rotation, rotation),
+          point,
+          measured,
+        );
+      }
     }
   }
+
+  const layout = useMemo(
+    () => (continuous ? fullLayout : singleRowLayout(fullLayout, effectiveRow, layoutMode)),
+    [continuous, fullLayout, effectiveRow, layoutMode],
+  );
+  const width = contentWidth(layout, viewport.width);
+
   const shown = anchored ? { ...viewport, ...anchored } : viewport;
   const range = measured ? visibleRange(layout, shown) : { first: 0, last: -1 };
   const onScreen = measured ? visibleRange(layout, shown, 0) : { first: 0, last: -1 };
-  const jumpedRow = jumped !== null ? rowForPage(layout, jumped.page - 1) : null;
-  const currentRow = currentRowAt(layout, shown);
+  const jumpedRow = jumped !== null ? rowForPage(fullLayout, jumped.page - 1) : null;
+  const currentRow = continuous ? currentRowAt(fullLayout, shown) : effectiveRow;
   if (jumped !== null) {
     if (jumpedRow === currentRow) {
       if (!jumped.arrived) {
@@ -416,8 +473,27 @@ export function DocumentView({
   const activeJumpedPage = jumped !== null && jumpedRow === currentRow ? jumped.page : null;
   const currentPage = currentPageAt(layout, shown, activeJumpedPage ?? undefined);
 
-  if (measured !== null && (base === null || layoutChanged || base.pages !== pages)) {
-    setBase({ pages, rotation, layout, width, layoutMode });
+  if (explicitJump !== null) {
+    setExplicitJump(null);
+  }
+  if (effectiveRow !== activeRow) {
+    setActiveRow(effectiveRow);
+  }
+  if (
+    measured !== null &&
+    (base === null || preserveInputsChanged || base.pages !== pages || base.activeRow !== effectiveRow)
+  ) {
+    setBase({
+      pages,
+      rotation,
+      factor,
+      layout,
+      viewportWidth: viewport.width,
+      width,
+      layoutMode,
+      continuous,
+      activeRow: effectiveRow,
+    });
     setZoomPoint(null);
     if (anchored) {
       // Our copy of the scroll position changes now; the scroll event arrives later, and another
@@ -430,6 +506,265 @@ export function DocumentView({
     const element = scrollContainer.current;
     if (scrollIntent && element) scrollElement(element, scrollIntent);
   }, [scrollIntent, scrollContainer]);
+
+  const navStateRef = useRef({
+    continuous,
+    fullLayout,
+    layout,
+    activeRow: effectiveRow,
+    viewport,
+    layoutMode,
+    pageCount: pages.length,
+  });
+  useLayoutEffect(() => {
+    navStateRef.current = {
+      continuous,
+      fullLayout,
+      layout,
+      activeRow: effectiveRow,
+      viewport,
+      layoutMode,
+      pageCount: pages.length,
+    };
+  });
+
+  useEffect(() => {
+    const element = scrollContainer.current;
+    if (!element) return;
+    const update = () => {
+      if (!activeRef.current) return;
+      setMeasured(measure(element));
+    };
+    update();
+    let wheel = 0;
+    type WheelGesture = {
+      lastTime: number;
+      dir: 1 | -1;
+      eligible: boolean;
+      accum: number;
+      turned: boolean;
+    };
+    let gesture: WheelGesture | null = null;
+
+    const goToRow = (targetRow: number, edge: "top" | "bottom", preferredPage?: number) => {
+      const state = navStateRef.current;
+      if (state.continuous || state.fullLayout.rows.length === 0) return false;
+      const clamped = Math.min(Math.max(targetRow, 0), state.fullLayout.rows.length - 1);
+      if (clamped === state.activeRow) return false;
+      const nextLayout = singleRowLayout(state.fullLayout, clamped, state.layoutMode);
+      const currentViewport = measure(element);
+      const top = edge === "top" ? 0 : rowEndScrollTop(nextLayout, currentViewport.height);
+      const row = nextLayout.rows[0]!;
+      const targetPage =
+        preferredPage ?? (edge === "bottom" ? row.firstPageIndex + row.pageCount : row.firstPageIndex + 1);
+      navStateRef.current = { ...state, activeRow: clamped, layout: nextLayout };
+      setActiveRow(clamped);
+      setJumped({ page: targetPage, arrived: false });
+      scrollElement(element, { top });
+      setScrollIntent({ top, left: currentViewport.left });
+      setMeasured({ ...currentViewport, top });
+      return true;
+    };
+
+    const onWheel = (event: WheelEvent) => {
+      if (!activeRef.current) return;
+      if (event.ctrlKey) {
+        // Ours, not the WebView's page zoom.
+        event.preventDefault();
+        wheel += event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? event.deltaY : event.deltaY * WHEEL_STEP_PX;
+        if (Math.abs(wheel) < WHEEL_STEP_PX) return;
+        const rect = element.getBoundingClientRect();
+        setZoomPoint({ x: event.clientX - rect.left, y: event.clientY - rect.top });
+        zoomStep.current?.(wheel < 0 ? 1 : -1);
+        wheel = 0;
+        return;
+      }
+      const state = navStateRef.current;
+      if (state.continuous) return;
+      if (event.shiftKey || event.altKey || event.metaKey) return;
+
+      const currentViewport = measure(element);
+      const scaleFactor =
+        event.deltaMode === WheelEvent.DOM_DELTA_PIXEL
+          ? 1
+          : event.deltaMode === WheelEvent.DOM_DELTA_LINE
+            ? WHEEL_STEP_PX
+            : currentViewport.height || 800;
+      const dy = event.deltaY * scaleFactor;
+      const dx = event.deltaX * scaleFactor;
+      if (dy === 0 || Math.abs(dx) > Math.abs(dy)) return;
+
+      const dir: 1 | -1 = dy > 0 ? 1 : -1;
+      const now = Date.now();
+      const maxTop = rowEndScrollTop(state.layout, currentViewport.height);
+      const atEdge = dir === 1 ? currentViewport.top >= maxTop - EDGE_TOLERANCE_PX : currentViewport.top <= EDGE_TOLERANCE_PX;
+
+      if (gesture === null || now - gesture.lastTime > WHEEL_GESTURE_GAP_MS) {
+        gesture = {
+          lastTime: now,
+          dir,
+          eligible: atEdge,
+          accum: 0,
+          turned: false,
+        };
+      } else {
+        gesture.lastTime = now;
+      }
+
+      if (gesture.turned) {
+        // One gesture turns at most one row: swallow trailing trackpad inertia.
+        event.preventDefault();
+        return;
+      }
+      if (!gesture.eligible || dir !== gesture.dir) return;
+      if (!atEdge) {
+        gesture.eligible = false;
+        return;
+      }
+
+      gesture.accum += dy;
+      if (Math.abs(gesture.accum) >= WHEEL_PAGE_PX) {
+        const targetRow = adjacentRow(state.fullLayout, state.activeRow, dir);
+        if (goToRow(targetRow, dir === 1 ? "top" : "bottom")) {
+          gesture.turned = true;
+          gesture.accum = 0;
+          event.preventDefault();
+        }
+      }
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!activeRef.current || navStateRef.current.continuous) return;
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+
+      const target = event.target;
+      const inScroller = target instanceof Node && element.contains(target);
+      const onBody = target === document.body || target === document.documentElement;
+      if (!inScroller && !onBody) return;
+      if (onBody && document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]') !== null) return;
+      if (
+        target instanceof Element &&
+        target.closest(
+          "button, input, textarea, select, [contenteditable], [data-annotation], [role='menuitem'], [role='menuitemradio'], [role='menuitemcheckbox'], [role='option'], [role='treeitem']",
+        )
+      ) {
+        return;
+      }
+
+      const state = navStateRef.current;
+      const currentViewport = measure(element);
+      const maxTop = rowEndScrollTop(state.layout, currentViewport.height);
+      const maxLeft = Math.max(contentWidth(state.layout, currentViewport.width) - currentViewport.width, 0);
+      const pageStep = Math.max(currentViewport.height - 40, 40);
+      const arrowStep = 40;
+
+      const scrollVertical = (nextTop: number) => {
+        scrollElement(element, { top: nextTop });
+        setScrollIntent({ top: nextTop, left: currentViewport.left });
+        setMeasured((prev) => (prev ? { ...prev, top: nextTop } : { ...currentViewport, top: nextTop }));
+      };
+      const scrollHorizontal = (nextLeft: number) => {
+        scrollElement(element, { top: currentViewport.top, left: nextLeft });
+        setScrollIntent({ top: currentViewport.top, left: nextLeft });
+        setMeasured((prev) => (prev ? { ...prev, left: nextLeft } : { ...currentViewport, left: nextLeft }));
+      };
+
+      switch (event.key) {
+        case "PageDown":
+        case " ":
+          if (event.key === " " && event.shiftKey) {
+            event.preventDefault();
+            if (currentViewport.top > EDGE_TOLERANCE_PX) {
+              scrollVertical(Math.max(currentViewport.top - pageStep, 0));
+            } else {
+              goToRow(adjacentRow(state.fullLayout, state.activeRow, -1), "bottom");
+            }
+            break;
+          }
+          if (event.key === "PageDown" && event.shiftKey) return;
+          event.preventDefault();
+          if (currentViewport.top < maxTop - EDGE_TOLERANCE_PX) {
+            scrollVertical(Math.min(currentViewport.top + pageStep, maxTop));
+          } else {
+            goToRow(adjacentRow(state.fullLayout, state.activeRow, 1), "top");
+          }
+          break;
+        case "PageUp":
+          if (event.shiftKey) return;
+          event.preventDefault();
+          if (currentViewport.top > EDGE_TOLERANCE_PX) {
+            scrollVertical(Math.max(currentViewport.top - pageStep, 0));
+          } else {
+            goToRow(adjacentRow(state.fullLayout, state.activeRow, -1), "bottom");
+          }
+          break;
+        case "ArrowDown":
+          if (event.shiftKey) return;
+          event.preventDefault();
+          if (currentViewport.top < maxTop - EDGE_TOLERANCE_PX) {
+            scrollVertical(Math.min(currentViewport.top + arrowStep, maxTop));
+          } else {
+            goToRow(adjacentRow(state.fullLayout, state.activeRow, 1), "top");
+          }
+          break;
+        case "ArrowUp":
+          if (event.shiftKey) return;
+          event.preventDefault();
+          if (currentViewport.top > EDGE_TOLERANCE_PX) {
+            scrollVertical(Math.max(currentViewport.top - arrowStep, 0));
+          } else {
+            goToRow(adjacentRow(state.fullLayout, state.activeRow, -1), "bottom");
+          }
+          break;
+        case "ArrowRight":
+          if (event.shiftKey) return;
+          event.preventDefault();
+          if (currentViewport.left < maxLeft - EDGE_TOLERANCE_PX) {
+            scrollHorizontal(Math.min(currentViewport.left + arrowStep, maxLeft));
+          } else {
+            goToRow(adjacentRow(state.fullLayout, state.activeRow, 1), "top");
+          }
+          break;
+        case "ArrowLeft":
+          if (event.shiftKey) return;
+          event.preventDefault();
+          if (currentViewport.left > EDGE_TOLERANCE_PX) {
+            scrollHorizontal(Math.max(currentViewport.left - arrowStep, 0));
+          } else {
+            goToRow(adjacentRow(state.fullLayout, state.activeRow, -1), "bottom");
+          }
+          break;
+        case "Home":
+          if (event.shiftKey) return;
+          event.preventDefault();
+          if (!goToRow(0, "top", 1) && currentViewport.top > 0) {
+            scrollVertical(0);
+          }
+          break;
+        case "End": {
+          if (event.shiftKey) return;
+          event.preventDefault();
+          const lastRow = Math.max(state.fullLayout.rows.length - 1, 0);
+          if (!goToRow(lastRow, "bottom", state.pageCount) && currentViewport.top < maxTop) {
+            scrollVertical(maxTop);
+          }
+          break;
+        }
+      }
+    };
+
+    element.addEventListener("scroll", update, { passive: true });
+    element.addEventListener("wheel", onWheel, { passive: false });
+    window.addEventListener("keydown", onKeyDown);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    observer?.observe(element);
+    return () => {
+      element.removeEventListener("scroll", update);
+      element.removeEventListener("wheel", onWheel);
+      window.removeEventListener("keydown", onKeyDown);
+      observer?.disconnect();
+    };
+  }, [scrollContainer]);
 
   const rootRef = useRef<HTMLDivElement>(null);
   /** The page nearest to a pointer, and where the pointer is in that page's space. */
@@ -525,18 +860,26 @@ export function DocumentView({
     if (unmeasured || !element) return;
     if (pendingLocation.current !== null) {
       const { page, scrollTop } = pendingLocation.current;
-      const top = scrollTop !== undefined ? scrollTop : scrollTopFor(layout, page);
+      const targetRow = rowForPage(fullLayout, page - 1);
+      const targetLayout = continuous ? fullLayout : singleRowLayout(fullLayout, targetRow, layoutMode);
+      const top = resolveLocationScrollTop(targetLayout, page, scrollTop, viewport.height, continuous);
+      if (!continuous) setActiveRow(targetRow);
       scrollElement(element, { top });
+      setScrollIntent({ top, left: viewport.left });
       setMeasured((prev) => (prev ? { ...prev, top } : null));
       pendingLocation.current = null;
     } else if (pendingPage.current !== null) {
       const page = pendingPage.current;
-      const top = scrollTopFor(layout, page);
+      const targetRow = rowForPage(fullLayout, page - 1);
+      const targetLayout = continuous ? fullLayout : singleRowLayout(fullLayout, targetRow, layoutMode);
+      const top = continuous ? scrollTopFor(targetLayout, page) : 0;
+      if (!continuous) setActiveRow(targetRow);
       scrollElement(element, { top });
+      setScrollIntent({ top, left: viewport.left });
       setMeasured((prev) => (prev ? { ...prev, top } : null));
       pendingPage.current = null;
     }
-  }, [unmeasured, layout, scrollContainer]);
+  }, [unmeasured, fullLayout, continuous, layoutMode, viewport.height, viewport.left, scrollContainer]);
 
   useImperativeHandle(
     ref,
@@ -545,11 +888,16 @@ export function DocumentView({
         const element = scrollContainer.current;
         if (!element) return;
         setJumped({ page, arrived: false });
+        setExplicitJump({ kind: "page", page });
         if (unmeasured) {
           pendingPage.current = page;
         } else {
-          const top = scrollTopFor(layout, page);
+          const targetRow = rowForPage(fullLayout, page - 1);
+          const targetLayout = continuous ? fullLayout : singleRowLayout(fullLayout, targetRow, layoutMode);
+          const top = continuous ? scrollTopFor(targetLayout, page) : 0;
+          if (!continuous) setActiveRow(targetRow);
           scrollElement(element, { top });
+          setScrollIntent({ top, left: viewport.left });
           setMeasured((prev) => (prev ? { ...prev, top } : null));
         }
       },
@@ -557,25 +905,36 @@ export function DocumentView({
         const element = scrollContainer.current;
         if (!element) return;
         setJumped({ page: location.page, arrived: false });
+        setExplicitJump({ kind: "location", page: location.page, scrollTop: location.scrollTop });
         if (unmeasured) {
           pendingLocation.current = location;
         } else {
-          const rowForTarget = rowForPage(layout, location.page - 1);
-          const rowForScroll = location.scrollTop !== undefined ? currentRowAt(layout, { top: location.scrollTop, height: viewport.height }) : null;
-          const top = location.scrollTop !== undefined && rowForScroll === rowForTarget
-            ? location.scrollTop
-            : scrollTopFor(layout, location.page);
+          const targetRow = rowForPage(fullLayout, location.page - 1);
+          const targetLayout = continuous ? fullLayout : singleRowLayout(fullLayout, targetRow, layoutMode);
+          const top = resolveLocationScrollTop(targetLayout, location.page, location.scrollTop, viewport.height, continuous);
+          if (!continuous) setActiveRow(targetRow);
           scrollElement(element, { top });
+          setScrollIntent({ top, left: viewport.left });
           setMeasured((prev) => (prev ? { ...prev, top } : null));
         }
       },
       revealHit(hit) {
         const element = scrollContainer.current;
-        const position = element && revealScroll(hit, pages, rotation, layout, width, measure(element));
-        if (element && position) {
+        if (!element) return;
+        const targetRow = rowForPage(fullLayout, hit.pageIndex);
+        const targetLayout = continuous ? fullLayout : singleRowLayout(fullLayout, targetRow, layoutMode);
+        const targetWidth = contentWidth(targetLayout, viewport.width);
+        const currentViewport = measure(element);
+        const position = revealScroll(hit, pages, rotation, targetLayout, targetWidth, currentViewport);
+        if (position) {
+          const maxTop = rowEndScrollTop(targetLayout, currentViewport.height);
+          const clampedTop = Math.min(Math.max(position.top, 0), maxTop);
+          const nextLeft = position.left ?? currentViewport.left;
+          if (!continuous) setActiveRow(targetRow);
           setJumped({ page: hit.pageIndex + 1, arrived: false });
-          scrollElement(element, position);
-          setMeasured((prev) => (prev ? { ...prev, top: position.top, left: position.left ?? prev.left } : null));
+          scrollElement(element, { top: clampedTop, left: position.left });
+          setScrollIntent({ top: clampedTop, left: nextLeft });
+          setMeasured((prev) => (prev ? { ...prev, top: clampedTop, left: nextLeft } : null));
         }
       },
       hasSelection: textSelection.hasSelection,
@@ -592,7 +951,7 @@ export function DocumentView({
     }),
     // `locate` reads the layout and the view's position, both already listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [layout, scrollContainer, unmeasured, pages, rotation, width, textSelection.hasSelection, textSelection.selectedText, textSelection.selectedQuads],
+    [fullLayout, continuous, layoutMode, scrollContainer, unmeasured, pages, rotation, viewport.width, viewport.height, viewport.left, textSelection.hasSelection, textSelection.selectedText, textSelection.selectedQuads],
   );
 
   // The first renders use the measured scale right away. After that, a new resolution is

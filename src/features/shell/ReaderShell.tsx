@@ -375,6 +375,7 @@ export function ReaderShell({
   const [mergeErrorNotice, setMergeErrorNotice] = useState<string | null>(null);
   const [zoom, setZoom] = useState<Zoom>("fitWidth");
   const [layoutMode, setLayoutMode] = useState<PageLayoutMode>("single");
+  const [continuous, setContinuous] = useState(true);
   /** What a fit mode currently shows, so zoom steps continue from there. */
   const [fitPercent, setFitPercent] = useState(100);
   const [rotation, setRotation] = useState<Rotation>(0);
@@ -492,6 +493,7 @@ export function ReaderShell({
   if (viewedDocument !== document_ && !sameSession(viewedDocument, document_)) {
     setZoom("fitWidth");
     setLayoutMode("single");
+    setContinuous(true);
     setRotation(0);
     setCurrentPage(1);
     setNavHistory(createNavigationHistory());
@@ -639,8 +641,9 @@ export function ReaderShell({
       scrollTop: canvasRef.current?.scrollTop ?? 0,
       zoom,
       layoutMode,
+      continuous,
     }),
-    [currentPage, zoom, layoutMode],
+    [currentPage, zoom, layoutMode, continuous],
   );
 
   const recordCurrentNavigation = useCallback(() => {
@@ -651,12 +654,14 @@ export function ReaderShell({
 
   const restoreLocation = (target: NavigationLocation) => {
     if (target.zoom !== zoom) setZoom(target.zoom);
+    const contChanged = target.continuous !== undefined && target.continuous !== continuous;
+    if (contChanged) setContinuous(target.continuous!);
     const clamped = Math.min(Math.max(target.page, 1), pageCount);
     setCurrentPage(clamped);
     if (target.layoutMode !== undefined && target.layoutMode !== layoutMode) {
       viewRef.current?.scrollToPage(clamped);
     } else {
-      if (canvasRef.current) canvasRef.current.scrollTop = target.scrollTop;
+      if (!contChanged && canvasRef.current) canvasRef.current.scrollTop = target.scrollTop;
       viewRef.current?.scrollToLocation({ page: clamped, scrollTop: target.scrollTop });
     }
   };
@@ -2046,6 +2051,8 @@ export function ReaderShell({
     theme,
     layoutMode,
     onLayoutModeChange: setLayoutMode,
+    continuous,
+    onContinuousChange: setContinuous,
     pageInputRef,
     canGoBack: canGoBack(navHistory),
     canGoForward: canGoForward(navHistory),
@@ -2541,6 +2548,7 @@ export function ReaderShell({
                       zoom={zoom}
                       rotation={rotation}
                       layoutMode={layoutMode}
+                      continuous={continuous}
                       scrollContainer={canvasRef}
                       active={active}
                       doc={document_.doc}

@@ -42,6 +42,8 @@ describe("MoreMenu structure and order", () => {
     const { user } = renderToolbar({
       layoutMode: "single",
       onLayoutModeChange: vi.fn(),
+      continuous: true,
+      onContinuousChange: vi.fn(),
       fullscreen: false,
       onToggleFullscreen: vi.fn(),
       onUndo: vi.fn(),
@@ -97,6 +99,7 @@ describe("MoreMenu structure and order", () => {
       { text: "單頁", role: "menuitemradio", disabled: false },
       { text: "雙頁", role: "menuitemradio", disabled: false },
       { text: "雙頁（封面單獨）", role: "menuitemradio", disabled: false },
+      { text: "連續捲動", role: "menuitemcheckbox", disabled: false },
       { text: "跟隨系統", role: "menuitemradio", disabled: false },
       { text: "淺色", role: "menuitemradio", disabled: false },
       { text: "深色", role: "menuitemradio", disabled: false },
@@ -137,6 +140,22 @@ describe("MoreMenu structure and order", () => {
       { text: "關於", role: "menuitem", disabled: false },
       { text: "設為預設 PDF 閱讀器", role: "menuitem", disabled: false },
     ]);
+  });
+
+  it("shows checked state for continuous scrolling and toggles it", async () => {
+    const onContinuousChange = vi.fn();
+    const { user } = renderToolbar({
+      layoutMode: "single",
+      onLayoutModeChange: vi.fn(),
+      continuous: false,
+      onContinuousChange,
+    });
+
+    await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
+    const item = await screen.findByRole("menuitemcheckbox", { name: strings.menu.continuousScrolling });
+    expect(item).toHaveAttribute("aria-checked", "false");
+    await user.click(item);
+    expect(onContinuousChange).toHaveBeenCalledWith(true);
   });
 
   it("renders blocked and disabled states accurately", async () => {
@@ -221,5 +240,21 @@ describe("MoreMenu structure and order", () => {
       { text: "關於", role: "menuitem", disabled: false },
       { text: "設為預設 PDF 閱讀器", role: "menuitem", disabled: false },
     ]);
+  });
+
+  it("shows checked state for continuous scrolling and toggles it", async () => {
+    const onContinuousChange = vi.fn();
+    const { user } = renderToolbar({
+      layoutMode: "single",
+      onLayoutModeChange: vi.fn(),
+      continuous: false,
+      onContinuousChange,
+    });
+
+    await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
+    const item = await screen.findByRole("menuitemcheckbox", { name: strings.menu.continuousScrolling });
+    expect(item).toHaveAttribute("aria-checked", "false");
+    await user.click(item);
+    expect(onContinuousChange).toHaveBeenCalledWith(true);
   });
 });

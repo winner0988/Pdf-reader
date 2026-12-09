@@ -176,6 +176,40 @@ export function layoutPages(
   return { boxes, rows, totalHeight, maxWidth };
 }
 
+/**
+ * Slices `layout` down to a single row (`rowIndex`) positioned at `PAGE_PADDING_PX` for
+ * non-continuous viewing. Keeps `boxes` indexed by page index so hit-testing, overlays, and
+ * scroll anchoring work unchanged.
+ */
+export function singleRowLayout(layout: Layout, rowIndex: number, mode: PageLayoutMode = "single"): Layout {
+  if (layout.rows.length === 0) return layout;
+  const clamped = Math.min(Math.max(rowIndex, 0), layout.rows.length - 1);
+  const row = layout.rows[clamped]!;
+  const dy = PAGE_PADDING_PX - row.top;
+  const boxes = layout.boxes.slice();
+  for (let i = row.firstPageIndex; i < row.firstPageIndex + row.pageCount; i++) {
+    const box = boxes[i]!;
+    boxes[i] = { ...box, top: box.top + dy };
+  }
+  return {
+    boxes,
+    rows: [{ top: PAGE_PADDING_PX, height: row.height, firstPageIndex: row.firstPageIndex, pageCount: row.pageCount }],
+    totalHeight: row.height + 2 * PAGE_PADDING_PX,
+    maxWidth: mode === "single" ? boxes[row.firstPageIndex]!.width : layout.maxWidth,
+  };
+}
+
+/** Maximum vertical scroll position for `layout` inside a viewport of `viewportHeight`. */
+export function rowEndScrollTop(layout: Pick<Layout, "totalHeight">, viewportHeight: number): number {
+  return Math.max(layout.totalHeight - viewportHeight, 0);
+}
+
+/** Next or previous 0-based row index, clamped within the document's rows. */
+export function adjacentRow(layout: Pick<Layout, "rows">, currentRow: number, direction: 1 | -1): number {
+  if (layout.rows.length === 0) return 0;
+  return Math.min(Math.max(currentRow + direction, 0), layout.rows.length - 1);
+}
+
 /** Width of the scrolled content: the viewport, or wider when a page does not fit (then it scrolls). */
 export function contentWidth(layout: Layout, viewportWidth: number): number {
   return Math.max(viewportWidth, layout.maxWidth + 2 * PAGE_PADDING_PX);
@@ -406,11 +440,14 @@ export function currentPageAt(
   const count = layout.boxes.length;
   if (count === 0) return 1;
   if (viewport.top + viewport.height >= layout.totalHeight - 1 && viewport.top > 0) {
+    const lastRow = layout.rows[layout.rows.length - 1]!;
     if (preferredPage !== undefined && preferredPage >= 1 && preferredPage <= count) {
-      const prefRow = rowForPage(layout, preferredPage - 1);
-      if (prefRow === layout.rows.length - 1) return preferredPage;
+      const prefIndex = preferredPage - 1;
+      if (prefIndex >= lastRow.firstPageIndex && prefIndex < lastRow.firstPageIndex + lastRow.pageCount) {
+        return preferredPage;
+      }
     }
-    return count;
+    return lastRow.firstPageIndex + lastRow.pageCount;
   }
   const rowIndex = currentRowAt(layout, viewport);
   const row = layout.rows[rowIndex]!;
