@@ -80,6 +80,9 @@ jobs:
       - name: CSP, dev CSP and capabilities
         if: ${{ !cancelled() }}
         run: node scripts/ci-base/check-security-config.mjs
+      - name: Paths that differ only in letter case
+        if: ${{ !cancelled() }}
+        run: node scripts/ci-base/check-path-case.mjs
       - name: The PR switches off no check that judges it
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: node scripts/ci-base/check-test-integrity.mjs --base HEAD^1
