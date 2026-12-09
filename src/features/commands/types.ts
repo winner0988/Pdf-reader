@@ -1,7 +1,7 @@
 import type { ToolbarProps } from "@/features/shell/Toolbar";
 
 export type CommandId =
-  // Menu items (42):
+  // Menu items (43):
   | "layoutSingle"
   | "layoutTwoPage"
   | "layoutTwoPageCover"
@@ -20,6 +20,7 @@ export type CommandId =
   | "correctRecognisedText"
   | "editPageText"
   | "flatten"
+  | "resetForm"
   | "export"
   | "exportAnnotations"
   | "exportXfdf"

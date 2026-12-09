@@ -245,6 +245,10 @@ export type ToolbarProps = {
    * says so.
    */
   flatten?: { onClick?: () => void };
+  /** Resets every fillable form field back to its default value (B8-02, Issue #832). */
+  onResetForm?: () => void;
+  /** Why resetting the form cannot be used: no form, or the author forbids filling forms. */
+  resetFormBlocked?: string;
   /**
    * Recognises the text of the document's scanned pages now (B2-10); given only where the main
    * process can (not for demo data). `running` while it is doing so.
@@ -852,6 +856,7 @@ function MoreMenu(props: ToolbarProps) {
         {renderItem("correctRecognisedText")}
         {renderItem("editPageText")}
         {props.flatten && renderItem("flatten")}
+        {renderItem("resetForm")}
         {renderItem("export")}
         {renderItem("exportAnnotations")}
         {renderItem("exportXfdf")}

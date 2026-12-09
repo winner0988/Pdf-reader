@@ -155,7 +155,7 @@
 | 填寫表單：文字框、核取方塊、選項按鈕、下拉選單、清單方塊 | 有：`Tab` 依頁面的順序移動 | — | P0 | |
 | 欄位的計算、格式、驗證（表單腳本） | 沒有：等 crates.io 的 `mupdf` 帶 MuPDF 1.28；另一條路是 boa | ADR：0021 已接受（mujs）；改用 boa 要新的 ADR | P0 | [#238]、[#453] |
 | 扁平化表單 | 有：可以復原；有簽章的文件不行 | — | P1 | |
-| 清除表單 | 沒有 | — | P1 | |
+| 清除表單 | 有：回到檔案預設值（`/DV`）或清空，可以復原 | — | P1 | [#832] |
 | 匯出、匯入表單資料（FDF、XFDF、XML、CSV） | 沒有 | — | P2 | |
 | 填寫與簽署：文字、勾號、簽名圖片 | 部分：可以用文字方塊與圖片印章；沒有可以重複使用的簽名 | 注意：簽名圖片要存在本機 | P0 | [#587] |
 | 建立表單：自動偵測欄位 | 沒有 | — | P1 | |
@@ -420,3 +420,4 @@
 [#598]: https://github.com/winner0988/Pdf-reader/issues/598
 [#599]: https://github.com/winner0988/Pdf-reader/issues/599
 [#600]: https://github.com/winner0988/Pdf-reader/issues/600
+[#832]: https://github.com/winner0988/Pdf-reader/issues/832

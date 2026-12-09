@@ -287,6 +287,22 @@ export function createCommands(opts: CommandOptions): Command[] {
       run: () => opts.flatten?.onClick?.(),
     },
     {
+      id: "resetForm",
+      name: strings.forms.reset,
+      aliases: [...aliases.resetForm],
+      shortcutBadge: opts.resetFormBlocked,
+      fromMenu: true,
+      menuSection: "actions",
+      menuKind: "item",
+      visibleInMenu: true,
+      menuDisabled: !opts.onResetForm,
+      enabled: hasDoc && Boolean(opts.onResetForm && !opts.resetFormBlocked),
+      disabledReason: !hasDoc
+        ? strings.commands.noDocument
+        : opts.resetFormBlocked,
+      run: () => opts.onResetForm?.(),
+    },
+    {
       id: "export",
       name: menu.export,
       aliases: [...aliases.export],

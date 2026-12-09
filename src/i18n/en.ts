@@ -372,6 +372,18 @@ export const strings: Strings = {
       confirm: "Flatten and Save As…",
       cancel: "Cancel",
     },
+    reset: "Clear form…",
+    resetDone: "Form fields cleared.",
+    resetEmpty: "This document has no fillable form fields to clear.",
+    resetNoForm: "No form",
+    resetFailed: "Could not clear form.",
+    resetDialog: {
+      title: "Clear Form",
+      description: (count: number) =>
+        `${count === 1 ? "1 fillable field" : `${count} fillable fields`} will be restored to the file's default value, or cleared if no default is set. You can undo this with Ctrl+Z.`,
+      confirm: "Clear Form",
+      cancel: "Cancel",
+    },
   },
   annotations: {
     highlight: "Highlight",
@@ -2112,6 +2124,7 @@ export const strings: Strings = {
         "invisible text layer",
       ],
       flatten: ["flatten form", "flatten fields"],
+      resetForm: ["clear form", "reset form", "reset fields", "clear fields"],
       insertFileAfterCurrent: ["insert pages", "merge", "append file"],
       replaceCurrentPage: ["replace pages", "replace page"],
       export: ["export", "export text", "export pages"],

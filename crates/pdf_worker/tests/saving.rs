@@ -611,3 +611,139 @@ fn labeled_document_insert_blank_page_at_front_keeps_page_labels() {
     let labels = page_labels.expect("labeled document keeps page labels after insert");
     assert_eq!(labels.len(), pages.len());
 }
+
+#[test]
+fn reset_form_saves_cleanly_reopens_and_can_be_undone() {
+    let mut host = host();
+    let (doc, _) = opened(&mut host, &corpus("benign/form-fields.pdf"));
+
+    let fields = match host
+        .request(|request| WorkerRequest::GetPageFields {
+            request,
+            doc,
+            page_index: 0,
+        })
+        .expect("fields")
+    {
+        WorkerResponse::PageFields { fields, .. } => fields,
+        other => panic!("{other:?}"),
+    };
+    let name_id = fields
+        .iter()
+        .find(|f| f.label.as_deref() == Some("Your name"))
+        .expect("Your name")
+        .id;
+    let agree_id = fields
+        .iter()
+        .find(|f| f.label.as_deref() == Some("I agree"))
+        .expect("I agree")
+        .id;
+    let radio_id = fields
+        .iter()
+        .find(|f| f.label.as_deref() == Some("Size") && f.on_value.as_deref() == Some("Medium"))
+        .expect("Size Medium")
+        .id;
+
+    let fill_edits = vec![
+        WorkerEdit::SetFieldValue {
+            page: 0,
+            field: name_id,
+            value: "Filled Name".to_owned(),
+        },
+        WorkerEdit::SetFieldValue {
+            page: 0,
+            field: agree_id,
+            value: "Yes".to_owned(),
+        },
+        WorkerEdit::SetFieldValue {
+            page: 0,
+            field: radio_id,
+            value: "Medium".to_owned(),
+        },
+    ];
+    for edit in &fill_edits {
+        let res = host
+            .request(|request| WorkerRequest::Edit {
+                request,
+                doc,
+                edit: edit.clone(),
+            })
+            .expect("fill");
+        assert!(matches!(res, WorkerResponse::Edited { .. }));
+    }
+
+    let reset_res = host
+        .request(|request| WorkerRequest::Edit {
+            request,
+            doc,
+            edit: WorkerEdit::ResetForm,
+        })
+        .expect("reset");
+    assert!(matches!(reset_res, WorkerResponse::Edited { .. }));
+
+    let (path, file) = new_file("reset-form");
+    let saved = host.save(doc, &file).expect("save");
+    assert!(matches!(saved, WorkerResponse::Saved { .. }));
+    drop(file);
+    common::check_qpdf(&path);
+
+    let (reopened_doc, _) = opened(&mut host, &path);
+    let reopened_fields = match host
+        .request(|request| WorkerRequest::GetPageFields {
+            request,
+            doc: reopened_doc,
+            page_index: 0,
+        })
+        .expect("reopened fields")
+    {
+        WorkerResponse::PageFields { fields, .. } => fields,
+        other => panic!("{other:?}"),
+    };
+    let by_label = |label: &str| {
+        reopened_fields
+            .iter()
+            .filter(|f| f.label.as_deref() == Some(label))
+            .map(|f| f.value.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(by_label("Your name"), [""]);
+    assert_eq!(by_label("I agree"), ["Off"]);
+    assert_eq!(by_label("Size"), ["Off", "Off", "Off"]);
+    assert_eq!(by_label("locked"), ["Locked value"]);
+
+    // Reverting to the edits before ResetForm restores the filled values.
+    let reverted = host
+        .request(|request| WorkerRequest::Revert {
+            request,
+            doc,
+            edits: fill_edits,
+            password: None,
+        })
+        .expect("revert");
+    assert!(matches!(reverted, WorkerResponse::Edited { .. }));
+    let after_undo = match host
+        .request(|request| WorkerRequest::GetPageFields {
+            request,
+            doc,
+            page_index: 0,
+        })
+        .expect("fields after undo")
+    {
+        WorkerResponse::PageFields { fields, .. } => fields,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        after_undo.iter().find(|f| f.id == name_id).unwrap().value,
+        "Filled Name"
+    );
+    assert_eq!(
+        after_undo.iter().find(|f| f.id == agree_id).unwrap().value,
+        "Yes"
+    );
+    assert_eq!(
+        after_undo.iter().find(|f| f.id == radio_id).unwrap().value,
+        "Medium"
+    );
+
+    std::fs::remove_file(&path).ok();
+}

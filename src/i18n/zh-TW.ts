@@ -373,6 +373,18 @@ export const strings = {
       confirm: "扁平化並另存新檔…",
       cancel: "取消",
     },
+    reset: "清除表單…",
+    resetDone: "已清除表單欄位。",
+    resetEmpty: "這份文件沒有可以清除的表單欄位。",
+    resetNoForm: "沒有表單",
+    resetFailed: "無法清除表單。",
+    resetDialog: {
+      title: "清除表單",
+      description: (count: number) =>
+        `會將這份文件 ${count} 個可填寫的欄位恢復為檔案的預設值；沒有預設值的欄位會清空。可以用「復原」（Ctrl+Z）取消。`,
+      confirm: "清除表單",
+      cancel: "取消",
+    },
   },
   /** Highlighter marks and notes (B2-07). */
   annotations: {
@@ -2150,6 +2162,7 @@ export const strings = {
         "fix ocr",
       ],
       flatten: ["扁平化表單", "壓平表單", "flatten form"],
+      resetForm: ["清除表單", "重設表單", "清空表單", "clear form", "reset form"],
       insertFileAfterCurrent: ["合併", "合併檔案", "插入頁面", "insert pages", "merge"],
       replaceCurrentPage: ["取代", "取代頁面", "替換", "replace pages"],
       export: ["匯出文字", "匯出頁面", "轉存", "export"],
