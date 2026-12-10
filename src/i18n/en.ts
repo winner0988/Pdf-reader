@@ -98,6 +98,7 @@ export const strings: Strings = {
       speechNoAudioDevice: "No audio output device is available for reading aloud.",
       speechUnknownVoice: "The selected voice is no longer available. Please choose another voice.",
       speechFailed: "Could not read aloud. Please try again.",
+      noRecognisedText: "No recognized text to write (no scanned pages, or recognition produced no text).",
       internal: "An unexpected error occurred.",
     } satisfies Record<ErrorCode, string>,
   },
@@ -965,6 +966,11 @@ export const strings: Strings = {
     pageMarks: "Page numbers and Bates numbering (same as \"Page Numbers and Bates Numbering\")",
     pageMarksNote:
       "Digitally signed files will fail: signatures do not hold after marks are added. Bates numbering continues across files sequentially; failed or skipped files do not consume numbers. Files fail if digit capacity is exceeded.",
+    searchableCopy: "Recognize text and save as searchable PDF (same as \"Save as Searchable PDF\")",
+    searchableLanguage: "Recognition language",
+    searchableNote:
+      "Only image-only scanned pages are recognized; pages with existing text remain unchanged. Vertical text lines are not written to the text layer. Digitally signed files will fail, and no copy is created if no page receives a text layer. OCR is slower than other batch operations.",
+    searchableNoLanguage: "No OCR language data is installed. Import a language in Settings first.",
     watermarkType: "Type",
     watermarkText: "Text",
     watermarkPicture: "Image",
@@ -1035,6 +1041,7 @@ export const strings: Strings = {
       signed: "Digitally signed file; processing would invalidate signature",
       batesOverflow: "Bates numbering for this file exceeds digit capacity",
       noPageToMark: "This file has no pages to mark, or range exceeds page count",
+      noRecognisedText: "No recognized text to write (no scanned pages, or recognition produced no text)",
     } as Partial<Record<ErrorCode, string>>,
     failed: "Could not start batch processing. Please try again.",
   },

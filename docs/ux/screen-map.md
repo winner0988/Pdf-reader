@@ -1329,6 +1329,10 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | batch.compressNote | 只有變小的圖片才會換掉，重新編碼的圖片不帶相機的資料。有數位簽章的檔案會失敗：壓縮後簽章不會成立。一個檔案的圖片太多、時間不夠時，其餘的圖片保持原樣。 |
 | batch.pageMarks | 頁碼與 Bates 編號（與「頁碼與 Bates 編號」相同） |
 | batch.pageMarksNote | 有數位簽章的檔案會失敗：加上標記後簽章不會成立。Bates 編號跨檔案依序連號，失敗或略過的檔案不佔號碼；位數超出上限時該檔案會失敗。 |
+| batch.searchableCopy | 辨識文字並另存為可搜尋的 PDF（與「另存為可搜尋的 PDF」相同） |
+| batch.searchableLanguage | 辨識語言 |
+| batch.searchableNote | 只辨識沒有文字層的掃描頁，已有文字層的頁面維持原樣；直書的行不寫入文字層。有數位簽章的檔案會失敗，沒有任何一頁寫入文字層時不產生副本。文字辨識比其他批次操作慢。 |
+| batch.searchableNoLanguage | 尚未安裝 OCR 語言資料，請先在設定中匯入語言資料。 |
 | batch.notes(limit) | 一次最多 <limit> 個檔案，一個接一個處理；一個失敗不影響其他的。／有密碼的 PDF 會略過：批次處理不詢問密碼。／處理中可以關閉視窗：批次處理會在系統列繼續，做完後跳出結果、在資料夾留一份報告，然後程式結束。 |
 | batch.start／batch.cancel／batch.stop／batch.close | 選擇檔案並開始…／取消／停止／完成 |
 | batch.filesLabel | 檔案 |
@@ -1340,8 +1344,10 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | batch.reasons.invalidArgument | 這個檔案不能這樣處理 |
 | batch.reasons.batesOverflow | 這個檔案的 Bates 編號超出位數上限 |
 | batch.reasons.noPageToMark | 這個檔案沒有要加標記的頁，或指定的頁面超出檔案頁數 |
+| batch.reasons.noRecognisedText | 沒有可以寫入的辨識文字（沒有掃描頁，或辨識未產出文字） |
 | error.messages.batesOverflow | 這個檔案的 Bates 編號超出位數上限。 |
 | error.messages.noPageToMark | 這個檔案沒有要加標記的頁，或指定的頁面超出檔案頁數。 |
+| error.messages.noRecognisedText | 沒有可以寫入的辨識文字（沒有掃描頁，或辨識未產出文字）。 |
 | error.messages.pictureNotCleaned | 有一張圖片的儲存方式無法安全清除它的 EXIF，所以沒有建立副本。 |
 | batch.reasons.notPdf／corrupted | 不是 PDF 檔案／檔案已損毀（其他原因用一般的錯誤訊息） |
 | batch.reasons.signed | 有數位簽章的檔案，這樣處理會讓簽章失效 |
