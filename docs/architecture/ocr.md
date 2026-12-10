@@ -116,6 +116,7 @@ Tesseract 與 Leptonica 隨 `mupdf-sys` 建置，版本由 fork 的 `mupdf` =0.8
 - **混合排版**：每一行水平文字以統一字級（`Tf`）與基線放置，詞與詞之間顯式寫出 U+0020 空白，逐字以水平縮放（`Tz`）對齊 OCR 字元寬度；超出基本多文種平面（`> U+FFFF`）的字元以 `/Span << /ActualText <FEFF…> >> BDC … EMC` 包覆 UTF-16 代理對輸出。直排文字行略過不寫，單頁字數維持 `MAX_PAGE_TEXT_CHARS` 上限。
 - **頁面內容與座標**：原頁面內容串流以 `q … Q` 包覆後再附加 `3 Tr`（不可見）文字串流，確保原內容未配對的 `cm`／狀態不污染文字層；座標以 `page_to_pdf`（MuPDF `page_ctm` 的反矩陣）從頁面座標轉回 PDF 使用者空間，正確處理 `/Rotate` 與非原點 `MediaBox`/`CropBox`。原本就有文字的頁面完全不修改。
 - **請求與命令**：worker 新增 `WorkerRequest::SearchableCopy` / `WorkerResponse::Searchable`；主行程新增 `searchable_copy` Tauri 命令（預設檔名 `<檔名>（可搜尋）.pdf`、拒絕覆寫原檔、拒絕加密與已簽章文件且不寫出檔案、保留機敏文件識別碼）。前端透過「⋯」選單「另存為可搜尋的 PDF…」開啟專用對話框，重用既有排程器完成辨識後呼叫 `searchable_copy` 並列出略過的頁面與原因。
+- **批次處理**（B8-03，#833）：批次處理的 `BatchOperation::SearchableCopy` 對每個檔案重用與單一文件相同的 `OcrPage`、`OcrLoad`、`OcrPoll`、`OcrStop` 與 `SearchableCopy` 請求，細節與准入規則見 [batch.md](batch.md#辨識文字並另存為可搜尋的-pdfb8-03)。
 
 ## 測試
 

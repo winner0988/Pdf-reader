@@ -197,6 +197,11 @@ pub enum BatchOperation {
     /// for one document; Bates numbers continue across files (ADR 0024).
     #[serde(rename_all = "camelCase")]
     PageMarks { marks: Box<PageMarks> },
+    /// A copy with invisible OCR text layers written on scanned pages (B4-08, B8-03, Issue #833,
+    /// ADR 0024, ADR 0028): the same OCR requests and `SearchableCopy` as one document, using
+    /// `language` (or the configured/automatic language when `None`).
+    #[serde(rename_all = "camelCase")]
+    SearchableCopy { language: Option<String> },
 }
 
 /// Arguments of `run_batch` (B3-04): what to do, never to which files or where; the main process
@@ -982,6 +987,9 @@ pub enum Edit {
     /// Turns the form into the page content it draws: no field can be filled in afterwards
     /// (B2-09).
     FlattenForm,
+    /// Resets every fillable form field in the document back to its default value (`/DV`), or
+    /// clears it when there is no valid default (B8-02, Issue #832).
+    ResetForm,
     /// Marks `rect` (page space) of page `page` to be redacted (B2-19, ADR 0016): a `Redact`
     /// annotation, which shows the area and can be moved, resized and removed like the other
     /// annotations. Nothing is removed until `ApplyRedactions`.
@@ -3493,6 +3501,9 @@ pub enum ErrorCode {
     SpeechUnknownVoice,
     /// Read aloud: synthesis or playback failed.
     SpeechFailed,
+    /// Batch searchable copy (B8-03, Issue #833): no page received an OCR text layer (no scanned
+    /// pages, or recognition produced no writable horizontal text), so no copy was created.
+    NoRecognisedText,
     Internal,
 }
 

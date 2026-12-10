@@ -164,7 +164,9 @@
 
 ### 捲動
 
-- 滾輪與觸控板：一般捲動；`PageDown`／`PageUp`：捲動一個畫布高度減 40 px；`Home`／`End`：第一頁頂端／最後一頁底端。
+- 滾輪與觸控板：連續捲動時一般捲動；關閉「連續捲動」後一次只顯示目前一列，到達該列頂端或底端時於單次手勢內至多換至前一列底端或下一列頂端。
+- 鍵盤：`PageDown`／`PageUp` 在連續捲動時捲動一個畫布高度減 40 px，非連續時先捲動列內剩餘高度、到底／頂或按 `Space`／`Shift+Space`／方向鍵時換列；`Home`／`End`：第一列頂端／最後一列底端。
+- 更多選單「頁面配置」與命令面板提供 `menu.continuousScrolling`（「連續捲動」）勾選開關，預設開啟。
 - 頁碼輸入框：輸入數字按 `Enter` 跳到該頁頂端；超出範圍時框線變紅並顯示「頁碼需介於 1 與 N 之間」，不跳頁。
 - 開啟文件時從第一頁開始（MVP 不記住上次位置，避免留存閱讀紀錄）。
 
@@ -534,6 +536,7 @@ app 在編輯途中當機、被強制結束或斷電時，下次開啟同一個�
 - **有腳本的欄位**：進入欄位時，狀態列顯示 forms.scriptNotRun 4 秒；欄位仍可填寫，腳本不會執行（自動計算、格式化與檢查都沒有作用）。
 - 填寫失敗時，欄位回到原來的值，狀態列顯示 forms.failed；未儲存的變更太多時顯示 pages.saveFirst。
 - **扁平化**：「⋯」→ forms.flatten（只在文件有表單時出現）；對話框 forms.flattenDialog.title 說明欄位會成為頁面的一部分、可以復原；按 forms.flattenDialog.confirm 後立刻顯示另存新檔的對話框（原檔不變）。有簽章的文件不能扁平化（forms.flattenFailed）。扁平化之後頁面上沒有欄位，選單裡也不再有這個項目。
+- **清除表單**：「⋯」→ forms.reset（在 forms.flatten 旁邊，以及命令面板）；沒有表單時停用並標示 forms.resetNoForm，作者不允許時停用並標示 permissions.notAllowed。點擊後確認對話框（forms.resetDialog.title）說明將清除的可填寫欄位數與可復原；確認後送出 `resetForm`，將可填寫欄位恢復為檔案預設值（`/DV`）或清空，狀態列顯示 forms.resetDone（沒有可填寫欄位時不開對話框並顯示 forms.resetEmpty；失敗顯示 forms.resetFailed）。
 
 ### 安全遮蔽（B2-21）
 
@@ -1337,6 +1340,10 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | batch.compressNote | 只有變小的圖片才會換掉，重新編碼的圖片不帶相機的資料。有數位簽章的檔案會失敗：壓縮後簽章不會成立。一個檔案的圖片太多、時間不夠時，其餘的圖片保持原樣。 |
 | batch.pageMarks | 頁碼與 Bates 編號（與「頁碼與 Bates 編號」相同） |
 | batch.pageMarksNote | 有數位簽章的檔案會失敗：加上標記後簽章不會成立。Bates 編號跨檔案依序連號，失敗或略過的檔案不佔號碼；位數超出上限時該檔案會失敗。 |
+| batch.searchableCopy | 辨識文字並另存為可搜尋的 PDF（與「另存為可搜尋的 PDF」相同） |
+| batch.searchableLanguage | 辨識語言 |
+| batch.searchableNote | 只辨識沒有文字層的掃描頁，已有文字層的頁面維持原樣；直書的行不寫入文字層。有數位簽章的檔案會失敗，沒有任何一頁寫入文字層時不產生副本。文字辨識比其他批次操作慢。 |
+| batch.searchableNoLanguage | 尚未安裝 OCR 語言資料，請先在設定中匯入語言資料。 |
 | batch.notes(limit) | 一次最多 <limit> 個檔案，一個接一個處理；一個失敗不影響其他的。／有密碼的 PDF 會略過：批次處理不詢問密碼。／處理中可以關閉視窗：批次處理會在系統列繼續，做完後跳出結果、在資料夾留一份報告，然後程式結束。 |
 | batch.start／batch.cancel／batch.stop／batch.close | 選擇檔案並開始…／取消／停止／完成 |
 | batch.filesLabel | 檔案 |
@@ -1348,8 +1355,10 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | batch.reasons.invalidArgument | 這個檔案不能這樣處理 |
 | batch.reasons.batesOverflow | 這個檔案的 Bates 編號超出位數上限 |
 | batch.reasons.noPageToMark | 這個檔案沒有要加標記的頁，或指定的頁面超出檔案頁數 |
+| batch.reasons.noRecognisedText | 沒有可以寫入的辨識文字（沒有掃描頁，或辨識未產出文字） |
 | error.messages.batesOverflow | 這個檔案的 Bates 編號超出位數上限。 |
 | error.messages.noPageToMark | 這個檔案沒有要加標記的頁，或指定的頁面超出檔案頁數。 |
+| error.messages.noRecognisedText | 沒有可以寫入的辨識文字（沒有掃描頁，或辨識未產出文字）。 |
 | error.messages.pictureNotCleaned | 有一張圖片的儲存方式無法安全清除它的 EXIF，所以沒有建立副本。 |
 | batch.reasons.notPdf／corrupted | 不是 PDF 檔案／檔案已損毀（其他原因用一般的錯誤訊息） |
 | batch.reasons.signed | 有數位簽章的檔案，這樣處理會讓簽章失效 |
@@ -1574,6 +1583,14 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | forms.flattenDialog.title | 扁平化表單 |
 | forms.flattenDialog.description | 欄位目前填的內容會成為頁面的一部分，之後不能再修改，也不再有表單欄位。可以用「復原」（Ctrl+Z）取消；也可以另存新檔，保留原來的檔案。 |
 | forms.flattenDialog.confirm／forms.flattenDialog.cancel | 扁平化並另存新檔…／取消 |
+| forms.reset | 清除表單… |
+| forms.resetDone | 已清除表單欄位。 |
+| forms.resetEmpty | 這份文件沒有可以清除的表單欄位。 |
+| forms.resetNoForm | 沒有表單 |
+| forms.resetFailed | 無法清除表單。 |
+| forms.resetDialog.title | 清除表單 |
+| forms.resetDialog.description(count) | 會將這份文件 <count> 個可填寫的欄位恢復為檔案的預設值；沒有預設值的欄位會清空。可以用「復原」（Ctrl+Z）取消。 |
+| forms.resetDialog.confirm／forms.resetDialog.cancel | 清除表單／取消 |
 
 ### 數位簽章（B2-14）
 

@@ -3,7 +3,7 @@
 // dialog shows how each went. The passwords of an encrypted copy go to the main process once and
 // the fields are emptied when the batch starts, ends or the dialog closes.
 
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -45,8 +45,18 @@ import {
   type PageMarksForm,
 } from "@/features/saving/pageMarks";
 import { PageMarksFields } from "@/features/saving/PageMarksFields";
+import type { OcrApi } from "@/features/ocr/api";
+import { languageLabel } from "@/features/ocr/languages";
+import { useSettings } from "@/features/settings/useSettings";
 import { strings } from "@/i18n";
-import { LIMITS, type BatchEvent, type BatchOperation, type BatchOutcome, type BatchReport } from "@/ipc/generated/contract";
+import {
+  LIMITS,
+  type BatchEvent,
+  type BatchOperation,
+  type BatchOutcome,
+  type BatchReport,
+  type OcrLanguages,
+} from "@/ipc/generated/contract";
 
 const t = strings.batch;
 
@@ -54,6 +64,7 @@ type BatchDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   api: BatchApi;
+  ocrApi?: Pick<OcrApi, "languages">;
 };
 
 type Kind = BatchOperation["kind"];
@@ -65,19 +76,24 @@ type Run = {
   stopping: boolean;
 };
 
-export function BatchDialog({ open, onOpenChange, api }: BatchDialogProps) {
+export function BatchDialog({ open, onOpenChange, api, ocrApi }: BatchDialogProps) {
+  const shared = useSettings();
   const [kind, setKind] = useState<Kind>("removeMetadata");
   const [form, setForm] = useState<EncryptForm>(EMPTY_FORM);
   const [watermarkForm, setWatermarkForm] = useState<WatermarkForm>(DEFAULT_WATERMARK_FORM);
   const [compressForm, setCompressForm] = useState<CompressForm>(DEFAULT_COMPRESS_FORM);
   const [sanitizeForm, setSanitizeForm] = useState<SanitizeForm>(DEFAULT_SANITIZE_FORM);
   const [pageMarksForm, setPageMarksForm] = useState<PageMarksForm>(DEFAULT_PAGE_MARKS_FORM);
+  const [ocrLanguages, setOcrLanguages] = useState<OcrLanguages | null>(null);
+  const [ocrLanguage, setOcrLanguage] = useState<string | null>(null);
+  const [ocrLanguageEdited, setOcrLanguageEdited] = useState(false);
   /** From "選擇檔案並開始…" until the batch ends (the system's dialogs come first). */
   const [active, setActive] = useState(false);
   const [run, setRun] = useState<Run | null>(null);
   const [failed, setFailed] = useState(false);
   const job = useRef<BatchJob | null>(null);
   const operationId = useId();
+  const ocrLanguageId = useId();
 
   // Every time it opens, it starts over, and nothing typed is kept when it closes.
   const [wasOpen, setWasOpen] = useState(open);
@@ -88,9 +104,40 @@ export function BatchDialog({ open, onOpenChange, api }: BatchDialogProps) {
     setCompressForm(DEFAULT_COMPRESS_FORM);
     setSanitizeForm(DEFAULT_SANITIZE_FORM);
     setPageMarksForm(DEFAULT_PAGE_MARKS_FORM);
+    setOcrLanguage(shared?.settings.ocrLanguage ?? null);
+    setOcrLanguageEdited(false);
+    if (!open) setOcrLanguages(null);
     setRun(null);
     setFailed(false);
   }
+
+  useEffect(() => {
+    if (!open || !ocrApi) return;
+    let current = true;
+    ocrApi.languages().then(
+      (found) => {
+        if (current) setOcrLanguages(found);
+      },
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [open, ocrApi]);
+
+  const installedOcrLanguages = ocrLanguages?.languages ?? [];
+  const configuredOcrLanguage =
+    shared?.settings.ocrLanguage &&
+    installedOcrLanguages.some((language) => language.code === shared.settings.ocrLanguage)
+      ? shared.settings.ocrLanguage
+      : null;
+  const chosenOcrLanguage = ocrLanguageEdited
+    ? ocrLanguage !== null && installedOcrLanguages.some((language) => language.code === ocrLanguage)
+      ? ocrLanguage
+      : null
+    : configuredOcrLanguage;
+  const noOcrLanguageInstalled =
+    ocrApi !== undefined && ocrLanguages !== null && installedOcrLanguages.length === 0;
 
   const problem =
     kind === "encrypt"
@@ -99,7 +146,9 @@ export function BatchDialog({ open, onOpenChange, api }: BatchDialogProps) {
         ? watermarkProblemWith(watermarkForm)
         : kind === "pageMarks"
           ? pageMarksProblemWith(pageMarksForm)
-          : null;
+          : kind === "searchableCopy" && noOcrLanguageInstalled
+            ? t.searchableNoLanguage
+            : null;
   const finished = run?.report != null;
   const doneCount = run ? run.outcomes.filter((outcome) => outcome !== null).length : 0;
 
@@ -131,7 +180,9 @@ export function BatchDialog({ open, onOpenChange, api }: BatchDialogProps) {
                 ? batchSanitizeOf(sanitizeForm)
                 : kind === "pageMarks"
                   ? batchPageMarksOf(pageMarksForm)
-                  : { kind: "removeMetadata" };
+                  : kind === "searchableCopy"
+                    ? { kind: "searchableCopy", language: chosenOcrLanguage }
+                    : { kind: "removeMetadata" };
     setActive(true);
     setFailed(false);
     setRun(null);
@@ -148,6 +199,8 @@ export function BatchDialog({ open, onOpenChange, api }: BatchDialogProps) {
         setCompressForm(DEFAULT_COMPRESS_FORM);
         setSanitizeForm(DEFAULT_SANITIZE_FORM);
         setPageMarksForm(DEFAULT_PAGE_MARKS_FORM);
+        setOcrLanguage(shared?.settings.ocrLanguage ?? null);
+        setOcrLanguageEdited(false);
         setRun((now) => (now ? { ...now, report } : { files: [], outcomes: [], report, stopping: false }));
       },
       () => {
@@ -192,7 +245,7 @@ export function BatchDialog({ open, onOpenChange, api }: BatchDialogProps) {
             <>
               <fieldset className="grid gap-2 text-sm" aria-describedby={operationId}>
                 <legend className="mb-1 font-medium">{t.operation}</legend>
-                {(["removeMetadata", "removeExif", "compressImages", "sanitize", "pageMarks", "encrypt", "watermark"] as const).map((choice) => (
+                {(["removeMetadata", "removeExif", "compressImages", "sanitize", "pageMarks", "searchableCopy", "encrypt", "watermark"] as const).map((choice) => (
                   <label key={choice} className="flex items-center gap-2">
                     <input
                       type="radio"
@@ -248,6 +301,37 @@ export function BatchDialog({ open, onOpenChange, api }: BatchDialogProps) {
                     disabled={active}
                   />
                   <p className="text-sm">{t.pageMarksNote}</p>
+                </>
+              )}
+              {kind === "searchableCopy" && (
+                <>
+                  <div className="space-y-1 text-sm">
+                    <label htmlFor={ocrLanguageId} className="block font-medium">
+                      {t.searchableLanguage}
+                    </label>
+                    <select
+                      id={ocrLanguageId}
+                      className="h-8 max-w-full rounded-md border border-input bg-background px-2 disabled:opacity-50"
+                      disabled={active || installedOcrLanguages.length === 0}
+                      value={chosenOcrLanguage ?? ""}
+                      onChange={(event) => {
+                        setOcrLanguageEdited(true);
+                        setOcrLanguage(event.target.value === "" ? null : event.target.value);
+                      }}
+                    >
+                      <option value="">
+                        {ocrLanguages?.automatic
+                          ? strings.ocr.settings.automatic(languageLabel(ocrLanguages.automatic))
+                          : strings.ocr.settings.noneInstalled}
+                      </option>
+                      {installedOcrLanguages.map((language) => (
+                        <option key={language.code} value={language.code}>
+                          {languageLabel(language.code)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <p className="text-sm">{t.searchableNote}</p>
                 </>
               )}
               <ul id={operationId} className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">

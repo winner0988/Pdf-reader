@@ -63,6 +63,8 @@ export type ToolbarProps = {
   theme: ThemePreference;
   layoutMode?: PageLayoutMode;
   onLayoutModeChange?: (mode: PageLayoutMode) => void;
+  continuous?: boolean;
+  onContinuousChange?: (continuous: boolean) => void;
   pageInputRef?: Ref<HTMLInputElement>;
   onHint?: (text: string) => void;
   canGoBack?: boolean;
@@ -247,6 +249,10 @@ export type ToolbarProps = {
    * says so.
    */
   flatten?: { onClick?: () => void };
+  /** Resets every fillable form field back to its default value (B8-02, Issue #832). */
+  onResetForm?: () => void;
+  /** Why resetting the form cannot be used: no form, or the author forbids filling forms. */
+  resetFormBlocked?: string;
   /**
    * Recognises the text of the document's scanned pages now (B2-10); given only where the main
    * process can (not for demo data). `running` while it is doing so.
@@ -805,18 +811,28 @@ function MoreMenu(props: ToolbarProps) {
         <MoreHorizontal />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
-        {props.onLayoutModeChange && (
+        {(props.onLayoutModeChange || props.onContinuousChange) && (
           <>
             <DropdownMenuGroup>
               <DropdownMenuLabel>{menu.pageLayout}</DropdownMenuLabel>
-              <DropdownMenuRadioGroup
-                value={props.layoutMode ?? "single"}
-                onValueChange={(value) => props.onLayoutModeChange?.(value as PageLayoutMode)}
-              >
-                <DropdownMenuRadioItem value="single">{byId.get("layoutSingle")?.name ?? menu.layoutSingle}</DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="twoPage">{byId.get("layoutTwoPage")?.name ?? menu.layoutTwoPage}</DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="twoPageCover">{byId.get("layoutTwoPageCover")?.name ?? menu.layoutTwoPageCover}</DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
+              {props.onLayoutModeChange && (
+                <DropdownMenuRadioGroup
+                  value={props.layoutMode ?? "single"}
+                  onValueChange={(value) => props.onLayoutModeChange?.(value as PageLayoutMode)}
+                >
+                  <DropdownMenuRadioItem value="single">{byId.get("layoutSingle")?.name ?? menu.layoutSingle}</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="twoPage">{byId.get("layoutTwoPage")?.name ?? menu.layoutTwoPage}</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="twoPageCover">{byId.get("layoutTwoPageCover")?.name ?? menu.layoutTwoPageCover}</DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+              )}
+              {props.onContinuousChange && (
+                <DropdownMenuCheckboxItem
+                  checked={props.continuous ?? true}
+                  onCheckedChange={(checked) => props.onContinuousChange?.(Boolean(checked))}
+                >
+                  {byId.get("continuousScrolling")?.name ?? menu.continuousScrolling}
+                </DropdownMenuCheckboxItem>
+              )}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
           </>
@@ -854,6 +870,7 @@ function MoreMenu(props: ToolbarProps) {
         {renderItem("correctRecognisedText")}
         {renderItem("editPageText")}
         {props.flatten && renderItem("flatten")}
+        {renderItem("resetForm")}
         {renderItem("export")}
         {renderItem("exportAnnotations")}
         {renderItem("exportXfdf")}

@@ -4123,6 +4123,419 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn resetting_a_form_restores_valid_defaults_and_clears_the_rest() {
+        fn state_streams(doc_bytes: &mut Vec<String>, on: &str) -> (usize, usize) {
+            let mark = doc_bytes.len() + 1;
+            doc_bytes.push(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 18 18] /Length 22 >>
+stream
+q 0 g 4 4 10 10 re f Q
+endstream"
+                    .to_owned(),
+            );
+            let blank = doc_bytes.len() + 1;
+            doc_bytes.push(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 18 18] /Length 0 >>
+stream
+
+endstream"
+                    .to_owned(),
+            );
+            let _ = on;
+            (mark, blank)
+        }
+
+        // Build a 2-page form PDF covering all field kinds, with & without /DV, inherited /DV,
+        // deep /Parent (> MAX_FIELD_DEPTH), read-only, hidden, push button, and signature.
+        let mut objs: Vec<String> = vec![
+            // 1: Catalog
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 3 0 R >>".to_owned(),
+            // 2: Pages
+            "<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 >>".to_owned(),
+            // 3: AcroForm (filled below)
+            String::new(),
+            // 4: Page 0 (annots filled below)
+            String::new(),
+            // 5: Page 1 (annots filled below)
+            String::new(),
+            // 6: Helvetica font
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+                .to_owned(),
+        ];
+        let (cb_yes_on, cb_yes_off) = state_streams(&mut objs, "Yes");
+        let (cb_no_on, cb_no_off) = state_streams(&mut objs, "On");
+        let (r1_a_on, r1_a_off) = state_streams(&mut objs, "A");
+        let (r1_b_on, r1_b_off) = state_streams(&mut objs, "B");
+        let (r2_x_on, r2_x_off) = state_streams(&mut objs, "X");
+        let (r2_y_on, r2_y_off) = state_streams(&mut objs, "Y");
+
+        let add = |objs: &mut Vec<String>, body: String| -> usize {
+            objs.push(body);
+            objs.len()
+        };
+
+        // Page 0 fields:
+        let txt_dv = add(
+            &mut objs,
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (txt_dv) /Rect [72 700 200 724] /F 4 /P 4 0 R /DV (Default Name) /V (Edited Name) >>".to_owned(),
+        );
+        let txt_no_dv = add(
+            &mut objs,
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (txt_no_dv) /Rect [72 660 200 684] /F 4 /P 4 0 R /V (Edited Text) >>".to_owned(),
+        );
+        let txt_multi = add(
+            &mut objs,
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 4096 /T (txt_multi) /Rect [72 600 200 650] /F 4 /P 4 0 R /DV (Line 1\nLine 2) /V (Changed) >>".to_owned(),
+        );
+        let cb_dv = add(
+            &mut objs,
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Btn /T (cb_dv) /Rect [72 560 90 578] /F 4 /P 4 0 R /DV /Yes /V /Off /AP << /N << /Yes {cb_yes_on} 0 R /Off {cb_yes_off} 0 R >> >> /AS /Off >>"
+            ),
+        );
+        let cb_no_dv = add(
+            &mut objs,
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Btn /T (cb_no_dv) /Rect [72 530 90 548] /F 4 /P 4 0 R /V /On /AP << /N << /On {cb_no_on} 0 R /Off {cb_no_off} 0 R >> >> /AS /On >>"
+            ),
+        );
+        // Radio group 1 with /DV /B, currently /A
+        let r1_parent = objs.len() + 1;
+        objs.push(String::new());
+        let r1_a = add(
+            &mut objs,
+            format!(
+                "<< /Type /Annot /Subtype /Widget /Parent {r1_parent} 0 R /Rect [72 490 90 508] /F 4 /P 4 0 R /AP << /N << /A {r1_a_on} 0 R /Off {r1_a_off} 0 R >> >> /AS /A >>"
+            ),
+        );
+        let r1_b = add(
+            &mut objs,
+            format!(
+                "<< /Type /Annot /Subtype /Widget /Parent {r1_parent} 0 R /Rect [110 490 128 508] /F 4 /P 4 0 R /AP << /N << /B {r1_b_on} 0 R /Off {r1_b_off} 0 R >> >> /AS /Off >>"
+            ),
+        );
+        objs[r1_parent - 1] = format!(
+            "<< /FT /Btn /Ff 32768 /T (radio_dv) /DV /B /V /A /Kids [{r1_a} 0 R {r1_b} 0 R] >>"
+        );
+
+        // Radio group 2 with NO /DV, currently /Y
+        let r2_parent = objs.len() + 1;
+        objs.push(String::new());
+        let r2_x = add(
+            &mut objs,
+            format!(
+                "<< /Type /Annot /Subtype /Widget /Parent {r2_parent} 0 R /Rect [72 450 90 468] /F 4 /P 4 0 R /AP << /N << /X {r2_x_on} 0 R /Off {r2_x_off} 0 R >> >> /AS /Off >>"
+            ),
+        );
+        let r2_y = add(
+            &mut objs,
+            format!(
+                "<< /Type /Annot /Subtype /Widget /Parent {r2_parent} 0 R /Rect [110 450 128 468] /F 4 /P 4 0 R /AP << /N << /Y {r2_y_on} 0 R /Off {r2_y_off} 0 R >> >> /AS /Y >>"
+            ),
+        );
+        objs[r2_parent - 1] = format!(
+            "<< /FT /Btn /Ff 32768 /T (radio_no_dv) /V /Y /Kids [{r2_x} 0 R {r2_y} 0 R] >>"
+        );
+
+        // Combo & List (with /DV and without /DV, plus editable combo)
+        let combo_dv = add(
+            &mut objs,
+            "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (combo_dv) /Rect [72 400 200 424] /F 4 /P 4 0 R /Opt [[(TW) (Taiwan)] [(JP) (Japan)]] /DV (JP) /V (TW) >>".to_owned(),
+        );
+        let combo_no_dv = add(
+            &mut objs,
+            "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (combo_no_dv) /Rect [72 370 200 394] /F 4 /P 4 0 R /Opt [(one) (two)] /V (two) >>".to_owned(),
+        );
+        let combo_edit = add(
+            &mut objs,
+            "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 393216 /T (combo_edit) /Rect [72 340 200 364] /F 4 /P 4 0 R /Opt [(a) (b)] /DV (custom) /V (typed) >>".to_owned(),
+        );
+        let list_dv = add(
+            &mut objs,
+            "<< /Type /Annot /Subtype /Widget /FT /Ch /T (list_dv) /Rect [72 280 200 330] /F 4 /P 4 0 R /Opt [(apple) (banana)] /DV (apple) /V (banana) >>".to_owned(),
+        );
+        let list_no_dv = add(
+            &mut objs,
+            "<< /Type /Annot /Subtype /Widget /FT /Ch /T (list_no_dv) /Rect [72 220 200 270] /F 4 /P 4 0 R /Opt [(red) (blue)] /V (red) >>".to_owned(),
+        );
+
+        // Read-only (kept untouched), hidden (/F 2, untouched), push button, signature field:
+        let ro_field = add(
+            &mut objs,
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 1 /T (ro_field) /Rect [72 180 200 204] /F 4 /P 4 0 R /DV (Default) /V (Keep Me) >>".to_owned(),
+        );
+        let hidden_field = add(
+            &mut objs,
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (hidden_field) /Rect [72 150 200 174] /F 2 /P 4 0 R /V (Secret Hidden) >>".to_owned(),
+        );
+        let push_btn = add(
+            &mut objs,
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (push_btn) /Rect [72 120 140 140] /F 4 /P 4 0 R >>".to_owned(),
+        );
+        let sig_field = add(
+            &mut objs,
+            "<< /Type /Annot /Subtype /Widget /FT /Sig /T (sig_field) /Rect [72 80 200 110] /F 4 /P 4 0 R >>".to_owned(),
+        );
+
+        // Page 1 fields: inherited /DV from parent (both split widget and sub-field), too-deep /Parent (> 64 levels), and plain field without /DV
+        let inh_parent = objs.len() + 1;
+        objs.push(String::new());
+        let inh_child = add(
+            &mut objs,
+            format!(
+                "<< /Type /Annot /Subtype /Widget /Parent {inh_parent} 0 R /Rect [72 700 200 724] /F 4 /P 5 0 R >>"
+            ),
+        );
+        objs[inh_parent - 1] = format!(
+            "<< /FT /Tx /T (inh_parent) /DV (Inherited Default) /V (Overwritten) /Kids [{inh_child} 0 R] >>"
+        );
+        let inh_sub_parent = add(
+            &mut objs,
+            "<< /FT /Tx /T (inh_group) /DV (Group Default) >>".to_owned(),
+        );
+        let inh_sub = add(
+            &mut objs,
+            format!(
+                "<< /Type /Annot /Subtype /Widget /T (inh_sub) /Parent {inh_sub_parent} 0 R /Rect [72 680 200 698] /F 4 /P 5 0 R /V (Overwritten Sub) >>"
+            ),
+        );
+
+        // 66-level /Parent chain with /DV at the root (exceeds MAX_FIELD_DEPTH = 64 -> must be cut off and cleared)
+        let deep_root = add(
+            &mut objs,
+            "<< /FT /Tx /T (deep_root) /DV (Too Deep) >>".to_owned(),
+        );
+        let mut prev = deep_root;
+        for _ in 0..65 {
+            prev = add(&mut objs, format!("<< /Parent {prev} 0 R >>"));
+        }
+        let deep_leaf = add(
+            &mut objs,
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (deep_leaf) /Parent {prev} 0 R /Rect [72 660 200 684] /F 4 /P 5 0 R /V (Stale) >>"
+            ),
+        );
+        let p2_clear = add(
+            &mut objs,
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (p2_clear) /Rect [72 620 200 644] /F 4 /P 5 0 R /V (Page 2 Value) >>".to_owned(),
+        );
+
+        let p0_annots = [
+            txt_dv,
+            txt_no_dv,
+            txt_multi,
+            cb_dv,
+            cb_no_dv,
+            r1_a,
+            r1_b,
+            r2_x,
+            r2_y,
+            combo_dv,
+            combo_no_dv,
+            combo_edit,
+            list_dv,
+            list_no_dv,
+            ro_field,
+            hidden_field,
+            push_btn,
+            sig_field,
+        ];
+        let p1_annots = [inh_child, inh_sub, deep_leaf, p2_clear];
+        let top_fields = [
+            txt_dv,
+            txt_no_dv,
+            txt_multi,
+            cb_dv,
+            cb_no_dv,
+            r1_parent,
+            r2_parent,
+            combo_dv,
+            combo_no_dv,
+            combo_edit,
+            list_dv,
+            list_no_dv,
+            ro_field,
+            hidden_field,
+            push_btn,
+            sig_field,
+            inh_parent,
+            inh_sub,
+            deep_leaf,
+            p2_clear,
+        ];
+        objs[2] = format!(
+            "<< /Fields [{}] /NeedAppearances true /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >>",
+            top_fields
+                .iter()
+                .map(|n| format!("{n} 0 R"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        objs[3] = format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [{}] >>",
+            p0_annots
+                .iter()
+                .map(|n| format!("{n} 0 R"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        objs[4] = format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [{}] >>",
+            p1_annots
+                .iter()
+                .map(|n| format!("{n} 0 R"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        let obj_refs: Vec<&str> = objs.iter().map(String::as_str).collect();
+        let pdf = build_pdf(&obj_refs);
+        let mut doc = PdfDocument::from_bytes(&pdf).expect("open");
+
+        // SetFieldValue must STILL refuse "Off" on a radio button.
+        assert!(matches!(
+            doc.set_field_value(0, FieldId(r2_x as u32), "Off"),
+            Err(EngineError::InvalidEdit(_))
+        ));
+
+        doc.reset_form().expect("reset form");
+
+        let by_id = |doc: &PdfDocument, page: u32, id: usize| -> String {
+            doc.page_fields(page)
+                .expect("fields")
+                .into_iter()
+                .find(|f| f.id == FieldId(id as u32))
+                .unwrap_or_else(|| panic!("field {id} on page {page}"))
+                .value
+        };
+        assert_eq!(by_id(&doc, 0, txt_dv), "Default Name");
+        assert_eq!(by_id(&doc, 0, txt_no_dv), "");
+        assert_eq!(by_id(&doc, 0, txt_multi), "Line 1\nLine 2");
+        assert_eq!(by_id(&doc, 0, cb_dv), "Yes");
+        assert_eq!(by_id(&doc, 0, cb_no_dv), "Off");
+        assert_eq!(by_id(&doc, 0, r1_a), "Off");
+        assert_eq!(by_id(&doc, 0, r1_b), "B");
+        assert_eq!(by_id(&doc, 0, r2_x), "Off");
+        assert_eq!(by_id(&doc, 0, r2_y), "Off");
+        assert_eq!(by_id(&doc, 0, combo_dv), "JP");
+        assert_eq!(by_id(&doc, 0, combo_no_dv), "");
+        assert_eq!(by_id(&doc, 0, combo_edit), "custom");
+        assert_eq!(by_id(&doc, 0, list_dv), "apple");
+        assert_eq!(by_id(&doc, 0, list_no_dv), "");
+        assert_eq!(by_id(&doc, 0, ro_field), "Keep Me");
+        assert_eq!(by_id(&doc, 1, inh_child), "Inherited Default");
+        assert_eq!(by_id(&doc, 1, inh_sub), "Group Default");
+        assert_eq!(by_id(&doc, 1, deep_leaf), "");
+        assert_eq!(by_id(&doc, 1, p2_clear), "");
+
+        // Save and reopen: values and untouched hidden field persist.
+        let (bytes, _) = saved(&doc);
+        let reopened = PdfDocument::from_bytes(&bytes).expect("reopen");
+        assert_eq!(by_id(&reopened, 0, txt_dv), "Default Name");
+        assert_eq!(by_id(&reopened, 0, txt_no_dv), "");
+        assert_eq!(by_id(&reopened, 0, cb_dv), "Yes");
+        assert_eq!(by_id(&reopened, 0, r1_a), "Off");
+        assert_eq!(by_id(&reopened, 0, r1_b), "B");
+        assert_eq!(by_id(&reopened, 0, r2_x), "Off");
+        assert_eq!(by_id(&reopened, 0, r2_y), "Off");
+        assert_eq!(by_id(&reopened, 0, combo_dv), "JP");
+        assert_eq!(by_id(&reopened, 0, list_no_dv), "");
+        assert_eq!(by_id(&reopened, 0, ro_field), "Keep Me");
+        assert_eq!(by_id(&reopened, 1, inh_child), "Inherited Default");
+        assert_eq!(by_id(&reopened, 1, inh_sub), "Group Default");
+        assert_eq!(by_id(&reopened, 1, deep_leaf), "");
+        assert_eq!(by_id(&reopened, 1, p2_clear), "");
+        let hidden = every_dictionary(&reopened.doc)
+            .into_iter()
+            .find(|d| {
+                d.get_dict("T")
+                    .ok()
+                    .flatten()
+                    .and_then(|t| t.as_string().ok())
+                    .as_deref()
+                    == Some("hidden_field")
+            })
+            .expect("hidden field stays");
+        assert_eq!(
+            hidden.get_dict("V").unwrap().unwrap().as_string().unwrap(),
+            "Secret Hidden"
+        );
+        // Radio group 2 /V is /Off (name).
+        let r2_dict = every_dictionary(&reopened.doc)
+            .into_iter()
+            .find(|d| {
+                d.get_dict("T")
+                    .ok()
+                    .flatten()
+                    .and_then(|t| t.as_string().ok())
+                    .as_deref()
+                    == Some("radio_no_dv")
+            })
+            .expect("radio_no_dv");
+        assert_eq!(
+            r2_dict.get_dict("V").unwrap().unwrap().as_name().unwrap(),
+            b"Off"
+        );
+    }
+
+    #[test]
+    fn invalid_default_values_are_rejected_and_cleared_instead() {
+        let too_long_bytes = "x".repeat(ipc_contract::limits::MAX_FIELD_VALUE_BYTES as usize + 1);
+        let mark = 16;
+        let blank = 17;
+        let pdf = build_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R] >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 13 0 R 14 0 R] >>",
+            // 4: exceeds MaxLen
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /MaxLen 5 /T (max_len) /Rect [72 700 200 724] /F 4 /P 3 0 R /DV (123456) /V (12345) >>",
+            // 5: newline in single-line text field
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (single_line) /Rect [72 660 200 684] /F 4 /P 3 0 R /DV (two\\nlines) /V (one line) >>",
+            // 6: invisible bidi override U+202E (UTF-16BE FEFF 0061 202E 0062)
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (bidi_dv) /Rect [72 620 200 644] /F 4 /P 3 0 R /DV <FEFF0061202E0062> /V (ok) >>",
+            // 7: ASCII control character 0x07
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (ctrl_dv) /Rect [72 580 200 604] /F 4 /P 3 0 R /DV (bad\\007) /V (ok) >>",
+            // 8: exceeds MAX_FIELD_VALUE_BYTES
+            &format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (huge_dv) /Rect [72 540 200 564] /F 4 /P 3 0 R /DV ({too_long_bytes}) /V (ok) >>"
+            ),
+            // 9: non-editable combo with /DV not in /Opt
+            "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (bad_combo) /Rect [72 500 200 524] /F 4 /P 3 0 R /Opt [(TW) (JP)] /DV (FR) /V (TW) >>",
+            // 10: list with /DV not in /Opt
+            "<< /Type /Annot /Subtype /Widget /FT /Ch /T (bad_list) /Rect [72 440 200 490] /F 4 /P 3 0 R /Opt [(apple) (banana)] /DV (kiwi) /V (apple) >>",
+            // 11: checkbox with /DV not on_value or Off
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /T (bad_cb) /Rect [72 400 90 418] /F 4 /P 3 0 R /DV /Maybe /V /Yes /AP << /N << /Yes 16 0 R /Off 17 0 R >> >> /AS /Yes >>",
+            // 12: radio group with /DV not matching any button
+            "<< /FT /Btn /Ff 32768 /T (bad_radio) /DV /Large /V /Small /Kids [13 0 R 14 0 R] >>",
+            // 13, 14: radio buttons
+            "<< /Type /Annot /Subtype /Widget /Parent 12 0 R /Rect [72 360 90 378] /F 4 /P 3 0 R /AP << /N << /Small 16 0 R /Off 17 0 R >> >> /AS /Small >>",
+            "<< /Type /Annot /Subtype /Widget /Parent 12 0 R /Rect [110 360 128 378] /F 4 /P 3 0 R /AP << /N << /Medium 16 0 R /Off 17 0 R >> >> /AS /Off >>",
+            // 15: unused padding so stream numbers are 16 and 17
+            "<< >>",
+            // 16, 17: appearance streams
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 18 18] /Length 22 >>\nstream\nq 0 g 4 4 10 10 re f Q\nendstream",
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 18 18] /Length 0 >>\nstream\n\nendstream",
+        ]);
+        let _ = (mark, blank);
+        let mut doc = PdfDocument::from_bytes(&pdf).expect("open");
+        doc.reset_form().expect("reset");
+        let fields = doc.page_fields(0).expect("fields");
+        for field in fields {
+            let expected = match field.kind {
+                FieldKind::Checkbox | FieldKind::Radio => "Off",
+                FieldKind::Text | FieldKind::Combo | FieldKind::List => "",
+            };
+            assert_eq!(field.value, expected, "field {:?} must clear", field.label);
+        }
+    }
+
+    #[test]
+    fn resetting_a_form_succeeds_on_a_signed_document_like_set_field_value() {
+        let mut signed = PdfDocument::from_bytes(&corpus("benign/signed.pdf")).expect("open");
+        assert!(signed.is_signed());
+        assert!(signed.reset_form().is_ok());
+    }
+
     /// A form XObject drawing a `color` rectangle over its whole 100 x 100 box.
     fn solid_form(color: &str) -> String {
         let content = format!("{color} rg 0 0 100 100 re f");

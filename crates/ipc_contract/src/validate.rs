@@ -1807,6 +1807,17 @@ impl Validate for BatchArgs {
             BatchOperation::CompressImages { max_side, .. } => check_compress_side(*max_side),
             BatchOperation::Sanitize { options } => options.validate(),
             BatchOperation::PageMarks { marks } => marks.validate(),
+            BatchOperation::SearchableCopy { language } => {
+                if let Some(code) = language
+                    && !is_language_name(code)
+                {
+                    return Err(ValidationError::Invalid {
+                        what: "OCR language",
+                        reason: "not the code of a language",
+                    });
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -2444,7 +2455,7 @@ impl Validate for Edit {
                 check_annotated_page(*page)?;
                 check_field_value(value)
             }
-            Edit::FlattenForm => Ok(()),
+            Edit::FlattenForm | Edit::ResetForm => Ok(()),
             Edit::AddInk { page, strokes, .. } => {
                 check_annotated_page(*page)?;
                 if strokes.is_empty() {
@@ -3404,7 +3415,7 @@ impl Validate for InsertedTextBox {
 
 /// A form field's value (B2-09): within the limit, and only text (it may be empty, and may have
 /// several lines).
-fn check_field_value(value: &str) -> Result<(), ValidationError> {
+pub fn check_field_value(value: &str) -> Result<(), ValidationError> {
     check_text("field value", value, MAX_FIELD_VALUE_BYTES)?;
     if !is_note_text(value) {
         return Err(ValidationError::Invalid {
@@ -5200,6 +5211,58 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<BatchArgs>(more).is_err(), "{more}");
         }
+
+        // Batch searchable copy (B8-03, Issue #833, ADR 0024 rule 6): only an optional language
+        // code; invalid names and extra fields (such as paths) are rejected.
+        let searchable_auto: BatchArgs = serde_json::from_str(
+            r#"{"request":7,"operation":{"kind":"searchableCopy","language":null}}"#,
+        )
+        .expect("batch searchable auto");
+        assert_eq!(
+            searchable_auto.operation,
+            BatchOperation::SearchableCopy { language: None }
+        );
+        assert!(searchable_auto.validate().is_ok());
+        let searchable_eng: BatchArgs = serde_json::from_str(
+            r#"{"request":7,"operation":{"kind":"searchableCopy","language":"eng"}}"#,
+        )
+        .expect("batch searchable eng");
+        assert_eq!(
+            searchable_eng.operation,
+            BatchOperation::SearchableCopy {
+                language: Some("eng".to_owned())
+            }
+        );
+        assert!(searchable_eng.validate().is_ok());
+        for bad_lang in ["", "../eng", "eng.traineddata", "1bad", "a b", "C:/eng"] {
+            assert!(
+                batch(BatchOperation::SearchableCopy {
+                    language: Some(bad_lang.to_owned())
+                })
+                .validate()
+                .is_err(),
+                "{bad_lang}"
+            );
+        }
+        let searchable_omitted: BatchArgs =
+            serde_json::from_str(r#"{"request":7,"operation":{"kind":"searchableCopy"}}"#)
+                .expect("batch searchable omitted language");
+        assert_eq!(
+            searchable_omitted.operation,
+            BatchOperation::SearchableCopy { language: None }
+        );
+        assert!(searchable_omitted.validate().is_ok());
+        for more in [
+            r#"{"request":7,"operation":{"kind":"searchableCopy","language":"eng","path":"C:/x.pdf"}}"#,
+            r#"{"request":7,"operation":{"kind":"searchableCopy","language":"eng","folder":"C:/out"}}"#,
+            r#"{"request":7,"operation":{"kind":"searchableCopy","language":"eng","extra":true}}"#,
+        ] {
+            assert!(serde_json::from_str::<BatchArgs>(more).is_err(), "{more}");
+        }
+        assert_eq!(
+            serde_json::to_string(&crate::types::ErrorCode::NoRecognisedText).unwrap(),
+            "\"noRecognisedText\""
+        );
     }
 
     #[test]
@@ -7025,6 +7088,7 @@ mod tests {
             .is_err()
         );
         assert!(Edit::FlattenForm.validate().is_ok());
+        assert!(Edit::ResetForm.validate().is_ok());
 
         // The frontend's form.
         assert_eq!(
@@ -7041,6 +7105,10 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<Edit>(serde_json::json!({ "kind": "flattenForm" })).unwrap(),
             Edit::FlattenForm
+        );
+        assert_eq!(
+            serde_json::from_value::<Edit>(serde_json::json!({ "kind": "resetForm" })).unwrap(),
+            Edit::ResetForm
         );
     }
 

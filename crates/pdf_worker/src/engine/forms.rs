@@ -5,11 +5,14 @@
 //! changed (`ignore_trigger_events`), and a field's scripts only make `FormField::has_script` true,
 //! so the page can say that they will not run.
 
+use std::collections::HashMap;
+
 use ipc_contract::limits::{
     MAX_FIELD_OPTIONS, MAX_FIELD_VALUE_BYTES, MAX_FIELDS_PER_PAGE, MAX_TEXT_BYTES,
 };
 use ipc_contract::text::{clean_display_text, clean_field_text};
 use ipc_contract::types::{FieldId, FieldKind, FieldOption, FormField, Rect};
+use ipc_contract::validate::check_field_value;
 use mupdf::pdf::{AnnotationFlags, FieldFlags, PdfObject, PdfWidget, WidgetType};
 
 use super::{EngineError, PdfDocument};
@@ -60,38 +63,107 @@ impl PdfDocument {
             return Err(EngineError::InvalidEdit("the field cannot be changed"));
         }
         let object = widget.annotation().object();
-        match listed.kind {
-            FieldKind::Text => {
-                if !listed.multiline && value.contains('\n') {
-                    return Err(EngineError::InvalidEdit("the field has one line"));
+        let edit = validate_field_edit(&object, &listed, value, false)?;
+        self.apply_field_edit(&mut widget, &edit)
+    }
+
+    /// Resets every fillable form field on every page back to its default value (`/DV`) when valid,
+    /// or clears it otherwise (B8-02, Issue #832). Read-only, hidden, push-button, and signature
+    /// fields are untouched. All target values are computed and validated before any widget is
+    /// modified; no scripts are run.
+    pub fn reset_form(&mut self) -> Result<(), EngineError> {
+        let page_count = self.page_count()?;
+        let mut per_page: Vec<(u32, HashMap<i32, FieldEditValue>)> = Vec::new();
+        // One planned button state per field group: an `on_value` match in the group wins over
+        // `"Off"` so another widget in the same radio group does not clear it back.
+        let mut button_groups: HashMap<FieldId, (u32, i32, FieldEditValue)> = HashMap::new();
+
+        for page_index in 0..page_count {
+            let page = self.pdf_page(page_index)?;
+            let mut listed_count = 0usize;
+            let mut page_edits = HashMap::new();
+            for widget in page.widgets() {
+                if listed_count == MAX_FIELDS_PER_PAGE as usize {
+                    break;
                 }
-                if let Some(max) = listed.max_len
-                    && value.chars().count() > max as usize
-                {
-                    return Err(EngineError::InvalidEdit("longer than the field allows"));
-                }
-                self.fill(&mut widget, value)
-            }
-            FieldKind::Combo | FieldKind::List => {
-                // The value stored is the option's own, as the file has it.
-                let stored = match raw_options(&object)?
-                    .into_iter()
-                    .find(|(_, option)| option.value == value)
-                {
-                    Some((raw, _)) => raw,
-                    None if listed.editable || value.is_empty() => value.to_owned(),
-                    None => return Err(EngineError::InvalidEdit("not one of the field's options")),
+                let Ok(Some(listed)) = read_field(&widget) else {
+                    continue;
                 };
-                self.fill(&mut widget, &stored)
-            }
-            FieldKind::Checkbox | FieldKind::Radio => {
-                let on = listed.on_value.as_deref();
-                let allowed =
-                    on == Some(value) || (listed.kind == FieldKind::Checkbox && value == "Off");
-                if !allowed {
-                    return Err(EngineError::InvalidEdit("neither on nor off"));
+                listed_count += 1;
+                if listed.read_only {
+                    continue;
                 }
-                set_button_state(&object, value)
+                let xref = widget.xref()?;
+                let object = widget.annotation().object();
+                let clear_value = match listed.kind {
+                    FieldKind::Checkbox | FieldKind::Radio => "Off",
+                    FieldKind::Text | FieldKind::Combo | FieldKind::List => "",
+                };
+                let planned = match read_default_value(&object, listed.kind)? {
+                    Some(default) => match validate_field_edit(&object, &listed, &default, false) {
+                        Ok(valid) => valid,
+                        Err(_) => validate_field_edit(&object, &listed, clear_value, true)?,
+                    },
+                    None => validate_field_edit(&object, &listed, clear_value, true)?,
+                };
+                match &planned {
+                    FieldEditValue::Text(_) => {
+                        page_edits.insert(xref, planned);
+                    }
+                    FieldEditValue::Button(state) => {
+                        let is_off = state == "Off";
+                        match button_groups.get(&listed.group) {
+                            Some((_, _, FieldEditValue::Button(existing)))
+                                if existing != "Off" && is_off => {}
+                            _ => {
+                                button_groups.insert(listed.group, (page_index, xref, planned));
+                            }
+                        }
+                    }
+                }
+            }
+            if !page_edits.is_empty() {
+                per_page.push((page_index, page_edits));
+            }
+        }
+
+        for (page_index, xref, edit) in button_groups.into_values() {
+            if let Some((_, map)) = per_page.iter_mut().find(|(p, _)| *p == page_index) {
+                map.insert(xref, edit);
+            } else {
+                let mut map = HashMap::new();
+                map.insert(xref, edit);
+                per_page.push((page_index, map));
+            }
+        }
+        per_page.sort_by_key(|(page_index, _)| *page_index);
+
+        for (page_index, mut edits) in per_page {
+            let page = self.pdf_page(page_index)?;
+            for mut widget in page.widgets() {
+                if edits.is_empty() {
+                    break;
+                }
+                let Ok(xref) = widget.xref() else { continue };
+                if let Some(edit) = edits.remove(&xref) {
+                    self.apply_field_edit(&mut widget, &edit)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies a validated [`FieldEditValue`] to `widget` without running any scripts.
+    fn apply_field_edit(
+        &mut self,
+        widget: &mut PdfWidget,
+        edit: &FieldEditValue,
+    ) -> Result<(), EngineError> {
+        match edit {
+            FieldEditValue::Text(value) => self.fill(widget, value),
+            FieldEditValue::Button(state) => {
+                let object = widget.annotation().object();
+                set_button_state(&object, state)
             }
         }
     }
@@ -119,6 +191,93 @@ impl PdfDocument {
         widget.update()?;
         Ok(())
     }
+}
+
+enum FieldEditValue {
+    Text(String),
+    Button(String),
+}
+
+/// Checks that `value` may be written into `listed` (`object` is its widget dictionary) and returns
+/// the exact value to store. Shared by `set_field_value` and `reset_form` so an untrusted `/DV`
+/// from the file faces every check an IPC edit does.
+fn validate_field_edit(
+    object: &PdfObject,
+    listed: &FormField,
+    value: &str,
+    allow_radio_off: bool,
+) -> Result<FieldEditValue, EngineError> {
+    check_field_value(value).map_err(|_| EngineError::InvalidEdit("invalid field value"))?;
+    match listed.kind {
+        FieldKind::Text => {
+            if !listed.multiline && value.contains('\n') {
+                return Err(EngineError::InvalidEdit("the field has one line"));
+            }
+            if let Some(max) = listed.max_len
+                && value.chars().count() > max as usize
+            {
+                return Err(EngineError::InvalidEdit("longer than the field allows"));
+            }
+            Ok(FieldEditValue::Text(value.to_owned()))
+        }
+        FieldKind::Combo | FieldKind::List => {
+            // The value stored is the option's own, as the file has it.
+            let stored = match raw_options(object)?
+                .into_iter()
+                .find(|(_, option)| option.value == value)
+            {
+                Some((raw, _)) => raw,
+                None if listed.editable || value.is_empty() => value.to_owned(),
+                None => return Err(EngineError::InvalidEdit("not one of the field's options")),
+            };
+            Ok(FieldEditValue::Text(stored))
+        }
+        FieldKind::Checkbox | FieldKind::Radio => {
+            let on = listed.on_value.as_deref();
+            let off_allowed = listed.kind == FieldKind::Checkbox || allow_radio_off;
+            let allowed = on == Some(value) || (off_allowed && value == "Off");
+            if !allowed {
+                return Err(EngineError::InvalidEdit("neither on nor off"));
+            }
+            Ok(FieldEditValue::Button(value.to_owned()))
+        }
+    }
+}
+
+/// Reads `/DV` from `widget` or an ancestor field (up to `MAX_FIELD_DEPTH` levels of `/Parent`).
+/// Returns `Ok(None)` when absent, null, of an unexpected PDF type, or over the byte limit.
+fn read_default_value(widget: &PdfObject, kind: FieldKind) -> Result<Option<String>, EngineError> {
+    let mut node = widget.try_clone()?;
+    for _ in 0..MAX_FIELD_DEPTH {
+        if let Some(dv) = node.get_dict("DV")?
+            && !dv.is_null()?
+        {
+            let text = match kind {
+                FieldKind::Checkbox | FieldKind::Radio => {
+                    if dv.is_name()? {
+                        Some(String::from_utf8_lossy(&dv.as_name()?).into_owned())
+                    } else if dv.is_string()? {
+                        Some(dv.as_string()?)
+                    } else {
+                        None
+                    }
+                }
+                FieldKind::Text | FieldKind::Combo | FieldKind::List => {
+                    if dv.is_string()? {
+                        Some(dv.as_string()?)
+                    } else {
+                        None
+                    }
+                }
+            };
+            return Ok(text.filter(|s| s.len() <= MAX_FIELD_VALUE_BYTES as usize));
+        }
+        match node.get_dict("Parent")? {
+            Some(parent) if parent.is_dict()? => node = parent,
+            _ => break,
+        }
+    }
+    Ok(None)
 }
 
 fn no_such_field() -> EngineError {

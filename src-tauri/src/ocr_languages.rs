@@ -111,6 +111,30 @@ impl Languages {
             .or(list.automatic)
     }
 
+    /// Resolves the language for a batch searchable-copy run (B8-03, ADR 0024 rule 6): an
+    /// explicit `Some(code)` must already be installed (no silent fallback to automatic), whereas
+    /// `None` uses the configured or automatic language. Returns `None` if no suitable installed
+    /// language is available.
+    pub fn resolve_batch(
+        &self,
+        requested: Option<&str>,
+        configured: Option<&str>,
+    ) -> Option<String> {
+        match requested {
+            Some(code) => {
+                if !is_language_name(code) {
+                    return None;
+                }
+                self.list()
+                    .languages
+                    .iter()
+                    .any(|l| l.code == code)
+                    .then(|| code.to_owned())
+            }
+            None => self.choose(configured),
+        }
+    }
+
     /// The data of language `code`, as the worker is sent it: read here, within the size limit
     /// and checked to be language data.
     pub fn read(&self, code: &str) -> Result<Vec<u8>, ReadError> {
@@ -347,6 +371,30 @@ pub(crate) mod tests {
         install(&en_b, "eng", &language_data(1));
         assert_eq!(en_only.choose(None).as_deref(), Some("eng"));
         assert_eq!(en_only.choose(Some("chi_tra")).as_deref(), Some("chi_tra"));
+
+        // Batch resolution: explicit uninstalled code is refused (no fallback); None uses settings.
+        assert_eq!(
+            languages.resolve_batch(Some("deu"), None).as_deref(),
+            Some("deu")
+        );
+        assert_eq!(languages.resolve_batch(Some("fra"), None), None);
+        assert_eq!(languages.resolve_batch(Some("../eng"), None), None);
+        assert_eq!(
+            languages.resolve_batch(None, Some("eng")).as_deref(),
+            Some("eng")
+        );
+        assert_eq!(
+            languages.resolve_batch(None, Some("fra")).as_deref(),
+            Some("chi_tra")
+        );
+        assert_eq!(
+            languages.resolve_batch(None, None).as_deref(),
+            Some("chi_tra")
+        );
+        let empty = Languages::new(None, None);
+        assert_eq!(empty.resolve_batch(None, None), None);
+        assert_eq!(empty.resolve_batch(Some("eng"), None), None);
+
         let _ = fs::remove_dir_all(en_b);
         let _ = fs::remove_dir_all(en_i);
 

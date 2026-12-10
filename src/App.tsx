@@ -204,7 +204,7 @@ export default function App({
   return (
     <SettingsProvider api={settingsApi}>
       <TextIndexHost api={demo ? undefined : textIndexApi} onOpened={(tab, page) => setJump({ tab, page })}>
-      <BatchHost api={demo ? undefined : batchApi}>
+      <BatchHost api={demo ? undefined : batchApi} ocrApi={demo ? undefined : ocrApi}>
         <div className="flex h-screen flex-col">
           {state.tabs.length > 0 && !demo && (
             <TabBar
