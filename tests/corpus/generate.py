@@ -1436,6 +1436,187 @@ def benign_tagged_form() -> bytes:
     return doc.build()
 
 
+ALT_TEXT_SECRET = "ALTSECRET42"
+
+
+def benign_alt_text_shared_form() -> bytes:
+    """Two tagged pages drawing the same Form XObject with inline /ActualText (ADR 0038, #803)."""
+    doc = Document("alt-text-shared-form")
+    doc.reserve_pages(2)
+    tree_root = doc.pdf.reserve()
+    document_elem = doc.pdf.reserve()
+    p1_elem = doc.pdf.add(
+        f"<< /Type /StructElem /S /P /P {document_elem} 0 R /Pg {doc.page_nums[0]} 0 R /K 0 >>"
+    )
+    p2_elem = doc.pdf.add(
+        f"<< /Type /StructElem /S /P /P {document_elem} 0 R /Pg {doc.page_nums[1]} 0 R /K 0 >>"
+    )
+    form_elem = doc.pdf.add(
+        f"<< /Type /StructElem /S /Span /P {document_elem} 0 R /K 0 >>"
+    )
+    doc.pdf.set(
+        document_elem,
+        f"<< /Type /StructElem /S /Document /P {tree_root} 0 R"
+        f" /K [{p1_elem} 0 R {p2_elem} 0 R {form_elem} 0 R] >>",
+    )
+    parent_tree = doc.pdf.add(
+        f"<< /Nums [0 [{p1_elem} 0 R] 1 [{p2_elem} 0 R] 2 [{form_elem} 0 R]] >>"
+    )
+    doc.pdf.set(
+        tree_root,
+        f"<< /Type /StructTreeRoot /K {document_elem} 0 R /ParentTree {parent_tree} 0 R"
+        " /ParentTreeNextKey 3 >>",
+    )
+
+    shared_form = doc.pdf.add_stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /StructParents 2 /Resources << >>",
+        (
+            f"/Span <</MCID 0 /ActualText {pdf_string(ALT_TEXT_SECRET)}>> BDC\n"
+            "0.2 0.4 0.8 rg 400 640 40 20 re f\n"
+            "EMC\n"
+        ).encode("latin-1"),
+    )
+
+    doc.set_page(0, Page(
+        extra_content=(
+            "/P <</MCID 0>> BDC\n"
+            "BT /F1 18 Tf 72 700 Td (Shared form page one) Tj ET\n"
+            f"BT /F1 18 Tf 72 650 Td {pdf_string(ALT_TEXT_SECRET)} Tj ET\n"
+            "EMC\n"
+            "q /Fm1 Do Q\n"
+        ).encode("latin-1"),
+        resources=f"/XObject << /Fm1 {shared_form} 0 R >> ",
+        extra=" /StructParents 0",
+    ))
+    doc.set_page(1, Page(
+        extra_content=(
+            "/P <</MCID 0>> BDC\n"
+            "BT /F1 18 Tf 72 700 Td (Shared form page two) Tj ET\n"
+            "EMC\n"
+            "q /Fm1 Do Q\n"
+        ).encode("latin-1"),
+        resources=f"/XObject << /Fm1 {shared_form} 0 R >> ",
+        extra=" /StructParents 1",
+    ))
+    doc.catalog_extra = f" /StructTreeRoot {tree_root} 0 R /MarkInfo << /Marked true >>"
+    return doc.build()
+
+
+def benign_alt_text_nested_forms() -> bytes:
+    """One tagged page drawing Form A (named /Properties /ActualText) -> Form B (inline /Alt) (ADR 0038, #803)."""
+    doc = Document("alt-text-nested-forms")
+    doc.reserve_pages(1)
+    tree_root = doc.pdf.reserve()
+    document_elem = doc.pdf.reserve()
+    p_elem = doc.pdf.add(
+        f"<< /Type /StructElem /S /P /P {document_elem} 0 R /Pg {doc.page_nums[0]} 0 R /K 0 >>"
+    )
+    form_a_elem = doc.pdf.add(
+        f"<< /Type /StructElem /S /Span /P {document_elem} 0 R /K 0 >>"
+    )
+    form_b_elem = doc.pdf.add(
+        f"<< /Type /StructElem /S /Span /P {document_elem} 0 R /K 0 >>"
+    )
+    doc.pdf.set(
+        document_elem,
+        f"<< /Type /StructElem /S /Document /P {tree_root} 0 R"
+        f" /K [{p_elem} 0 R {form_a_elem} 0 R {form_b_elem} 0 R] >>",
+    )
+    parent_tree = doc.pdf.add(
+        f"<< /Nums [0 [{p_elem} 0 R] 1 [{form_a_elem} 0 R] 2 [{form_b_elem} 0 R]] >>"
+    )
+    doc.pdf.set(
+        tree_root,
+        f"<< /Type /StructTreeRoot /K {document_elem} 0 R /ParentTree {parent_tree} 0 R"
+        " /ParentTreeNextKey 3 >>",
+    )
+
+    form_b = doc.pdf.add_stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /StructParents 2 /Resources << >>",
+        (
+            f"/Span <</MCID 0 /Alt {pdf_string(ALT_TEXT_SECRET)}>> BDC\n"
+            "0.8 0.3 0.2 rg 440 640 30 20 re f\n"
+            "EMC\n"
+        ).encode("latin-1"),
+    )
+    prop_a = doc.pdf.add(f"<< /MCID 0 /ActualText {pdf_string(ALT_TEXT_SECRET)} >>")
+    form_a = doc.pdf.add_stream(
+        f"/Type /XObject /Subtype /Form /BBox [0 0 612 792] /StructParents 1"
+        f" /Resources << /Properties << /FPA {prop_a} 0 R >> /XObject << /FmB {form_b} 0 R >> >>",
+        (
+            "/Span /FPA BDC\n"
+            "0.2 0.6 0.3 rg 400 640 30 20 re f\n"
+            "EMC\n"
+            "q /FmB Do Q\n"
+        ).encode("latin-1"),
+    )
+
+    doc.set_page(0, Page(
+        extra_content=(
+            "/P <</MCID 0>> BDC\n"
+            "BT /F1 18 Tf 72 700 Td (Nested forms page one) Tj ET\n"
+            f"BT /F1 18 Tf 72 650 Td {pdf_string(ALT_TEXT_SECRET)} Tj ET\n"
+            "EMC\n"
+            "q /FmA Do Q\n"
+        ).encode("latin-1"),
+        resources=f"/XObject << /FmA {form_a} 0 R >> ",
+        extra=" /StructParents 0",
+    ))
+    doc.catalog_extra = f" /StructTreeRoot {tree_root} 0 R /MarkInfo << /Marked true >>"
+    return doc.build()
+
+
+def benign_alt_text_mixed() -> bytes:
+    """One tagged page combining inline BDC /ActualText, named /Properties /Alt, and StructElem /Alt (ADR 0038, #803)."""
+    doc = Document("alt-text-mixed")
+    doc.reserve_pages(1)
+    tree_root = doc.pdf.reserve()
+    document_elem = doc.pdf.reserve()
+    span_inline = doc.pdf.add(
+        f"<< /Type /StructElem /S /Span /P {document_elem} 0 R /Pg {doc.page_nums[0]} 0 R /K 0 >>"
+    )
+    fig_named = doc.pdf.add(
+        f"<< /Type /StructElem /S /Figure /P {document_elem} 0 R /Pg {doc.page_nums[0]} 0 R /K 1 >>"
+    )
+    fig_struct = doc.pdf.add(
+        f"<< /Type /StructElem /S /Figure /P {document_elem} 0 R /Pg {doc.page_nums[0]} 0 R /K 2"
+        f" /Alt {pdf_string(ALT_TEXT_SECRET)} >>"
+    )
+    doc.pdf.set(
+        document_elem,
+        f"<< /Type /StructElem /S /Document /P {tree_root} 0 R"
+        f" /K [{span_inline} 0 R {fig_named} 0 R {fig_struct} 0 R] >>",
+    )
+    parent_tree = doc.pdf.add(
+        f"<< /Nums [0 [{span_inline} 0 R {fig_named} 0 R {fig_struct} 0 R]] >>"
+    )
+    doc.pdf.set(
+        tree_root,
+        f"<< /Type /StructTreeRoot /K {document_elem} 0 R /ParentTree {parent_tree} 0 R"
+        " /ParentTreeNextKey 1 >>",
+    )
+
+    prop_mc1 = doc.pdf.add(f"<< /MCID 1 /Alt {pdf_string(ALT_TEXT_SECRET)} >>")
+    doc.set_page(0, Page(
+        extra_content=(
+            "BT /F1 18 Tf 72 700 Td (Mixed alt text page one) Tj ET\n"
+            f"/Span <</MCID 0 /ActualText {pdf_string(ALT_TEXT_SECRET)}>> BDC\n"
+            f"BT /F1 18 Tf 72 650 Td {pdf_string(ALT_TEXT_SECRET)} Tj ET\n"
+            "EMC\n"
+            "/Figure /MC1 BDC\n"
+            "0.2 0.6 0.3 rg 400 640 30 20 re f\n"
+            "EMC\n"
+            "/Figure <</MCID 2>> BDC\n"
+            "0.2 0.4 0.8 rg 440 640 30 20 re f\n"
+            "EMC\n"
+        ).encode("latin-1"),
+        resources=f"/Properties << /MC1 {prop_mc1} 0 R >> ",
+        extra=" /StructParents 0",
+    ))
+    doc.catalog_extra = f" /StructTreeRoot {tree_root} 0 R /MarkInfo << /Marked true >>"
+    return doc.build()
+
+
 FORM_NAME_VALUE = "Jane Q. Public"
 FORM_LOCKED_VALUE = "Locked value"
 
@@ -3348,6 +3529,25 @@ SAMPLES = [
            f"Opens; 2 pages. Once page two is deleted and the document saved, the file has neither "
            f"'{TAGGED_ALT_TEXT}' nor '{TAGGED_PAGE_TWO_VALUE}' (#138), and still has page one's paragraph and "
            f"field.", 2, text=["Tagged page one", "Tagged page two"]),
+    Sample("benign/alt-text-shared-form.pdf", benign_alt_text_shared_form,
+           f"Two tagged pages drawing the same Form XObject with inline /ActualText '{ALT_TEXT_SECRET}', "
+           f"plus '{ALT_TEXT_SECRET}' in page one's visible text (ADR 0038, #803).",
+           f"Opens; 2 pages. Redacting '{ALT_TEXT_SECRET}' on page one instances page one's copy of the form "
+           f"without the secret while page two's untouched form keeps its inline /ActualText, so the post-save "
+           f"check reports places=0 and alt_text_places>0.", 2,
+           text=["Shared form page one", ALT_TEXT_SECRET, "Shared form page two"]),
+    Sample("benign/alt-text-nested-forms.pdf", benign_alt_text_nested_forms,
+           f"One tagged page drawing Form A (named /Properties /ActualText '{ALT_TEXT_SECRET}') which draws "
+           f"Form B (inline BDC /Alt '{ALT_TEXT_SECRET}'), plus '{ALT_TEXT_SECRET}' in visible text (ADR 0038, #803).",
+           f"Opens; 1 page. Redacting '{ALT_TEXT_SECRET}' removes visible text and both nested-form alt texts "
+           f"so no stream or string retains '{ALT_TEXT_SECRET}' and the post-save check reports 0 / 0 / false.", 1,
+           text=["Nested forms page one", ALT_TEXT_SECRET]),
+    Sample("benign/alt-text-mixed.pdf", benign_alt_text_mixed,
+           f"One tagged page combining inline BDC /ActualText, named /Properties /Alt, and StructElem /Alt "
+           f"all carrying '{ALT_TEXT_SECRET}', plus '{ALT_TEXT_SECRET}' in visible text (ADR 0038, #803).",
+           f"Opens; 1 page. Redacting '{ALT_TEXT_SECRET}' strips all three alt-text forms so no stream or "
+           f"string retains '{ALT_TEXT_SECRET}' and the post-save check reports 0 / 0 / false.", 1,
+           text=["Mixed alt text page one", ALT_TEXT_SECRET]),
     Sample("benign/signed.pdf", benign_signed,
            "Signed (adbe.pkcs7.detached, SHA-256, RSA-2048) with the corpus's self-signed test certificate. The "
            "key is derived from a fixed seed in generate.py, so anyone can re-create it: never trust it.",

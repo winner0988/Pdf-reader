@@ -1,13 +1,12 @@
-//! Integration tests for ADR 0038 (#803): post-save redaction check (B2-20) reading
-//! object-level alternate text (`/ActualText`, `/Alt`, `/E`, `/T` in named
-//! `/Resources /Properties` across every page and all structure elements under
-//! `/StructTreeRoot /K` and `/ParentTree`).
-//!
-//! Inline marked-content dictionaries (`BDC` / `DP` directly in content streams) are not read yet
-//! (#803; waiting for the read-only content-filter wrapper in the MuPDF fork).
+//! Integration tests for ADR 0038 (#803): post-save redaction check (B2-20) reading alternate
+//! text (`/ActualText`, `/Alt`, `/E`, `/T` in named `/Resources /Properties`, inline `BDC`/`DP`
+//! content-stream dictionaries and drawn Form XObjects across every page, and all structure
+//! elements under `/StructTreeRoot /K` and `/ParentTree`).
+
+use std::path::Path;
 
 use ipc_contract::types::{Rect, RedactionCheck};
-use mupdf::pdf::{Encryption, PdfDocument as MuPdfDocument, PdfWriteOptions};
+use mupdf::pdf::{Encryption, PdfDocument as MuPdfDocument, PdfObject, PdfWriteOptions};
 use pdf_worker::engine::PdfDocument as WorkerPdfDocument;
 
 #[allow(dead_code)]
@@ -374,4 +373,235 @@ fn encrypted_document_alt_text_is_checked_after_saving() {
             alt_text_unchecked: false,
         }
     );
+}
+
+// ---------------------------------------------------------------------------
+// Corpus samples for ADR 0038 (#803): shared form, nested forms, and mixed alt text
+// ---------------------------------------------------------------------------
+
+const CORPUS_ALT_SECRET: &str = "ALTSECRET42";
+
+fn corpus_bytes(rel: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus")
+        .join(rel);
+    std::fs::read(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
+}
+
+fn search_area(doc: &WorkerPdfDocument, page: u32, query: &str) -> Rect {
+    let hits = doc.search_page(page, query, true, 8).expect("search").hits;
+    assert!(!hits.is_empty(), "query '{query}' not found on page {page}");
+    let points: Vec<_> = hits[0]
+        .quads
+        .iter()
+        .flat_map(|quad| [quad.ul, quad.ur, quad.ll, quad.lr])
+        .collect();
+    Rect {
+        x0: points.iter().map(|p| p.x).fold(f32::MAX, f32::min) - 1.0,
+        y0: points.iter().map(|p| p.y).fold(f32::MAX, f32::min) - 1.0,
+        x1: points.iter().map(|p| p.x).fold(f32::MIN, f32::max) + 1.0,
+        y1: points.iter().map(|p| p.y).fold(f32::MIN, f32::max) + 1.0,
+    }
+}
+
+fn has_bytes(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle.as_bytes())
+}
+
+fn assert_obj_tree_has_no_secret(obj: &PdfObject, needle: &str, depth: usize, context: &str) {
+    assert!(depth < 64, "object nesting too deep in {context}");
+    if obj.is_string().expect("is_string") {
+        let raw = obj.as_bytes().expect("as_bytes");
+        assert!(
+            !has_bytes(&raw, needle),
+            "{context}: raw PDF string still contains {needle:?}"
+        );
+        if let Ok(text) = obj.as_string() {
+            assert!(
+                !text.contains(needle),
+                "{context}: decoded PDF string still contains {needle:?}: {text:?}"
+            );
+        }
+    } else if obj.is_dict().expect("is_dict") {
+        for entry in obj.dict_iter().expect("dict_iter") {
+            let (key, val) = entry.expect("dict entry");
+            let key_name = key.as_name().ok();
+            let key_label = key_name
+                .as_deref()
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .unwrap_or_default();
+            if !val.is_indirect().expect("is_indirect") {
+                assert_obj_tree_has_no_secret(
+                    &val,
+                    needle,
+                    depth + 1,
+                    &format!("{context}/{key_label}"),
+                );
+            }
+        }
+    } else if obj.is_array().expect("is_array") {
+        for (idx, item) in obj.array_iter().expect("array_iter").enumerate() {
+            let val = item.expect("array item");
+            if !val.is_indirect().expect("is_indirect") {
+                assert_obj_tree_has_no_secret(
+                    &val,
+                    needle,
+                    depth + 1,
+                    &format!("{context}[{idx}]"),
+                );
+            }
+        }
+    }
+}
+
+/// Checks raw saved bytes plus every indirect object's decompressed stream and every PDF string in
+/// the saved file to confirm `needle` is completely absent.
+fn assert_no_secret_in_saved_pdf(bytes: &[u8], needle: &str) {
+    assert!(
+        !has_bytes(bytes, needle),
+        "raw saved PDF bytes still contain {needle:?}"
+    );
+    let mu = MuPdfDocument::from_bytes(bytes).expect("reopen saved pdf");
+    let total = i32::try_from(mu.count_objects().expect("count_objects")).expect("object count");
+    for num in 1..total {
+        let Ok(obj) = mu.new_indirect(num, 0) else {
+            continue;
+        };
+        if obj.is_null().unwrap_or(true) {
+            continue;
+        }
+        if obj.is_stream().unwrap_or(false) {
+            let decoded = obj.read_stream().expect("read_stream");
+            assert!(
+                !has_bytes(&decoded, needle),
+                "object {num} decompressed stream still contains {needle:?}: {:?}",
+                String::from_utf8_lossy(&decoded)
+            );
+        }
+        assert_obj_tree_has_no_secret(&obj, needle, 0, &format!("obj {num}"));
+    }
+}
+
+fn page_form_xobject(doc: &MuPdfDocument, page_index: i32, name: &str) -> PdfObject {
+    doc.load_pdf_page(page_index)
+        .expect("load_pdf_page")
+        .object()
+        .get_dict_inheritable("Resources")
+        .expect("Resources")
+        .expect("Resources")
+        .get_dict("XObject")
+        .expect("XObject")
+        .expect("XObject")
+        .get_dict(name)
+        .expect(name)
+        .expect(name)
+}
+
+/// Corpus (a): `benign/alt-text-shared-form.pdf` — pages 1 and 2 draw the same Form XObject with
+/// inline `/ActualText`. Redacting page 1 instances page 1's copy without the secret while page 2's
+/// untouched form retains it, so the post-save check reports `places == 0` and `alt_text_places > 0`.
+#[test]
+fn corpus_alt_text_shared_form_keeps_page_two_and_catches_it_in_check() {
+    let pdf = corpus_bytes("benign/alt-text-shared-form.pdf");
+
+    // Confirm both pages initially share the exact same Form XObject.
+    let orig_mu = MuPdfDocument::from_bytes(&pdf).expect("open orig");
+    let orig_p0_xref = page_form_xobject(&orig_mu, 0, "Fm1")
+        .as_indirect()
+        .expect("p0 Fm1 xref");
+    let orig_p1_xref = page_form_xobject(&orig_mu, 1, "Fm1")
+        .as_indirect()
+        .expect("p1 Fm1 xref");
+    assert_eq!(orig_p0_xref, orig_p1_xref, "pages 1 and 2 must share /Fm1");
+
+    let mut doc = WorkerPdfDocument::from_bytes(&pdf).expect("open worker");
+    let area = search_area(&doc, 0, CORPUS_ALT_SECRET);
+    doc.add_redaction(0, area).expect("mark");
+    doc.apply_redactions().expect("apply");
+    let mut out = Vec::new();
+    let written = doc.save_checked(&mut out).expect("save_checked");
+    assert!(!written.incremental);
+    let check = written.redaction.expect("redaction check present");
+    assert_eq!(check.places, 0, "visible text on both pages must be clean");
+    assert!(
+        check.alt_text_places > 0,
+        "page 2's untouched shared form inline /ActualText must be caught: {check:?}"
+    );
+    assert!(!check.alt_text_unchecked);
+    common::check_qpdf_bytes(&out);
+
+    // Page 1 must draw a newly instanced copy of the form without the secret, while page 2 keeps
+    // the original form carrying the secret.
+    let saved_mu = MuPdfDocument::from_bytes(&out).expect("reopen saved");
+    let saved_p0_fm1 = page_form_xobject(&saved_mu, 0, "Fm1");
+    let saved_p1_fm1 = page_form_xobject(&saved_mu, 1, "Fm1");
+    assert_ne!(
+        saved_p0_fm1.as_indirect().expect("saved p0 Fm1 xref"),
+        saved_p1_fm1.as_indirect().expect("saved p1 Fm1 xref"),
+        "page 1 must draw an instanced copy of the shared form"
+    );
+    let p0_stream =
+        String::from_utf8_lossy(&saved_p0_fm1.read_stream().expect("p0 form stream")).into_owned();
+    assert!(
+        !p0_stream.contains(CORPUS_ALT_SECRET) && !p0_stream.contains("/ActualText"),
+        "page 1's instanced form copy must not contain the secret or /ActualText: {p0_stream}"
+    );
+    let p1_stream =
+        String::from_utf8_lossy(&saved_p1_fm1.read_stream().expect("p1 form stream")).into_owned();
+    assert!(
+        p1_stream.contains(CORPUS_ALT_SECRET),
+        "unredacted page 2's form must retain its inline /ActualText: {p1_stream}"
+    );
+}
+
+/// Corpus (b): `benign/alt-text-nested-forms.pdf` — page draws Form A (named `/Properties`
+/// `/ActualText`) which draws Form B (inline `/Alt`). Redacting page 1 removes both and passes the
+/// post-save check with zero residual occurrences across all decompressed streams and strings.
+#[test]
+fn corpus_alt_text_nested_forms_strips_all_and_passes_check() {
+    let pdf = corpus_bytes("benign/alt-text-nested-forms.pdf");
+    let mut doc = WorkerPdfDocument::from_bytes(&pdf).expect("open worker");
+    let area = search_area(&doc, 0, CORPUS_ALT_SECRET);
+    doc.add_redaction(0, area).expect("mark");
+    doc.apply_redactions().expect("apply");
+    let mut out = Vec::new();
+    let written = doc.save_checked(&mut out).expect("save_checked");
+    assert!(!written.incremental);
+    assert_eq!(
+        written.redaction,
+        Some(RedactionCheck {
+            places: 0,
+            alt_text_places: 0,
+            alt_text_unchecked: false,
+        })
+    );
+    common::check_qpdf_bytes(&out);
+    assert_no_secret_in_saved_pdf(&out, CORPUS_ALT_SECRET);
+}
+
+/// Corpus (c): `benign/alt-text-mixed.pdf` — page 1 combines inline `BDC` `/ActualText`, named
+/// `BDC` (`/Properties` `/Alt`), and structure element `/Alt`. Redacting page 1 strips all three
+/// and passes the post-save check with zero residual occurrences across all streams and strings.
+#[test]
+fn corpus_alt_text_mixed_strips_all_and_passes_check() {
+    let pdf = corpus_bytes("benign/alt-text-mixed.pdf");
+    let mut doc = WorkerPdfDocument::from_bytes(&pdf).expect("open worker");
+    let area = search_area(&doc, 0, CORPUS_ALT_SECRET);
+    doc.add_redaction(0, area).expect("mark");
+    doc.apply_redactions().expect("apply");
+    let mut out = Vec::new();
+    let written = doc.save_checked(&mut out).expect("save_checked");
+    assert!(!written.incremental);
+    assert_eq!(
+        written.redaction,
+        Some(RedactionCheck {
+            places: 0,
+            alt_text_places: 0,
+            alt_text_unchecked: false,
+        })
+    );
+    common::check_qpdf_bytes(&out);
+    assert_no_secret_in_saved_pdf(&out, CORPUS_ALT_SECRET);
 }

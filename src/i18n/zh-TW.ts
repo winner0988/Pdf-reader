@@ -573,7 +573,7 @@ export const strings = {
       scopeCaveats: [
         "書籤標題與頁面標籤",
         "縮圖與內嵌的檔案",
-        "標記結構的替代文字（ActualText）",
+        "其他頁面上的替代文字（標記結構的 ActualText、Alt）",
         "文件資訊與 XMP 中繼資料（請使用「隱私匯出」清除）",
         "內嵌字型子集中的字形外框",
       ],
