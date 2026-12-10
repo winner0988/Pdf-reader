@@ -15,24 +15,24 @@ use crate::text::{
     is_forbidden_label_char, is_invisible_format, is_note_text, is_web_address,
 };
 use crate::types::{
-    AddSignatureImageArgs, AnnotationKind, AnnotationSummary, AnnotationSummaryItem,
-    AnnotationSummaryKind, AttachmentInfo, AttachmentSource, BatchArgs, BatchOperation,
-    CalloutLine, CompareTextArgs, CompareTextResult, CompressArgs, CropMargins, DecryptArgs,
-    DocumentFontEntry, DocumentFonts, DocumentInfo, DocumentProperties, Edit, EditArgs,
-    EncryptArgs, ExportArgs, ExportCompareTextArgs, ExportFormat, FindPersonalDataQuery,
-    FindingKind, FontImport, FontInfo, FormField, IndexSearchArgs, IndexSearchEvent, IndexSnippet,
-    IpcError, LayerEntry, LayerEntryKind, LayersResult, LineEnds, LinkTarget, NewLinkTarget,
-    OcrLanguages, OcrProgress, OpenEvent, OutlineItem, OutlineResult, PageAnnotation, PageLink,
-    PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize,
-    PageText, Password, PdfDate, PersonalDataMatch, PersonalDataMatches, Point,
-    PrepareSignatureStampArgs, PrepareTextBoxArgs, Quad, RasterRegion, RecentFile, Rect,
-    RedactionSummary, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, Restrictions, Rotation,
-    SanitizeArgs, SanitizeOptions, SanitizeReport, SanitizeResult, SaveAttachmentResult,
-    SearchArgs, SearchHit, SearchableCopyArgs, SecurityReport, SensitiveArgs, SensitiveFile,
-    Settings, Shape, SignArgs, SignatureImageArgs, SignatureInfo, SignatureReport, SignatureStatus,
-    SigningFileKey, SigningKey, SpeakArgs, TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine,
-    ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockSourceArgs, Watermark, WatermarkContent,
-    WatermarkPages,
+    AccessibilityCheckItem, AccessibilityReport, AccessibilityStatus, AddSignatureImageArgs,
+    AnnotationKind, AnnotationSummary, AnnotationSummaryItem, AnnotationSummaryKind,
+    AttachmentInfo, AttachmentSource, BatchArgs, BatchOperation, CalloutLine, CompareTextArgs,
+    CompareTextResult, CompressArgs, CropMargins, DecryptArgs, DocumentFontEntry, DocumentFonts,
+    DocumentInfo, DocumentProperties, Edit, EditArgs, EncryptArgs, ExportArgs,
+    ExportCompareTextArgs, ExportFormat, FindPersonalDataQuery, FindingKind, FontImport, FontInfo,
+    FormField, IndexSearchArgs, IndexSearchEvent, IndexSnippet, IpcError, LayerEntry,
+    LayerEntryKind, LayersResult, LineEnds, LinkTarget, NewLinkTarget, OcrLanguages, OcrProgress,
+    OpenEvent, OutlineItem, OutlineResult, PageAnnotation, PageLink, PageMarkPages,
+    PageMarkPosition, PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize, PageText, Password,
+    PdfDate, PersonalDataMatch, PersonalDataMatches, Point, PrepareSignatureStampArgs,
+    PrepareTextBoxArgs, Quad, RasterRegion, RecentFile, Rect, RedactionSummary, RemoveFontArgs,
+    RemoveLanguageArgs, RenderPageArgs, Restrictions, Rotation, SanitizeArgs, SanitizeOptions,
+    SanitizeReport, SanitizeResult, SaveAttachmentResult, SearchArgs, SearchHit,
+    SearchableCopyArgs, SecurityReport, SensitiveArgs, SensitiveFile, Settings, Shape, SignArgs,
+    SignatureImageArgs, SignatureInfo, SignatureReport, SignatureStatus, SigningFileKey,
+    SigningKey, SpeakArgs, TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine, ToggleLayerArgs,
+    UndoArgs, UnlockArgs, UnlockSourceArgs, Watermark, WatermarkContent, WatermarkPages,
 };
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedTextStyle,
@@ -701,6 +701,7 @@ impl Validate for WorkerResponse {
             WorkerResponse::PageText { text, .. } => text.validate(),
             WorkerResponse::Signatures { report, .. } => report.validate(),
             WorkerResponse::RedactionSummary { summary, .. } => summary.validate(),
+            WorkerResponse::AccessibilityReport { report, .. } => report.validate(),
             WorkerResponse::AnnotationSummary { summary, .. } => summary.validate(),
             WorkerResponse::AnnotationExport { annotations, .. } => annotations.validate(),
             WorkerResponse::PersonalDataMatches { matches, .. } => matches.validate(),
@@ -2720,6 +2721,84 @@ impl Validate for RedactionSummary {
     }
 }
 
+/// Validates one read-only accessibility check result (B8-04, Issue #834).
+impl Validate for AccessibilityCheckItem {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_count(
+            "accessibility check pages",
+            self.pages.len(),
+            MAX_ACCESSIBILITY_PAGES,
+        )?;
+        for &page in &self.pages {
+            if page >= MAX_PAGE_COUNT {
+                return Err(ValidationError::OutOfRange {
+                    what: "accessibility check page",
+                });
+            }
+        }
+        if self.pages.windows(2).any(|w| w[0] >= w[1]) {
+            return Err(ValidationError::Invalid {
+                what: "accessibility check pages",
+                reason: "pages must be strictly ascending without duplicates",
+            });
+        }
+        match self.status {
+            AccessibilityStatus::Fail => {
+                if self.count == 0 {
+                    return Err(ValidationError::Invalid {
+                        what: "accessibility check count",
+                        reason: "failing check must report a positive count",
+                    });
+                }
+                if self.pages.len() > self.count as usize {
+                    return Err(ValidationError::OutOfRange {
+                        what: "accessibility check pages",
+                    });
+                }
+                if self.pages_truncated && self.pages.len() != MAX_ACCESSIBILITY_PAGES as usize {
+                    return Err(ValidationError::Invalid {
+                        what: "accessibility check pages_truncated",
+                        reason: "pages_truncated requires full page list",
+                    });
+                }
+            }
+            AccessibilityStatus::Pass
+            | AccessibilityStatus::NotApplicable
+            | AccessibilityStatus::Unchecked => {
+                if self.count != 0 || !self.pages.is_empty() || self.pages_truncated {
+                    return Err(ValidationError::Invalid {
+                        what: "accessibility check item",
+                        reason: "non-failing check must have zero count and no pages",
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Validates a full ten-item accessibility report from the worker (B8-04, Issue #834).
+impl Validate for AccessibilityReport {
+    fn validate(&self) -> Result<(), ValidationError> {
+        if self.items.len() != ACCESSIBILITY_CHECK_COUNT as usize {
+            return Err(ValidationError::Invalid {
+                what: "accessibility report",
+                reason: "report must contain exactly ten checks",
+            });
+        }
+        let mut seen = HashSet::with_capacity(self.items.len());
+        for item in &self.items {
+            if !seen.insert(item.id) {
+                return Err(ValidationError::Invalid {
+                    what: "accessibility report",
+                    reason: "duplicate check id",
+                });
+            }
+            item.validate()?;
+        }
+        Ok(())
+    }
+}
 impl Validate for FindPersonalDataQuery {
     fn validate(&self) -> Result<(), ValidationError> {
         check_count("personal data categories", self.categories.len(), 10)?;
@@ -9361,5 +9440,119 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    #[test]
+    fn accessibility_report_validates_bounds_and_invariants() {
+        use crate::types::AccessibilityCheckId;
+        let all_ids = [
+            AccessibilityCheckId::Tagged,
+            AccessibilityCheckId::Title,
+            AccessibilityCheckId::Language,
+            AccessibilityCheckId::ExtractableText,
+            AccessibilityCheckId::FigureAltText,
+            AccessibilityCheckId::Bookmarks,
+            AccessibilityCheckId::Permissions,
+            AccessibilityCheckId::FormFieldDescriptions,
+            AccessibilityCheckId::TabOrder,
+            AccessibilityCheckId::TableHeaders,
+        ];
+        let valid_report = || AccessibilityReport {
+            items: all_ids
+                .iter()
+                .map(|&id| AccessibilityCheckItem {
+                    id,
+                    status: AccessibilityStatus::Pass,
+                    count: 0,
+                    pages: Vec::new(),
+                    pages_truncated: false,
+                })
+                .collect(),
+        };
+        assert!(valid_report().validate().is_ok());
+
+        // Valid failure with truncated page list at exact cap.
+        let mut full_pages = valid_report();
+        full_pages.items[3] = AccessibilityCheckItem {
+            id: AccessibilityCheckId::ExtractableText,
+            status: AccessibilityStatus::Fail,
+            count: MAX_ACCESSIBILITY_PAGES + 5,
+            pages: (0..MAX_ACCESSIBILITY_PAGES).collect(),
+            pages_truncated: true,
+        };
+        assert!(full_pages.validate().is_ok());
+
+        // Too many pages (> MAX_ACCESSIBILITY_PAGES) is rejected.
+        let mut too_many_pages = valid_report();
+        too_many_pages.items[3] = AccessibilityCheckItem {
+            id: AccessibilityCheckId::ExtractableText,
+            status: AccessibilityStatus::Fail,
+            count: MAX_ACCESSIBILITY_PAGES + 1,
+            pages: (0..=MAX_ACCESSIBILITY_PAGES).collect(),
+            pages_truncated: true,
+        };
+        assert!(too_many_pages.validate().is_err());
+
+        // Duplicate or unsorted pages are rejected.
+        let mut dup_pages = valid_report();
+        dup_pages.items[3] = AccessibilityCheckItem {
+            id: AccessibilityCheckId::ExtractableText,
+            status: AccessibilityStatus::Fail,
+            count: 2,
+            pages: vec![2, 2],
+            pages_truncated: false,
+        };
+        assert!(dup_pages.validate().is_err());
+
+        let mut unsorted = valid_report();
+        unsorted.items[3] = AccessibilityCheckItem {
+            id: AccessibilityCheckId::ExtractableText,
+            status: AccessibilityStatus::Fail,
+            count: 2,
+            pages: vec![3, 1],
+            pages_truncated: false,
+        };
+        assert!(unsorted.validate().is_err());
+
+        // Page >= MAX_PAGE_COUNT is rejected.
+        let mut oob_page = valid_report();
+        oob_page.items[3] = AccessibilityCheckItem {
+            id: AccessibilityCheckId::ExtractableText,
+            status: AccessibilityStatus::Fail,
+            count: 1,
+            pages: vec![MAX_PAGE_COUNT],
+            pages_truncated: false,
+        };
+        assert!(oob_page.validate().is_err());
+
+        // Non-failing item with count or pages is rejected.
+        let mut bad_pass = valid_report();
+        bad_pass.items[0].count = 1;
+        assert!(bad_pass.validate().is_err());
+
+        // Failing item with count 0 is rejected.
+        let mut zero_fail = valid_report();
+        zero_fail.items[0].status = AccessibilityStatus::Fail;
+        assert!(zero_fail.validate().is_err());
+
+        // pages_truncated when fewer than MAX_ACCESSIBILITY_PAGES is rejected.
+        let mut bad_trunc = valid_report();
+        bad_trunc.items[3] = AccessibilityCheckItem {
+            id: AccessibilityCheckId::ExtractableText,
+            status: AccessibilityStatus::Fail,
+            count: 2,
+            pages: vec![0, 1],
+            pages_truncated: true,
+        };
+        assert!(bad_trunc.validate().is_err());
+
+        // Wrong number of items or duplicate check id is rejected.
+        let mut short = valid_report();
+        short.items.pop();
+        assert!(short.validate().is_err());
+
+        let mut dup_id = valid_report();
+        dup_id.items[9].id = AccessibilityCheckId::Tagged;
+        assert!(dup_id.validate().is_err());
     }
 }

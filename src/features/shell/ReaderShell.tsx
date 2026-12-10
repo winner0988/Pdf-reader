@@ -93,6 +93,8 @@ import { APP_VERSION } from "@/features/shell/version";
 import { rotate, sameSession, stepZoom, type Rotation, type ShellState, type Zoom } from "@/features/shell/model";
 import { DocumentPropertiesDialog } from "@/features/properties/DocumentPropertiesDialog";
 import type { PropertiesApi } from "@/features/properties/api";
+import { AccessibilityCheckDialog } from "@/features/accessibility/AccessibilityCheckDialog";
+import type { AccessibilityCheckApi } from "@/features/accessibility/api";
 import { PrintDialog, type PrintJob } from "@/features/print/PrintDialog";
 import { PrintPages } from "@/features/print/PrintPages";
 import { freePrintPages, LOW_RES_PRINT_DPI, PRINT_DPI, renderForPrint } from "@/features/print/render";
@@ -259,6 +261,8 @@ type ReaderShellProps = {
   loadingDelayMs?: number;
   /** Document properties and font discovery (B5-04). */
   propertiesApi?: PropertiesApi;
+  /** Read-only PDF accessibility check (B8-04, #834). */
+  accessibilityCheckApi?: AccessibilityCheckApi;
   /** Document layers listing and view-only toggling (B5-05, #442). */
   layersApi?: LayersApi;
   /** Read-aloud offline Windows speech API (B6-14, #599); without it (demo data, tests) the button is hidden. */
@@ -341,6 +345,7 @@ export function ReaderShell({
   loadingDelayMs,
   windowApi = tauriWindowApi,
   propertiesApi,
+  accessibilityCheckApi,
   layersApi,
   speechApi,
 }: ReaderShellProps) {
@@ -422,6 +427,7 @@ export function ReaderShell({
     | "signatures"
     | "commandPalette"
     | "properties"
+    | "accessibilityCheck"
     | null
   >(
     null,
@@ -2151,6 +2157,7 @@ export function ReaderShell({
     onPrint: printable && permissions.print ? print : undefined,
     printBlocked: !permissions.print,
     onDocumentProperties: doc !== undefined ? () => setDialog("properties") : undefined,
+    onAccessibilityCheck: doc !== undefined ? () => setDialog("accessibilityCheck") : undefined,
     onSave: savable && document_?.unsaved ? save : undefined,
     onSaveAs: savable ? saveAs : undefined,
     onCreatePdf: createApi ? () => setDialog("create") : undefined,
@@ -3052,6 +3059,18 @@ export function ReaderShell({
           doc={doc}
           api={propertiesApi}
           onPrivacyExport={savable && !document_?.encrypted ? () => setDialog("privacyExport") : undefined}
+        />
+      )}
+      {doc !== undefined && (
+        <AccessibilityCheckDialog
+          open={dialog === "accessibilityCheck"}
+          onOpenChange={(open) => setDialog(open ? "accessibilityCheck" : null)}
+          doc={doc}
+          api={accessibilityCheckApi}
+          onJumpToPage={(page) => {
+            setDialog(null);
+            jumpPage(page);
+          }}
         />
       )}
       {savable && (

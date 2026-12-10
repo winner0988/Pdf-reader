@@ -171,6 +171,7 @@ pub fn run() {
             commands::get_page_fields,
             commands::get_signatures,
             commands::get_redaction_summary,
+            commands::check_accessibility,
             commands::find_personal_data,
             commands::get_page_text,
             commands::describe_link,

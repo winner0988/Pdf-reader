@@ -41,6 +41,7 @@
     { "id": "allow-get-page-fields", "reason": "B2-09: list one page's form fields (values, options, whether they have scripts) to fill them in; nothing in them is run" },
     { "id": "allow-get-signatures", "reason": "B2-14: the signatures of an open document, verified offline by its worker (whether each holds, who signed); by document id" },
     { "id": "allow-get-redaction-summary", "reason": "B2-19, ADR 0016: how many redaction marks, pages, annotations and form fields applying would touch; counts only, by document id" },
+    { "id": "allow-check-accessibility", "reason": "B8-04, #834: run ten read-only accessibility checks on an open document by document id; statuses, counts, and bounded page numbers only, never document text" },
     { "id": "allow-find-personal-data", "reason": "#302: scan open document for personal data patterns to mark for redaction; counts and masked previews only, by document id" },
     { "id": "allow-get-page-text", "reason": "MVP-15: a page's text and where its characters are, for selecting and copying" },
     { "id": "allow-describe-link", "reason": "MVP-12: what the confirmation dialog shows, checked in the main process" },

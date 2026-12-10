@@ -651,6 +651,17 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 - 預設跟隨系統；設定可改為固定淺色或深色。
 - 深色模式只改介面與畫布背景，**頁面內容照原樣顯示**（不反色）。
 
+### PDF 無障礙檢查（B8-04，#834）
+
+- 入口：「⋯」→「無障礙檢查…」（在「文件內容…」之後）與命令面板（支援中英文別名「無障礙檢查」「accessibility」「a11y」「PDF/UA」等）。未開啟文件時停用並提示 `commands.noDocument`。
+- 對話框（標題 `accessibilityCheck.title`，說明 `accessibilityCheck.description`）：
+  - 載入中顯示 `accessibilityCheck.loading`，失敗顯示 `accessibilityCheck.loadError`（`role="alert"`）。
+  - 載入完成後頂部以 `role="status"` 顯示摘要（通過／沒通過／不適用／無法檢查項數），下方以清單逐一列出十項檢查結果（不含文件的標題、替代文字、語言代碼或文字內容）。
+  - 每項顯示名稱、狀態徽章（通過、沒通過、不適用、無法檢查）與簡要說明；沒通過時顯示數量、受限頁碼按鈕（最多 `LIMITS.maxAccessibilityPages` 頁，超過附截斷提示）與「怎麼修」建議（第 4 項提示可用「另存為可搜尋的 PDF…」）；無法檢查時顯示 `accessibilityCheck.uncheckedReason`。
+  - 點擊或以鍵盤按下任一頁碼按鈕，關閉對話框並跳到該頁（計入導覽歷程）。
+  - 清單底部固定顯示「需要人工檢查的項目」（閱讀順序、色彩對比、替代文字與標題語意）。
+  - 對話框全程可只用鍵盤操作（`Tab`／`Shift+Tab`／`Enter`／`Esc`），關閉後焦點回到觸發按鈕，且通過 axe 自動檢查。
+
 ### 視窗
 
 - 最小 800 × 600；預設 1200 × 800。寬度 800～2560 px 版面都不能破（MVP-05 驗收）。

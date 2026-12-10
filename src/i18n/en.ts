@@ -1552,6 +1552,7 @@ export const strings: Strings = {
     setDefault: "Set as Default PDF Reader",
     print: "Print…",
     documentProperties: "Document Properties…",
+    accessibilityCheck: "Accessibility Check…",
     export: "Export…",
     exportAnnotations: "Export Annotation Summary…",
     exportXfdf: "Export Annotations (XFDF)…",
@@ -2168,6 +2169,14 @@ export const strings: Strings = {
       themeDark: ["dark theme", "dark mode"],
       commandPalette: ["command palette", "quick open", "commands"],
       documentProperties: ["document properties", "properties", "metadata"],
+      accessibilityCheck: [
+        "accessibility check",
+        "accessibility",
+        "a11y",
+        "pdf/ua",
+        "tagged",
+        "alt text",
+      ],
     },
   },
   properties: {
@@ -2228,6 +2237,86 @@ export const strings: Strings = {
     loadingFonts: "Scanning fonts…",
     loadPropertiesError: "Could not read document properties",
     loadFontsError: "Could not load font list",
+    close: "Close",
+  },
+  accessibilityCheck: {
+    title: "Accessibility Check",
+    description:
+      "Checks this document (including unsaved edits) for missing accessibility information. Read-only; does not modify the file.",
+    loading: "Checking document accessibility…",
+    loadError: "Could not run accessibility check",
+    summary: (passed: number, failed: number, notApplicable: number, unchecked: number) =>
+      `${passed} passed · ${failed} failed · ${notApplicable} not applicable · ${unchecked} unable to check`,
+    status: {
+      pass: "Passed",
+      fail: "Failed",
+      notApplicable: "Not applicable",
+      unchecked: "Unable to check",
+    },
+    uncheckedReason:
+      "The document is too complex or exceeded check limits for this item; the remaining items were still checked.",
+    howToFixLabel: "How to fix: ",
+    pagesLabel: "Pages: ",
+    pageButton: (page: number) => `Page ${page}`,
+    jumpToPageLabel: (page: number) => `Jump to page ${page}`,
+    morePages: (limit: number) => `Showing first ${limit} pages`,
+    countPages: (n: number) => (n === 1 ? "1 page" : `${n} pages`),
+    countItems: (n: number) => (n === 1 ? "1 item" : `${n} items`),
+    manualTitle: "Manual checks required",
+    manualNote:
+      "Logical reading order, color contrast, and whether titles or alternate text are meaningful cannot be verified automatically and require manual review.",
+    items: {
+      tagged: {
+        name: "Tagged PDF",
+        description: "Catalog contains /StructTreeRoot and /MarkInfo /Marked is true.",
+        fix: "Re-export the file as a Tagged PDF from the source editor (e.g., Word or LibreOffice).",
+      },
+      title: {
+        name: "Document Title",
+        description: "Info or XMP metadata has a non-empty title and /ViewerPreferences /DisplayDocTitle is true.",
+        fix: "Set a document title in the source editor's properties and enable showing the document title before exporting.",
+      },
+      language: {
+        name: "Document Language",
+        description: "Catalog /Lang specifies a primary language tag for screen readers.",
+        fix: "Set the primary language (e.g., en-US or zh-TW) in the source editor and re-export, or add /Lang in a tagging tool.",
+      },
+      extractableText: {
+        name: "Extractable Text",
+        description: "Checks for image-only scanned pages without a text layer.",
+        fix: "Use “⋯” → “Save as Searchable PDF…” to add an invisible OCR text layer so screen readers can read the text.",
+      },
+      figureAltText: {
+        name: "Figure Alternate Text",
+        description: "Every /Figure structure element has /Alt or /ActualText.",
+        fix: "Add alternate text to each image (or mark decorative images as artifacts) in the source editor and re-export as a Tagged PDF.",
+      },
+      bookmarks: {
+        name: "Bookmarks",
+        description: "Documents longer than 20 pages should include an outline (bookmarks) for navigation.",
+        fix: "Open the Outline sidebar to add bookmarks (Ctrl+B), or enable creating bookmarks from headings when exporting.",
+      },
+      permissions: {
+        name: "Accessibility Permissions",
+        description: "Encrypted documents must allow content extraction for accessibility (/P bit 10).",
+        fix: "Allow text access for screen readers when configuring encryption, or use “⋯” → “Save Unencrypted Copy…” to remove restrictions.",
+      },
+      formFieldDescriptions: {
+        name: "Form Field Descriptions",
+        description: "Every visible form field should have a /TU tooltip describing its purpose.",
+        fix: "Add a tooltip (/TU description) to each form field in the form authoring tool.",
+      },
+      tabOrder: {
+        name: "Tab Order",
+        description: "Pages with annotations or form fields should set /Tabs to /S (use document structure).",
+        fix: "Set page tab order to “Use Document Structure” (/Tabs /S) in the authoring tool.",
+      },
+      tableHeaders: {
+        name: "Table Headers",
+        description: "Every /Table element in a tagged document should contain at least one /TH header cell.",
+        fix: "Mark header rows or columns in the source editor and re-export as a Tagged PDF.",
+      },
+    },
     close: "Close",
   },
   readAloud: {

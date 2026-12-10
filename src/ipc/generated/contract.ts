@@ -835,6 +835,45 @@ annotations: number,
 fields: number, };
 
 /**
+ * One of the ten read-only PDF accessibility checks (B8-04, Issue #834).
+ */
+export type AccessibilityCheckId = "tagged" | "title" | "language" | "extractableText" | "figureAltText" | "bookmarks" | "permissions" | "formFieldDescriptions" | "tabOrder" | "tableHeaders";
+
+/**
+ * Outcome of one accessibility check (B8-04, Issue #834).
+ */
+export type AccessibilityStatus = "pass" | "fail" | "notApplicable" | "unchecked";
+
+/**
+ * Result of one accessibility check (B8-04, Issue #834).
+ *
+ * Contains only status, count, and bounded 0-based page numbers — never any text, title,
+ * alt text, language code, or field name from the document.
+ */
+export type AccessibilityCheckItem = { id: AccessibilityCheckId, status: AccessibilityStatus, 
+/**
+ * Failing items or pages found (up to the traversal limit); 0 unless `status` is `Fail`.
+ */
+count: number, 
+/**
+ * Distinct ascending 0-based page numbers where failures occurred, up to `MAX_ACCESSIBILITY_PAGES`.
+ */
+pages: Array<number>, 
+/**
+ * True when more failing pages existed than `MAX_ACCESSIBILITY_PAGES`.
+ */
+pagesTruncated: boolean, };
+
+/**
+ * Read-only accessibility check report for an open PDF document (B8-04, Issue #834).
+ */
+export type AccessibilityReport = { 
+/**
+ * Exactly ten items, one for each [`AccessibilityCheckId`] in canonical order.
+ */
+items: Array<AccessibilityCheckItem>, };
+
+/**
  * Category of personal data detected in the document (Issue #302).
  */
 export type PersonalDataCategory = "taiwanId" | "mobilePhone" | "landlinePhone" | "email" | "creditCard" | "unifiedBusinessNumber" | "keyword";
@@ -2386,6 +2425,8 @@ export const LIMITS = {
   maxLayerNameChars: 200,
   maxLayerDepth: 64,
   maxLayerOcgInspect: 10000,
+  accessibilityCheckCount: 10,
+  maxAccessibilityPages: 100,
   protocolVersion: 0,
 } as const;
 

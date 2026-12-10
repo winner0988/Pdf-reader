@@ -10,27 +10,27 @@ use std::time::Duration;
 
 use ipc_contract::limits::{MAX_BATCH_FILES, MAX_CREATE_SOURCES};
 use ipc_contract::types::{
-    AddSignatureImageArgs, AnnotationId, AnnotationSummary, AnnotationSummaryFormat,
-    AnnotationSummaryOutcome, AttachmentId, AttachmentInfo, BatchArgs, BatchEvent, BatchOperation,
-    BatchReport, CaptureProtection, CompareExportFormat, CompareTextArgs, CompareTextResult,
-    CompressArgs, CompressResult, CreateKind, CreateResult, DecryptArgs, DocumentFonts, DocumentId,
-    DocumentInfo, DocumentProperties, EditArgs, EncryptArgs, ErrorCode, ExplorerCreateStatus,
-    ExportAnnotationSummaryArgs, ExportArgs, ExportCompareTextArgs, ExportCompareTextOutcome,
-    ExportEvent, ExportFormat, ExportXfdfArgs, FileRecordingArgs, FindPersonalDataQuery,
-    FontImport, FontInfo, FormField, IndexSearchArgs, IndexSearchEvent, IpcError, LanguageImport,
-    LayersResult, LinkArgs, LinkPreview, MarkCheck, MergeAddOutcome, MergeProgressEvent,
-    MergeRemoveArgs, MergeResult, MergeRunArgs, MergeUnlockArgs, OcrArgs, OcrFocusArgs,
-    OcrLanguages, OpenEvent, OpenIndexedArgs, OutlineLinkArgs, OutlineResult, PageAnnotation,
-    PageLink, PageMarksCopyArgs, PageText, PagesSource, Password, PersonalDataMatches,
-    PrepareSignatureStampArgs, PrepareTextBoxArgs, PreparedTextBox, RecentFile, RecentId,
-    RedactionSummary, RememberedPasswords, RemoteAddressArgs, RemoveFontArgs, RemoveLanguageArgs,
-    RenderPageArgs, RequestId, SanitizeArgs, SanitizeResult, SaveAttachmentResult, SaveResult,
-    SearchArgs, SearchEvent, SearchableCopyArgs, SearchableCopyResult, SensitiveArgs,
-    SensitiveFile, SensitiveId, Settings, SignArgs, SignCheck, SignResult, SignatureImage,
-    SignatureImageArgs, SignatureReport, SigningFile, SigningFileKey, SigningKey, SigningStoreKey,
-    SpeakArgs, SpeechEvent, SpeechVoice, StampImageInfo, StoreCertificate, TabId, TextBoxInfo,
-    TextIndexStatus, ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockOutcome, UnlockSourceArgs,
-    UpdateCheck, WatermarkContent, XfdfOutcome,
+    AccessibilityReport, AddSignatureImageArgs, AnnotationId, AnnotationSummary,
+    AnnotationSummaryFormat, AnnotationSummaryOutcome, AttachmentId, AttachmentInfo, BatchArgs,
+    BatchEvent, BatchOperation, BatchReport, CaptureProtection, CompareExportFormat,
+    CompareTextArgs, CompareTextResult, CompressArgs, CompressResult, CreateKind, CreateResult,
+    DecryptArgs, DocumentFonts, DocumentId, DocumentInfo, DocumentProperties, EditArgs,
+    EncryptArgs, ErrorCode, ExplorerCreateStatus, ExportAnnotationSummaryArgs, ExportArgs,
+    ExportCompareTextArgs, ExportCompareTextOutcome, ExportEvent, ExportFormat, ExportXfdfArgs,
+    FileRecordingArgs, FindPersonalDataQuery, FontImport, FontInfo, FormField, IndexSearchArgs,
+    IndexSearchEvent, IpcError, LanguageImport, LayersResult, LinkArgs, LinkPreview, MarkCheck,
+    MergeAddOutcome, MergeProgressEvent, MergeRemoveArgs, MergeResult, MergeRunArgs,
+    MergeUnlockArgs, OcrArgs, OcrFocusArgs, OcrLanguages, OpenEvent, OpenIndexedArgs,
+    OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksCopyArgs, PageText,
+    PagesSource, Password, PersonalDataMatches, PrepareSignatureStampArgs, PrepareTextBoxArgs,
+    PreparedTextBox, RecentFile, RecentId, RedactionSummary, RememberedPasswords,
+    RemoteAddressArgs, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, RequestId, SanitizeArgs,
+    SanitizeResult, SaveAttachmentResult, SaveResult, SearchArgs, SearchEvent, SearchableCopyArgs,
+    SearchableCopyResult, SensitiveArgs, SensitiveFile, SensitiveId, Settings, SignArgs, SignCheck,
+    SignResult, SignatureImage, SignatureImageArgs, SignatureReport, SigningFile, SigningFileKey,
+    SigningKey, SigningStoreKey, SpeakArgs, SpeechEvent, SpeechVoice, StampImageInfo,
+    StoreCertificate, TabId, TextBoxInfo, TextIndexStatus, ToggleLayerArgs, UndoArgs, UnlockArgs,
+    UnlockOutcome, UnlockSourceArgs, UpdateCheck, WatermarkContent, XfdfOutcome,
 };
 use ipc_contract::validate::{Validate, check_clipboard_text, check_page_index};
 use tauri::ipc::{Channel, Response};
@@ -1072,6 +1072,16 @@ pub async fn get_redaction_summary(
     doc: DocumentId,
 ) -> Result<RedactionSummary, IpcError> {
     blocking(move || app.state::<Documents>().redaction_summary(doc)).await
+}
+
+/// Runs the ten read-only accessibility checks on an open document (B8-04, Issue #834).
+/// Returns only statuses, counts, and bounded 0-based page numbers — never document text.
+#[tauri::command]
+pub async fn check_accessibility(
+    app: AppHandle,
+    doc: DocumentId,
+) -> Result<AccessibilityReport, IpcError> {
+    blocking(move || app.state::<Documents>().check_accessibility(doc)).await
 }
 
 /// Finds personal data matching `query` in `doc` (Issue #302).

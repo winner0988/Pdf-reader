@@ -524,3 +524,11 @@ pub const MAX_LAYER_DEPTH: u32 = 64;
 /// `/D /Order`) when counting default-hidden layers (B5-05, Issue #442). When exceeded,
 /// scanning stops and marks the count as truncated.
 pub const MAX_LAYER_OCG_INSPECT: u32 = 10_000;
+
+/// Number of fixed read-only accessibility checks reported for a document (B8-04, Issue #834).
+pub const ACCESSIBILITY_CHECK_COUNT: u32 = 10;
+
+/// Most failing 0-based page numbers listed for one check in an `AccessibilityReport`
+/// (B8-04, Issue #834). Further failing pages are omitted and `pages_truncated` is set;
+/// the failing count is still counted up to the traversal limit.
+pub const MAX_ACCESSIBILITY_PAGES: u32 = 100;

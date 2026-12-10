@@ -956,6 +956,7 @@ fn response_request(response: &WorkerResponse) -> Option<RequestId> {
         | WorkerResponse::PageFields { request, .. }
         | WorkerResponse::Signatures { request, .. }
         | WorkerResponse::RedactionSummary { request, .. }
+        | WorkerResponse::AccessibilityReport { request, .. }
         | WorkerResponse::PersonalDataMatches { request, .. }
         | WorkerResponse::PageText { request, .. }
         | WorkerResponse::Png { request, .. }
@@ -1026,6 +1027,9 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         }
         WorkerRequest::SummariseRedactions { .. } => {
             matches!(response, WorkerResponse::RedactionSummary { .. })
+        }
+        WorkerRequest::CheckAccessibility { .. } => {
+            matches!(response, WorkerResponse::AccessibilityReport { .. })
         }
         WorkerRequest::FindPersonalData { .. } => {
             matches!(response, WorkerResponse::PersonalDataMatches { .. })

@@ -318,7 +318,7 @@
 | 功能（Acrobat Pro） | 我們 | 隱私 | 優先 | 卡 |
 |---|---|---|---|---|
 | app 本身：只用鍵盤操作、螢幕閱讀器 | 部分：axe 自動檢查；每個畫面都能只用鍵盤操作在 [#417] 做 | — | P0 | [#417] |
-| PDF 的無障礙檢查 | 沒有 | — | P1 | |
+| PDF 的無障礙檢查 | 部分：十項自動檢查，不自動修正 | — | P1 | [#834] |
 | 自動加標籤、閱讀順序、標籤面板 | 沒有 | — | P2 | |
 | 替代文字、文件語言 | 沒有 | — | P2 | |
 
@@ -420,6 +420,7 @@
 [#598]: https://github.com/winner0988/Pdf-reader/issues/598
 [#599]: https://github.com/winner0988/Pdf-reader/issues/599
 [#600]: https://github.com/winner0988/Pdf-reader/issues/600
+[#834]: https://github.com/winner0988/Pdf-reader/issues/834
 [#833]: https://github.com/winner0988/Pdf-reader/issues/833
 [#832]: https://github.com/winner0988/Pdf-reader/issues/832
 [#831]: https://github.com/winner0988/Pdf-reader/issues/831

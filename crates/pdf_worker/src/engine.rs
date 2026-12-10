@@ -73,6 +73,7 @@ pub const MAX_PAGE_LABELS_NODES: usize = MAX_PAGE_COUNT as usize;
 /// is bounded by 2 * [`MAX_PAGE_COUNT`].
 pub const MAX_PAGE_LABELS_ITEMS: usize = 2 * MAX_PAGE_COUNT as usize;
 
+mod accessibility;
 mod annotations;
 mod attachments;
 mod create;

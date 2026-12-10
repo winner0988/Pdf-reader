@@ -40,6 +40,7 @@ export type CommandId =
   | "sign"
   | "print"
   | "documentProperties"
+  | "accessibilityCheck"
   | "sensitive"
   | "dontRecord"
   | "shortcuts"

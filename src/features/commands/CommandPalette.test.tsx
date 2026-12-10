@@ -117,6 +117,7 @@ describe("CommandPalette", () => {
       expect(names).toContain(strings.menu.compareVisual);
       expect(names).toContain(strings.forms.reset);
       expect(names).toContain(strings.menu.documentProperties);
+      expect(names).toContain(strings.menu.accessibilityCheck);
       expect(names).toContain(strings.menu.fullscreen);
       expect(names).toContain(strings.menu.shortcuts);
       expect(names).toContain(strings.menu.setDefault);

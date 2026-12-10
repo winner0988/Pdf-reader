@@ -137,6 +137,10 @@ pub fn bindings() -> String {
         PictureView,
         PageAnnotation,
         RedactionSummary,
+        AccessibilityCheckId,
+        AccessibilityStatus,
+        AccessibilityCheckItem,
+        AccessibilityReport,
         PersonalDataCategory,
         FindPersonalDataQuery,
         PersonalDataMatch,
@@ -268,7 +272,7 @@ pub fn bindings() -> String {
         ToggleLayerArgs,
     );
 
-    let limits: [(&str, String); 102] = [
+    let limits: [(&str, String); 104] = [
         ("maxPageCount", MAX_PAGE_COUNT.to_string()),
         ("maxSourceBytes", MAX_SOURCE_BYTES.to_string()),
         ("maxSourcesBytes", MAX_SOURCES_BYTES.to_string()),
@@ -424,6 +428,11 @@ pub fn bindings() -> String {
         ("maxLayerNameChars", MAX_LAYER_NAME_CHARS.to_string()),
         ("maxLayerDepth", MAX_LAYER_DEPTH.to_string()),
         ("maxLayerOcgInspect", MAX_LAYER_OCG_INSPECT.to_string()),
+        (
+            "accessibilityCheckCount",
+            ACCESSIBILITY_CHECK_COUNT.to_string(),
+        ),
+        ("maxAccessibilityPages", MAX_ACCESSIBILITY_PAGES.to_string()),
         ("protocolVersion", crate::PROTOCOL_VERSION.to_string()),
     ];
     out.push_str(

@@ -33,6 +33,7 @@
     "allow-get-page-fields",
     "allow-get-signatures",
     "allow-get-redaction-summary",
+    "allow-check-accessibility",
     "allow-find-personal-data",
     "allow-get-page-text",
     "allow-describe-link",

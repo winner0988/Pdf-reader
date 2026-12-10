@@ -96,6 +96,8 @@ export type ToolbarProps = {
   printBlocked?: boolean;
   /** Shows the document properties dialog (B5-04); without it the menu item is disabled. */
   onDocumentProperties?: () => void;
+  /** Runs the read-only PDF accessibility check dialog (B8-04, #834); without it the menu item is disabled. */
+  onAccessibilityCheck?: () => void;
   /** Saves the open document's changes (B2-02); without it (nothing to save) the item is disabled. */
   onSave?: () => void;
   /** Saves the open document as another file (B2-02). */
@@ -887,6 +889,7 @@ function MoreMenu(props: ToolbarProps) {
         {renderItem("sign")}
         {renderItem("print")}
         {renderItem("documentProperties")}
+        {renderItem("accessibilityCheck")}
         {props.sensitive && renderItem("sensitive")}
         {props.recording && (
           <DropdownMenuCheckboxItem
