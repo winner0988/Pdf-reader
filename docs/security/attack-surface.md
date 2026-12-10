@@ -303,7 +303,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `GetOcrPageText` | 僅由主行程在套用 `EditTextLine` 前查詢該頁是否為「無自有文字且有記憶體 OCR」並取回辨識文字（`recognised: true`、≤ `MAX_OCR_EDIT_LINES` 行、≤ `MAX_PAGE_TEXT_CHARS` 字元），只讀不改（ADR 0037） | `engine/edit_text.rs` | worker `edit_scanned_text.rs`；`documents.rs` | `worker_messages` |
 | `GetTextBox` | 文字方塊註解 | `engine/text_box.rs` | worker `text_box_worker.rs` | `read_document`（前兩頁，#426） |
 | `ExportDocx` | 頁面的文字與圖片，寫成 .docx | `engine/docx.rs` | worker `docx.rs` | `open_document` |
-| `Edit` | 40 種編輯（§2.5） | `engine.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs` | `edit_document`（40 種） |
+| `Edit` | 41 種編輯（§2.5） | `engine.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs` | `edit_document`（41 種） |
 | `Revert` | 從保留的位元組重新開啟，再做一次編輯 | `engine.rs` | worker `saving.rs`、`merge.rs` | `edit_document` |
 | `Rebase` | 把剛存的檔案當成 undo 的起點；只保留位元組，不解析 | `serve.rs` | worker `saving.rs` | 不需要 |
 | `Save` | 寫出整份文件；已簽章的文件以增量更新 | `engine.rs` | worker `saving.rs`、`save_poc.rs` | `text_box_font`、`edit_document` |
@@ -331,7 +331,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `Cancel` | 主行程目前不送；worker 收到也不處理 | `serve.rs` | — | `worker_messages` |
 | `Shutdown` | 主行程目前不送（直接結束 worker）；worker 收到就結束 | `serve.rs` | `crates/ipc_contract/src/frame.rs` | `worker_messages` |
 
-### 2.5 編輯（`WorkerEdit`，40 種）
+### 2.5 編輯（`WorkerEdit`，41 種）
 
 前端送的是 `Edit`，主行程檢查後轉成 `WorkerEdit`。插入的頁面來源與文字方塊的字型子集是主行程留著的，前端不能直接給位元組。結構不正確的頁碼標籤樹在改動頁面之前由 worker 拒絕（有上限）。
 
@@ -344,7 +344,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `AddHighlight`、`SetHighlightColor` | 頁碼（`check_annotated_page`）；頁數 ≤ `MAX_HIGHLIGHT_PAGES`；四邊形不得為空、總數 ≤ `MAX_ANNOTATION_QUADS`；顏色是固定的選項 |
 | `AddNote`、`SetNoteText` | 頁碼；位置；文字過 `check_note_text` |
 | `DeleteAnnotation`、`SetAnnotationRect`、`SetPictureAngle` | 頁碼；矩形（`check_annotation_rect`）；角度（`check_angle`） |
-| `SetFieldValue`、`FlattenForm` | 頁碼；值過 `check_field_value` |
+| `SetFieldValue`、`ResetForm`、`FlattenForm` | 頁碼；值過 `check_field_value`；`ResetForm` 讀取的 `/DV` 同樣先經共同檢查 |
 | `AddRedaction`、`AddRedactionGroup`、`ApplyRedactions` | 頁碼；矩形；一組 ≤ `MAX_REDACTION_GROUP_RECTS` |
 | `AddInk` | 頁碼；筆畫不得為空，≤ `MAX_INK_STROKES`；點數 ≤ `MAX_INK_POINTS`；顏色與筆寬是固定的選項 |
 | `AddShape`、`SetLineEnds`、`SetShapeStyle`、`SetShapeVertices`、`SetShapeCloudy` | 頁碼；矩形、線段端點或多邊形／折線頂點座標（頂點數 3–`MAX_SHAPE_VERTICES` 或 2–`MAX_SHAPE_VERTICES`，不得相鄰重複）；形狀、箭頭、雲形邊框（僅矩形與多邊形）、顏色與線寬是固定的選項 |

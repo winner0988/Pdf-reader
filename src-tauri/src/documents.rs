@@ -3536,7 +3536,7 @@ fn pages_after(
         check_page_index(*page, page_count).map_err(invalid_argument)?;
         return Ok(page_count);
     }
-    if let Edit::FlattenForm = edit {
+    if let Edit::FlattenForm | Edit::ResetForm = edit {
         if !permissions.fill_forms {
             return Err(not_allowed());
         }
@@ -3651,6 +3651,7 @@ fn pages_after(
         | Edit::SetShapeCloudy { .. }
         | Edit::SetFieldValue { .. }
         | Edit::FlattenForm
+        | Edit::ResetForm
         | Edit::AddRedaction { .. }
         | Edit::AddRedactionGroup { .. }
         | Edit::ApplyRedactions
@@ -10311,6 +10312,63 @@ mod with_worker {
     }
 
     #[test]
+    fn resetting_a_form_clears_values_keeps_the_form_and_undoes() {
+        let (documents, info, path) = open_form("b802-reset");
+        let doc = info.doc;
+        let name = field(&documents, doc, "Your name").id;
+        let agree = field(&documents, doc, "I agree").id;
+        let after_name = opened_info(
+            documents
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: Edit::SetFieldValue {
+                        page: 0,
+                        field: name,
+                        value: "林 小明".to_owned(),
+                    },
+                })
+                .unwrap(),
+        );
+        let after_agree = opened_info(
+            documents
+                .apply_edit(&EditArgs {
+                    doc: after_name.doc,
+                    edit: Edit::SetFieldValue {
+                        page: 0,
+                        field: agree,
+                        value: "Yes".to_owned(),
+                    },
+                })
+                .unwrap(),
+        );
+
+        let reset = opened_info(
+            documents
+                .apply_edit(&EditArgs {
+                    doc: after_agree.doc,
+                    edit: Edit::ResetForm,
+                })
+                .unwrap(),
+        );
+        assert!(reset.has_form);
+        assert!(reset.unsaved);
+        assert_eq!(field(&documents, reset.doc, "Your name").value, "");
+        assert_eq!(field(&documents, reset.doc, "I agree").value, "Off");
+        assert_eq!(field(&documents, reset.doc, "locked").value, "Locked value");
+
+        let undone = opened_info(documents.undo(reset.doc, None).unwrap());
+        assert_eq!(field(&documents, undone.doc, "Your name").value, "林 小明");
+        assert_eq!(field(&documents, undone.doc, "I agree").value, "Yes");
+
+        let redone = opened_info(documents.redo(undone.doc).unwrap());
+        assert_eq!(field(&documents, redone.doc, "Your name").value, "");
+        documents.save(redone.doc, None).unwrap();
+        let reopened = open_in(&Documents::new(worker()), &path);
+        assert!(reopened.has_form);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
     fn what_a_form_cannot_take_never_reaches_the_document() {
         let (documents, info, path) = open_form("b209-refused");
         let doc = info.doc;
@@ -10365,6 +10423,7 @@ mod with_worker {
                 value: "x".to_owned(),
             },
             Edit::FlattenForm,
+            Edit::ResetForm,
         ] {
             assert_eq!(
                 documents

@@ -987,6 +987,9 @@ pub enum Edit {
     /// Turns the form into the page content it draws: no field can be filled in afterwards
     /// (B2-09).
     FlattenForm,
+    /// Resets every fillable form field in the document back to its default value (`/DV`), or
+    /// clears it when there is no valid default (B8-02, Issue #832).
+    ResetForm,
     /// Marks `rect` (page space) of page `page` to be redacted (B2-19, ADR 0016): a `Redact`
     /// annotation, which shows the area and can be moved, resized and removed like the other
     /// annotations. Nothing is removed until `ApplyRedactions`.

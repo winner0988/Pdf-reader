@@ -16,6 +16,7 @@ import { InlineTextEditor } from "@/features/annotations/InlineTextEditor";
 import { TextBoxToolbar } from "@/features/annotations/TextBoxToolbar";
 import { ExportDialog } from "@/features/export/ExportDialog";
 import { FlattenDialog } from "@/features/forms/FlattenDialog";
+import { ResetFormDialog } from "@/features/forms/ResetFormDialog";
 import { BlockedLinkDialog, LinkConfirmDialog } from "@/features/links/LinkDialogs";
 import { OutlineTree } from "@/features/outline/OutlineTree";
 import { PageMarksDialog } from "@/features/saving/PageMarksDialog";
@@ -157,6 +158,12 @@ describe("dialogs", () => {
 
   it("flattening the form", async () => {
     render(<FlattenDialog onConfirm={vi.fn()} onCancel={vi.fn()} />);
+    await screen.findByRole("dialog");
+    await expectAccessible(everything());
+  });
+
+  it("resetting the form", async () => {
+    render(<ResetFormDialog count={3} onConfirm={vi.fn()} onCancel={vi.fn()} />);
     await screen.findByRole("dialog");
     await expectAccessible(everything());
   });

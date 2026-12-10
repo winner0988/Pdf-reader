@@ -12,6 +12,7 @@ export type NavigationLocation = {
   scrollTop: number;
   zoom: Zoom;
   layoutMode?: PageLayoutMode;
+  continuous?: boolean;
 };
 
 export type NavigationHistory = {

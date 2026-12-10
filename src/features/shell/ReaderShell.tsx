@@ -28,6 +28,7 @@ import { FindPersonalDataDialog } from "@/features/redaction/FindPersonalDataDia
 import { rectOfQuad, type RedactionMarkItem } from "@/features/redaction/model";
 import { FieldEdits, until } from "@/features/forms/edits";
 import { FlattenDialog } from "@/features/forms/FlattenDialog";
+import { ResetFormDialog } from "@/features/forms/ResetFormDialog";
 import { createFormSource, type FormsApi } from "@/features/forms/source";
 import { BlockedLinkDialog, LinkConfirmDialog } from "@/features/links/LinkDialogs";
 import { LinkEditDialog } from "@/features/links/LinkEditDialog";
@@ -384,6 +385,7 @@ export function ReaderShell({
   const [mergeErrorNotice, setMergeErrorNotice] = useState<string | null>(null);
   const [zoom, setZoom] = useState<Zoom>("fitWidth");
   const [layoutMode, setLayoutMode] = useState<PageLayoutMode>("single");
+  const [continuous, setContinuous] = useState(true);
   /** What a fit mode currently shows, so zoom steps continue from there. */
   const [fitPercent, setFitPercent] = useState(100);
   const [rotation, setRotation] = useState<Rotation>(0);
@@ -451,6 +453,8 @@ export function ReaderShell({
   const [redactionMarks, setRedactionMarks] = useState<RedactionMarkItem[]>([]);
   const [redactionConfirmOpen, setRedactionConfirmOpen] = useState(false);
   const [findPersonalDataOpen, setFindPersonalDataOpen] = useState(false);
+  const [flattenOpen, setFlattenOpen] = useState(false);
+  const [resetFormCount, setResetFormCount] = useState<number | null>(null);
   const pageInputRef = useRef<HTMLInputElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLElement>(null);
@@ -516,6 +520,7 @@ export function ReaderShell({
   if (viewedDocument !== document_ && !sameSession(viewedDocument, document_)) {
     setZoom("fitWidth");
     setLayoutMode("single");
+    setContinuous(true);
     setRotation(0);
     setCurrentPage(1);
     setNavHistory(createNavigationHistory());
@@ -546,6 +551,8 @@ export function ReaderShell({
     setRedactionSummary(null);
     setRedactionMarks([]);
     setRedactionConfirmOpen(false);
+    setFlattenOpen(false);
+    setResetFormCount(null);
     if (
       dialog === "print" ||
       dialog === "export" ||
@@ -666,8 +673,9 @@ export function ReaderShell({
       scrollTop: canvasRef.current?.scrollTop ?? 0,
       zoom,
       layoutMode,
+      continuous,
     }),
-    [currentPage, zoom, layoutMode],
+    [currentPage, zoom, layoutMode, continuous],
   );
 
   const recordCurrentNavigation = useCallback(() => {
@@ -678,12 +686,14 @@ export function ReaderShell({
 
   const restoreLocation = (target: NavigationLocation) => {
     if (target.zoom !== zoom) setZoom(target.zoom);
+    const contChanged = target.continuous !== undefined && target.continuous !== continuous;
+    if (contChanged) setContinuous(target.continuous!);
     const clamped = Math.min(Math.max(target.page, 1), pageCount);
     setCurrentPage(clamped);
     if (target.layoutMode !== undefined && target.layoutMode !== layoutMode) {
       viewRef.current?.scrollToPage(clamped);
     } else {
-      if (canvasRef.current) canvasRef.current.scrollTop = target.scrollTop;
+      if (!contChanged && canvasRef.current) canvasRef.current.scrollTop = target.scrollTop;
       viewRef.current?.scrollToLocation({ page: clamped, scrollTop: target.scrollTop });
     }
   };
@@ -1090,13 +1100,48 @@ export function ReaderShell({
         throw error;
       });
   };
-  const [flattenOpen, setFlattenOpen] = useState(false);
   // Flattened, the document is to be saved as another file: where is asked next (by the system).
   const flatten = () => {
     setFlattenOpen(false);
     editField({ kind: "flattenForm" }).then(
       () => saveAs(),
       () => showHint(strings.forms.flattenFailed),
+    );
+  };
+  const openResetForm = async () => {
+    const currentDoc = latestDocument()?.doc ?? doc;
+    if (currentDoc === undefined || !formSource) return;
+    try {
+      const groups = new Set<number>();
+      const batchSize = 16;
+      for (let start = 0; start < pageCount; start += batchSize) {
+        const end = Math.min(start + batchSize, pageCount);
+        const batch = await Promise.all(
+          Array.from({ length: end - start }, (_, offset) => formSource.fields(currentDoc, start + offset)),
+        );
+        for (const pageFields of batch) {
+          for (const field of pageFields) {
+            if (!field.readOnly) {
+              groups.add(field.group);
+            }
+          }
+        }
+      }
+      if ((latestDocument()?.doc ?? doc) !== currentDoc) return;
+      if (groups.size === 0) {
+        showHint(strings.forms.resetEmpty);
+        return;
+      }
+      setResetFormCount(groups.size);
+    } catch {
+      showHint(strings.forms.resetFailed);
+    }
+  };
+  const resetForm = () => {
+    setResetFormCount(null);
+    editField({ kind: "resetForm" }).then(
+      () => showDoneHint(strings.forms.resetDone),
+      () => showHint(strings.forms.resetFailed),
     );
   };
   // Highlighter marks, notes and inline text boxes (B2-07, B2-30, #719).
@@ -1652,7 +1697,8 @@ export function ReaderShell({
         printJob !== null ||
         redactionConfirmOpen ||
         findPersonalDataOpen ||
-        flattenOpen
+        flattenOpen ||
+        resetFormCount !== null
       ) {
         return false;
       }
@@ -2021,6 +2067,8 @@ export function ReaderShell({
 
   const confirmApplyRedactions = async () => {
     setRedactionConfirmOpen(false);
+    setFlattenOpen(false);
+    setResetFormCount(null);
     if (!editingApi || doc === undefined) return;
     try {
       await editingApi.applyEdit(latestDocument()?.doc ?? doc, {
@@ -2073,6 +2121,8 @@ export function ReaderShell({
     theme,
     layoutMode,
     onLayoutModeChange: setLayoutMode,
+    continuous,
+    onContinuousChange: setContinuous,
     pageInputRef,
     canGoBack: canGoBack(navHistory),
     canGoForward: canGoForward(navHistory),
@@ -2228,6 +2278,16 @@ export function ReaderShell({
       document_?.hasForm && editingApi !== undefined
         ? { onClick: fillForms ? () => setFlattenOpen(true) : undefined }
         : undefined,
+    onResetForm:
+      document_?.hasForm && fillForms && formSource ? () => void openResetForm() : undefined,
+    resetFormBlocked:
+      doc === undefined
+        ? undefined
+        : !document_?.hasForm
+          ? strings.forms.resetNoForm
+          : !permissions.fillForms
+            ? strings.permissions.notAllowed
+            : undefined,
     sensitive:
       sensitiveApi && doc !== undefined
         ? { marked: document_?.sensitive === true, onClick: () => setDialog("sensitive") }
@@ -2583,6 +2643,7 @@ export function ReaderShell({
                       zoom={zoom}
                       rotation={rotation}
                       layoutMode={layoutMode}
+                      continuous={continuous}
                       scrollContainer={canvasRef}
                       active={active}
                       doc={document_.doc}
@@ -2822,6 +2883,9 @@ export function ReaderShell({
         />
       )}
       {flattenOpen && <FlattenDialog onConfirm={flatten} onCancel={() => setFlattenOpen(false)} />}
+      {resetFormCount !== null && (
+        <ResetFormDialog count={resetFormCount} onConfirm={resetForm} onCancel={() => setResetFormCount(null)} />
+      )}
       <RedactionConfirmDialog
         open={redactionConfirmOpen}
         summary={redactionSummary}

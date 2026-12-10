@@ -2454,7 +2454,7 @@ impl Validate for Edit {
                 check_annotated_page(*page)?;
                 check_field_value(value)
             }
-            Edit::FlattenForm => Ok(()),
+            Edit::FlattenForm | Edit::ResetForm => Ok(()),
             Edit::AddInk { page, strokes, .. } => {
                 check_annotated_page(*page)?;
                 if strokes.is_empty() {
@@ -3336,7 +3336,7 @@ impl Validate for InsertedTextBox {
 
 /// A form field's value (B2-09): within the limit, and only text (it may be empty, and may have
 /// several lines).
-fn check_field_value(value: &str) -> Result<(), ValidationError> {
+pub fn check_field_value(value: &str) -> Result<(), ValidationError> {
     check_text("field value", value, MAX_FIELD_VALUE_BYTES)?;
     if !is_note_text(value) {
         return Err(ValidationError::Invalid {
@@ -7009,6 +7009,7 @@ mod tests {
             .is_err()
         );
         assert!(Edit::FlattenForm.validate().is_ok());
+        assert!(Edit::ResetForm.validate().is_ok());
 
         // The frontend's form.
         assert_eq!(
@@ -7025,6 +7026,10 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<Edit>(serde_json::json!({ "kind": "flattenForm" })).unwrap(),
             Edit::FlattenForm
+        );
+        assert_eq!(
+            serde_json::from_value::<Edit>(serde_json::json!({ "kind": "resetForm" })).unwrap(),
+            Edit::ResetForm
         );
     }
 

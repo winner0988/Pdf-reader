@@ -483,3 +483,83 @@ describe("sending values one after another (B2-09)", () => {
     expect(saving.save).not.toHaveBeenCalled();
   });
 });
+
+describe("resetting the form (B8-02)", () => {
+  const openMenu = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
+    return screen.findByRole("menuitem", { name: new RegExp(t.reset.replace("…", "")) });
+  };
+
+  it("counts fillable fields, explains undo, and sends resetForm on confirmation", async () => {
+    const { editing, user } = await setup({ live: true });
+    await user.click(await openMenu(user));
+    // FIELDS has 12 widgets: 1 read-only ("Locked") skipped, 2 radio buttons share 1 group -> 10 fields.
+    const dialog = await screen.findByRole("dialog", { name: t.resetDialog.title });
+    expect(dialog).toHaveTextContent(t.resetDialog.description(10));
+    await user.click(within(dialog).getByRole("button", { name: t.resetDialog.confirm }));
+    await waitFor(() => expect(editing.applyEdit).toHaveBeenCalledWith(5, { kind: "resetForm" }));
+    expect(await screen.findByText(t.resetDone)).toBeInTheDocument();
+  });
+
+  it("can be cancelled without applying an edit", async () => {
+    const { editing, user } = await setup();
+    await user.click(await openMenu(user));
+    const dialog = await screen.findByRole("dialog", { name: t.resetDialog.title });
+    await user.click(within(dialog).getByRole("button", { name: t.resetDialog.cancel }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: t.resetDialog.title })).toBeNull());
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+  });
+
+  it("shows an error hint when resetting fails", async () => {
+    const { editing, user } = await setup();
+    editing.applyEdit.mockRejectedValueOnce({ code: "internal", message: "" });
+    await user.click(await openMenu(user));
+    const dialog = await screen.findByRole("dialog", { name: t.resetDialog.title });
+    await user.click(within(dialog).getByRole("button", { name: t.resetDialog.confirm }));
+    expect(await screen.findByText(t.resetFailed)).toBeInTheDocument();
+  });
+
+  it("is disabled in the menu when the document has no form", async () => {
+    const { user, editing } = await setup({ document: { hasForm: false } });
+    const item = await openMenu(user);
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveTextContent(t.resetNoForm);
+    await user.click(item);
+    expect(screen.queryByRole("dialog", { name: t.resetDialog.title })).toBeNull();
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+  });
+
+  it("is disabled when the author forbids filling in forms", async () => {
+    const { editing, user } = await setup({ permissions: { ...ALL_PERMISSIONS, fillForms: false } });
+    const item = await openMenu(user);
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveTextContent(strings.permissions.notAllowed);
+    await user.click(item);
+    expect(screen.queryByRole("dialog", { name: t.resetDialog.title })).toBeNull();
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+  });
+
+  it("explains when a form has only read-only fields and opens no dialog", async () => {
+    const { formsApi, editing, user, show } = await setup();
+    formsApi.getPageFields.mockImplementation((_doc, page) =>
+      Promise.resolve(page === 0 ? [field(24, "Locked", { value: "fixed", readOnly: true })] : []),
+    );
+    show(6);
+    await waitFor(() => expect(formsApi.getPageFields).toHaveBeenCalledWith(6, 0));
+    await user.click(await openMenu(user));
+    expect(await screen.findByText(t.resetEmpty)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: t.resetDialog.title })).toBeNull();
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+  });
+
+  it("can be opened from the command palette with Chinese or English aliases", async () => {
+    const { user } = await setup();
+    await user.keyboard("{Control>}k{/Control}");
+    const input = await screen.findByRole("combobox");
+    await user.type(input, "reset form");
+    const option = await screen.findByRole("option", { name: new RegExp(t.reset.replace("…", "")) });
+    await user.click(option);
+    const dialog = await screen.findByRole("dialog", { name: t.resetDialog.title });
+    expect(dialog).toBeInTheDocument();
+  });
+});
