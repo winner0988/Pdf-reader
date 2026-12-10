@@ -62,6 +62,7 @@ function makeOptions(opts: Partial<CommandOptions> = {}): CommandOptions {
     onNextRegion: vi.fn(),
     onPreviousRegion: vi.fn(),
     onLayoutModeChange: vi.fn(),
+    onContinuousChange: vi.fn(),
     onToggleFullscreen: vi.fn(),
     ocr: { running: false, onStart: vi.fn() },
     onSearchableCopy: vi.fn(),
@@ -97,10 +98,10 @@ describe("CommandPalette", () => {
   });
 
   describe("completeness of menu commands", () => {
-    it("contains all 41 commands from the More menu", () => {
+    it("contains all 43 commands from the More menu", () => {
       const { commands } = setup();
       const menuCommands = commands.filter((c) => c.fromMenu);
-      expect(menuCommands).toHaveLength(42);
+      expect(menuCommands).toHaveLength(43);
 
       // Verify key More menu items are present
       const names = menuCommands.map((c) => c.name);
@@ -118,6 +119,25 @@ describe("CommandPalette", () => {
       expect(names).toContain(strings.menu.shortcuts);
       expect(names).toContain(strings.menu.setDefault);
       expect(names).toContain(strings.menu.decryptCopy);
+      expect(names).toContain(strings.menu.continuousScrolling);
+    });
+
+    it("filters continuousScrolling by Chinese and English aliases and toggles it", async () => {
+      const onContinuousChange = vi.fn();
+      const { user, onOpenChange } = setup({ continuous: true, onContinuousChange });
+      const input = screen.getByRole("combobox");
+
+      await user.type(input, "一次一頁");
+      let option = screen.getByRole("option", { name: new RegExp(strings.menu.continuousScrolling) });
+      expect(option).toHaveAttribute("aria-disabled", "false");
+
+      await user.clear(input);
+      await user.type(input, "continuous scrolling");
+      option = screen.getByRole("option", { name: new RegExp(strings.menu.continuousScrolling) });
+      await user.click(option);
+
+      expect(onContinuousChange).toHaveBeenCalledWith(false);
+      expect(onOpenChange).toHaveBeenCalledWith(false);
     });
 
     it("contains all 26 shortcut/viewer commands and 2 palette-only commands", () => {

@@ -4,6 +4,7 @@ import {
   CSS_PX_PER_PT,
   PAGE_GAP_PX,
   PAGE_PADDING_PX,
+  adjacentRow,
   anchorAt,
   boxToPage,
   contentWidth,
@@ -16,8 +17,10 @@ import {
   rectToBox,
   renderScale,
   rotateAnchor,
+  rowEndScrollTop,
   scrollForAnchor,
   scrollTopFor,
+  singleRowLayout,
   visibleRange,
   zoomFactor,
 } from "@/features/viewer/layout";
@@ -468,5 +471,78 @@ describe("twoPage and twoPageCover layout", () => {
     // When scrolled to row 3 (pages 6 and 7): preferredPage 5 is not in row 3, so it displays 6
     const row3Top = scrollTopFor(layout, 6);
     expect(currentPageAt(layout, { top: row3Top, height: 800 }, 5)).toBe(6);
+  });
+});
+
+describe("singleRowLayout and non-continuous row helpers (#831)", () => {
+  const A4 = { widthPt: 595, heightPt: 842 };
+  const A3_LANDSCAPE = { widthPt: 1191, heightPt: 842 };
+
+  it("slices single-page layout down to one row at PAGE_PADDING_PX with its own width", () => {
+    const full = layoutPages([LETTER, A3_LANDSCAPE, LETTER], 0, 1, "single");
+    const row0 = singleRowLayout(full, 0, "single");
+    expect(row0.rows).toEqual([{ top: PAGE_PADDING_PX, height: 792 * CSS_PX_PER_PT, firstPageIndex: 0, pageCount: 1 }]);
+    expect(row0.boxes[0]!.top).toBe(PAGE_PADDING_PX);
+    expect(row0.totalHeight).toBeCloseTo(792 * CSS_PX_PER_PT + 2 * PAGE_PADDING_PX);
+    expect(row0.maxWidth).toBeCloseTo(612 * CSS_PX_PER_PT);
+    expect(visibleRange(row0, { top: 0, height: 800 })).toEqual({ first: 0, last: 0 });
+
+    const row1 = singleRowLayout(full, 1, "single");
+    expect(row1.rows).toEqual([{ top: PAGE_PADDING_PX, height: 842 * CSS_PX_PER_PT, firstPageIndex: 1, pageCount: 1 }]);
+    expect(row1.boxes[1]!.top).toBe(PAGE_PADDING_PX);
+    expect(row1.maxWidth).toBeCloseTo(1191 * CSS_PX_PER_PT);
+    expect(visibleRange(row1, { top: 0, height: 800 })).toEqual({ first: 1, last: 1 });
+  });
+
+  it("slices twoPage and twoPageCover layouts preserving spread centering and column alignment", () => {
+    const full = layoutPages([LETTER, A4, LETTER, LETTER], 0, 1, "twoPageCover");
+    // Row 0: cover page 0 alone on the right
+    const row0 = singleRowLayout(full, 0, "twoPageCover");
+    expect(row0.rows).toHaveLength(1);
+    expect(row0.rows[0]!.firstPageIndex).toBe(0);
+    expect(row0.rows[0]!.pageCount).toBe(1);
+    expect(row0.maxWidth).toBe(full.maxWidth);
+    expect(visibleRange(row0, { top: 0, height: 800 })).toEqual({ first: 0, last: 0 });
+
+    // Row 1: pages 1 (A4) and 2 (Letter) side by side, Letter vertically centered inside row 1
+    const row1 = singleRowLayout(full, 1, "twoPageCover");
+    expect(row1.rows).toHaveLength(1);
+    expect(row1.rows[0]).toEqual({ top: PAGE_PADDING_PX, height: 842 * CSS_PX_PER_PT, firstPageIndex: 1, pageCount: 2 });
+    expect(row1.boxes[1]!.top).toBe(PAGE_PADDING_PX);
+    expect(row1.boxes[2]!.top).toBeCloseTo(PAGE_PADDING_PX + ((842 - 792) * CSS_PX_PER_PT) / 2);
+    expect(visibleRange(row1, { top: 0, height: 800 })).toEqual({ first: 1, last: 2 });
+  });
+
+  it("handles empty layout and clamps out-of-range row indexes", () => {
+    const empty = layoutPages([], 0, 1);
+    expect(singleRowLayout(empty, 0)).toEqual(empty);
+
+    const full = layoutPages(letters(3), 0, 1);
+    expect(singleRowLayout(full, -5).rows[0]!.firstPageIndex).toBe(0);
+    expect(singleRowLayout(full, 99).rows[0]!.firstPageIndex).toBe(2);
+  });
+
+  it("computes rowEndScrollTop and adjacentRow within bounds", () => {
+    const full = layoutPages(letters(5), 0, 1, "twoPage"); // 3 rows: [0,1], [2,3], [4]
+    expect(adjacentRow(full, 0, -1)).toBe(0);
+    expect(adjacentRow(full, 0, 1)).toBe(1);
+    expect(adjacentRow(full, 2, 1)).toBe(2);
+
+    const row0 = singleRowLayout(full, 0, "twoPage");
+    expect(rowEndScrollTop(row0, 2000)).toBe(0);
+    expect(rowEndScrollTop(row0, 800)).toBeCloseTo(row0.totalHeight - 800);
+  });
+
+  it("currentPageAt on a single-row layout does not jump to the document's last page when scrolled to bottom", () => {
+    const full = layoutPages(letters(10), 0, 1, "twoPage");
+    const row1 = singleRowLayout(full, 1, "twoPage"); // pages 3 & 4 (0-based 2 & 3)
+    const endTop = rowEndScrollTop(row1, 800);
+    expect(endTop).toBeGreaterThan(0);
+    // Scrolled to bottom of row 1: returns page 4 (end of row 1), NOT page 10!
+    expect(currentPageAt(row1, { top: endTop, height: 800 })).toBe(4);
+    expect(currentPageAt(row1, { top: endTop, height: 800 }, 3)).toBe(3);
+
+    const single = singleRowLayout(layoutPages(letters(10), 0, 1, "single"), 1, "single"); // page 2
+    expect(currentPageAt(single, { top: rowEndScrollTop(single, 800), height: 800 })).toBe(2);
   });
 });

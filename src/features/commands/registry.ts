@@ -70,6 +70,19 @@ export function createCommands(opts: CommandOptions): Command[] {
       disabledReason: !hasDoc ? strings.commands.noDocument : undefined,
       run: () => opts.onLayoutModeChange?.("twoPageCover"),
     },
+    {
+      id: "continuousScrolling",
+      name: menu.continuousScrolling,
+      aliases: [...aliases.continuousScrolling],
+      fromMenu: true,
+      menuSection: "layout",
+      menuKind: "checkbox",
+      checked: opts.continuous ?? true,
+      visibleInMenu: Boolean(opts.onContinuousChange),
+      enabled: hasDoc && Boolean(opts.onContinuousChange),
+      disabledReason: !hasDoc ? strings.commands.noDocument : undefined,
+      run: () => opts.onContinuousChange?.(!(opts.continuous ?? true)),
+    },
 
     // --- 2. Appearance & Fullscreen (Menu Section: appearance) ---
     {
