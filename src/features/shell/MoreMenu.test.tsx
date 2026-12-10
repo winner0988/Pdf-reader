@@ -57,6 +57,7 @@ describe("MoreMenu structure and order", () => {
       onCorrectRecognisedText: vi.fn(),
       onEditPageText: vi.fn(),
       flatten: { onClick: vi.fn() },
+      onResetForm: vi.fn(),
       onExport: vi.fn(),
       onExportAnnotations: vi.fn(),
       onExportXfdf: vi.fn(),
@@ -115,6 +116,7 @@ describe("MoreMenu structure and order", () => {
       { text: "修正辨識的文字", role: "menuitem", disabled: false },
       { text: "編輯文字", role: "menuitem", disabled: false },
       { text: "扁平化表單…", role: "menuitem", disabled: false },
+      { text: "清除表單…", role: "menuitem", disabled: false },
       { text: "匯出…", role: "menuitem", disabled: false },
       { text: "匯出註解摘要…", role: "menuitem", disabled: false },
       { text: "匯出註解（XFDF）…", role: "menuitem", disabled: false },
@@ -186,6 +188,7 @@ describe("MoreMenu structure and order", () => {
       signBlocked: true,
       onSign: vi.fn(),
       flatten: { onClick: undefined },
+      resetFormBlocked: strings.permissions.notAllowed,
       ocr: { running: true, onStart: vi.fn() },
     });
 
@@ -219,6 +222,7 @@ describe("MoreMenu structure and order", () => {
       { text: "修正辨識的文字", role: "menuitem", disabled: true },
       { text: "編輯文字", role: "menuitem", disabled: true },
       { text: `扁平化表單…${strings.permissions.notAllowed}`, role: "menuitem", disabled: true },
+      { text: `清除表單…${strings.permissions.notAllowed}`, role: "menuitem", disabled: true },
       { text: `匯出…${strings.permissions.notAllowed}`, role: "menuitem", disabled: false }, // onExport provided
       { text: `匯出註解摘要…${strings.permissions.notAllowed}`, role: "menuitem", disabled: false }, // onExportAnnotations provided
       { text: `匯出註解（XFDF）…${strings.permissions.notAllowed}`, role: "menuitem", disabled: false }, // onExportXfdf provided

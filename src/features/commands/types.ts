@@ -21,6 +21,7 @@ export type CommandId =
   | "correctRecognisedText"
   | "editPageText"
   | "flatten"
+  | "resetForm"
   | "export"
   | "exportAnnotations"
   | "exportXfdf"

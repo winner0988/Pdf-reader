@@ -67,6 +67,7 @@ function makeOptions(opts: Partial<CommandOptions> = {}): CommandOptions {
     ocr: { running: false, onStart: vi.fn() },
     onSearchableCopy: vi.fn(),
     flatten: { onClick: vi.fn() },
+    onResetForm: vi.fn(),
     sensitive: { marked: false, onClick: vi.fn() },
     recording: { recorded: true, onChange: vi.fn() },
     onInsertFrom: vi.fn(),
@@ -114,6 +115,7 @@ describe("CommandPalette", () => {
       expect(names).toContain(strings.menu.watermark);
       expect(names).toContain(strings.menu.print);
       expect(names).toContain(strings.menu.compareVisual);
+      expect(names).toContain(strings.forms.reset);
       expect(names).toContain(strings.menu.documentProperties);
       expect(names).toContain(strings.menu.fullscreen);
       expect(names).toContain(strings.menu.shortcuts);
