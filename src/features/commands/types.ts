@@ -5,6 +5,7 @@ export type CommandId =
   | "layoutSingle"
   | "layoutTwoPage"
   | "layoutTwoPageCover"
+  | "continuousScrolling"
   | "themeSystem"
   | "themeLight"
   | "themeDark"

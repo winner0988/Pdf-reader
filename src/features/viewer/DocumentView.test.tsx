@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PageSize, Rotation, Zoom } from "@/features/shell/model";
 import { DocumentView, type DocumentViewHandle } from "@/features/viewer/DocumentView";
 import type { LinkSource } from "@/features/links/source";
+import { createAnnotationSource, type AnnotationSource } from "@/features/annotations/source";
+import type { Tool } from "@/features/annotations/tools";
 import { createTextSource, type TextSource } from "@/features/text/source";
 import type { Highlights } from "@/features/viewer/highlights";
 import {
@@ -16,11 +18,13 @@ import {
   layoutPages,
   pageLeft,
   pageToBox,
+  rowEndScrollTop,
+  singleRowLayout,
   type PageLayoutMode,
 } from "@/features/viewer/layout";
 import type { PageRenderer, RenderJob } from "@/features/viewer/renderer";
 import { strings } from "@/i18n";
-import type { IpcError, PageLink, PageText, RenderPageArgs, TextLine } from "@/ipc/generated/contract";
+import type { Edit, IpcError, PageAnnotation, PageLink, PageText, RenderPageArgs, TextLine } from "@/ipc/generated/contract";
 import type { RasterImage } from "@/ipc/raster";
 
 const LETTER = { widthPt: 612, heightPt: 792 };
@@ -60,6 +64,7 @@ type HarnessProps = {
   zoom?: Zoom;
   rotation?: Rotation;
   layoutMode?: PageLayoutMode;
+  continuous?: boolean;
   renderer?: PageRenderer;
   onPage?: (page: number) => void;
   onZoomStep?: (direction: 1 | -1) => void;
@@ -70,6 +75,10 @@ type HarnessProps = {
   text?: TextSource;
   onSelectionChange?: (selected: boolean) => void;
   onNoText?: () => void;
+  onRecognised?: (pageIndex: number, recognised: boolean) => void;
+  annotations?: AnnotationSource;
+  onAnnotationEdit?: (edit: Edit) => void;
+  tool?: Tool;
   view?: Ref<DocumentViewHandle>;
   active?: boolean;
   onLayoutHide?: (scroller: HTMLElement) => void;
@@ -80,6 +89,7 @@ function Harness({
   zoom = 100,
   rotation = 0,
   layoutMode,
+  continuous,
   renderer,
   onPage,
   onZoomStep,
@@ -90,6 +100,10 @@ function Harness({
   text,
   onSelectionChange,
   onNoText,
+  onRecognised,
+  annotations,
+  onAnnotationEdit,
+  tool,
   view,
   active = true,
   onLayoutHide,
@@ -110,6 +124,7 @@ function Harness({
         zoom={zoom}
         rotation={rotation}
         layoutMode={layoutMode}
+        continuous={continuous}
         scrollContainer={scroller}
         active={active}
         doc={7}
@@ -123,6 +138,10 @@ function Harness({
         text={text}
         onSelectionChange={onSelectionChange}
         onNoText={onNoText}
+        onRecognised={onRecognised}
+        annotations={annotations}
+        onAnnotationEdit={onAnnotationEdit}
+        tool={tool}
         requestDelayMs={0}
       />
     </main>
@@ -1189,6 +1208,303 @@ describe("DocumentView", () => {
       } finally {
         vi.unstubAllGlobals();
       }
+    });
+  });
+
+  describe("non-continuous view (#831)", () => {
+    it("mounts only the current row across single, twoPage, and twoPageCover layouts with single-row scroll height", () => {
+      const { renderer, calls } = fakeRenderer();
+      const pages = Array(10).fill(LETTER);
+      const { rerender } = render(
+        <Harness pages={pages} zoom={100} layoutMode="single" continuous={false} renderer={renderer} />,
+      );
+      const scroller = sizeScroller(1200, 1400);
+      scrollTo(scroller, 0);
+
+      // Single mode: only page 1 mounted, height equals 1 row + 2 * padding
+      expect(mountedPages()).toEqual([1]);
+      expect(calls.map((c) => c.args.pageIndex)).toEqual([0]);
+      const expectedSingleHeight = 792 * CSS_PX_PER_PT + 2 * PAGE_PADDING_PX;
+      const content = scroller.firstElementChild as HTMLElement;
+      expect(parseFloat(content.style.height)).toBeCloseTo(expectedSingleHeight);
+
+      // Two-page mode: only pages 1 and 2 mounted
+      rerender(<Harness pages={pages} zoom={100} layoutMode="twoPage" continuous={false} renderer={renderer} />);
+      expect(mountedPages()).toEqual([1, 2]);
+
+      // Two-page cover mode: row 0 has only cover page 1, then PageDown shows row 1 [2, 3]
+      rerender(<Harness pages={pages} zoom={100} layoutMode="twoPageCover" continuous={false} renderer={renderer} />);
+      expect(mountedPages()).toEqual([1]);
+      fireEvent.keyDown(scroller, { key: "PageDown" });
+      expect(mountedPages()).toEqual([2, 3]);
+    });
+
+    it("turns rows with keyboard keys when at edge, and scrolls inside a zoomed row first", () => {
+      const onPage = vi.fn();
+      const pages = Array(6).fill(LETTER);
+      render(<Harness pages={pages} zoom={100} continuous={false} onPage={onPage} />);
+      // Viewport 1200 px tall > 1088 px row height -> fits vertically, turns immediately.
+      const scroller = sizeScroller(1200, 1000);
+      scrollTo(scroller, 0);
+      expect(mountedPages()).toEqual([1]);
+
+      fireEvent.keyDown(scroller, { key: "PageDown" });
+      expect(mountedPages()).toEqual([2]);
+      expect(onPage).toHaveBeenLastCalledWith(2);
+
+      fireEvent.keyDown(scroller, { key: "ArrowDown" });
+      expect(mountedPages()).toEqual([3]);
+
+      fireEvent.keyDown(scroller, { key: "ArrowRight" });
+      expect(mountedPages()).toEqual([4]);
+
+      fireEvent.keyDown(scroller, { key: " " });
+      expect(mountedPages()).toEqual([5]);
+
+      fireEvent.keyDown(scroller, { key: "End" });
+      expect(mountedPages()).toEqual([6]);
+      expect(onPage).toHaveBeenLastCalledWith(6);
+
+      fireEvent.keyDown(scroller, { key: "Home" });
+      expect(mountedPages()).toEqual([1]);
+      expect(onPage).toHaveBeenLastCalledWith(1);
+
+      // Now shrink viewport height to 800 px so row height (1088 px) exceeds viewport -> scrolls within row first.
+      sizeScroller(800, 1000);
+      scrollTo(scroller, 0);
+      fireEvent.keyDown(scroller, { key: "PageDown" });
+      expect(mountedPages()).toEqual([1]);
+      expect(scroller.scrollTop).toBeGreaterThan(0);
+
+      // At bottom of row 0, PageDown advances to row 1 at the top (scrollTop = 0).
+      const rowLayout = singleRowLayout(layoutPages(pages, 0, 1), 0);
+      const maxTop = rowEndScrollTop(rowLayout, 800);
+      scrollTo(scroller, maxTop);
+      fireEvent.keyDown(scroller, { key: "PageDown" });
+      expect(mountedPages()).toEqual([2]);
+      expect(scroller.scrollTop).toBe(0);
+
+      // At top of row 1, ArrowUp / PageUp goes back to row 0 at its bottom (maxTop).
+      fireEvent.keyDown(scroller, { key: "ArrowUp" });
+      expect(mountedPages()).toEqual([1]);
+      expect(scroller.scrollTop).toBeCloseTo(maxTop);
+    });
+
+    it("scrolls sideways with ArrowLeft/ArrowRight when zoomed wider than viewport before turning rows", () => {
+      const pages = Array(4).fill(LETTER);
+      render(<Harness pages={pages} zoom={400} continuous={false} />);
+      const scroller = sizeScroller(5000, 1000);
+      scrollTo(scroller, 0);
+      expect(mountedPages()).toEqual([1]);
+
+      // Row is wider than 1000 px: ArrowRight scrolls right inside page 1 first.
+      fireEvent.keyDown(scroller, { key: "ArrowRight" });
+      expect(mountedPages()).toEqual([1]);
+      expect(scroller.scrollLeft).toBeGreaterThan(0);
+
+      // Jump to right edge, then ArrowRight turns to page 2.
+      const rowLayout = singleRowLayout(layoutPages(pages, 0, 4), 0);
+      const maxLeft = contentWidth(rowLayout, 1000) - 1000;
+      act(() => {
+        scroller.scrollLeft = maxLeft;
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      fireEvent.keyDown(scroller, { key: "ArrowRight" });
+      expect(mountedPages()).toEqual([2]);
+    });
+
+    it("turns at most one row per wheel/trackpad gesture and does not turn when reaching edge mid-gesture", () => {
+      vi.useFakeTimers();
+      try {
+        const pages = Array(6).fill(LETTER);
+        render(<Harness pages={pages} zoom={100} continuous={false} />);
+        const scroller = sizeScroller(800, 1000);
+        scrollTo(scroller, 0);
+        expect(mountedPages()).toEqual([1]);
+
+        const rowLayout = singleRowLayout(layoutPages(pages, 0, 1), 0);
+        const maxTop = rowEndScrollTop(rowLayout, 800);
+
+        // 1. Gesture starting away from bottom (scrollTop = 0 < maxTop): even if view hits bottom mid-gesture, no row turn.
+        act(() => {
+          scroller.dispatchEvent(new WheelEvent("wheel", { cancelable: true, deltaY: 120 }));
+        });
+        scrollTo(scroller, maxTop);
+        act(() => {
+          vi.advanceTimersByTime(16);
+          scroller.dispatchEvent(new WheelEvent("wheel", { cancelable: true, deltaY: 120 }));
+          vi.advanceTimersByTime(16);
+          scroller.dispatchEvent(new WheelEvent("wheel", { cancelable: true, deltaY: 120 }));
+        });
+        expect(mountedPages()).toEqual([1]);
+
+        // 2. After gesture pause (> 250ms), new gesture starts ALREADY at bottom: turns at most 1 row despite inertia tail.
+        act(() => {
+          vi.advanceTimersByTime(300);
+          for (let i = 0; i < 6; i++) {
+            scroller.dispatchEvent(new WheelEvent("wheel", { cancelable: true, deltaY: 120 }));
+            vi.advanceTimersByTime(16);
+          }
+        });
+        expect(mountedPages()).toEqual([2]);
+        expect(scroller.scrollTop).toBe(0);
+
+        // 3. Scroll to bottom of page 2, then after > 250ms pause a new gesture turns to page 3.
+        scrollTo(scroller, maxTop);
+        act(() => {
+          vi.advanceTimersByTime(300);
+          scroller.dispatchEvent(new WheelEvent("wheel", { cancelable: true, deltaY: 120 }));
+        });
+        expect(mountedPages()).toEqual([3]);
+
+        // 4. Scrolling up at top edge goes back to page 2 at its bottom (maxTop).
+        act(() => {
+          vi.advanceTimersByTime(300);
+          scroller.dispatchEvent(new WheelEvent("wheel", { cancelable: true, deltaY: -120 }));
+        });
+        expect(mountedPages()).toEqual([2]);
+        expect(scroller.scrollTop).toBeCloseTo(maxTop);
+
+        // 5. When the row fits inside the viewport (maxTop === 0, e.g. fitPage), a single inertial gesture still turns at most one row.
+        sizeScroller(1400, 1000);
+        scrollTo(scroller, 0);
+        act(() => {
+          vi.advanceTimersByTime(300);
+          for (let i = 0; i < 6; i++) {
+            scroller.dispatchEvent(new WheelEvent("wheel", { cancelable: true, deltaY: 120 }));
+            vi.advanceTimersByTime(16);
+          }
+        });
+        expect(mountedPages()).toEqual([3]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps reading position via anchor when toggling continuous and switching layoutMode", () => {
+      const onPage = vi.fn();
+      const pages = Array(10).fill(LETTER);
+      const { rerender } = render(<Harness pages={pages} zoom={100} continuous={true} onPage={onPage} />);
+      const scroller = sizeScroller(800, 1400);
+      scrollTo(scroller, PAGE_PADDING_PX + PITCH * 4);
+      expect(onPage).toHaveBeenLastCalledWith(5);
+
+      // Turn continuous scrolling off: stays on page 5.
+      rerender(<Harness pages={pages} zoom={100} continuous={false} onPage={onPage} />);
+      expect(mountedPages()).toEqual([5]);
+      expect(onPage).toHaveBeenLastCalledWith(5);
+
+      // Switch to twoPageCover while non-continuous: shows row containing page 5 (pages 4 and 5).
+      rerender(<Harness pages={pages} zoom={100} layoutMode="twoPageCover" continuous={false} onPage={onPage} />);
+      expect(mountedPages()).toEqual([4, 5]);
+
+      // Turn continuous scrolling back on: keeps page 4/5 in view at continuous offset.
+      rerender(<Harness pages={pages} zoom={100} layoutMode="twoPageCover" continuous={true} onPage={onPage} />);
+      expect(mountedPages()).toContain(5);
+      expect(scroller.scrollTop).toBeGreaterThan(0);
+    });
+
+    it("supports scrollToPage, scrollToLocation, revealHit, text selection, OCR status, and annotations", async () => {
+      const view = createRef<DocumentViewHandle>();
+      const onPage = vi.fn();
+      const onRecognised = vi.fn();
+      const onAnnotationEdit = vi.fn();
+      const pages = Array(15).fill(LETTER);
+      const line = (x: number, y: number) => ({
+        ul: { x, y },
+        ur: { x: x + 72, y },
+        ll: { x, y: y + 12 },
+        lr: { x: x + 72, y: y + 12 },
+      });
+      const textLine = (text: string, x: number, y: number): TextLine => {
+        const count = Array.from(text).length;
+        return {
+          text,
+          quad: { ul: { x, y }, ur: { x: x + count * 6, y }, ll: { x, y: y + 12 }, lr: { x: x + count * 6, y: y + 12 } },
+          edges: Array.from({ length: count + 1 }, (_, i) => i * 6),
+        };
+      };
+      const textSource = createTextSource({
+        getPageText: (_doc, page) =>
+          Promise.resolve({
+            lines: [textLine(`Page ${page + 1}`, 72, 100)],
+            truncated: false,
+            recognised: page === 4,
+          } satisfies PageText),
+      });
+      const annot: PageAnnotation = {
+        id: 42,
+        kind: "note",
+        rect: { x0: 72, y0: 200, x1: 92, y1: 220 },
+        color: null,
+        text: "Hello",
+        picture: null,
+        lineEnds: null,
+        vertices: null,
+        shapeCloudy: false,
+        shapeColor: null,
+        shapeWidth: null,
+      };
+      const annotations = createAnnotationSource({
+        getPageAnnotations: (_doc, page) => Promise.resolve(page === 4 ? [annot] : []),
+      });
+      const highlights: Highlights = {
+        hits: [{ pageIndex: 12, quads: [line(300, 600)] }],
+        current: 0,
+      };
+
+      render(
+        <Harness
+          pages={pages}
+          zoom={100}
+          continuous={false}
+          view={view}
+          onPage={onPage}
+          onRecognised={onRecognised}
+          text={textSource}
+          annotations={annotations}
+          onAnnotationEdit={onAnnotationEdit}
+          highlights={highlights}
+        />,
+      );
+      const scroller = sizeScroller(800, 1000);
+      scrollTo(scroller, 0);
+
+      // Jump to page 5 with scrollToPage: mounts page 5, loads OCR recognised flag & annotations.
+      act(() => {
+        view.current!.scrollToPage(5);
+      });
+      await act(async () => {});
+      expect(mountedPages()).toEqual([5]);
+      expect(onPage).toHaveBeenLastCalledWith(5);
+      expect(onRecognised).toHaveBeenCalledWith(4, true);
+      expect(screen.getByRole("button", { name: strings.annotations.noteSaying("Hello") })).toBeInTheDocument();
+
+      // Select text on page 5 in non-continuous mode.
+      const row4 = singleRowLayout(layoutPages(pages, 0, 1), 4);
+      const box = row4.boxes[4]!;
+      const left = pageLeft(box, contentWidth(row4, 1000));
+      const p1 = pageToBox({ x: 73, y: 106 }, LETTER, 0, box);
+      const p2 = pageToBox({ x: 110, y: 106 }, LETTER, 0, box);
+      const root = scroller.firstElementChild as HTMLElement;
+      fireEvent.mouseDown(root, { button: 0, detail: 1, clientX: left + p1.x, clientY: box.top + p1.y });
+      fireEvent.mouseMove(window, { clientX: left + p2.x, clientY: box.top + p2.y });
+      fireEvent.mouseUp(window, { clientX: left + p2.x, clientY: box.top + p2.y });
+      expect(await view.current!.selectedText()).toBe("Page 5");
+
+      // scrollToLocation restores in-row scrollTop.
+      act(() => {
+        view.current!.scrollToLocation({ page: 5, scrollTop: 150 });
+      });
+      expect(scroller.scrollTop).toBe(150);
+
+      // revealHit jumps to page 13 (index 12) and highlights the hit.
+      act(() => {
+        view.current!.revealHit(highlights.hits[0]!);
+      });
+      expect(mountedPages()).toEqual([13]);
+      expect(onPage).toHaveBeenLastCalledWith(13);
+      expect(screen.getByRole("img", { name: "第 13 頁" }).querySelectorAll("[data-highlights] polygon[data-current]")).toHaveLength(1);
     });
   });
 });

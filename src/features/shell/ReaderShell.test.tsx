@@ -1494,12 +1494,122 @@ describe("theme", () => {
       const singleRadio = await screen.findByRole("menuitemradio", { name: strings.menu.layoutSingle });
       const twoPageRadio = screen.getByRole("menuitemradio", { name: strings.menu.layoutTwoPage });
       const twoPageCoverRadio = screen.getByRole("menuitemradio", { name: strings.menu.layoutTwoPageCover });
+      const continuousCheckbox = screen.getByRole("menuitemcheckbox", { name: strings.menu.continuousScrolling });
 
       expect(singleRadio).toHaveAttribute("aria-checked", "true");
       expect(twoPageRadio).toHaveAttribute("aria-checked", "false");
       expect(twoPageCoverRadio).toHaveAttribute("aria-checked", "false");
+      expect(continuousCheckbox).toHaveAttribute("aria-checked", "true");
 
       await user.click(twoPageCoverRadio);
+    });
+  });
+
+  describe("non-continuous scrolling (#831)", () => {
+    it("toggles continuous scrolling from More menu, keeps one row mounted, and restores state in navigation history", async () => {
+      const { user } = renderShell(openState);
+      const canvas = screen.getByRole("main", { name: strings.canvas.label });
+      Object.defineProperty(canvas, "clientWidth", { configurable: true, value: 1000 });
+      Object.defineProperty(canvas, "clientHeight", { configurable: true, value: 1200 });
+      act(() => canvas.dispatchEvent(new Event("scroll")));
+
+      // Continuous by default: multiple pages mounted
+      expect(screen.getAllByRole("img", { name: /^第 \d+ 頁$/ }).length).toBeGreaterThan(1);
+
+      // Turn off continuous scrolling
+      await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
+      const toggle = await screen.findByRole("menuitemcheckbox", { name: strings.menu.continuousScrolling });
+      expect(toggle).toHaveAttribute("aria-checked", "true");
+      await user.click(toggle);
+      await user.keyboard("{Escape}");
+
+      await waitFor(() => {
+        expect(screen.getAllByRole("img", { name: /^第 \d+ 頁$/ })).toHaveLength(1);
+      });
+      expect(screen.getByRole("img", { name: "第 1 頁" })).toBeInTheDocument();
+
+      // Jump to page 5 via page input (records page 1 with continuous=false in history)
+      const pageInput = screen.getByRole("textbox", { name: strings.toolbar.pageNumber });
+      await user.clear(pageInput);
+      await user.type(pageInput, "5{Enter}");
+      expect(screen.getByRole("img", { name: "第 5 頁" })).toBeInTheDocument();
+      expect(screen.queryByRole("img", { name: "第 4 頁" })).not.toBeInTheDocument();
+
+      // Re-enable continuous scrolling while on page 5
+      await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
+      const toggleAgain = await screen.findByRole("menuitemcheckbox", { name: strings.menu.continuousScrolling });
+      expect(toggleAgain).toHaveAttribute("aria-checked", "false");
+      await user.click(toggleAgain);
+      await user.keyboard("{Escape}");
+
+      await waitFor(() => {
+        expect(screen.getAllByRole("img", { name: /^第 \d+ 頁$/ }).length).toBeGreaterThan(1);
+      });
+
+      // Go back in navigation history (Alt+Left): returns to page 1 and restores continuous=false
+      fireEvent.keyDown(window, { key: "ArrowLeft", altKey: true });
+      await waitFor(() => {
+        expect(screen.getAllByRole("img", { name: /^第 \d+ 頁$/ })).toHaveLength(1);
+      });
+      expect(screen.getByRole("textbox", { name: strings.toolbar.pageNumber })).toHaveValue("1");
+
+      // Go forward (Alt+Right): returns to page 5 and restores continuous=true
+      fireEvent.keyDown(window, { key: "ArrowRight", altKey: true });
+      await waitFor(() => {
+        expect(screen.getAllByRole("img", { name: /^第 \d+ 頁$/ }).length).toBeGreaterThan(1);
+      });
+      expect(screen.getByRole("textbox", { name: strings.toolbar.pageNumber })).toHaveValue("5");
+    });
+
+    it("keeps continuous scrolling state independent across documents/tabs", async () => {
+      const firstDoc: ShellDocument = { ...demoDocument, doc: 10, session: 1, displayName: "a.pdf" };
+      const secondDoc: ShellDocument = { ...demoDocument, doc: 20, session: 2, displayName: "b.pdf" };
+      const { user, rerender } = renderShell({ kind: "open", document: firstDoc });
+
+      await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
+      await user.click(await screen.findByRole("menuitemcheckbox", { name: strings.menu.continuousScrolling }));
+      await user.keyboard("{Escape}");
+
+      await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
+      expect(await screen.findByRole("menuitemcheckbox", { name: strings.menu.continuousScrolling })).toHaveAttribute(
+        "aria-checked",
+        "false",
+      );
+      await user.keyboard("{Escape}");
+
+      // Opening a new session resets continuous scrolling to default (true)
+      rerender(<ReaderShell state={{ kind: "open", document: secondDoc }} onOpen={vi.fn()} loadingDelayMs={0} />);
+      await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
+      expect(await screen.findByRole("menuitemcheckbox", { name: strings.menu.continuousScrolling })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      );
+    });
+
+    it("updates OCR pageNote when jumping via outline in non-continuous mode", async () => {
+      const textApi: TextApi = {
+        getPageText: vi.fn((_doc, page) =>
+          Promise.resolve({ lines: [], truncated: false, recognised: page === 4 }),
+        ),
+      };
+      const { user } = renderShell(
+        { kind: "open", document: { ...demoDocument, doc: 5 } },
+        { textApi },
+      );
+      const canvas = screen.getByRole("main", { name: strings.canvas.label });
+      Object.defineProperty(canvas, "clientWidth", { configurable: true, value: 1000 });
+      Object.defineProperty(canvas, "clientHeight", { configurable: true, value: 1200 });
+      act(() => canvas.dispatchEvent(new Event("scroll")));
+
+      await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
+      await user.click(await screen.findByRole("menuitemcheckbox", { name: strings.menu.continuousScrolling }));
+      await user.keyboard("{Escape}");
+
+      await user.click(screen.getByRole("treeitem", { name: "第 2 章 方法" }));
+      await waitFor(() => {
+        expect(screen.getByRole("img", { name: "第 5 頁" })).toBeInTheDocument();
+        expect(statusText()).toContain(strings.ocr.pageNote);
+      });
     });
   });
 

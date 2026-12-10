@@ -206,3 +206,69 @@ test("two-page view with cover page: jumps to page 5, highlights text on page 5,
   await expect(page7).toBeInViewport();
 });
 
+test("non-continuous view: jumps to page 5, PageDown to page 6, highlights text, and keeps position when turning continuous scrolling back on (#831)", async ({
+  launch,
+}) => {
+  const page = await launch(corpus("benign/multi-page-10.pdf"));
+  await expect(page.getByRole("img", { name: strings.canvas.page(1) })).toHaveAttribute("data-state", "ready");
+
+  // 1. 關掉連續捲動
+  await page.getByRole("button", { name: strings.toolbar.more }).click();
+  const toggleOff = page.getByRole("menuitemcheckbox", { name: strings.menu.continuousScrolling });
+  await expect(toggleOff).toHaveAttribute("aria-checked", "true");
+  await toggleOff.click();
+  await expect(toggleOff).toHaveAttribute("aria-checked", "false");
+  await page.keyboard.press("Escape");
+
+  const mounted = page.locator('[data-region="canvas"] [role="img"]');
+  await expect(mounted).toHaveCount(1);
+
+  // 2. 跳到第 5 頁
+  const pageInput = page.getByRole("textbox", { name: strings.toolbar.pageNumber });
+  await pageInput.fill("5");
+  await pageInput.press("Enter");
+  await expect(pageInput).toHaveValue("5");
+  await expect(page.getByRole("img", { name: strings.canvas.page(5) })).toHaveAttribute("data-state", "ready");
+  await expect(mounted).toHaveCount(1);
+
+  // 3. 按 PageDown 到第 6 頁（若一列尚未捲到底，先捲到底再換到第 6 頁）
+  await page.getByRole("main", { name: strings.canvas.label }).focus();
+  for (let i = 0; i < 4; i++) {
+    if ((await pageInput.inputValue()) === "6") break;
+    await page.keyboard.press("PageDown");
+  }
+  await expect(pageInput).toHaveValue("6");
+  const page6 = page.getByRole("img", { name: strings.canvas.page(6) });
+  await expect(page6).toHaveAttribute("data-state", "ready");
+  await expect(mounted).toHaveCount(1);
+
+  // 4. 在第 6 頁加螢光筆
+  const textHit = await findOnScreen(page, "Page 6");
+  await page.keyboard.press("Escape");
+  await page.mouse.dblclick(textHit.x + textHit.width / 4, textHit.y + textHit.height / 2);
+  await page.mouse.click(textHit.x + textHit.width / 4, textHit.y + textHit.height / 2, { button: "right" });
+  await page.getByRole("menuitem", { name: strings.annotations.highlight }).click();
+  await page.getByRole("menuitem", { name: strings.annotations.colors.yellow }).click();
+
+  const mark = page.locator("[data-page-annotations] [data-annotation=highlight]");
+  await expect(mark).toHaveCount(1);
+  const markBox = await mark.first().boundingBox();
+  const box6 = await page6.boundingBox();
+  expect(markBox).not.toBeNull();
+  expect(box6).not.toBeNull();
+  expect(markBox!.x).toBeGreaterThanOrEqual(box6!.x - 1);
+  expect(markBox!.x + markBox!.width).toBeLessThanOrEqual(box6!.x + box6!.width + 1);
+
+  // 5. 再打開連續捲動，位置不變（停在第 6 頁）
+  await page.getByRole("button", { name: strings.toolbar.more }).click();
+  const toggleOn = page.getByRole("menuitemcheckbox", { name: strings.menu.continuousScrolling });
+  await expect(toggleOn).toHaveAttribute("aria-checked", "false");
+  await toggleOn.click();
+  await expect(toggleOn).toHaveAttribute("aria-checked", "true");
+  await page.keyboard.press("Escape");
+
+  await expect(pageInput).toHaveValue("6");
+  await expect(page6).toBeInViewport();
+  await expect.poll(async () => await mounted.count()).toBeGreaterThan(1);
+});
+
