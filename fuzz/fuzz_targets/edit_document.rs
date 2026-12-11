@@ -163,7 +163,7 @@ fuzz_target!(|data: &[u8]| {
     let mut applied_edits = Vec::new();
 
     for _ in 0..num_edits {
-        let kind = u.int_in_range(0..=39).unwrap_or(0);
+        let kind = u.int_in_range(0..=40).unwrap_or(0);
         let p = (u.int_in_range(0..=255).unwrap_or(0) as u32) % page_count;
 
         let edit = match kind {
@@ -657,7 +657,7 @@ fuzz_target!(|data: &[u8]| {
                     text,
                 }
             }
-            _ => {
+            39 => {
                 // Edit text (B7-13, #750): a line the page lists, so that the edit gets past the
                 // check of what the line says; listing a fuzzed page is fuzzed with it.
                 let listed = match document.editable_lines(p) {
@@ -686,6 +686,7 @@ fuzz_target!(|data: &[u8]| {
                     ocr_lines: None,
                 }
             }
+            _ => Edit::ResetForm,
         };
 
         if edit.validate().is_err() {

@@ -197,6 +197,11 @@ pub enum BatchOperation {
     /// for one document; Bates numbers continue across files (ADR 0024).
     #[serde(rename_all = "camelCase")]
     PageMarks { marks: Box<PageMarks> },
+    /// A copy with invisible OCR text layers written on scanned pages (B4-08, B8-03, Issue #833,
+    /// ADR 0024, ADR 0028): the same OCR requests and `SearchableCopy` as one document, using
+    /// `language` (or the configured/automatic language when `None`).
+    #[serde(rename_all = "camelCase")]
+    SearchableCopy { language: Option<String> },
 }
 
 /// Arguments of `run_batch` (B3-04): what to do, never to which files or where; the main process
@@ -982,6 +987,9 @@ pub enum Edit {
     /// Turns the form into the page content it draws: no field can be filled in afterwards
     /// (B2-09).
     FlattenForm,
+    /// Resets every fillable form field in the document back to its default value (`/DV`), or
+    /// clears it when there is no valid default (B8-02, Issue #832).
+    ResetForm,
     /// Marks `rect` (page space) of page `page` to be redacted (B2-19, ADR 0016): a `Redact`
     /// annotation, which shows the area and can be moved, resized and removed like the other
     /// annotations. Nothing is removed until `ApplyRedactions`.
@@ -1403,6 +1411,67 @@ pub struct RedactionSummary {
     pub annotations: u32,
     /// The form fields that reach into an area: deleted, with their values.
     pub fields: u32,
+}
+
+/// One of the ten read-only PDF accessibility checks (B8-04, Issue #834).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AccessibilityCheckId {
+    /// 1. Tagged PDF: catalog has `/StructTreeRoot` and `/MarkInfo /Marked` is true.
+    Tagged,
+    /// 2. Document title: Info or XMP has a title and `/ViewerPreferences /DisplayDocTitle` is true.
+    Title,
+    /// 3. Document language: catalog `/Lang` is a non-empty string.
+    Language,
+    /// 4. Extractable text: no scanned pages (image-only pages without text).
+    ExtractableText,
+    /// 5. Figure alt text: `/Figure` structure elements have `/Alt` or `/ActualText`.
+    FigureAltText,
+    /// 6. Bookmarks: documents with more than 20 pages have an outline.
+    Bookmarks,
+    /// 7. Accessibility permissions: encrypted documents allow content extraction for accessibility (`/P` bit 10).
+    Permissions,
+    /// 8. Form field descriptions: form fields have `/TU` (tooltip).
+    FormFieldDescriptions,
+    /// 9. Tab order: pages with annotations or fields set `/Tabs` to `/S`.
+    TabOrder,
+    /// 10. Table headers: `/Table` structure elements contain at least one `/TH` descendant.
+    TableHeaders,
+}
+
+/// Outcome of one accessibility check (B8-04, Issue #834).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AccessibilityStatus {
+    Pass,
+    Fail,
+    NotApplicable,
+    Unchecked,
+}
+
+/// Result of one accessibility check (B8-04, Issue #834).
+///
+/// Contains only status, count, and bounded 0-based page numbers — never any text, title,
+/// alt text, language code, or field name from the document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessibilityCheckItem {
+    pub id: AccessibilityCheckId,
+    pub status: AccessibilityStatus,
+    /// Failing items or pages found (up to the traversal limit); 0 unless `status` is `Fail`.
+    pub count: u32,
+    /// Distinct ascending 0-based page numbers where failures occurred, up to `MAX_ACCESSIBILITY_PAGES`.
+    pub pages: Vec<u32>,
+    /// True when more failing pages existed than `MAX_ACCESSIBILITY_PAGES`.
+    pub pages_truncated: bool,
+}
+
+/// Read-only accessibility check report for an open PDF document (B8-04, Issue #834).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessibilityReport {
+    /// Exactly ten items, one for each [`AccessibilityCheckId`] in canonical order.
+    pub items: Vec<AccessibilityCheckItem>,
 }
 
 /// Category of personal data detected in the document (Issue #302).
@@ -2814,6 +2883,66 @@ pub struct DocumentInfo {
     pub sensitive: bool,
     /// Page labels defined by the document (/PageLabels, B5-07).
     pub page_labels: Option<Vec<String>>,
+    /// Number of OCG layers hidden by default when the document opened (B5-05, Issue #442).
+    pub hidden_layer_count: u32,
+    /// True when inspecting `/OCProperties` hit `MAX_LAYER_OCG_INSPECT` or the nesting depth
+    /// bound, so `hidden_layer_count` may be a lower bound (B5-05, Issue #442).
+    pub hidden_layers_truncated: bool,
+}
+
+/// The UI kind of one entry in a document's layer list (B5-05, Issue #442).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum LayerEntryKind {
+    /// A heading from a string in `/Order`; cannot be toggled.
+    Label,
+    /// A layer that turns on and off independently.
+    Checkbox,
+    /// A layer in one of the configuration's `/RBGroups`: turning it on turns others in its group off.
+    Radiobox,
+}
+
+/// One entry in the document's layer configuration UI (B5-05, Issue #442).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerEntry {
+    /// Zero-based index in MuPDF's layer configuration UI, passed back to `toggle_layer`.
+    pub index: u32,
+    /// Cleaned display name (control and invisible formatting characters removed, bounded to
+    /// `MAX_LAYER_NAME_CHARS`). Empty when the PDF provides no name.
+    pub name: String,
+    /// Nesting depth in `/Order` (0 at top level, bounded to `MAX_LAYER_DEPTH`).
+    pub depth: u32,
+    /// Label, checkbox, or radio button.
+    pub kind: LayerEntryKind,
+    /// Whether the layer is currently shown (always `false` for a label).
+    pub visible: bool,
+    /// Whether the entry is locked in `/Locked` (always `true` for a label): toggling does nothing.
+    pub locked: bool,
+}
+
+/// The document's layers as listed for the sidebar panel (B5-05, Issue #442).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LayersResult {
+    /// Entries from the default configuration's `/Order`, up to `MAX_LAYERS`.
+    pub entries: Vec<LayerEntry>,
+    /// True when `/Order` had more than `MAX_LAYERS` entries (extra entries omitted).
+    pub truncated: bool,
+    /// Number of OCGs hidden by default in `/OCProperties` that do not appear in `/Order`.
+    pub unlisted_hidden_count: u32,
+    /// True when inspecting `/OCProperties` hit `MAX_LAYER_OCG_INSPECT` or the nesting depth
+    /// bound, so `unlisted_hidden_count` may be a lower bound.
+    pub scan_truncated: bool,
+}
+
+/// Arguments of `toggle_layer` (B5-05, Issue #442).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToggleLayerArgs {
+    pub doc: DocumentId,
+    /// Zero-based index into MuPDF's layer configuration UI (`0..MAX_LAYERS`).
+    pub index: u32,
 }
 
 /// Changes to a file that an earlier run of the app made but neither saved nor discarded: it
@@ -3372,6 +3501,9 @@ pub enum ErrorCode {
     SpeechUnknownVoice,
     /// Read aloud: synthesis or playback failed.
     SpeechFailed,
+    /// Batch searchable copy (B8-03, Issue #833): no page received an OCR text layer (no scanned
+    /// pages, or recognition produced no writable horizontal text), so no copy was created.
+    NoRecognisedText,
     Internal,
 }
 

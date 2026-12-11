@@ -30,12 +30,16 @@ use super::{EngineError, PdfDocument, write_limited};
 /// How the areas are applied (ADR 0016, the POC's options): a black box where something was
 /// removed, the pixels of pictures in the area blanked, vector graphics removed when the area
 /// touches them, and text removed whether it is seen or not. None of the options that only cover
-/// what is there (POC 4).
+/// what is there (POC 4). The alternate text written inline in the page's marked content
+/// (`/Span <</ActualText (...)>> BDC`, and in the forms it draws) goes too (ADR 0038, #803): an
+/// option of the fork's MuPDF patch; the named property lists and structure elements are
+/// `redaction_alt_text`'s.
 const APPLY: PdfRedactOptions = PdfRedactOptions {
     black_boxes: true,
     image_method: PdfRedactImageMethod::Pixels,
     line_art: PdfRedactLineArtMethod::RemoveIfTouched,
     text: PdfRedactTextMethod::Remove,
+    remove_marked_content_alt_text: true,
 };
 
 /// A mark until it is applied: MuPDF draws it as a red outline over a pale area (a `Redact`
@@ -216,12 +220,12 @@ impl PdfDocument {
     /// What reading `bytes` (the document just written) again finds of what applying the
     /// redactions removed since the last save (B2-20, ADR 0016, ADR 0038): each redacted area
     /// that still has text on its page, each area's removed words (of `MIN_CHECKED_CHARS` letters
-    /// and more) that the file's text or object-level alternate text still has anywhere, and each
-    /// redacted page whose named `/Resources /Properties` still carry `/ActualText`, `/Alt`, or
-    /// `/E`. Inline `BDC`/`DP` content-stream dictionaries are not read yet (#803). A page that
-    /// was removed since has no area to check. An encrypted document is written again without its
-    /// encryption, in memory only, to be read: the worker keeps no password; the objects are the
-    /// same.
+    /// and more) that the file's text or alternate text (named `/Resources /Properties`, inline
+    /// `BDC`/`DP` content-stream dictionaries and drawn Form XObjects, and `/StructTreeRoot`
+    /// elements) still has anywhere, and each redacted page whose marked-content property lists
+    /// (named or inline) still carry `/ActualText`, `/Alt`, or `/E`. A page that was removed since
+    /// has no area to check. An encrypted document is written again without its encryption, in
+    /// memory only, to be read: the worker keeps no password; the objects are the same.
     pub(super) fn check_removed(&self, bytes: &[u8]) -> Result<RedactionCheck, EngineError> {
         self.check_removed_with(bytes, collect_alt_text)
     }
@@ -271,10 +275,10 @@ impl PdfDocument {
         }
         places = places.saturating_add(count_removed_matches(&all, &self.removed.areas));
 
-        // Read object-level alternate text from the same reopened document (ADR 0038, #803):
-        // named `/Resources /Properties` on every page and all structure elements under
-        // `/StructTreeRoot /K` and `/ParentTree`. Inline `BDC`/`DP` content-stream dictionaries
-        // are not read yet (#803; waiting for the read-only content-filter wrapper in the fork).
+        // Read alternate text from the same reopened document (ADR 0038, #803): named
+        // `/Resources /Properties` and inline `BDC`/`DP` content-stream dictionaries (including
+        // drawn Form XObjects) on every page, plus all structure elements under `/StructTreeRoot
+        // /K` and `/ParentTree`.
         let mut redacted_pages: Vec<u32> = redacted_pages_set.into_iter().collect();
         redacted_pages.sort_unstable();
         let (alt_text_places, alt_text_unchecked) =
@@ -501,6 +505,20 @@ fn count_removed_matches(haystack: &str, areas: &[RemovedArea]) -> u32 {
     }
 
     matches
+}
+
+#[cfg(test)]
+pub(super) fn count_removed_text_matches(haystack: &str, removed_texts: &[&str]) -> u32 {
+    let areas: Vec<RemovedArea> = removed_texts
+        .iter()
+        .map(|text| RemovedArea {
+            page: 0,
+            area: mupdf::Rect::new(0.0, 0.0, 0.0, 0.0),
+            text: Zeroizing::new((*text).to_owned()),
+            group: None,
+        })
+        .collect();
+    count_removed_matches(haystack, &areas)
 }
 
 struct MarkItem {

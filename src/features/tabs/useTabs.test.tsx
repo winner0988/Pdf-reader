@@ -24,6 +24,8 @@ const info: DocumentInfo = {
   passwordRecalled: false,
   sensitive: false,
   pageLabels: null,
+  hiddenLayerCount: 0,
+  hiddenLayersTruncated: false,
 };
 
 function setup(onOcr?: (event: OcrEvent) => void, unlocked: UnlockOutcome = { notRemembered: null }) {

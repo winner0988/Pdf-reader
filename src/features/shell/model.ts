@@ -54,6 +54,10 @@ export type ShellDocument = {
   sensitive?: boolean;
   /** Page labels defined by the document (/PageLabels, B5-07). */
   pageLabels?: string[];
+  /** Default-hidden OCG layers counted when the document opened (B5-05, #442). */
+  hiddenLayerCount?: number;
+  /** True when `/OCProperties` inspection hit the limit, so `hiddenLayerCount` is a lower bound. */
+  hiddenLayersTruncated?: boolean;
   /**
    * The same while the tab shows the file it opened, through edits and saving (which give the
    * document a new `doc`, B2-02); a new one when a file is opened. Absent for demo data.

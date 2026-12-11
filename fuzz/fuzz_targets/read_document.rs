@@ -77,6 +77,7 @@ fn exercise_document(document: &PdfDocument) {
     }
     let _ = document.document_properties();
     let _ = document.document_fonts();
+    let _ = document.accessibility_check();
 }
 
 fuzz_target!(|data: &[u8]| {

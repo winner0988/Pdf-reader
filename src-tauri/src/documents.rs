@@ -20,17 +20,17 @@ use ipc_contract::limits::{
 use ipc_contract::raster::{check_region, encode_raster, fit_scale};
 use ipc_contract::text::{clean_display_text, is_web_address};
 use ipc_contract::types::{
-    AnnotationId, AnnotationSummary, AttachmentId, AttachmentInfo, AttachmentSource,
-    BatchOperation, BlockedAction, Certification, CompressResult, CreateKind, CreateResult,
-    DocumentFonts, DocumentId, DocumentInfo, DocumentPermissions, DocumentProperties, Edit,
-    EditArgs, ErrorCode, FindPersonalDataQuery, FontInfo, FormField, ImageQuality, IpcError,
-    LinkArgs, LinkPreview, LinkTarget, MarkCheck, NewLinkTarget, NotRemembered, OpenEvent,
-    OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksError, PageSize, PageText,
-    PagesSource, Password, PersonalDataMatches, PreparedTextBox, Recovery, RedactionSummary,
-    RememberedPasswords, RemoteAddressArgs, RenderPageArgs, Restrictions, SanitizeOptions,
-    SanitizeResult, SaveAttachmentResult, SaveResult, SearchHit, SearchableCopyResult,
-    SecurityReport, SignCheck, SignatureReport, SignatureStatus, SourceId, StampImageInfo, TabId,
-    TextBoxInfo, UnlockOutcome,
+    AccessibilityReport, AnnotationId, AnnotationSummary, AttachmentId, AttachmentInfo,
+    AttachmentSource, BatchOperation, BlockedAction, Certification, CompressResult, CreateKind,
+    CreateResult, DocumentFonts, DocumentId, DocumentInfo, DocumentPermissions, DocumentProperties,
+    Edit, EditArgs, ErrorCode, FindPersonalDataQuery, FontInfo, FormField, ImageQuality, IpcError,
+    LayersResult, LinkArgs, LinkPreview, LinkTarget, MarkCheck, NewLinkTarget, NotRemembered,
+    OpenEvent, OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksError, PageSize,
+    PageText, PagesSource, Password, PersonalDataMatches, PreparedTextBox, Recovery,
+    RedactionSummary, RememberedPasswords, RemoteAddressArgs, RenderPageArgs, Restrictions,
+    SanitizeOptions, SanitizeResult, SaveAttachmentResult, SaveResult, SearchHit,
+    SearchableCopyResult, SecurityReport, SignCheck, SignatureReport, SignatureStatus, SourceId,
+    StampImageInfo, TabId, TextBoxInfo, ToggleLayerArgs, UnlockOutcome,
 };
 use ipc_contract::validate::{
     Validate, check_editable_line_text, check_page_index, check_prepared_text_boxes_count,
@@ -1615,7 +1615,8 @@ impl Documents {
         folder: &Path,
         name: &str,
         operation: &BatchOperation,
-        picture: Option<&[u8]>,
+        extras: crate::batch::BatchExtras<'_>,
+        stop: &std::sync::atomic::AtomicBool,
     ) -> Result<(String, u64), IpcError> {
         check_file(source)?;
         let mut host = WorkerHost::new(self.worker.clone(), HostConfig::default());
@@ -1623,6 +1624,30 @@ impl Documents {
         let WorkerResponse::Opened { document, .. } = opened else {
             return Err(unexpected("Open"));
         };
+        if let BatchOperation::SearchableCopy { .. } = operation {
+            let ocr_ctx = extras.ocr.ok_or_else(|| IpcError {
+                code: ErrorCode::InvalidArgument,
+                message: "batch searchable copy requires OCR language context".to_owned(),
+            })?;
+            let mut session = BatchOcrHost {
+                host,
+                doc,
+                page_count: u32::try_from(document.pages.len()).unwrap_or(u32::MAX),
+                encrypted: document.encrypted,
+                signed: document.signed,
+                source,
+                folder,
+                name,
+                temporary: None,
+            };
+            let output = crate::batch::run_searchable_file(
+                &mut session,
+                ocr_ctx,
+                stop,
+                crate::batch::BatchOcrConfig::default(),
+            )?;
+            return Ok((output, 0));
+        }
         if document.encrypted {
             return Err(IpcError {
                 code: ErrorCode::Encrypted,
@@ -1691,7 +1716,7 @@ impl Documents {
                 doc,
                 temporary.file(),
                 watermark.clone(),
-                picture.map(|p| p.to_vec()),
+                extras.picture.map(|p| p.to_vec()),
             ),
             // The worker refuses a signed file, as for one document (its signatures would not
             // hold); when its time for the pictures runs out, the rest stay as they are.
@@ -1716,6 +1741,7 @@ impl Documents {
                     self.strings().page_number_parts,
                 ),
             ),
+            BatchOperation::SearchableCopy { .. } => unreachable!("handled above"),
         }
         .map_err(|error| ipc_error(&error))?;
         let (WorkerResponse::Saved { bytes, .. }
@@ -1920,6 +1946,38 @@ impl Documents {
                 }
                 _ => Err(unexpected_on(document, "SearchPage")),
             }
+        })
+    }
+
+    /// The document's layers from `/OCProperties /D /Order` and unlisted hidden layer count
+    /// (B5-05, Issue #442).
+    pub fn layers(&self, doc: DocumentId) -> Result<LayersResult, IpcError> {
+        self.with_document(doc, |document| {
+            let response = request(document, |request, doc| WorkerRequest::GetLayers {
+                request,
+                doc,
+            })?;
+            let WorkerResponse::Layers { layers, .. } = response else {
+                return Err(unexpected_on(document, "GetLayers"));
+            };
+            Ok(layers)
+        })
+    }
+
+    /// Toggles one layer entry in the worker's in-memory view state (not an edit, never saved),
+    /// returning the updated layer list (B5-05, Issue #442).
+    pub fn toggle_layer(&self, args: ToggleLayerArgs) -> Result<LayersResult, IpcError> {
+        args.validate().map_err(invalid_argument)?;
+        self.with_document(args.doc, |document| {
+            let response = request(document, |request, doc| WorkerRequest::ToggleLayer {
+                request,
+                doc,
+                index: args.index,
+            })?;
+            let WorkerResponse::Layers { layers, .. } = response else {
+                return Err(unexpected_on(document, "ToggleLayer"));
+            };
+            Ok(layers)
         })
     }
 
@@ -2327,6 +2385,30 @@ impl Documents {
                 return Err(unexpected_on(document, "SummariseRedactions"));
             };
             Ok(summary)
+        })
+    }
+
+    /// Runs the ten read-only accessibility checks on `doc` in its worker (B8-04, Issue #834).
+    /// Validates that every reported page index is within the document's page count.
+    pub fn check_accessibility(&self, doc: DocumentId) -> Result<AccessibilityReport, IpcError> {
+        self.with_document(doc, |document| {
+            let page_count = document.info.pages.len() as u32;
+            let response = request(document, |request, doc| WorkerRequest::CheckAccessibility {
+                request,
+                doc,
+            })?;
+            let WorkerResponse::AccessibilityReport { report, .. } = response else {
+                return Err(unexpected_on(document, "CheckAccessibility"));
+            };
+            if report
+                .items
+                .iter()
+                .flat_map(|item| item.pages.iter().copied())
+                .any(|page| page >= page_count)
+            {
+                return Err(unexpected_on(document, "CheckAccessibility"));
+            }
+            Ok(report)
         })
     }
 
@@ -3478,7 +3560,7 @@ fn pages_after(
         check_page_index(*page, page_count).map_err(invalid_argument)?;
         return Ok(page_count);
     }
-    if let Edit::FlattenForm = edit {
+    if let Edit::FlattenForm | Edit::ResetForm = edit {
         if !permissions.fill_forms {
             return Err(not_allowed());
         }
@@ -3593,6 +3675,7 @@ fn pages_after(
         | Edit::SetShapeCloudy { .. }
         | Edit::SetFieldValue { .. }
         | Edit::FlattenForm
+        | Edit::ResetForm
         | Edit::AddRedaction { .. }
         | Edit::AddRedactionGroup { .. }
         | Edit::ApplyRedactions
@@ -4308,6 +4391,8 @@ fn document_info(
         password_recalled: false,
         sensitive: facts.identifier.is_some(),
         page_labels: document.page_labels,
+        hidden_layer_count: document.hidden_layer_count,
+        hidden_layers_truncated: document.hidden_layers_truncated,
     };
     info.validate().map_err(|error| IpcError {
         code: ErrorCode::Internal,
@@ -4455,6 +4540,131 @@ impl OcrLink for Link<'_> {
     fn give_up(&mut self) {
         self.document.host.stop();
         self.document.lost = true;
+    }
+}
+
+/// A single batch file's dedicated worker, implementing [`crate::batch::BatchOcrSession`] with
+/// the exact same OCR and `SearchableCopy` requests as an open document (B8-03, ADR 0024).
+struct BatchOcrHost<'a> {
+    host: WorkerHost,
+    doc: DocumentId,
+    page_count: u32,
+    encrypted: bool,
+    signed: bool,
+    source: &'a Path,
+    folder: &'a Path,
+    name: &'a str,
+    temporary: Option<Temporary>,
+}
+
+impl crate::batch::BatchOcrSession for BatchOcrHost<'_> {
+    fn worker_doc(&self) -> DocumentId {
+        self.doc
+    }
+
+    fn page_count(&self) -> u32 {
+        self.page_count
+    }
+
+    fn is_encrypted(&self) -> bool {
+        self.encrypted
+    }
+
+    fn is_signed(&self) -> bool {
+        self.signed
+    }
+
+    fn load_language(&mut self, language: &str, data: Vec<u8>) -> Result<(), IpcError> {
+        match self
+            .host
+            .request(|request| WorkerRequest::OcrLoad {
+                request,
+                language: language.to_owned(),
+                data,
+            })
+            .map_err(|error| ipc_error(&error))?
+        {
+            WorkerResponse::OcrLoaded { .. } => Ok(()),
+            _ => Err(unexpected("OcrLoad")),
+        }
+    }
+
+    fn check_page(&mut self, page_index: u32) -> Result<OcrPageState, IpcError> {
+        let doc = self.doc;
+        match self
+            .host
+            .request(|request| WorkerRequest::OcrPage {
+                request,
+                doc,
+                page_index,
+                max_millis: PAGE_MILLIS,
+            })
+            .map_err(|error| ipc_error(&error))?
+        {
+            WorkerResponse::OcrChecked { state, .. } => Ok(state),
+            _ => Err(unexpected("OcrPage")),
+        }
+    }
+
+    fn poll(&mut self) -> Result<(Vec<OcrFinished>, u32), IpcError> {
+        match self
+            .host
+            .request(|request| WorkerRequest::OcrPoll { request })
+            .map_err(|error| ipc_error(&error))?
+        {
+            WorkerResponse::OcrPolled {
+                finished, waiting, ..
+            } => Ok((finished, waiting)),
+            _ => Err(unexpected("OcrPoll")),
+        }
+    }
+
+    fn stop_ocr(&mut self) -> Result<(), IpcError> {
+        match self
+            .host
+            .request(|request| WorkerRequest::OcrStop { request })
+            .map_err(|error| ipc_error(&error))?
+        {
+            WorkerResponse::OcrStopped { .. } => Ok(()),
+            _ => Err(unexpected("OcrStop")),
+        }
+    }
+
+    fn searchable_copy(&mut self) -> Result<(u64, u32), IpcError> {
+        let temporary = Temporary::new(&self.folder.join(self.name))?;
+        let response = self
+            .host
+            .searchable_copy(self.doc, temporary.file())
+            .map_err(|error| ipc_error(&error))?;
+        let WorkerResponse::Searchable {
+            bytes, added_pages, ..
+        } = response
+        else {
+            return Err(unexpected("SearchableCopy"));
+        };
+        self.temporary = Some(temporary);
+        Ok((bytes, added_pages))
+    }
+
+    fn place_copy(&mut self, bytes: u64) -> Result<String, IpcError> {
+        let mut temporary = self.temporary.take().ok_or_else(|| IpcError {
+            code: ErrorCode::Internal,
+            message: "no temporary file to place".to_owned(),
+        })?;
+        temporary.check(bytes)?;
+        for number in 1..=MAX_COPY_NUMBER {
+            let destination = self.folder.join(crate::batch::numbered(self.name, number));
+            if same_file(self.source, &destination) {
+                continue;
+            }
+            if temporary.place_new(&destination)? {
+                return Ok(display_name(&destination));
+            }
+        }
+        Err(IpcError {
+            code: ErrorCode::Unwritable,
+            message: "every name for the copy is taken".to_owned(),
+        })
     }
 }
 
@@ -10126,6 +10336,63 @@ mod with_worker {
     }
 
     #[test]
+    fn resetting_a_form_clears_values_keeps_the_form_and_undoes() {
+        let (documents, info, path) = open_form("b802-reset");
+        let doc = info.doc;
+        let name = field(&documents, doc, "Your name").id;
+        let agree = field(&documents, doc, "I agree").id;
+        let after_name = opened_info(
+            documents
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: Edit::SetFieldValue {
+                        page: 0,
+                        field: name,
+                        value: "林 小明".to_owned(),
+                    },
+                })
+                .unwrap(),
+        );
+        let after_agree = opened_info(
+            documents
+                .apply_edit(&EditArgs {
+                    doc: after_name.doc,
+                    edit: Edit::SetFieldValue {
+                        page: 0,
+                        field: agree,
+                        value: "Yes".to_owned(),
+                    },
+                })
+                .unwrap(),
+        );
+
+        let reset = opened_info(
+            documents
+                .apply_edit(&EditArgs {
+                    doc: after_agree.doc,
+                    edit: Edit::ResetForm,
+                })
+                .unwrap(),
+        );
+        assert!(reset.has_form);
+        assert!(reset.unsaved);
+        assert_eq!(field(&documents, reset.doc, "Your name").value, "");
+        assert_eq!(field(&documents, reset.doc, "I agree").value, "Off");
+        assert_eq!(field(&documents, reset.doc, "locked").value, "Locked value");
+
+        let undone = opened_info(documents.undo(reset.doc, None).unwrap());
+        assert_eq!(field(&documents, undone.doc, "Your name").value, "林 小明");
+        assert_eq!(field(&documents, undone.doc, "I agree").value, "Yes");
+
+        let redone = opened_info(documents.redo(undone.doc).unwrap());
+        assert_eq!(field(&documents, redone.doc, "Your name").value, "");
+        documents.save(redone.doc, None).unwrap();
+        let reopened = open_in(&Documents::new(worker()), &path);
+        assert!(reopened.has_form);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
     fn what_a_form_cannot_take_never_reaches_the_document() {
         let (documents, info, path) = open_form("b209-refused");
         let doc = info.doc;
@@ -10180,6 +10447,7 @@ mod with_worker {
                 value: "x".to_owned(),
             },
             Edit::FlattenForm,
+            Edit::ResetForm,
         ] {
             assert_eq!(
                 documents
@@ -10258,7 +10526,7 @@ mod with_worker {
             files,
             folder,
             operation,
-            picture,
+            crate::batch::BatchExtras { picture, ocr: None },
             &stop,
             &|event| events.borrow_mut().push(event),
         );
@@ -11450,6 +11718,124 @@ mod with_worker {
             }
             std::fs::remove_dir_all(&out).ok();
         }
+    }
+
+    #[test]
+    fn a_batch_makes_searchable_copies_of_scanned_files_and_refuses_signed_or_text_only() {
+        use ipc_contract::types::{BatchEvent, BatchOutcome};
+
+        let documents = Documents::new(worker());
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join(crate::ocr_languages::FOLDER_NAME);
+        let languages = crate::ocr_languages::Languages::new(Some(bundled), None);
+        let language = crate::batch::resolve_ocr_language(&languages, Some("eng"), None).unwrap();
+
+        let files = [
+            corpus_path("benign/scanned-text.pdf"),
+            corpus_path("benign/single-page.pdf"),
+            corpus_path("benign/signed.pdf"),
+            corpus_path("benign/encrypted-aes256.pdf"),
+        ];
+        let before: Vec<Vec<u8>> = files
+            .iter()
+            .map(|file| std::fs::read(file).unwrap())
+            .collect();
+        let out = batch_folder("searchable");
+        let operation = BatchOperation::SearchableCopy {
+            language: Some(language.clone()),
+        };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let events = std::cell::RefCell::new(Vec::new());
+        let report = crate::batch::run(
+            &documents,
+            &files,
+            &out,
+            &operation,
+            crate::batch::BatchExtras {
+                picture: None,
+                ocr: Some(crate::batch::BatchOcr {
+                    languages: &languages,
+                    language: &language,
+                }),
+            },
+            &stop,
+            &|event| events.borrow_mut().push(event),
+        );
+        let events = events.into_inner();
+
+        assert_eq!((report.done, report.failed, report.skipped), (1, 3, 0));
+        let outcome = |index: u32| {
+            events
+                .iter()
+                .find_map(|event| match event {
+                    BatchEvent::File { index: at, outcome } if *at == index => {
+                        Some(outcome.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            outcome(0),
+            BatchOutcome::Done {
+                output: "scanned-text（可搜尋）.pdf".to_owned(),
+                bates: None,
+            }
+        );
+        assert_eq!(
+            outcome(1),
+            BatchOutcome::Failed {
+                error: ErrorCode::NoRecognisedText,
+            }
+        );
+        assert_eq!(
+            outcome(2),
+            BatchOutcome::Failed {
+                error: ErrorCode::Signed,
+            }
+        );
+        assert_eq!(
+            outcome(3),
+            BatchOutcome::Failed {
+                error: ErrorCode::Encrypted,
+            }
+        );
+        // Only the searchable copy exists; failed files left no temporary files.
+        assert_eq!(names_in(&out), ["scanned-text（可搜尋）.pdf"]);
+
+        // Open the copy in a fresh worker (without running OCR) and search for recognised text.
+        let copy_path = out.join("scanned-text（可搜尋）.pdf");
+        let copy_info = open_in(&documents, &copy_path);
+        let text = documents.page_text(copy_info.doc, 0).unwrap();
+        assert!(
+            !text.recognised,
+            "text should come from the embedded PDF text layer, not in-memory OCR"
+        );
+        let joined: String = text
+            .lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            joined.to_ascii_uppercase().contains("PRIVACY"),
+            "expected PRIVACY in embedded text layer, got: {joined}"
+        );
+        let found = documents
+            .search_page(copy_info.doc, 0, "PRIVACY", false, 10)
+            .unwrap();
+        assert!(found.has_text, "copy must have an embedded text layer");
+        assert!(
+            !found.hits.is_empty(),
+            "copy must be searchable for PRIVACY"
+        );
+
+        // All original files remain untouched.
+        for (file, bytes) in files.iter().zip(&before) {
+            assert_eq!(&std::fs::read(file).unwrap(), bytes);
+        }
+        std::fs::remove_dir_all(&out).ok();
     }
 
     #[test]
@@ -13690,6 +14076,104 @@ mod with_worker {
             assert!(
                 !export_result.empty_a,
                 "exported result must not mark side A as empty after OCR has recognised text"
+            );
+        }
+
+        #[test]
+        fn layers_list_toggle_validation_unknown_doc_and_undo_reset() {
+            let documents = Documents::new(worker());
+            let info = open_in(&documents, &corpus("benign/layers-panel.pdf"));
+            assert_eq!(info.hidden_layer_count, 3);
+            assert!(!info.hidden_layers_truncated);
+
+            let initial = documents.layers(info.doc).expect("get layers");
+            assert_eq!(initial.entries.len(), 9);
+            assert_eq!(initial.unlisted_hidden_count, 1);
+            assert!(!initial.entries[2].visible);
+
+            // Toggling updates visibility and rendered bytes without marking the document unsaved.
+            let docs_arc = Arc::new(documents);
+            let renderer = {
+                let docs_for_render = Arc::clone(&docs_arc);
+                crate::render::Renderer::start(crate::render::DEFAULT_CACHE_BYTES, move |args| {
+                    docs_for_render.render(args)
+                })
+            };
+            let render_before = tauri::async_runtime::block_on(renderer.render(RenderPageArgs {
+                request: RequestId(1),
+                doc: info.doc,
+                page_index: 0,
+                scale: 1.0,
+                rotation: Rotation::None,
+                region: None,
+                without_annotations: false,
+            }))
+            .expect("render before");
+            let toggled = docs_arc
+                .toggle_layer(ToggleLayerArgs {
+                    doc: info.doc,
+                    index: 2,
+                })
+                .expect("toggle layer");
+            renderer.invalidate_document(info.doc);
+            assert!(toggled.entries[2].visible);
+            assert!(!docs_arc.active_unsaved());
+            let render_after = tauri::async_runtime::block_on(renderer.render(RenderPageArgs {
+                request: RequestId(2),
+                doc: info.doc,
+                page_index: 0,
+                scale: 1.0,
+                rotation: Rotation::None,
+                region: None,
+                without_annotations: false,
+            }))
+            .expect("render after");
+            assert!(
+                render_before != render_after,
+                "rendered page bytes must differ after toggling a layer and invalidating the render cache"
+            );
+
+            // Out-of-range index (both within MAX_LAYERS and past MAX_LAYERS) is InvalidArgument.
+            let oob_err = docs_arc
+                .toggle_layer(ToggleLayerArgs {
+                    doc: info.doc,
+                    index: 99,
+                })
+                .unwrap_err();
+            assert_eq!(oob_err.code, ErrorCode::InvalidArgument);
+
+            let over_limit_err = docs_arc
+                .toggle_layer(ToggleLayerArgs {
+                    doc: info.doc,
+                    index: ipc_contract::limits::MAX_LAYERS,
+                })
+                .unwrap_err();
+            assert_eq!(over_limit_err.code, ErrorCode::InvalidArgument);
+
+            // Unknown document returns UnknownDocument for both get_layers and toggle_layer.
+            let missing_doc = DocumentId(999_999);
+            assert_eq!(
+                docs_arc.layers(missing_doc).unwrap_err().code,
+                ErrorCode::UnknownDocument
+            );
+            assert_eq!(
+                docs_arc
+                    .toggle_layer(ToggleLayerArgs {
+                        doc: missing_doc,
+                        index: 0,
+                    })
+                    .unwrap_err()
+                    .code,
+                ErrorCode::UnknownDocument
+            );
+
+            // After an edit and undo (worker reopens from original bytes), layers reset to defaults.
+            let edited = opened_info(docs_arc.apply_edit(&rotate(info.doc, vec![0])).unwrap());
+            let undone = opened_info(docs_arc.undo(edited.doc, None).unwrap());
+            let after_undo = docs_arc.layers(undone.doc).expect("layers after undo");
+            assert!(
+                !after_undo.entries[2].visible,
+                "undo reopens the file and resets layer visibility to file defaults"
             );
         }
     }

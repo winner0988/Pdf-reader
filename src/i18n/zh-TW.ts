@@ -97,6 +97,7 @@ export const strings = {
       speechNoAudioDevice: "找不到可用的音效輸出裝置，無法朗讀。",
       speechUnknownVoice: "找不到所選的語音（可能已被移除），請選擇另一個語音。",
       speechFailed: "無法朗讀文字，請再試一次。",
+      noRecognisedText: "沒有可以寫入的辨識文字（沒有掃描頁，或辨識未產出文字）。",
       internal: "發生未預期的錯誤。",
     } satisfies Record<ErrorCode, string>,
   },
@@ -171,6 +172,7 @@ export const strings = {
     label: "側欄",
     outlineTab: "目錄",
     thumbnailsTab: "縮圖",
+    layersTab: "圖層",
     attachmentsTab: "附件",
     annotationsTab: "註解",
     /** A sensitive document's pages are never drawn small (B3-10). */
@@ -372,6 +374,18 @@ export const strings = {
       confirm: "扁平化並另存新檔…",
       cancel: "取消",
     },
+    reset: "清除表單…",
+    resetDone: "已清除表單欄位。",
+    resetEmpty: "這份文件沒有可以清除的表單欄位。",
+    resetNoForm: "沒有表單",
+    resetFailed: "無法清除表單。",
+    resetDialog: {
+      title: "清除表單",
+      description: (count: number) =>
+        `會將這份文件 ${count} 個可填寫的欄位恢復為檔案的預設值；沒有預設值的欄位會清空。可以用「復原」（Ctrl+Z）取消。`,
+      confirm: "清除表單",
+      cancel: "取消",
+    },
   },
   /** Highlighter marks and notes (B2-07). */
   annotations: {
@@ -559,7 +573,7 @@ export const strings = {
       scopeCaveats: [
         "書籤標題與頁面標籤",
         "縮圖與內嵌的檔案",
-        "標記結構的替代文字（ActualText）",
+        "其他頁面上的替代文字（標記結構的 ActualText、Alt）",
         "文件資訊與 XMP 中繼資料（請使用「隱私匯出」清除）",
         "內嵌字型子集中的字形外框",
       ],
@@ -672,8 +686,10 @@ export const strings = {
     kept: [
       "頁面上的文字與圖片內容",
       "圖片本身的 EXIF 中繼資料（如相片中的 GPS 位置）",
-      "隱藏圖層（選用內容群組 OCG）中的內容",
+      "隱藏圖層（選用內容群組 OCG）中的內容仍留在檔案裡，淨化不會清除",
     ],
+    hiddenLayersNote: (count: number, truncated: boolean) =>
+      `這份文件有${truncated ? "至少" : ""} ${count} 個隱藏的圖層；隱藏圖層的內容還在檔案裡，淨化不會清除。`,
     sensitiveNote: "這份文件標記為機敏文件；清除隱藏資料時，淨化後的副本不會帶有機敏標記。",
     /** The same, when hidden data is not cleared: the mark is part of the document information. */
     sensitiveKeptNote: "這份文件標記為機敏文件；沒有清除隱藏資料時，副本仍會帶有機敏標記。",
@@ -980,6 +996,11 @@ export const strings = {
     pageMarks: "頁碼與 Bates 編號（與「頁碼與 Bates 編號」相同）",
     pageMarksNote:
       "有數位簽章的檔案會失敗：加上標記後簽章不會成立。Bates 編號跨檔案依序連號，失敗或略過的檔案不佔號碼；位數超出上限時該檔案會失敗。",
+    searchableCopy: "辨識文字並另存為可搜尋的 PDF（與「另存為可搜尋的 PDF」相同）",
+    searchableLanguage: "辨識語言",
+    searchableNote:
+      "只辨識沒有文字層的掃描頁，已有文字層的頁面維持原樣；直書的行不寫入文字層。有數位簽章的檔案會失敗，沒有任何一頁寫入文字層時不產生副本。文字辨識比其他批次操作慢。",
+    searchableNoLanguage: "尚未安裝 OCR 語言資料，請先在設定中匯入語言資料。",
     watermarkType: "類型",
     watermarkText: "文字",
     watermarkPicture: "圖片",
@@ -1047,6 +1068,7 @@ export const strings = {
       signed: "有數位簽章的檔案，這樣處理會讓簽章失效",
       batesOverflow: "這個檔案的 Bates 編號超出位數上限",
       noPageToMark: "這個檔案沒有要加標記的頁面，或頁面範圍超出它的頁數",
+      noRecognisedText: "沒有可以寫入的辨識文字（沒有掃描頁，或辨識未產出文字）",
     } as Partial<Record<ErrorCode, string>>,
     failed: "無法開始批次處理，請再試一次。",
   },
@@ -1494,6 +1516,30 @@ export const strings = {
     addressesNote:
       "本程式不會載入這些網址。要看它們的內容，可以一個一個交給瀏覽器開啟：會先顯示完整網址，確認後才開啟。開啟後，那個網站會知道你的 IP 位址與開啟的時間。",
     openAddress: "在瀏覽器開啟…",
+    hiddenLayersTitle: "隱藏的圖層",
+    hiddenLayersNote: (count: number, truncated: boolean) =>
+      `這份文件有${truncated ? "至少" : ""} ${count} 個隱藏的圖層。隱藏圖層的內容還在檔案裡，「分享前淨化」不會清除。`,
+    openLayersPanel: "開啟圖層分頁",
+  },
+  /** Optional content group layers panel & banner (B5-05, #442). */
+  layers: {
+    bannerLabel: "隱藏圖層提示",
+    bannerText: (count: number, truncated: boolean) =>
+      `這份文件有${truncated ? "至少" : ""} ${count} 個隱藏的圖層。隱藏圖層的內容還在檔案裡，「分享前淨化」不會清除。`,
+    openTab: "開啟圖層分頁",
+    dismiss: "關閉隱藏圖層提示",
+    loading: "正在讀取圖層…",
+    failed: "無法讀取這份文件的圖層",
+    toggleFailed: "無法切換這個圖層，請再試一次。",
+    empty: "這份文件沒有圖層",
+    viewOnlyNote: "切換圖層只改變目前檢視，不會修改檔案。",
+    listLabel: "圖層清單",
+    unnamed: "（未命名圖層）",
+    locked: "已鎖定",
+    truncatedNote: (limit: number) => `圖層項目過多，只列出前 ${limit.toLocaleString("en-US")} 項，還有未列出的圖層。`,
+    unlistedHiddenNote: (count: number, truncated: boolean) =>
+      `另有${truncated ? "至少" : ""} ${count} 個預設隱藏的圖層未出現在圖層清單中，無法在此切換；其內容仍留在檔案裡。`,
+    scanTruncatedNote: "圖層結構項目超過掃描上限，隱藏圖層數目可能未完全統計。",
   },
   findings: {
     javaScript: { name: "JavaScript 腳本", description: "文件內嵌的程式碼" },
@@ -1520,6 +1566,7 @@ export const strings = {
     layoutSingle: "單頁",
     layoutTwoPage: "雙頁",
     layoutTwoPageCover: "雙頁（封面單獨）",
+    continuousScrolling: "連續捲動",
     appearance: "外觀",
     themeSystem: "跟隨系統",
     themeLight: "淺色",
@@ -1530,6 +1577,7 @@ export const strings = {
     setDefault: "設為預設 PDF 閱讀器",
     print: "列印…",
     documentProperties: "文件內容…",
+    accessibilityCheck: "無障礙檢查…",
     export: "匯出…",
     exportAnnotations: "匯出註解摘要…",
     exportXfdf: "匯出註解（XFDF）…",
@@ -2123,6 +2171,7 @@ export const strings = {
         "fix ocr",
       ],
       flatten: ["扁平化表單", "壓平表單", "flatten form"],
+      resetForm: ["清除表單", "重設表單", "清空表單", "clear form", "reset form"],
       insertFileAfterCurrent: ["合併", "合併檔案", "插入頁面", "insert pages", "merge"],
       replaceCurrentPage: ["取代", "取代頁面", "替換", "replace pages"],
       export: ["匯出文字", "匯出頁面", "轉存", "export"],
@@ -2146,11 +2195,31 @@ export const strings = {
       layoutSingle: ["單頁配置", "單頁顯示", "single page"],
       layoutTwoPage: ["雙頁配置", "並排雙頁", "two pages"],
       layoutTwoPageCover: ["雙頁封面", "書本模式", "跨頁", "two pages cover"],
+      continuousScrolling: [
+        "連續捲動",
+        "不連續捲動",
+        "一次一頁",
+        "單頁檢視",
+        "連續模式",
+        "continuous scrolling",
+        "single page view",
+        "page by page",
+      ],
       themeSystem: ["跟隨系統色彩", "系統外觀", "system theme"],
       themeLight: ["淺色模式", "亮色主題", "白色外觀", "light theme"],
       themeDark: ["深色模式", "暗色主題", "夜間模式", "dark theme"],
       commandPalette: ["命令列", "快捷面板", "command palette"],
       documentProperties: ["文件內容", "檔案內容", "文件屬性", "檔案屬性", "properties", "metadata"],
+      accessibilityCheck: [
+        "無障礙檢查",
+        "無障礙",
+        "PDF/UA",
+        "標籤檢查",
+        "替代文字",
+        "accessibility",
+        "accessibility check",
+        "a11y",
+      ],
     },
   },
   /** Document properties dialog (B5-04). */
@@ -2215,6 +2284,85 @@ export const strings = {
     loadingFonts: "正在掃描字型…",
     loadPropertiesError: "無法讀取文件內容",
     loadFontsError: "無法載入字型清單",
+    close: "關閉",
+  },
+  /** PDF accessibility check dialog (B8-04, #834). */
+  accessibilityCheck: {
+    title: "無障礙檢查",
+    description: "檢查這份文件（含尚未儲存的編輯）是否缺少無障礙資訊。只讀不改。",
+    loading: "正在檢查這份文件的無障礙資訊…",
+    loadError: "無法完成無障礙檢查",
+    summary: (passed: number, failed: number, notApplicable: number, unchecked: number) =>
+      `通過 ${passed} 項 · 沒通過 ${failed} 項 · 不適用 ${notApplicable} 項 · 無法檢查 ${unchecked} 項`,
+    status: {
+      pass: "通過",
+      fail: "沒通過",
+      notApplicable: "不適用",
+      unchecked: "無法檢查",
+    },
+    uncheckedReason: "文件太複雜或超過檢查上限，無法完成此項檢查；其餘項目仍已完成。",
+    howToFixLabel: "怎麼修：",
+    pagesLabel: "相關頁碼：",
+    pageButton: (page: number) => `第 ${page} 頁`,
+    jumpToPageLabel: (page: number) => `跳到第 ${page} 頁`,
+    morePages: (limit: number) => `僅列出前 ${limit} 頁`,
+    countPages: (n: number) => `${n} 頁`,
+    countItems: (n: number) => `${n} 個`,
+    manualTitle: "需要人工檢查的項目",
+    manualNote:
+      "閱讀順序是否符合視覺邏輯、文字與背景的色彩對比、替代文字與標題的語意是否恰當，無法只靠程式判斷，請另行人工檢查。",
+    items: {
+      tagged: {
+        name: "有標籤（Tagged PDF）",
+        description: "文件目錄包含結構樹（/StructTreeRoot），且 /MarkInfo 的 /Marked 為 true。",
+        fix: "在原編輯軟體（如 Word、LibreOffice 或排版軟體）重新匯出為「已標記的 PDF（Tagged PDF）」。",
+      },
+      title: {
+        name: "文件標題",
+        description: "文件資訊或 XMP 中繼資料有非空白標題，且設定開啟時顯示文件標題（/DisplayDocTitle）。",
+        fix: "在原編輯軟體的文件屬性設定標題，並啟用「顯示文件標題」選項後重新匯出 PDF。",
+      },
+      language: {
+        name: "文件語言",
+        description: "文件目錄的 /Lang 指定了主要語言代碼，協助螢幕閱讀器選擇正確語音。",
+        fix: "在原編輯軟體設定文件主要語言（例如 zh-TW 或 en-US）後重新匯出，或在支援標籤編輯的 PDF 工具中補上語言設定。",
+      },
+      extractableText: {
+        name: "文字可以擷取",
+        description: "檢查是否有只有圖片、沒有文字層的掃描頁。",
+        fix: "可使用「⋯」→「另存為可搜尋的 PDF…」為掃描頁寫入隱藏文字層，讓螢幕閱讀器可以讀出文字。",
+      },
+      figureAltText: {
+        name: "圖片的替代文字",
+        description: "所有 /Figure 結構元素都提供 /Alt 替代文字或 /ActualText。",
+        fix: "在原編輯軟體為每張圖片加上替代文字（純裝飾圖設為裝飾／Artifact），再重新匯出為已標記的 PDF。",
+      },
+      bookmarks: {
+        name: "書籤（目錄）",
+        description: "超過 20 頁的文件應提供目錄書籤以方便快速跳轉。",
+        fix: "開啟左側「目錄」面板新增各章節書籤（Ctrl+B），或在原編輯軟體匯出 PDF 時勾選「從標題建立書籤」。",
+      },
+      permissions: {
+        name: "無障礙擷取權限",
+        description: "加密文件不得停用無障礙內容擷取權限（/P 第 10 位元）。",
+        fix: "重新設定加密權限時允許「為螢幕閱讀器啟用文字存取」，或使用「⋯」→「另存沒有密碼的副本…」移除限制。",
+      },
+      formFieldDescriptions: {
+        name: "表單欄位的說明",
+        description: "每個可見表單欄位都應有 /TU（工具提示），讓螢幕閱讀器說明欄位用途。",
+        fix: "在原表單製作工具中為每個缺少說明的欄位填入工具提示（Tooltip / 描述）。",
+      },
+      tabOrder: {
+        name: "Tab 順序",
+        description: "含有註解或表單欄位的頁面，/Tabs 應設為 /S（依文件結構順序）。",
+        fix: "在原編輯或表單製作工具中將頁面屬性裡的 Tab 順序改為「依文件結構」。",
+      },
+      tableHeaders: {
+        name: "表格的表頭",
+        description: "已標記文件中的每個 /Table 結構元素都應包含至少一個 /TH 表頭儲存格。",
+        fix: "在原編輯軟體將表格第一列或第一欄標記為標題列／標題欄，再重新匯出為已標記的 PDF。",
+      },
+    },
     close: "關閉",
   },
   /** Read aloud control bar (B6-14, #599). */
