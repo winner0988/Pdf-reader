@@ -160,7 +160,8 @@ mod probe {
             FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
         };
 
-        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // DeleteFile is a Win32 BOOLEAN (u8 since windows-sys 0.101); 1 is TRUE.
+        let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
         // SAFETY: a valid handle and a correctly sized, initialised structure.
         unsafe {
             SetFileInformationByHandle(
