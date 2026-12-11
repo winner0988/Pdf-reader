@@ -16,6 +16,7 @@ import { InlineTextEditor } from "@/features/annotations/InlineTextEditor";
 import { TextBoxToolbar } from "@/features/annotations/TextBoxToolbar";
 import { ExportDialog } from "@/features/export/ExportDialog";
 import { FlattenDialog } from "@/features/forms/FlattenDialog";
+import { ResetFormDialog } from "@/features/forms/ResetFormDialog";
 import { BlockedLinkDialog, LinkConfirmDialog } from "@/features/links/LinkDialogs";
 import { OutlineTree } from "@/features/outline/OutlineTree";
 import { PageMarksDialog } from "@/features/saving/PageMarksDialog";
@@ -161,6 +162,12 @@ describe("dialogs", () => {
     await expectAccessible(everything());
   });
 
+  it("resetting the form", async () => {
+    render(<ResetFormDialog count={3} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+    await screen.findByRole("dialog");
+    await expectAccessible(everything());
+  });
+
   it("redaction confirmation dialog", async () => {
     render(
       <RedactionConfirmDialog
@@ -279,13 +286,26 @@ describe("dialogs", () => {
       cancel: vi.fn(() => Promise.resolve()),
     };
     const user = userEvent.setup();
-    render(<BatchDialog open onOpenChange={vi.fn()} api={api} />);
+    const ocrApi = {
+      languages: vi.fn(() =>
+        Promise.resolve({
+          languages: [
+            { code: "chi_tra", bundled: true, bytes: 1000n },
+            { code: "eng", bundled: true, bytes: 1000n },
+          ],
+          automatic: "chi_tra",
+        }),
+      ),
+    };
+    render(<BatchDialog open onOpenChange={vi.fn()} api={api} ocrApi={ocrApi} />);
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("radio", { name: strings.batch.encrypt }));
     await expectAccessible(everything());
     await user.click(within(dialog).getByRole("radio", { name: strings.batch.watermark }));
     await expectAccessible(everything());
     await user.click(within(dialog).getByRole("radio", { name: strings.batch.sanitize }));
+    await expectAccessible(everything());
+    await user.click(within(dialog).getByRole("radio", { name: strings.batch.searchableCopy }));
     await expectAccessible(everything());
     await user.click(within(dialog).getByRole("radio", { name: strings.batch.removeMetadata }));
     await user.click(within(dialog).getByRole("button", { name: strings.batch.start }));

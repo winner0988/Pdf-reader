@@ -472,6 +472,46 @@ mod tests {
         assert!(en_text.contains("PDF Reader Batch Processing Report"));
         assert!(en_text.contains("Operation: Encrypt"));
         assert!(en_text.contains("  Done: a (encrypted).pdf"));
+
+        // Rule 7 (ADR 0024): searchable-copy report contains only operation name, filenames, and outcomes.
+        let mut ocr_record = Record::default();
+        ocr_record.hear(&BatchEvent::Started {
+            files: vec!["scan.pdf".to_owned(), "plain.pdf".to_owned()],
+        });
+        ocr_record.hear(&BatchEvent::File {
+            index: 0,
+            outcome: BatchOutcome::Done {
+                output: "scan（可搜尋）.pdf".to_owned(),
+                bates: None,
+            },
+        });
+        ocr_record.hear(&BatchEvent::File {
+            index: 1,
+            outcome: BatchOutcome::Failed {
+                error: ErrorCode::NoRecognisedText,
+            },
+        });
+        let ocr_ended = Ended {
+            operation: zh.batch_operation_name(
+                &ipc_contract::types::BatchOperation::SearchableCopy {
+                    language: Some("eng".to_owned()),
+                },
+            ),
+            folder: PathBuf::from(r"C:\out"),
+            record: ocr_record,
+            report: BatchReport {
+                done: 1,
+                failed: 1,
+                skipped: 0,
+            },
+            strings: zh,
+        };
+        let ocr_text = report_text(&ocr_ended);
+        assert!(ocr_text.contains("要做的事：辨識文字並另存為可搜尋的 PDF"));
+        assert!(ocr_text.contains("  完成：scan（可搜尋）.pdf"));
+        assert!(
+            ocr_text.contains("  失敗：沒有可以寫入的辨識文字（沒有掃描頁，或辨識未產出文字）")
+        );
     }
 
     #[test]

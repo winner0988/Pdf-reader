@@ -10,18 +10,18 @@ use zeroize::Zeroize;
 
 use crate::PROTOCOL_VERSION;
 use crate::types::{
-    AnnotationId, AnnotationSummary, AttachmentId, AttachmentSource, BatesMark, BookmarkId,
-    CalloutLine, CreateKind, CropMargins, DocumentFonts, DocumentId, DocumentPermissions, Edit,
-    ErrorCode, FieldId, FindPersonalDataQuery, FontRefusal, FormField, HeaderFooterMarks,
-    HighlightColor, HighlightMark, ImageQuality, InkColor, InkWidth, LinkId, MergeSourceId,
-    NewLinkTarget, OutlineResult, PageAnnotation, PageCorner, PageLink, PageMarkPages,
-    PageMarkPosition, PageMarks, PageMarksError, PageNumberFormat, PageNumberMark, PageSize,
-    PageText, Password, PdfDate, PersonalDataMatches, Point, RasterRegion, Rect, RedactionCheck,
-    RedactionSummary, RequestId, Restrictions, Rgb, Rotation, SanitizeOptions, SanitizeReport,
-    SearchHit, SearchableSkippedPage, SecurityReport, Shape, SignatureReport, SourceId,
-    StampImageId, StampName, TextBoxInfo, TextBoxModelId, TextBoxStyle, TextLine, TextMarkKind,
-    Watermark, WatermarkContent, WatermarkPages, WatermarkPlace, format_bates_value,
-    resolve_marked_pages,
+    AccessibilityReport, AnnotationId, AnnotationSummary, AttachmentId, AttachmentSource,
+    BatesMark, BookmarkId, CalloutLine, CreateKind, CropMargins, DocumentFonts, DocumentId,
+    DocumentPermissions, Edit, ErrorCode, FieldId, FindPersonalDataQuery, FontRefusal, FormField,
+    HeaderFooterMarks, HighlightColor, HighlightMark, ImageQuality, InkColor, InkWidth,
+    LayersResult, LinkId, MergeSourceId, NewLinkTarget, OutlineResult, PageAnnotation, PageCorner,
+    PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksError, PageNumberFormat,
+    PageNumberMark, PageSize, PageText, Password, PdfDate, PersonalDataMatches, Point,
+    RasterRegion, Rect, RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb, Rotation,
+    SanitizeOptions, SanitizeReport, SearchHit, SearchableSkippedPage, SecurityReport, Shape,
+    SignatureReport, SourceId, StampImageId, StampName, TextBoxInfo, TextBoxModelId, TextBoxStyle,
+    TextLine, TextMarkKind, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
+    format_bates_value, resolve_marked_pages,
 };
 
 /// An attachment of a document as reported by the worker (B3-20, ADR 0025).
@@ -653,6 +653,8 @@ pub enum WorkerEdit {
     },
     /// As [`Edit::FlattenForm`].
     FlattenForm,
+    /// As [`Edit::ResetForm`].
+    ResetForm,
     /// As [`Edit::AddRedaction`].
     AddRedaction { page: u32, rect: Rect },
     /// As [`Edit::AddRedactionGroup`].
@@ -916,6 +918,7 @@ impl WorkerEdit {
                 value: value.clone(),
             },
             Edit::FlattenForm => WorkerEdit::FlattenForm,
+            Edit::ResetForm => WorkerEdit::ResetForm,
             Edit::AddRedaction { page, rect } => WorkerEdit::AddRedaction {
                 page: *page,
                 rect: *rect,
@@ -1209,6 +1212,12 @@ pub enum WorkerRequest {
     /// What applying the redaction marks of `doc` would do besides removing what their areas
     /// reach (B2-19, ADR 0016). Answered by `RedactionSummary`.
     SummariseRedactions {
+        request: RequestId,
+        doc: DocumentId,
+    },
+    /// Runs the ten read-only accessibility checks on `doc` as currently held in memory
+    /// (B8-04, Issue #834). Answered by `AccessibilityReport`.
+    CheckAccessibility {
         request: RequestId,
         doc: DocumentId,
     },
@@ -1623,6 +1632,20 @@ pub enum WorkerRequest {
         identifier: Option<[u8; 16]>,
         file: FileHandle,
     },
+    /// Lists the document's layer configuration UI entries and unlisted hidden OCG count
+    /// (B5-05, Issue #442). Answered by `Layers`.
+    GetLayers {
+        request: RequestId,
+        doc: DocumentId,
+    },
+    /// Toggles layer UI entry `index` in MuPDF's memory only (not an edit, never saved),
+    /// clears the worker's text cache, and returns the updated list (B5-05, Issue #442).
+    /// Answered by `Layers`.
+    ToggleLayer {
+        request: RequestId,
+        doc: DocumentId,
+        index: u32,
+    },
     Shutdown,
 }
 
@@ -1669,6 +1692,11 @@ pub enum WorkerResponse {
     RedactionSummary {
         request: RequestId,
         summary: RedactionSummary,
+    },
+    /// `CheckAccessibility` is answered (B8-04, Issue #834).
+    AccessibilityReport {
+        request: RequestId,
+        report: AccessibilityReport,
     },
     /// `FindPersonalData` is answered (Issue #302).
     PersonalDataMatches {
@@ -1907,6 +1935,11 @@ pub enum WorkerResponse {
         bytes: u64,
         pages: u32,
     },
+    /// The answer to `GetLayers` and `ToggleLayer` (B5-05, Issue #442).
+    Layers {
+        request: RequestId,
+        layers: LayersResult,
+    },
     Error {
         request: Option<RequestId>,
         error: WorkerError,
@@ -1980,6 +2013,11 @@ pub struct OpenedDocument {
     /// Page labels defined by the document (/PageLabels, B5-07).
     /// `None` when there are no labels or when every label equals its 1-based physical page number.
     pub page_labels: Option<Vec<String>>,
+    /// Number of OCG layers hidden by default when the document opened (B5-05, Issue #442).
+    pub hidden_layer_count: u32,
+    /// True when inspecting `/OCProperties` hit `MAX_LAYER_OCG_INSPECT` or the nesting depth
+    /// bound, so `hidden_layer_count` may be a lower bound (B5-05, Issue #442).
+    pub hidden_layers_truncated: bool,
 }
 
 /// A rendered page: opaque RGBA8 (alpha is always 255), rows top to bottom, no padding.
@@ -2478,6 +2516,32 @@ mod tests {
             postcard::from_bytes::<WorkerResponse>(&bytes).unwrap(),
             response
         );
+        let accessibility_req = WorkerRequest::CheckAccessibility {
+            request: RequestId(11),
+            doc: DocumentId(2),
+        };
+        let bytes = postcard::to_allocvec(&accessibility_req).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<WorkerRequest>(&bytes).unwrap(),
+            accessibility_req
+        );
+        let accessibility_resp = WorkerResponse::AccessibilityReport {
+            request: RequestId(11),
+            report: AccessibilityReport {
+                items: vec![crate::types::AccessibilityCheckItem {
+                    id: crate::types::AccessibilityCheckId::Tagged,
+                    status: crate::types::AccessibilityStatus::Fail,
+                    count: 1,
+                    pages: Vec::new(),
+                    pages_truncated: false,
+                }],
+            },
+        };
+        let bytes = postcard::to_allocvec(&accessibility_resp).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<WorkerResponse>(&bytes).unwrap(),
+            accessibility_resp
+        );
         let saved = WorkerResponse::Saved {
             request: RequestId(10),
             bytes: 4096,
@@ -2523,6 +2587,8 @@ mod tests {
             signed: true,
             identifier: Some([0xc3; 16]),
             page_labels: None,
+            hidden_layer_count: 0,
+            hidden_layers_truncated: false,
         };
         let bytes = postcard::to_allocvec(&opened).unwrap();
         assert_eq!(

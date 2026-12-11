@@ -92,6 +92,8 @@ export function toShellDocument(info: DocumentInfo): ShellDocument {
     passwordRecalled: info.passwordRecalled,
     sensitive: info.sensitive,
     pageLabels: info.pageLabels ?? undefined,
+    hiddenLayerCount: info.hiddenLayerCount,
+    hiddenLayersTruncated: info.hiddenLayersTruncated,
   };
 }
 

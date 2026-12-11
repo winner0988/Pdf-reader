@@ -922,6 +922,7 @@ OPEN_PASSWORD_TEXT = "Restricted sample with an open password (user: user, owner
 PERM_PRINT = 1 << 2
 PERM_MODIFY = 1 << 3
 PERM_COPY = 1 << 4
+PERM_ACCESSIBILITY = 1 << 9
 PERM_PRINT_HQ = 1 << 11
 ALL_PERMISSIONS = -4
 
@@ -1432,6 +1433,187 @@ def benign_tagged_form() -> bytes:
         f" /StructTreeRoot {tree_root} 0 R /MarkInfo << /Marked true >>"
         f" /AcroForm << /Fields [{kept} 0 R {gone} 0 R] /DA (/Helv 0 Tf 0 g) >>"
     )
+    return doc.build()
+
+
+ALT_TEXT_SECRET = "ALTSECRET42"
+
+
+def benign_alt_text_shared_form() -> bytes:
+    """Two tagged pages drawing the same Form XObject with inline /ActualText (ADR 0038, #803)."""
+    doc = Document("alt-text-shared-form")
+    doc.reserve_pages(2)
+    tree_root = doc.pdf.reserve()
+    document_elem = doc.pdf.reserve()
+    p1_elem = doc.pdf.add(
+        f"<< /Type /StructElem /S /P /P {document_elem} 0 R /Pg {doc.page_nums[0]} 0 R /K 0 >>"
+    )
+    p2_elem = doc.pdf.add(
+        f"<< /Type /StructElem /S /P /P {document_elem} 0 R /Pg {doc.page_nums[1]} 0 R /K 0 >>"
+    )
+    form_elem = doc.pdf.add(
+        f"<< /Type /StructElem /S /Span /P {document_elem} 0 R /K 0 >>"
+    )
+    doc.pdf.set(
+        document_elem,
+        f"<< /Type /StructElem /S /Document /P {tree_root} 0 R"
+        f" /K [{p1_elem} 0 R {p2_elem} 0 R {form_elem} 0 R] >>",
+    )
+    parent_tree = doc.pdf.add(
+        f"<< /Nums [0 [{p1_elem} 0 R] 1 [{p2_elem} 0 R] 2 [{form_elem} 0 R]] >>"
+    )
+    doc.pdf.set(
+        tree_root,
+        f"<< /Type /StructTreeRoot /K {document_elem} 0 R /ParentTree {parent_tree} 0 R"
+        " /ParentTreeNextKey 3 >>",
+    )
+
+    shared_form = doc.pdf.add_stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /StructParents 2 /Resources << >>",
+        (
+            f"/Span <</MCID 0 /ActualText {pdf_string(ALT_TEXT_SECRET)}>> BDC\n"
+            "0.2 0.4 0.8 rg 400 640 40 20 re f\n"
+            "EMC\n"
+        ).encode("latin-1"),
+    )
+
+    doc.set_page(0, Page(
+        extra_content=(
+            "/P <</MCID 0>> BDC\n"
+            "BT /F1 18 Tf 72 700 Td (Shared form page one) Tj ET\n"
+            f"BT /F1 18 Tf 72 650 Td {pdf_string(ALT_TEXT_SECRET)} Tj ET\n"
+            "EMC\n"
+            "q /Fm1 Do Q\n"
+        ).encode("latin-1"),
+        resources=f"/XObject << /Fm1 {shared_form} 0 R >> ",
+        extra=" /StructParents 0",
+    ))
+    doc.set_page(1, Page(
+        extra_content=(
+            "/P <</MCID 0>> BDC\n"
+            "BT /F1 18 Tf 72 700 Td (Shared form page two) Tj ET\n"
+            "EMC\n"
+            "q /Fm1 Do Q\n"
+        ).encode("latin-1"),
+        resources=f"/XObject << /Fm1 {shared_form} 0 R >> ",
+        extra=" /StructParents 1",
+    ))
+    doc.catalog_extra = f" /StructTreeRoot {tree_root} 0 R /MarkInfo << /Marked true >>"
+    return doc.build()
+
+
+def benign_alt_text_nested_forms() -> bytes:
+    """One tagged page drawing Form A (named /Properties /ActualText) -> Form B (inline /Alt) (ADR 0038, #803)."""
+    doc = Document("alt-text-nested-forms")
+    doc.reserve_pages(1)
+    tree_root = doc.pdf.reserve()
+    document_elem = doc.pdf.reserve()
+    p_elem = doc.pdf.add(
+        f"<< /Type /StructElem /S /P /P {document_elem} 0 R /Pg {doc.page_nums[0]} 0 R /K 0 >>"
+    )
+    form_a_elem = doc.pdf.add(
+        f"<< /Type /StructElem /S /Span /P {document_elem} 0 R /K 0 >>"
+    )
+    form_b_elem = doc.pdf.add(
+        f"<< /Type /StructElem /S /Span /P {document_elem} 0 R /K 0 >>"
+    )
+    doc.pdf.set(
+        document_elem,
+        f"<< /Type /StructElem /S /Document /P {tree_root} 0 R"
+        f" /K [{p_elem} 0 R {form_a_elem} 0 R {form_b_elem} 0 R] >>",
+    )
+    parent_tree = doc.pdf.add(
+        f"<< /Nums [0 [{p_elem} 0 R] 1 [{form_a_elem} 0 R] 2 [{form_b_elem} 0 R]] >>"
+    )
+    doc.pdf.set(
+        tree_root,
+        f"<< /Type /StructTreeRoot /K {document_elem} 0 R /ParentTree {parent_tree} 0 R"
+        " /ParentTreeNextKey 3 >>",
+    )
+
+    form_b = doc.pdf.add_stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /StructParents 2 /Resources << >>",
+        (
+            f"/Span <</MCID 0 /Alt {pdf_string(ALT_TEXT_SECRET)}>> BDC\n"
+            "0.8 0.3 0.2 rg 440 640 30 20 re f\n"
+            "EMC\n"
+        ).encode("latin-1"),
+    )
+    prop_a = doc.pdf.add(f"<< /MCID 0 /ActualText {pdf_string(ALT_TEXT_SECRET)} >>")
+    form_a = doc.pdf.add_stream(
+        f"/Type /XObject /Subtype /Form /BBox [0 0 612 792] /StructParents 1"
+        f" /Resources << /Properties << /FPA {prop_a} 0 R >> /XObject << /FmB {form_b} 0 R >> >>",
+        (
+            "/Span /FPA BDC\n"
+            "0.2 0.6 0.3 rg 400 640 30 20 re f\n"
+            "EMC\n"
+            "q /FmB Do Q\n"
+        ).encode("latin-1"),
+    )
+
+    doc.set_page(0, Page(
+        extra_content=(
+            "/P <</MCID 0>> BDC\n"
+            "BT /F1 18 Tf 72 700 Td (Nested forms page one) Tj ET\n"
+            f"BT /F1 18 Tf 72 650 Td {pdf_string(ALT_TEXT_SECRET)} Tj ET\n"
+            "EMC\n"
+            "q /FmA Do Q\n"
+        ).encode("latin-1"),
+        resources=f"/XObject << /FmA {form_a} 0 R >> ",
+        extra=" /StructParents 0",
+    ))
+    doc.catalog_extra = f" /StructTreeRoot {tree_root} 0 R /MarkInfo << /Marked true >>"
+    return doc.build()
+
+
+def benign_alt_text_mixed() -> bytes:
+    """One tagged page combining inline BDC /ActualText, named /Properties /Alt, and StructElem /Alt (ADR 0038, #803)."""
+    doc = Document("alt-text-mixed")
+    doc.reserve_pages(1)
+    tree_root = doc.pdf.reserve()
+    document_elem = doc.pdf.reserve()
+    span_inline = doc.pdf.add(
+        f"<< /Type /StructElem /S /Span /P {document_elem} 0 R /Pg {doc.page_nums[0]} 0 R /K 0 >>"
+    )
+    fig_named = doc.pdf.add(
+        f"<< /Type /StructElem /S /Figure /P {document_elem} 0 R /Pg {doc.page_nums[0]} 0 R /K 1 >>"
+    )
+    fig_struct = doc.pdf.add(
+        f"<< /Type /StructElem /S /Figure /P {document_elem} 0 R /Pg {doc.page_nums[0]} 0 R /K 2"
+        f" /Alt {pdf_string(ALT_TEXT_SECRET)} >>"
+    )
+    doc.pdf.set(
+        document_elem,
+        f"<< /Type /StructElem /S /Document /P {tree_root} 0 R"
+        f" /K [{span_inline} 0 R {fig_named} 0 R {fig_struct} 0 R] >>",
+    )
+    parent_tree = doc.pdf.add(
+        f"<< /Nums [0 [{span_inline} 0 R {fig_named} 0 R {fig_struct} 0 R]] >>"
+    )
+    doc.pdf.set(
+        tree_root,
+        f"<< /Type /StructTreeRoot /K {document_elem} 0 R /ParentTree {parent_tree} 0 R"
+        " /ParentTreeNextKey 1 >>",
+    )
+
+    prop_mc1 = doc.pdf.add(f"<< /MCID 1 /Alt {pdf_string(ALT_TEXT_SECRET)} >>")
+    doc.set_page(0, Page(
+        extra_content=(
+            "BT /F1 18 Tf 72 700 Td (Mixed alt text page one) Tj ET\n"
+            f"/Span <</MCID 0 /ActualText {pdf_string(ALT_TEXT_SECRET)}>> BDC\n"
+            f"BT /F1 18 Tf 72 650 Td {pdf_string(ALT_TEXT_SECRET)} Tj ET\n"
+            "EMC\n"
+            "/Figure /MC1 BDC\n"
+            "0.2 0.6 0.3 rg 400 640 30 20 re f\n"
+            "EMC\n"
+            "/Figure <</MCID 2>> BDC\n"
+            "0.2 0.4 0.8 rg 440 640 30 20 re f\n"
+            "EMC\n"
+        ).encode("latin-1"),
+        resources=f"/Properties << /MC1 {prop_mc1} 0 R >> ",
+        extra=" /StructParents 0",
+    ))
+    doc.catalog_extra = f" /StructTreeRoot {tree_root} 0 R /MarkInfo << /Marked true >>"
     return doc.build()
 
 
@@ -2948,6 +3130,82 @@ def benign_layers_empty_ocgs() -> bytes:
     return doc.build()
 
 
+def _pdf_utf16be(text: str) -> str:
+    return "<FEFF" + text.encode("utf-16-be").hex().upper() + ">"
+
+
+def benign_layers_panel() -> bytes:
+    """One page covering layer UI entries and hidden OCGs (#442):
+    a label, nested visible & hidden checkboxes, a 2-option radio group, a locked layer,
+    a Traditional Chinese name, a control-character name, an over-length name (>200 chars),
+    and a default-hidden OCG omitted from /Order."""
+    doc = Document("layers-panel")
+    doc.reserve_pages(1)
+    ocg_visible = doc.pdf.add("<< /Type /OCG /Name (Visible Layer) >>")
+    ocg_hidden = doc.pdf.add("<< /Type /OCG /Name (Hidden Layer) >>")
+    ocg_radio_a = doc.pdf.add("<< /Type /OCG /Name (Radio Option A) >>")
+    ocg_radio_b = doc.pdf.add("<< /Type /OCG /Name (Radio Option B) >>")
+    ocg_locked = doc.pdf.add("<< /Type /OCG /Name (Locked Layer) >>")
+    ocg_cjk = doc.pdf.add(f"<< /Type /OCG /Name {_pdf_utf16be('中文圖層')} >>")
+    ocg_ctrl = doc.pdf.add(f"<< /Type /OCG /Name {_pdf_utf16be('Ctrl\x07\x1f\r\n\u202eName')} >>")
+    ocg_long = doc.pdf.add(f"<< /Type /OCG /Name ({'L' * 260}) >>")
+    ocg_unlisted_hidden = doc.pdf.add("<< /Type /OCG /Name (Unlisted Hidden) >>")
+
+    all_ocgs = (
+        f"{ocg_visible} 0 R {ocg_hidden} 0 R {ocg_radio_a} 0 R {ocg_radio_b} 0 R "
+        f"{ocg_locked} 0 R {ocg_cjk} 0 R {ocg_ctrl} 0 R {ocg_long} 0 R {ocg_unlisted_hidden} 0 R"
+    )
+    off_ocgs = f"{ocg_hidden} 0 R {ocg_radio_b} 0 R {ocg_unlisted_hidden} 0 R"
+    order = (
+        f"(Layers Group) [{ocg_visible} 0 R {ocg_hidden} 0 R] "
+        f"{ocg_radio_a} 0 R {ocg_radio_b} 0 R {ocg_locked} 0 R "
+        f"{ocg_cjk} 0 R {ocg_ctrl} 0 R {ocg_long} 0 R"
+    )
+    doc.catalog_extra = (
+        f" /OCProperties << /OCGs [{all_ocgs}]"
+        f" /D << /BaseState /ON /OFF [{off_ocgs}]"
+        f" /Order [{order}]"
+        f" /RBGroups [[{ocg_radio_a} 0 R {ocg_radio_b} 0 R]]"
+        f" /Locked [{ocg_locked} 0 R] >> >>"
+    )
+    extra_content = (
+        b"q /OC /OCVis BDC\n"
+        b"0 0 1 rg 100 350 180 180 re f\n"
+        b"0 0 0 rg BT /F1 14 Tf 100 560 Td (VisibleLayerText) Tj ET\n"
+        b"EMC Q\n"
+        b"q /OC /OCHid BDC\n"
+        b"1 0 0 rg 320 350 180 180 re f\n"
+        b"0 0 0 rg BT /F1 14 Tf 320 560 Td (HiddenLayerSecretText) Tj ET\n"
+        b"EMC Q\n"
+        b"q /OC /OCRadA BDC\n"
+        b"0 0.7 0 rg 100 120 120 120 re f\n"
+        b"EMC Q\n"
+        b"q /OC /OCRadB BDC\n"
+        b"1 0.8 0 rg 260 120 120 120 re f\n"
+        b"EMC Q\n"
+        b"q /OC /OCLock BDC\n"
+        b"0.4 0.4 0.4 rg 420 120 80 80 re f\n"
+        b"EMC Q\n"
+        b"q /OC /OCUnl BDC\n"
+        b"0.8 0 0.8 rg 100 600 80 40 re f\n"
+        b"0 0 0 rg BT /F1 14 Tf 100 660 Td (UnlistedHiddenSecret) Tj ET\n"
+        b"EMC Q\n"
+    )
+    doc.set_page(
+        0,
+        Page(
+            lines=[(72, 720, 20, "Document with layers panel fixture.")],
+            extra_content=extra_content,
+            resources=(
+                f"/Properties << /OCVis {ocg_visible} 0 R /OCHid {ocg_hidden} 0 R "
+                f"/OCRadA {ocg_radio_a} 0 R /OCRadB {ocg_radio_b} 0 R "
+                f"/OCLock {ocg_locked} 0 R /OCUnl {ocg_unlisted_hidden} 0 R >> "
+            ),
+        ),
+    )
+    return doc.build()
+
+
 RECOGNISED_TEXT_LAYER_WORDS = [
     "Recognised text layer test",
     "Hel1o W0rld",
@@ -2983,6 +3241,175 @@ def benign_recognised_text_layer() -> bytes:
         ),
     )
     return doc.build()
+
+
+def benign_accessibility_pass() -> bytes:
+    """21-page tagged PDF that passes all ten accessibility checks (#834)."""
+    doc = Document("accessibility-pass")
+    page_nums = doc.reserve_pages(21)
+
+    widget = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /TU (Full name)"
+        f" /Rect [72 640 240 660] /P {page_nums[0]} 0 R /DA (/F1 12 Tf 0 g) >>"
+    )
+    acroform = doc.pdf.add(
+        f"<< /Fields [{widget} 0 R] /DR << /Font << /F1 {doc.font} 0 R >> >> /DA (/F1 12 Tf 0 g) >>"
+    )
+
+    for i in range(21):
+        if i == 0:
+            doc.set_page(
+                i,
+                Page(
+                    lines=[(72, 720, 16, "Accessible PDF sample (all checks pass)")],
+                    annots=[widget],
+                    extra=" /Tabs /S",
+                ),
+            )
+        else:
+            doc.set_page(i, Page(lines=[(72, 720, 14, f"Accessible page {i + 1} of 21")]))
+
+    fig = doc.pdf.add(
+        f"<< /Type /StructElem /S /Figure /Pg {page_nums[0]} 0 R /Alt (Sample diagram) >>"
+    )
+    th = doc.pdf.add(f"<< /Type /StructElem /S /TH /Pg {page_nums[0]} 0 R >>")
+    tr = doc.pdf.add(f"<< /Type /StructElem /S /TR /K [{th} 0 R] >>")
+    table = doc.pdf.add(
+        f"<< /Type /StructElem /S /Table /Pg {page_nums[0]} 0 R /K [{tr} 0 R] >>"
+    )
+    root_elem = doc.pdf.add(
+        f"<< /Type /StructElem /S /Document /K [{fig} 0 R {table} 0 R] >>"
+    )
+    struct_root = doc.pdf.add(f"<< /Type /StructTreeRoot /K {root_elem} 0 R >>")
+
+    outlines = doc.pdf.reserve()
+    first_bm = doc.pdf.add(
+        f"<< /Title (Introduction) /Parent {outlines} 0 R /Dest [{page_nums[0]} 0 R /Fit] >>"
+    )
+    doc.pdf.set(
+        outlines,
+        f"<< /Type /Outlines /First {first_bm} 0 R /Last {first_bm} 0 R /Count 1 >>",
+    )
+
+    doc.catalog_extra = (
+        f" /StructTreeRoot {struct_root} 0 R"
+        " /MarkInfo << /Marked true >>"
+        " /Lang (zh-TW)"
+        " /ViewerPreferences << /DisplayDocTitle true >>"
+        f" /Outlines {outlines} 0 R"
+        f" /AcroForm {acroform} 0 R"
+    )
+    info = doc.pdf.add("<< /Title (Accessible Sample Document) >>")
+    return doc.build(info=info)
+
+
+def benign_accessibility_fail() -> bytes:
+    """21-page encrypted PDF (no open password) that fails all ten accessibility checks (#834)."""
+    name = "accessibility-fail-restricted"
+    permissions = ALL_PERMISSIONS & ~PERM_ACCESSIBILITY
+    stream = DeterministicBytes(f"Pdf-reader corpus {name}".encode("ascii"))
+    file_key = stream.take(32)
+    user_validation, user_key_salt = stream.take(8), stream.take(8)
+    owner_validation, owner_key_salt = stream.take(8), stream.take(8)
+    user_password = b""
+    owner_password = b"owner"
+    u_value = r6_hash(user_password, user_validation, b"") + user_validation + user_key_salt
+    ue_value = aes_cbc_encrypt(r6_hash(user_password, user_key_salt, b""), bytes(16), file_key)
+    o_value = r6_hash(owner_password, owner_validation, u_value) + owner_validation + owner_key_salt
+    oe_value = aes_cbc_encrypt(r6_hash(owner_password, owner_key_salt, u_value), bytes(16), file_key)
+    perms_block = permissions.to_bytes(4, "little", signed=True) + b"\xff" * 4 + b"Tadb" + stream.take(4)
+    perms_value = aes_cbc_encrypt(file_key, bytes(16), perms_block)
+
+    def enc_bytes(plain: bytes) -> bytes:
+        iv = stream.take(16)
+        return iv + aes_cbc_encrypt(file_key, iv, pkcs7_pad(plain))
+
+    doc = Document(name)
+    page_nums = doc.reserve_pages(21)
+
+    # Page 1 (index 0): form field without /TU and page without /Tabs /S.
+    field_name_enc = hex_string(enc_bytes(b"email"))
+    widget = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Tx /T {field_name_enc}"
+        f" /Rect [72 640 240 660] /P {page_nums[0]} 0 R >>"
+    )
+    acroform = doc.pdf.add(f"<< /Fields [{widget} 0 R] >>")
+
+    # Page 2 (index 1): full-page grayscale image with no text (scan page).
+    scan_img = doc.pdf.add(
+        Pdf.stream(
+            "/Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceGray /BitsPerComponent 8",
+            enc_bytes(bytes([200] * (64 * 64))),
+        )
+    )
+
+    # Page 3 (index 2): annotation without /Tabs /S, plus figure without /Alt and table without /TH.
+    note_annot = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Text /Rect [72 600 92 620] /P {page_nums[2]} 0 R >>"
+    )
+
+    for i in range(21):
+        if i == 0:
+            plain = text_ops([(72, 720, 16, "Accessibility fail sample page 1")])
+            content = doc.pdf.add(Pdf.stream("", enc_bytes(plain)))
+            doc.pdf.set(
+                page_nums[i],
+                f"<< /Type /Page /Parent {doc.pages_root} 0 R /MediaBox [0 0 612 792]"
+                f" /Resources << /Font << /F1 {doc.font} 0 R >> >> /Contents {content} 0 R"
+                f" /Annots [{widget} 0 R] >>",
+            )
+        elif i == 1:
+            plain = b"q 612 0 0 792 0 0 cm /Im1 Do Q\n"
+            content = doc.pdf.add(Pdf.stream("", enc_bytes(plain)))
+            doc.pdf.set(
+                page_nums[i],
+                f"<< /Type /Page /Parent {doc.pages_root} 0 R /MediaBox [0 0 612 792]"
+                f" /Resources << /XObject << /Im1 {scan_img} 0 R >> >> /Contents {content} 0 R >>",
+            )
+        elif i == 2:
+            plain = text_ops([(72, 720, 14, "Accessibility fail sample page 3")])
+            content = doc.pdf.add(Pdf.stream("", enc_bytes(plain)))
+            doc.pdf.set(
+                page_nums[i],
+                f"<< /Type /Page /Parent {doc.pages_root} 0 R /MediaBox [0 0 612 792]"
+                f" /Resources << /Font << /F1 {doc.font} 0 R >> >> /Contents {content} 0 R"
+                f" /Annots [{note_annot} 0 R] /Tabs /R >>",
+            )
+        else:
+            plain = text_ops([(72, 720, 14, f"Accessibility fail sample page {i + 1}")])
+            content = doc.pdf.add(Pdf.stream("", enc_bytes(plain)))
+            doc.pdf.set(
+                page_nums[i],
+                f"<< /Type /Page /Parent {doc.pages_root} 0 R /MediaBox [0 0 612 792]"
+                f" /Resources << /Font << /F1 {doc.font} 0 R >> >> /Contents {content} 0 R >>",
+            )
+
+    # /StructTreeRoot without /MarkInfo /Marked true -> Check 1 fails, Checks 5 & 10 still inspect and fail.
+    fig = doc.pdf.add(f"<< /Type /StructElem /S /Figure /Pg {page_nums[2]} 0 R >>")
+    td = doc.pdf.add(f"<< /Type /StructElem /S /TD /Pg {page_nums[2]} 0 R >>")
+    tr = doc.pdf.add(f"<< /Type /StructElem /S /TR /K [{td} 0 R] >>")
+    table = doc.pdf.add(
+        f"<< /Type /StructElem /S /Table /Pg {page_nums[2]} 0 R /K [{tr} 0 R] >>"
+    )
+    root_elem = doc.pdf.add(
+        f"<< /Type /StructElem /S /Document /K [{fig} 0 R {table} 0 R] >>"
+    )
+    struct_root = doc.pdf.add(f"<< /Type /StructTreeRoot /K {root_elem} 0 R >>")
+
+    doc.catalog_extra = (
+        f" /StructTreeRoot {struct_root} 0 R"
+        " /MarkInfo << /Marked false >>"
+        f" /AcroForm {acroform} 0 R"
+    )
+    encrypt = doc.pdf.add(
+        "<< /Filter /Standard /V 5 /R 6 /Length 256"
+        " /CF << /StdCF << /Type /CryptFilter /CFM /AESV3 /AuthEvent /DocOpen /Length 32 >> >>"
+        " /StmF /StdCF /StrF /StdCF"
+        f" /O {hex_string(o_value)} /U {hex_string(u_value)}"
+        f" /OE {hex_string(oe_value)} /UE {hex_string(ue_value)}"
+        f" /P {permissions} /Perms {hex_string(perms_value)} /EncryptMetadata true >>"
+    )
+    return doc.build(encrypt=encrypt)
 
 
 @dataclass
@@ -3102,6 +3529,25 @@ SAMPLES = [
            f"Opens; 2 pages. Once page two is deleted and the document saved, the file has neither "
            f"'{TAGGED_ALT_TEXT}' nor '{TAGGED_PAGE_TWO_VALUE}' (#138), and still has page one's paragraph and "
            f"field.", 2, text=["Tagged page one", "Tagged page two"]),
+    Sample("benign/alt-text-shared-form.pdf", benign_alt_text_shared_form,
+           f"Two tagged pages drawing the same Form XObject with inline /ActualText '{ALT_TEXT_SECRET}', "
+           f"plus '{ALT_TEXT_SECRET}' in page one's visible text (ADR 0038, #803).",
+           f"Opens; 2 pages. Redacting '{ALT_TEXT_SECRET}' on page one instances page one's copy of the form "
+           f"without the secret while page two's untouched form keeps its inline /ActualText, so the post-save "
+           f"check reports places=0 and alt_text_places>0.", 2,
+           text=["Shared form page one", ALT_TEXT_SECRET, "Shared form page two"]),
+    Sample("benign/alt-text-nested-forms.pdf", benign_alt_text_nested_forms,
+           f"One tagged page drawing Form A (named /Properties /ActualText '{ALT_TEXT_SECRET}') which draws "
+           f"Form B (inline BDC /Alt '{ALT_TEXT_SECRET}'), plus '{ALT_TEXT_SECRET}' in visible text (ADR 0038, #803).",
+           f"Opens; 1 page. Redacting '{ALT_TEXT_SECRET}' removes visible text and both nested-form alt texts "
+           f"so no stream or string retains '{ALT_TEXT_SECRET}' and the post-save check reports 0 / 0 / false.", 1,
+           text=["Nested forms page one", ALT_TEXT_SECRET]),
+    Sample("benign/alt-text-mixed.pdf", benign_alt_text_mixed,
+           f"One tagged page combining inline BDC /ActualText, named /Properties /Alt, and StructElem /Alt "
+           f"all carrying '{ALT_TEXT_SECRET}', plus '{ALT_TEXT_SECRET}' in visible text (ADR 0038, #803).",
+           f"Opens; 1 page. Redacting '{ALT_TEXT_SECRET}' strips all three alt-text forms so no stream or "
+           f"string retains '{ALT_TEXT_SECRET}' and the post-save check reports 0 / 0 / false.", 1,
+           text=["Mixed alt text page one", ALT_TEXT_SECRET]),
     Sample("benign/signed.pdf", benign_signed,
            "Signed (adbe.pkcs7.detached, SHA-256, RSA-2048) with the corpus's self-signed test certificate. The "
            "key is derived from a fixed seed in generate.py, so anyone can re-create it: never trust it.",
@@ -3207,12 +3653,27 @@ SAMPLES = [
            "One page with /OCProperties /OCGs as an empty array (#703).",
            "Opens; reported as having no layers.",
            1, text=["Document with empty OCGs array."]),
+    Sample("benign/layers-panel.pdf", benign_layers_panel,
+           "One page with visible, hidden, radio-group, locked, CJK, control-char, long, and unlisted hidden layers (#442).",
+           "Opens with 3 default-hidden layers (1 unlisted); toggling updates rendering without modifying the file.",
+           1, text=["Document with layers panel fixture.", "VisibleLayerText"]),
     Sample("benign/recognised-text-layer.pdf", benign_recognised_text_layer,
            "One page with 3 Tr invisible text plus same-box 0 Tr visible text, 7 Tr clip text, alpha-0 text, "
            "an overlapping link and a sticky note (#749).",
            "Opens; correcting the 3 Tr word leaves visible, clipped, alpha-0 text, link and note intact "
            "and keeps the page pixel-identical.",
            1, text=RECOGNISED_TEXT_LAYER_WORDS),
+    Sample("benign/accessibility-pass.pdf", benign_accessibility_pass,
+           "21-page tagged PDF with title, /DisplayDocTitle, /Lang, bookmarks, figure /Alt, table /TH, "
+           "form field /TU, /Tabs /S, extractable text, and unrestricted permissions (#834).",
+           "Opens; all ten read-only accessibility checks pass.",
+           21, text=["Accessible PDF sample (all checks pass)"]),
+    Sample("benign/accessibility-fail-restricted.pdf", benign_accessibility_fail,
+           "21-page AES-256 PDF (no open password, /P bit 10 cleared) with /MarkInfo /Marked false, "
+           "no title, no /Lang, scan page 2, /Figure without /Alt on page 3, no bookmarks, "
+           "form field without /TU on page 1, wrong /Tabs on pages 1 and 3, and /Table without /TH on page 3 (#834).",
+           "Opens without password; all ten read-only accessibility checks fail with exact counts and page numbers.",
+           21, text=["Accessibility fail sample page 1", "Accessibility fail sample page 3"]),
     # malicious
     Sample("malicious/js-document-level.pdf", malicious_js_document, "Document-level JavaScript in the names tree.",
            "No script runs; finding reported.", 1, ["javaScript"]),

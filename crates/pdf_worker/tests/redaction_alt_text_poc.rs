@@ -6,8 +6,9 @@
 //!   `/Pages /Resources`:
 //!   - Object-level scenarios (A2, A4, A5, A7) assert that alternate text is removed by
 //!     `crates/pdf_worker/src/engine/redaction_alt_text.rs`.
-//!   - Inline dictionary scenarios (A1a, A1b, A1c, A3, A6) still lock down current MuPDF behavior
-//!     until the MuPDF content-filter fork PR lands.
+//!   - Inline dictionary scenarios (A1a, A1b, A1c, A3, A6) assert that alternate text is removed
+//!     by MuPDF's content filter while the page is redacted (the fork's
+//!     `remove_marked_content_alt_text`, on in the worker's `APPLY`), while `/MCID` stays.
 //! - Part B verifies worker redaction on every object-level scenario against qpdf, unchanged page
 //!   text extraction, unchanged structure tree shape, preservation of non-alt keys (`/MCID`,
 //!   `/Lang`, `/OC0`), shared inherited `/Properties`, revert, fail-closed limits, cycles, and
@@ -56,6 +57,7 @@ const OPTIONS: PdfRedactOptions = PdfRedactOptions {
     image_method: PdfRedactImageMethod::Pixels,
     line_art: PdfRedactLineArtMethod::RemoveIfTouched,
     text: PdfRedactTextMethod::Remove,
+    remove_marked_content_alt_text: true,
 };
 
 fn has(bytes: &[u8], needle: &str) -> bool {
@@ -112,8 +114,9 @@ fn worker_redact_and_save(pdf: &[u8]) -> (Vec<u8>, u32) {
     (out, check.places)
 }
 
-/// Applies raw MuPDF redaction on page 0 without the worker's alt-text stripping, for comparing
-/// extracted text and proving that MuPDF alone leaves the secret behind in object-level alt text.
+/// Applies raw MuPDF redaction on page 0 without the worker's object-level alt-text stripping, for
+/// comparing extracted text and proving that MuPDF alone leaves the secret behind in object-level
+/// alt text (its content filter removes only the inline alt text, see `OPTIONS`).
 fn raw_mupdf_redact_and_save(pdf: &[u8]) -> Vec<u8> {
     let doc = MuPdfDocument::from_bytes(pdf).expect("open mupdf");
     {
@@ -358,9 +361,9 @@ fn pdf_two_pages_shared_inherited_properties() -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a1a_inline_bdc_actual_text_stays_after_redaction() {
+fn a1a_inline_bdc_actual_text_is_removed_after_redaction() {
     let (bytes, places) = worker_redact_and_save(&pdf_inline_bdc("ActualText"));
-    assert_eq!(places, 0, "B2-20 currently misses inline /ActualText");
+    assert_eq!(places, 0);
     let reopened = WorkerPdfDocument::from_bytes(&bytes).expect("reopen worker");
     let text = text_of_worker(&reopened, 0);
     assert!(!text.contains(SECRET), "visible text removed: {text}");
@@ -369,16 +372,19 @@ fn a1a_inline_bdc_actual_text_stays_after_redaction() {
     let mu = MuPdfDocument::from_bytes(&bytes).expect("reopen mupdf");
     let stream = content_text(&mu.load_pdf_page(0).expect("page"));
     assert!(
-        stream.contains("/ActualText") && stream.contains(SECRET),
-        "inline /ActualText stays in rewritten stream: {stream}"
+        stream.contains("/Span<</MCID 0>>BDC") && !stream.contains(SECRET),
+        "inline /ActualText removed from the rewritten stream, /MCID kept: {stream}"
     );
-    assert!(has(&bytes, SECRET));
+    assert!(
+        !has(&bytes, SECRET),
+        "secret must not remain in saved bytes"
+    );
 }
 
 #[test]
-fn a1b_inline_bdc_alt_stays_after_redaction() {
+fn a1b_inline_bdc_alt_is_removed_after_redaction() {
     let (bytes, places) = worker_redact_and_save(&pdf_inline_bdc("Alt"));
-    assert_eq!(places, 0, "B2-20 currently misses inline /Alt");
+    assert_eq!(places, 0);
     let reopened = WorkerPdfDocument::from_bytes(&bytes).expect("reopen worker");
     let text = text_of_worker(&reopened, 0);
     assert!(!text.contains(SECRET), "visible text removed: {text}");
@@ -387,16 +393,19 @@ fn a1b_inline_bdc_alt_stays_after_redaction() {
     let mu = MuPdfDocument::from_bytes(&bytes).expect("reopen mupdf");
     let stream = content_text(&mu.load_pdf_page(0).expect("page"));
     assert!(
-        stream.contains("/Alt") && stream.contains(SECRET),
-        "inline /Alt stays in rewritten stream: {stream}"
+        stream.contains("/Span<</MCID 0>>BDC") && !stream.contains(SECRET),
+        "inline /Alt removed from the rewritten stream, /MCID kept: {stream}"
     );
-    assert!(has(&bytes, SECRET));
+    assert!(
+        !has(&bytes, SECRET),
+        "secret must not remain in saved bytes"
+    );
 }
 
 #[test]
-fn a1c_inline_bdc_expansion_stays_after_redaction() {
+fn a1c_inline_bdc_expansion_is_removed_after_redaction() {
     let (bytes, places) = worker_redact_and_save(&pdf_inline_bdc("E"));
-    assert_eq!(places, 0, "B2-20 currently misses inline /E");
+    assert_eq!(places, 0);
     let reopened = WorkerPdfDocument::from_bytes(&bytes).expect("reopen worker");
     let text = text_of_worker(&reopened, 0);
     assert!(!text.contains(SECRET), "visible text removed: {text}");
@@ -405,10 +414,13 @@ fn a1c_inline_bdc_expansion_stays_after_redaction() {
     let mu = MuPdfDocument::from_bytes(&bytes).expect("reopen mupdf");
     let stream = content_text(&mu.load_pdf_page(0).expect("page"));
     assert!(
-        stream.contains("/E") && stream.contains(SECRET),
-        "inline /E stays in rewritten stream: {stream}"
+        stream.contains("/Span<</MCID 0>>BDC") && !stream.contains(SECRET),
+        "inline /E removed from the rewritten stream, /MCID kept: {stream}"
     );
-    assert!(has(&bytes, SECRET));
+    assert!(
+        !has(&bytes, SECRET),
+        "secret must not remain in saved bytes"
+    );
 }
 
 #[test]
@@ -446,12 +458,9 @@ fn a2_named_properties_alt_text_is_removed_after_redaction() {
 }
 
 #[test]
-fn a3_form_xobject_inline_bdc_actual_text_stays_after_redaction() {
+fn a3_form_xobject_inline_bdc_actual_text_is_removed_after_redaction() {
     let (bytes, places) = worker_redact_and_save(&pdf_form_xobject_inline_bdc());
-    assert_eq!(
-        places, 0,
-        "B2-20 currently misses inline /ActualText inside Form XObject"
-    );
+    assert_eq!(places, 0);
     let reopened = WorkerPdfDocument::from_bytes(&bytes).expect("reopen worker");
     let text = text_of_worker(&reopened, 0);
     assert!(
@@ -476,10 +485,15 @@ fn a3_form_xobject_inline_bdc_actual_text_stays_after_redaction() {
     let form_stream =
         String::from_utf8_lossy(&form.read_stream().expect("form stream")).into_owned();
     assert!(
-        form_stream.contains("/ActualText") && form_stream.contains(SECRET),
-        "inline /ActualText stays in rewritten Form XObject stream: {form_stream}"
+        form_stream.contains("/Span<</MCID 0>>BDC")
+            && !form_stream.contains("/ActualText")
+            && !form_stream.contains(SECRET),
+        "inline /ActualText removed from the rewritten Form XObject stream: {form_stream}"
     );
-    assert!(has(&bytes, SECRET));
+    assert!(
+        !has(&bytes, SECRET),
+        "secret must not remain in saved bytes"
+    );
 }
 
 #[test]
@@ -566,9 +580,9 @@ fn a5_tagged_vector_figure_alt_is_removed_after_redaction() {
 }
 
 #[test]
-fn a6_inline_dp_actual_text_stays_after_redaction() {
+fn a6_inline_dp_actual_text_is_removed_after_redaction() {
     let (bytes, places) = worker_redact_and_save(&pdf_inline_dp());
-    assert_eq!(places, 0, "B2-20 currently misses inline DP /ActualText");
+    assert_eq!(places, 0);
     let reopened = WorkerPdfDocument::from_bytes(&bytes).expect("reopen worker");
     let text = text_of_worker(&reopened, 0);
     assert!(!text.contains(SECRET), "visible text removed: {text}");
@@ -577,10 +591,13 @@ fn a6_inline_dp_actual_text_stays_after_redaction() {
     let mu = MuPdfDocument::from_bytes(&bytes).expect("reopen mupdf");
     let stream = content_text(&mu.load_pdf_page(0).expect("page"));
     assert!(
-        stream.contains("/ActualText") && stream.contains(SECRET) && stream.contains("DP"),
-        "inline DP /ActualText stays in rewritten stream: {stream}"
+        stream.contains("/Span<<>>DP") && !stream.contains(SECRET),
+        "inline DP /ActualText removed from the rewritten stream, the DP kept: {stream}"
     );
-    assert!(has(&bytes, SECRET));
+    assert!(
+        !has(&bytes, SECRET),
+        "secret must not remain in saved bytes"
+    );
 }
 
 #[test]
@@ -1540,13 +1557,14 @@ fn pdf_two_pages_shared_form() -> Vec<u8> {
 
 #[test]
 fn c_inspect_rewritten_content_streams() {
-    // 1. Scenarios 1a, 1b, 1c: tight dictionary formatting without spaces around << >> /Key (Val).
+    // 1. Scenarios 1a, 1b, 1c: tight dictionary formatting without spaces around << >>, and the
+    // alternate text key gone.
     for key in ["ActualText", "Alt", "E"] {
         let (bytes, _) = worker_redact_and_save(&pdf_inline_bdc(key));
         let mu = MuPdfDocument::from_bytes(&bytes).expect("reopen");
         let stream = content_text(&mu.load_pdf_page(0).expect("page"));
         assert!(
-            stream.contains(&format!("/Span<</MCID 0/{key}({SECRET})>>BDC EMC")),
+            stream.contains("/Span<</MCID 0>>BDC EMC"),
             "unexpected rewritten BDC stream for {key}: {stream}"
         );
     }
@@ -1596,7 +1614,7 @@ fn c_inspect_rewritten_content_streams() {
         "MuPDF copies /Fm1 into a new indirect object even on a single-page document"
     );
     assert!(
-        after_fm1_stream.contains(&format!("/Span<</MCID 0/ActualText({SECRET})>>BDC")),
+        after_fm1_stream.contains("/Span<</MCID 0>>BDC") && !after_fm1_stream.contains(SECRET),
         "unexpected rewritten Form XObject stream: {after_fm1_stream}"
     );
 
@@ -1643,12 +1661,12 @@ fn c_inspect_rewritten_content_streams() {
         "MuPDF instances Form XObjects (instance_forms=1) so page 1 gets a new Form XObject"
     );
 
-    // 4. Scenario 6 (DP): tight formatting without spaces around << >> /ActualText (Val).
+    // 4. Scenario 6 (DP): its only key was the alternate text, so an empty property list stays.
     let (dp_bytes, _) = worker_redact_and_save(&pdf_inline_dp());
     let dp_mu = MuPdfDocument::from_bytes(&dp_bytes).expect("reopen dp");
     let dp_stream = content_text(&dp_mu.load_pdf_page(0).expect("page"));
     assert!(
-        dp_stream.contains(&format!("/Span<</ActualText({SECRET})>>DP")),
+        dp_stream.contains("/Span<<>>DP"),
         "unexpected rewritten DP stream: {dp_stream}"
     );
 

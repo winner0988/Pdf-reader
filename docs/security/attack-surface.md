@@ -24,7 +24,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 邊界 | 不可信的一方 | 通道 | 主要的防線 |
 |---|---|---|---|
-| WebView → 主行程 | 前端頁面（假設可能被注入程式碼） | Tauri IPC（`ipc:`、`http://ipc.localhost`） | capability 只開放 app 自己的 116 個命令（§4）；每個命令檢查參數（§1）；前端只拿得到代號，拿不到路徑 |
+| WebView → 主行程 | 前端頁面（假設可能被注入程式碼） | Tauri IPC（`ipc:`、`http://ipc.localhost`） | capability 只開放 app 自己的 119 個命令（§4）；每個命令檢查參數（§1）；前端只拿得到代號，拿不到路徑 |
 | worker → 主行程 | `pdf_worker`（假設已被惡意檔案控制） | worker 標準輸入、輸出上的 postcard frame，每個 ≤ `MAX_FRAME_BYTES`（80 MiB） | 沙盒（§2.1）；每個回應都先驗證（§2.2）；逾時 |
 | 檔案 → worker | PDF 與其他要讀的檔案 | 主行程開好的唯讀檔案代號，或主行程讀好的位元組 | 沙盒；程式庫見 §2.3 |
 | 檔案 → 主行程 | app 資料夾的檔案；使用者匯入的語言資料、字型、`.pfx` | 主行程自己讀 | 大小上限與格式檢查（§3） |
@@ -38,7 +38,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 3. 寫到使用者的檔案時，先寫同一個資料夾裡新建的暫存檔，寫完（存檔還要再檢查）才改名取代。批次只寫新的檔名，不取代任何檔案（§6）。
 4. 只有 `src-tauri/src/update_check.rs` 會連網，而且只在使用者按「檢查更新」時（ADR 0009，§5）。
 
-## 1. 前端能呼叫的命令（116 個）
+## 1. 前端能呼叫的命令（119 個）
 
 - **數目一致**：`generate_handler!`、`src-tauri/build.rs` 的 `AppManifest::commands`、`src-tauri/capabilities/main.json` 的 `allow-*` 都是同樣的 108 個（整理時以 diff 確認）。CI 的 `scripts/ci/check-security-config.mjs` 檢查前兩者一致，也檢查 capability 只用它允許清單裡的權限。每個權限的用途寫在那份允許清單裡，下表不再重複。
 - **自由文字**：沒有命令接受路徑或 URI。會帶自由文字的只有這些參數：密碼、剪貼簿的文字、搜尋字串、個資的關鍵字、註解與文字方塊的文字、表單欄位的值、書籤標題、浮水印與頁面標記的文字、簽章的理由、朗讀的純文字與語音代號、設定、OCR 語言代碼。
@@ -63,13 +63,15 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `close_tab` | 關閉分頁，結束它的 worker | 分頁代號 | 清掉文字比較的快取 | `tabs.spec.ts` |
 | `set_active_tab` | 視窗顯示哪個分頁（給視窗標題用） | 分頁代號 | — | `tabs.spec.ts` |
 
-### 1.2 閱讀（17 個）
+### 1.2 閱讀（20 個）
 
 | 命令 | 做什麼 | 主行程的檢查與上限 | 對話框、寫入、行程 | 測試 |
 |---|---|---|---|---|
 | `render_page` | 渲染一頁，或一頁的一塊 | `RenderPageArgs`：`check_scale`（0.01–64）、`check_page_index`；區塊每邊 ≤ 8192 px、總像素 ≤ 4096²、座標在 2²⁰ 以內 | `Render`、`RenderRegion` | `viewer.spec.ts`、`thumbnails.spec.ts`；`documents.rs`（`regions_render_at_the_requested_scale`）；worker `isolation.rs`（`memory_limit_contains_a_huge_render`） |
 | `cancel` | 以請求代號取消排隊或進行中的工作（渲染、搜尋、匯出、批次、索引搜尋） | 請求代號 | 只在主行程裡取消；worker 的 `Cancel` 目前沒有送出（§2） | `retry-open-and-cancel.spec.ts`；`render.rs`（`queued_requests_can_be_cancelled`）；`search.rs`（`cancelling_stops_before_the_next_page`、`cancel_marks_only_running_searches`）；`batch.rs`（`a_batch_is_known_until_it_ends_and_can_be_stopped`）；`Exports::cancel`（`export.rs`）無單元測試，由 `retry-open-and-cancel.spec.ts` 測試；前端的單元測試 |
 | `get_outline` | 讀目錄（已檢查過） | 文件代號 | `GetOutline` | `outline-edit.spec.ts`；worker `outline.rs` |
+| `get_layers` | 讀圖層清單與不在 `/Order` 裡的隱藏圖層數目（B5-05、#442） | 文件代號；回應過 `LayersResult::validate`（≤ `MAX_LAYERS` 1000 項、名稱 ≤ `MAX_LAYER_NAME_CHARS` 200 字且不含控制／隱藏格式字元、深度 ≤ `MAX_LAYER_DEPTH` 64） | `GetLayers` | `layers.spec.ts`；`documents.rs`；worker `layers.rs` |
+| `toggle_layer` | 切換一個圖層在記憶體裡的顯示狀態（只改檢視、不改檔案，B5-05、#442） | `ToggleLayerArgs`：`index < MAX_LAYERS`（1000）；文件代號；切換後清該文件渲染快取 | `ToggleLayer` | `layers.spec.ts`；`documents.rs`；worker `layers.rs` |
 | `get_page_text` | 一頁的文字與每個字的位置（選取、複製） | `check_page_index` | `GetPageText` | `text.spec.ts`；worker `text.rs` |
 | `get_page_links` | 一頁的連結在哪裡、是哪一種 | `check_page_index` | `GetPageLinks` | worker `links.rs`；`links.rs` |
 | `get_page_annotations` | 一頁的註解（不含連結、表單欄位與彈出視窗） | `check_page_index` | `GetPageAnnotations` | `annotations.spec.ts`、`ink-stamps.spec.ts` |
@@ -77,6 +79,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `get_page_fields` | 一頁的表單欄位（值、選項、有沒有腳本；腳本一律不執行） | `check_page_index` | `GetPageFields` | `forms.spec.ts` |
 | `get_signatures` | 離線驗證文件的簽章 | 文件代號 | `VerifySignatures` | `signatures.spec.ts`；worker `signatures.rs` |
 | `get_redaction_summary` | 套用遮蔽會動到多少東西（只有數量） | 文件代號 | `SummariseRedactions` | `redaction.spec.ts` |
+| `check_accessibility` | 對目前文件做十項唯讀 PDF 無障礙檢查（只回狀態、數量與受限頁碼，不含文件文字；B8-04、#834） | 文件代號；回應過 `AccessibilityReport::validate`（正好 10 項、每項 ≤ `MAX_ACCESSIBILITY_PAGES` 100 頁且遞增）與頁數上限檢查 | `CheckAccessibility` | `accessibility-check.spec.ts`；`AccessibilityCheckDialog.test.tsx`；worker `accessibility.rs` |
 | `find_personal_data` | 找個資，回傳數量與遮掉一部分的預覽 | `FindPersonalDataQuery`：類別 ≤ 10 個；關鍵字只能配它的類別，不得空白，≤ 1024 bytes | `FindPersonalData` | `redaction.spec.ts`；worker `personal_data.rs` |
 | `get_attachments` | 附件清單（清理過的名稱、宣稱的大小、類型是否危險） | 文件代號 | `GetAttachments` | `attachments.spec.ts`；worker `attachments.rs` |
 | `save_attachment` | 把一個附件存到使用者選的地方；app 從不開啟附件（ADR 0025） | 附件代號必須在清單裡；目的地不得是文件自己的檔案（`same_file`），而且要可寫（`check_writable`） | 另存對話框（附件的副檔名，加 `*.*`）；worker 以只能寫的代號寫到暫存檔，再改名；加上 `Zone.Identifier`（來自網際網路） | `attachments.spec.ts`；`documents.rs`（`an_attachment_is_saved_as_it_is_and_marked_as_from_the_internet`）；`attachments.rs` |
@@ -168,7 +171,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 命令 | 做什麼 | 主行程的檢查與上限 | 對話框、寫入、行程 | 測試 |
 |---|---|---|---|---|
-| `run_batch` | 對許多檔案做同一件事：去除中繼資料、去除 EXIF、加密、浮水印、壓縮圖片、清理、頁面標記（B3-04、ADR 0024）。原檔不變 | `BatchArgs`：各操作的檢查同 §1.8 的副本；檔案 ≤ `MAX_BATCH_FILES`（500） | 浮水印圖片的開啟對話框（新的 worker 做 `PrepareStampImage`）；開啟對話框（可多選）；選資料夾。每個檔案一個新的 worker；副本用不重複的新檔名，報告以 `create_new` 建立；在背景執行，通知區有圖示 | `batch.spec.ts`；`documents.rs`（`a_batch_compresses_the_pictures_of_each_file_and_refuses_a_signed_one` 等） |
+| `run_batch` | 對許多檔案做同一件事：去除中繼資料、去除 EXIF、加密、浮水印、壓縮圖片、清理、頁面標記、辨識文字並另存為可搜尋的 PDF（B3-04、B8-03、ADR 0024）。原檔不變 | `BatchArgs`：各操作的檢查同 §1.8 的副本；`searchableCopy` 的 `language` 過 `is_language_name` 且開始前檢查為已安裝語言，單頁上限 `PAGE_MILLIS`（2 分鐘）、單檔上限 `OCR_FILE_TIMEOUT`（60 分鐘）；檔案 ≤ `MAX_BATCH_FILES`（500） | 浮水印圖片的開啟對話框（新的 worker 做 `PrepareStampImage`）；開啟對話框（可多選）；選資料夾。每個檔案一個新的 worker（`searchableCopy` 重用 `OcrLoad`/`OcrPage`/`OcrPoll`/`OcrStop`/`SearchableCopy`，送 `OcrLoad` 前再檢查語言資料）；副本用不重複的新檔名，報告以 `create_new` 建立且不含辨識文字；在背景執行，通知區有圖示 | `batch.spec.ts`；`batch.rs`；`documents.rs`（`a_batch_compresses_the_pictures_of_each_file_and_refuses_a_signed_one`、`a_batch_makes_searchable_copies_of_scanned_files_and_refuses_signed_or_text_only` 等） |
 | `create_pdf` | 把圖片、網頁、純文字、EPUB、XPS、SVG、Office 檔做成 PDF（B3-03） | 同時只跑一個（`CREATING`）；來源 ≤ `MAX_CREATE_SOURCES`（200）、每個 ≤ 64 MiB；不得存到來源檔上（`same_file`） | 開啟對話框（可多選）；另存對話框；新的 worker 以唯讀代號讀來源（`CreatePdf`） | `create-pdf.spec.ts`；worker `create_pdf.rs`；`documents.rs`；fuzz `create_pdf` |
 | `start_merge_pdfs` | 啟動一次多份合併的專用沙盒 worker（B5-03、ADR 0032） | 沒有參數；合併寫入中拒絕 | 建立新的 `WorkerHost` | `merge_pdfs.rs`；`merge-many.spec.ts` |
 | `add_merge_sources` | 選多個 PDF 加入合併清單；路徑留在主行程（B5-03、ADR 0032） | 在開啟的 handle 上檢查一般檔案、≤ `MAX_SOURCE_BYTES`（64 MiB）、合計 ≤ `MAX_SOURCES_BYTES`（128 MiB）、≤ `MAX_MERGE_SOURCES`（100 份） | 開啟對話框（`*.pdf`，可多選）；專用 worker 做 `MergeAddSource`，副本留在 worker 記憶體 | `merge_pdfs.rs`；worker `merge_many.rs`；`merge-many.spec.ts` |
@@ -270,7 +273,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | Windows CryptoAPI（`crypt.rs`） | 簽章的 CMS 與憑證；憑證鏈只用本機的快取 | Windows | 沒有：Linux 的 fuzz 跑不到（#426 只 fuzz 讀簽章欄位） |
 | jpeg-encoder 0.7.1 | 只編碼 worker 自己渲染的像素，不解析輸入 | 純 Rust（不開 `simd`） | 不需要 |
 
-### 2.4 worker 的請求（59 個）
+### 2.4 worker 的請求（62 個）
 
 除了另外註明的，請求都送到那個分頁自己的 worker（ADR 0012）。用新的 worker 的有：驗證剛簽好的副本、批次的每個檔案、`CreatePdf`、`InspectFont`、批次的浮水印圖片，以及多份合併專用 worker（`MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite`）。
 
@@ -280,11 +283,13 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `Render`、`RenderRegion` | 頁面的內容 | `engine.rs` | worker `isolation.rs`；`viewer.spec.ts` | `open_document` |
 | `RenderPng`、`RenderJpeg` | 同上，再編成 PNG 或 JPEG | `engine.rs`、`jpeg.rs` | `export.spec.ts`；`jpeg.rs` | 渲染的部分：`open_document` |
 | `GetOutline` | 目錄 | `engine/outline.rs` | worker `outline.rs` | `open_document` |
+| `GetLayers`、`ToggleLayer` | `/OCProperties` 與圖層清單（只用 `mupdf` 安全 API，無 `unsafe`）；切換只改記憶體狀態並清文字快取（B5-05、#442） | `engine/layers.rs` | worker `layers.rs`；`documents.rs`；`layers.spec.ts` | `worker_messages` |
 | `GetPageLinks` | 連結與它們的 URI | `engine.rs` | worker `links.rs` | `open_document` |
 | `GetPageAnnotations` | 註解 | `engine/annotations.rs` | worker `merge.rs`、`stamp_image.rs`、`text_box_worker.rs`；`annotations.spec.ts` | `read_document`（前兩頁，#426） |
 | `GetPageFields` | 表單欄位 | `engine/forms.rs`（沒有單元測試） | `forms.spec.ts` | `read_document`（前兩頁，#426） |
 | `VerifySignatures` | 簽章欄位、簽章字典、CMS | `engine/signatures.rs`、`signatures.rs`、`crypt.rs` | worker `signatures.rs`、`signature_poc.rs`；`signatures.spec.ts` | `read_document`（簽章欄位部分，#426） |
 | `SummariseRedactions` | 遮蔽標記會蓋到的東西 | `engine/redaction.rs` | `redaction.rs` 的單元測試；`redaction.spec.ts` | `read_document`（#426） |
+| `CheckAccessibility` | 十項唯讀 PDF 無障礙檢查（結構樹走訪受深度／節點／項目與時間上限保護，防循環，不回傳文件文字；B8-04、#834） | `engine/accessibility.rs` | `engine/accessibility.rs` 單元測試；worker `accessibility.rs`；`accessibility-check.spec.ts` | `read_document`、`worker_messages` |
 | `FindPersonalData` | 頁面文字 | `engine/personal_data.rs` | worker `personal_data.rs` | `read_document`（#426） |
 | `GetPageText` | 頁面文字 | `engine.rs`、`text_cache.rs` | worker `text.rs` | `read_document`（前兩頁，#426） |
 | `SearchPage` | 頁面文字 | `search.rs` | worker `search_cache.rs` | `open_document`（前兩頁） |
@@ -300,7 +305,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `GetOcrPageText` | 僅由主行程在套用 `EditTextLine` 前查詢該頁是否為「無自有文字且有記憶體 OCR」並取回辨識文字（`recognised: true`、≤ `MAX_OCR_EDIT_LINES` 行、≤ `MAX_PAGE_TEXT_CHARS` 字元），只讀不改（ADR 0037） | `engine/edit_text.rs` | worker `edit_scanned_text.rs`；`documents.rs` | `worker_messages` |
 | `GetTextBox` | 文字方塊註解 | `engine/text_box.rs` | worker `text_box_worker.rs` | `read_document`（前兩頁，#426） |
 | `ExportDocx` | 頁面的文字與圖片，寫成 .docx | `engine/docx.rs` | worker `docx.rs` | `open_document` |
-| `Edit` | 40 種編輯（§2.5） | `engine.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs` | `edit_document`（40 種） |
+| `Edit` | 41 種編輯（§2.5） | `engine.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs` | `edit_document`（41 種） |
 | `Revert` | 從保留的位元組重新開啟，再做一次編輯 | `engine.rs` | worker `saving.rs`、`merge.rs` | `edit_document` |
 | `Rebase` | 把剛存的檔案當成 undo 的起點；只保留位元組，不解析 | `serve.rs` | worker `saving.rs` | 不需要 |
 | `Save` | 寫出整份文件；已簽章的文件以增量更新 | `engine.rs` | worker `saving.rs`、`save_poc.rs` | `text_box_font`、`edit_document` |
@@ -328,7 +333,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `Cancel` | 主行程目前不送；worker 收到也不處理 | `serve.rs` | — | `worker_messages` |
 | `Shutdown` | 主行程目前不送（直接結束 worker）；worker 收到就結束 | `serve.rs` | `crates/ipc_contract/src/frame.rs` | `worker_messages` |
 
-### 2.5 編輯（`WorkerEdit`，40 種）
+### 2.5 編輯（`WorkerEdit`，41 種）
 
 前端送的是 `Edit`，主行程檢查後轉成 `WorkerEdit`。插入的頁面來源與文字方塊的字型子集是主行程留著的，前端不能直接給位元組。結構不正確的頁碼標籤樹在改動頁面之前由 worker 拒絕（有上限）。
 
@@ -341,7 +346,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `AddHighlight`、`SetHighlightColor` | 頁碼（`check_annotated_page`）；頁數 ≤ `MAX_HIGHLIGHT_PAGES`；四邊形不得為空、總數 ≤ `MAX_ANNOTATION_QUADS`；顏色是固定的選項 |
 | `AddNote`、`SetNoteText` | 頁碼；位置；文字過 `check_note_text` |
 | `DeleteAnnotation`、`SetAnnotationRect`、`SetPictureAngle` | 頁碼；矩形（`check_annotation_rect`）；角度（`check_angle`） |
-| `SetFieldValue`、`FlattenForm` | 頁碼；值過 `check_field_value` |
+| `SetFieldValue`、`ResetForm`、`FlattenForm` | 頁碼；值過 `check_field_value`；`ResetForm` 讀取的 `/DV` 同樣先經共同檢查 |
 | `AddRedaction`、`AddRedactionGroup`、`ApplyRedactions` | 頁碼；矩形；一組 ≤ `MAX_REDACTION_GROUP_RECTS` |
 | `AddInk` | 頁碼；筆畫不得為空，≤ `MAX_INK_STROKES`；點數 ≤ `MAX_INK_POINTS`；顏色與筆寬是固定的選項 |
 | `AddShape`、`SetLineEnds`、`SetShapeStyle`、`SetShapeVertices`、`SetShapeCloudy` | 頁碼；矩形、線段端點或多邊形／折線頂點座標（頂點數 3–`MAX_SHAPE_VERTICES` 或 2–`MAX_SHAPE_VERTICES`，不得相鄰重複）；形狀、箭頭、雲形邊框（僅矩形與多邊形）、顏色與線寬是固定的選項 |

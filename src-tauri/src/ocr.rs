@@ -28,7 +28,7 @@ pub const PAGE_MILLIS: u32 = 120_000;
 
 /// A page that has been waiting this long for a result, with none coming from any page, means
 /// the worker is stuck: it is stopped (`PAGE_MILLIS` and a minute and a half more).
-const STALL: Duration = Duration::from_millis(PAGE_MILLIS as u64 + 90_000);
+pub(crate) const STALL: Duration = Duration::from_millis(PAGE_MILLIS as u64 + 90_000);
 
 /// Between steps.
 const TICK: Duration = Duration::from_millis(150);

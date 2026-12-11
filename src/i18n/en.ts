@@ -98,6 +98,7 @@ export const strings: Strings = {
       speechNoAudioDevice: "No audio output device is available for reading aloud.",
       speechUnknownVoice: "The selected voice is no longer available. Please choose another voice.",
       speechFailed: "Could not read aloud. Please try again.",
+      noRecognisedText: "No recognized text to write (no scanned pages, or recognition produced no text).",
       internal: "An unexpected error occurred.",
     } satisfies Record<ErrorCode, string>,
   },
@@ -171,6 +172,7 @@ export const strings: Strings = {
     label: "Sidebar",
     outlineTab: "Outline",
     thumbnailsTab: "Thumbnails",
+    layersTab: "Layers",
     attachmentsTab: "Attachments",
     annotationsTab: "Annotations",
     thumbnailsSensitive: "Thumbnails are not displayed for sensitive documents: each page is shown only as a frame and page number without rendering its content.",
@@ -371,6 +373,18 @@ export const strings: Strings = {
       confirm: "Flatten and Save As…",
       cancel: "Cancel",
     },
+    reset: "Clear form…",
+    resetDone: "Form fields cleared.",
+    resetEmpty: "This document has no fillable form fields to clear.",
+    resetNoForm: "No form",
+    resetFailed: "Could not clear form.",
+    resetDialog: {
+      title: "Clear Form",
+      description: (count: number) =>
+        `${count === 1 ? "1 fillable field" : `${count} fillable fields`} will be restored to the file's default value, or cleared if no default is set. You can undo this with Ctrl+Z.`,
+      confirm: "Clear Form",
+      cancel: "Cancel",
+    },
   },
   annotations: {
     highlight: "Highlight",
@@ -552,7 +566,7 @@ export const strings: Strings = {
       scopeCaveats: [
         "Bookmark titles and page labels",
         "Thumbnails and embedded files",
-        "Structure replacement text (ActualText)",
+        "Replacement text on other pages (structure ActualText, Alt)",
         "Document information and XMP metadata (use \"Privacy Export\" to clear)",
         "Glyph outlines in embedded font subsets",
       ],
@@ -662,8 +676,10 @@ export const strings: Strings = {
     kept: [
       "Page text and image content",
       "EXIF metadata inside image files (such as photo GPS coordinates)",
-      "Content in hidden layers (optional content groups / OCG)",
+      "Content in hidden layers (optional content groups / OCG) remains in the file and is not removed by sanitization",
     ],
+    hiddenLayersNote: (count: number, truncated: boolean) =>
+      `This document has ${truncated ? "at least " : ""}${count} hidden ${count === 1 && !truncated ? "layer" : "layers"}; content in hidden layers remains in the file and is not removed by sanitization.`,
     sensitiveNote: "This document is marked sensitive; when hidden data is removed, the sanitized copy will not have sensitive markings.",
     sensitiveKeptNote: "This document is marked sensitive; when hidden data is kept, the copy retains sensitive markings.",
     signatures: "Signed documents not supported",
@@ -950,6 +966,11 @@ export const strings: Strings = {
     pageMarks: "Page numbers and Bates numbering (same as \"Page Numbers and Bates Numbering\")",
     pageMarksNote:
       "Digitally signed files will fail: signatures do not hold after marks are added. Bates numbering continues across files sequentially; failed or skipped files do not consume numbers. Files fail if digit capacity is exceeded.",
+    searchableCopy: "Recognize text and save as searchable PDF (same as \"Save as Searchable PDF\")",
+    searchableLanguage: "Recognition language",
+    searchableNote:
+      "Only image-only scanned pages are recognized; pages with existing text remain unchanged. Vertical text lines are not written to the text layer. Digitally signed files will fail, and no copy is created if no page receives a text layer. OCR is slower than other batch operations.",
+    searchableNoLanguage: "No OCR language data is installed. Import a language in Settings first.",
     watermarkType: "Type",
     watermarkText: "Text",
     watermarkPicture: "Image",
@@ -1020,6 +1041,7 @@ export const strings: Strings = {
       signed: "Digitally signed file; processing would invalidate signature",
       batesOverflow: "Bates numbering for this file exceeds digit capacity",
       noPageToMark: "This file has no pages to mark, or range exceeds page count",
+      noRecognisedText: "No recognized text to write (no scanned pages, or recognition produced no text)",
     } as Partial<Record<ErrorCode, string>>,
     failed: "Could not start batch processing. Please try again.",
   },
@@ -1469,6 +1491,30 @@ export const strings: Strings = {
     addressesNote:
       "This program will not load these web addresses. To view their content, they can be handed to your browser one by one: full address is confirmed first. The website will see your IP address and access time.",
     openAddress: "Open in browser…",
+    hiddenLayersTitle: "Hidden layers",
+    hiddenLayersNote: (count: number, truncated: boolean) =>
+      `This document has ${truncated ? "at least " : ""}${count} hidden ${count === 1 && !truncated ? "layer" : "layers"}. Content in hidden layers remains in the file and is not removed by Sanitize Copy.`,
+    openLayersPanel: "Open Layers tab",
+  },
+  layers: {
+    bannerLabel: "Hidden layers notice",
+    bannerText: (count: number, truncated: boolean) =>
+      `This document has ${truncated ? "at least " : ""}${count} hidden ${count === 1 && !truncated ? "layer" : "layers"}. Content in hidden layers remains in the file and is not removed by Sanitize Copy.`,
+    openTab: "Open Layers tab",
+    dismiss: "Dismiss hidden layers notice",
+    loading: "Loading layers…",
+    failed: "Could not load layers for this document",
+    toggleFailed: "Could not toggle this layer. Please try again.",
+    empty: "This document has no layers",
+    viewOnlyNote: "Toggling layers changes only the current view and never modifies the file.",
+    listLabel: "Layer list",
+    unnamed: "(Unnamed layer)",
+    locked: "Locked",
+    truncatedNote: (limit: number) =>
+      `Too many layer entries; showing the first ${limit.toLocaleString("en-US")} entries only, with more omitted.`,
+    unlistedHiddenNote: (count: number, truncated: boolean) =>
+      `${truncated ? "At least " : ""}${count} additional hidden ${count === 1 && !truncated ? "layer is" : "layers are"} not listed in the layer panel and cannot be toggled here; their content remains in the file.`,
+    scanTruncatedNote: "Layer structure exceeded the scan limit; hidden layer counts may be incomplete.",
   },
   findings: {
     javaScript: { name: "JavaScript code", description: "Embedded code in document" },
@@ -1495,6 +1541,7 @@ export const strings: Strings = {
     layoutSingle: "Single Page",
     layoutTwoPage: "Two Pages",
     layoutTwoPageCover: "Two Pages (Cover Separate)",
+    continuousScrolling: "Continuous Scrolling",
     appearance: "Appearance",
     themeSystem: "System Theme",
     themeLight: "Light Theme",
@@ -1505,6 +1552,7 @@ export const strings: Strings = {
     setDefault: "Set as Default PDF Reader",
     print: "Print…",
     documentProperties: "Document Properties…",
+    accessibilityCheck: "Accessibility Check…",
     export: "Export…",
     exportAnnotations: "Export Annotation Summary…",
     exportXfdf: "Export Annotations (XFDF)…",
@@ -2085,6 +2133,7 @@ export const strings: Strings = {
         "invisible text layer",
       ],
       flatten: ["flatten form", "flatten fields"],
+      resetForm: ["clear form", "reset form", "reset fields", "clear fields"],
       insertFileAfterCurrent: ["insert pages", "merge", "append file"],
       replaceCurrentPage: ["replace pages", "replace page"],
       export: ["export", "export text", "export pages"],
@@ -2108,11 +2157,26 @@ export const strings: Strings = {
       layoutSingle: ["single page layout", "single page"],
       layoutTwoPage: ["two page layout", "two pages", "side by side"],
       layoutTwoPageCover: ["two page cover layout", "book view", "two pages cover"],
+      continuousScrolling: [
+        "continuous scrolling",
+        "non-continuous",
+        "page by page",
+        "single page view",
+        "continuous",
+      ],
       themeSystem: ["system theme", "follow system"],
       themeLight: ["light theme", "light mode"],
       themeDark: ["dark theme", "dark mode"],
       commandPalette: ["command palette", "quick open", "commands"],
       documentProperties: ["document properties", "properties", "metadata"],
+      accessibilityCheck: [
+        "accessibility check",
+        "accessibility",
+        "a11y",
+        "pdf/ua",
+        "tagged",
+        "alt text",
+      ],
     },
   },
   properties: {
@@ -2173,6 +2237,86 @@ export const strings: Strings = {
     loadingFonts: "Scanning fonts…",
     loadPropertiesError: "Could not read document properties",
     loadFontsError: "Could not load font list",
+    close: "Close",
+  },
+  accessibilityCheck: {
+    title: "Accessibility Check",
+    description:
+      "Checks this document (including unsaved edits) for missing accessibility information. Read-only; does not modify the file.",
+    loading: "Checking document accessibility…",
+    loadError: "Could not run accessibility check",
+    summary: (passed: number, failed: number, notApplicable: number, unchecked: number) =>
+      `${passed} passed · ${failed} failed · ${notApplicable} not applicable · ${unchecked} unable to check`,
+    status: {
+      pass: "Passed",
+      fail: "Failed",
+      notApplicable: "Not applicable",
+      unchecked: "Unable to check",
+    },
+    uncheckedReason:
+      "The document is too complex or exceeded check limits for this item; the remaining items were still checked.",
+    howToFixLabel: "How to fix: ",
+    pagesLabel: "Pages: ",
+    pageButton: (page: number) => `Page ${page}`,
+    jumpToPageLabel: (page: number) => `Jump to page ${page}`,
+    morePages: (limit: number) => `Showing first ${limit} pages`,
+    countPages: (n: number) => (n === 1 ? "1 page" : `${n} pages`),
+    countItems: (n: number) => (n === 1 ? "1 item" : `${n} items`),
+    manualTitle: "Manual checks required",
+    manualNote:
+      "Logical reading order, color contrast, and whether titles or alternate text are meaningful cannot be verified automatically and require manual review.",
+    items: {
+      tagged: {
+        name: "Tagged PDF",
+        description: "Catalog contains /StructTreeRoot and /MarkInfo /Marked is true.",
+        fix: "Re-export the file as a Tagged PDF from the source editor (e.g., Word or LibreOffice).",
+      },
+      title: {
+        name: "Document Title",
+        description: "Info or XMP metadata has a non-empty title and /ViewerPreferences /DisplayDocTitle is true.",
+        fix: "Set a document title in the source editor's properties and enable showing the document title before exporting.",
+      },
+      language: {
+        name: "Document Language",
+        description: "Catalog /Lang specifies a primary language tag for screen readers.",
+        fix: "Set the primary language (e.g., en-US or zh-TW) in the source editor and re-export, or add /Lang in a tagging tool.",
+      },
+      extractableText: {
+        name: "Extractable Text",
+        description: "Checks for image-only scanned pages without a text layer.",
+        fix: "Use “⋯” → “Save as Searchable PDF…” to add an invisible OCR text layer so screen readers can read the text.",
+      },
+      figureAltText: {
+        name: "Figure Alternate Text",
+        description: "Every /Figure structure element has /Alt or /ActualText.",
+        fix: "Add alternate text to each image (or mark decorative images as artifacts) in the source editor and re-export as a Tagged PDF.",
+      },
+      bookmarks: {
+        name: "Bookmarks",
+        description: "Documents longer than 20 pages should include an outline (bookmarks) for navigation.",
+        fix: "Open the Outline sidebar to add bookmarks (Ctrl+B), or enable creating bookmarks from headings when exporting.",
+      },
+      permissions: {
+        name: "Accessibility Permissions",
+        description: "Encrypted documents must allow content extraction for accessibility (/P bit 10).",
+        fix: "Allow text access for screen readers when configuring encryption, or use “⋯” → “Save Unencrypted Copy…” to remove restrictions.",
+      },
+      formFieldDescriptions: {
+        name: "Form Field Descriptions",
+        description: "Every visible form field should have a /TU tooltip describing its purpose.",
+        fix: "Add a tooltip (/TU description) to each form field in the form authoring tool.",
+      },
+      tabOrder: {
+        name: "Tab Order",
+        description: "Pages with annotations or form fields should set /Tabs to /S (use document structure).",
+        fix: "Set page tab order to “Use Document Structure” (/Tabs /S) in the authoring tool.",
+      },
+      tableHeaders: {
+        name: "Table Headers",
+        description: "Every /Table element in a tagged document should contain at least one /TH header cell.",
+        fix: "Mark header rows or columns in the source editor and re-export as a Tagged PDF.",
+      },
+    },
     close: "Close",
   },
   readAloud: {
