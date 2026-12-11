@@ -7,20 +7,22 @@ use std::path::PathBuf;
 
 use ipc_contract::frame::encode;
 use ipc_contract::types::{
+    AccessibilityCheckId, AccessibilityCheckItem, AccessibilityReport, AccessibilityStatus,
     AnnotationId, AnnotationKind, AnnotationSummary, AnnotationSummaryItem, AnnotationSummaryKind,
     AttachmentId, AttachmentSource, BatesMark, BlockedAction, BookmarkId, Certification,
     CreateKind, DocumentFontEntry, DocumentFonts, DocumentId, DocumentPermissions, EditableLine,
     EditableLineFont, EditableLinesPage, EditableLinesUnusable, FieldId, FieldKind, FieldOption,
     FindPersonalDataQuery, FindingKind, FontRefusal, FormField, HeaderFooterMarks, HighlightColor,
-    HighlightMark, ImageQuality, InkColor, InkWidth, LinkId, LinkTarget, OutlineItem,
-    OutlineResult, PageAnnotation, PageCorner, PageLink, PageMarkPages, PageMarkPosition,
-    PageMarks, PageNumberFormat, PageNumberMark, PageSize, PageText, Password, PdfDate,
-    PersonalDataCategory, PersonalDataMatch, PersonalDataMatches, PictureView, Point, Quad,
-    RasterRegion, RecognisedWord, RecognisedWordsPage, RecognisedWordsUnusable, Rect,
-    RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb, Rotation, SanitizeOptions,
-    SanitizeReport, SearchHit, SecurityFinding, SecurityReport, Shape, SignatureInfo,
-    SignatureReport, SignatureStatus, StampName, TextAlign, TextBoxInfo, TextBoxStyle, TextLine,
-    TextMarkKind, UnverifiableReason, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
+    HighlightMark, ImageQuality, InkColor, InkWidth, LayerEntry, LayerEntryKind, LayersResult,
+    LinkId, LinkTarget, OutlineItem, OutlineResult, PageAnnotation, PageCorner, PageLink,
+    PageMarkPages, PageMarkPosition, PageMarks, PageNumberFormat, PageNumberMark, PageSize,
+    PageText, Password, PdfDate, PersonalDataCategory, PersonalDataMatch, PersonalDataMatches,
+    PictureView, Point, Quad, RasterRegion, RecognisedWord, RecognisedWordsPage,
+    RecognisedWordsUnusable, Rect, RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb,
+    Rotation, SanitizeOptions, SanitizeReport, SearchHit, SecurityFinding, SecurityReport, Shape,
+    SignatureInfo, SignatureReport, SignatureStatus, StampName, TextAlign, TextBoxInfo,
+    TextBoxStyle, TextLine, TextMarkKind, UnverifiableReason, Watermark, WatermarkContent,
+    WatermarkPages, WatermarkPlace,
 };
 use ipc_contract::worker::{
     CreateSource, EditableLineCheck, FileHandle, FontData, InsertedTextBox, ModelGlyph,
@@ -175,6 +177,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 signed: true,
                 identifier: Some([0x5a; 16]),
                 page_labels: Some(vec!["i".to_owned(), "ii".to_owned(), "1".to_owned()]),
+                hidden_layer_count: 1,
+                hidden_layers_truncated: false,
             },
         },
         WorkerResponse::Rendered {
@@ -201,6 +205,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 truncated: true,
             },
         },
+        WorkerResponse::Layers {
+            request,
+            layers: LayersResult {
+                entries: vec![
+                    LayerEntry {
+                        index: 0,
+                        name: "Group".to_owned(),
+                        depth: 0,
+                        kind: LayerEntryKind::Label,
+                        visible: false,
+                        locked: true,
+                    },
+                    LayerEntry {
+                        index: 1,
+                        name: "Visible Layer".to_owned(),
+                        depth: 1,
+                        kind: LayerEntryKind::Checkbox,
+                        visible: true,
+                        locked: false,
+                    },
+                    LayerEntry {
+                        index: 2,
+                        name: "Radio Option A".to_owned(),
+                        depth: 1,
+                        kind: LayerEntryKind::Radiobox,
+                        visible: false,
+                        locked: false,
+                    },
+                ],
+                truncated: false,
+                unlisted_hidden_count: 1,
+                scan_truncated: false,
+            },
+        },
         WorkerResponse::RedactionSummary {
             request,
             summary: RedactionSummary {
@@ -208,6 +246,83 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 pages: 2,
                 annotations: 1,
                 fields: 1,
+            },
+        },
+        WorkerResponse::AccessibilityReport {
+            request,
+            report: AccessibilityReport {
+                items: vec![
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::Tagged,
+                        status: AccessibilityStatus::Pass,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::Title,
+                        status: AccessibilityStatus::Pass,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::Language,
+                        status: AccessibilityStatus::Pass,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::ExtractableText,
+                        status: AccessibilityStatus::Fail,
+                        count: 1,
+                        pages: vec![0],
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::FigureAltText,
+                        status: AccessibilityStatus::NotApplicable,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::Bookmarks,
+                        status: AccessibilityStatus::NotApplicable,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::Permissions,
+                        status: AccessibilityStatus::Pass,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::FormFieldDescriptions,
+                        status: AccessibilityStatus::NotApplicable,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::TabOrder,
+                        status: AccessibilityStatus::NotApplicable,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                    AccessibilityCheckItem {
+                        id: AccessibilityCheckId::TableHeaders,
+                        status: AccessibilityStatus::Unchecked,
+                        count: 0,
+                        pages: Vec::new(),
+                        pages_truncated: false,
+                    },
+                ],
             },
         },
         WorkerResponse::PersonalDataMatches {
@@ -1000,6 +1115,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             scale: 300.0 / 72.0,
         },
         WorkerRequest::GetOutline { request, doc },
+        WorkerRequest::GetLayers { request, doc },
+        WorkerRequest::ToggleLayer {
+            request,
+            doc,
+            index: 1,
+        },
         WorkerRequest::GetPageLinks {
             request,
             doc,
@@ -1200,6 +1321,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         WorkerRequest::Edit {
             request,
             doc,
+            edit: WorkerEdit::ResetForm,
+        },
+        WorkerRequest::Edit {
+            request,
+            doc,
             edit: WorkerEdit::AddRedaction {
                 page: 0,
                 rect: Rect {
@@ -1237,6 +1363,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             edit: WorkerEdit::ApplyRedactions,
         },
         WorkerRequest::SummariseRedactions { request, doc },
+        WorkerRequest::CheckAccessibility { request, doc },
         WorkerRequest::Edit {
             request,
             doc,

@@ -70,6 +70,19 @@ export function createCommands(opts: CommandOptions): Command[] {
       disabledReason: !hasDoc ? strings.commands.noDocument : undefined,
       run: () => opts.onLayoutModeChange?.("twoPageCover"),
     },
+    {
+      id: "continuousScrolling",
+      name: menu.continuousScrolling,
+      aliases: [...aliases.continuousScrolling],
+      fromMenu: true,
+      menuSection: "layout",
+      menuKind: "checkbox",
+      checked: opts.continuous ?? true,
+      visibleInMenu: Boolean(opts.onContinuousChange),
+      enabled: hasDoc && Boolean(opts.onContinuousChange),
+      disabledReason: !hasDoc ? strings.commands.noDocument : undefined,
+      run: () => opts.onContinuousChange?.(!(opts.continuous ?? true)),
+    },
 
     // --- 2. Appearance & Fullscreen (Menu Section: appearance) ---
     {
@@ -285,6 +298,22 @@ export function createCommands(opts: CommandOptions): Command[] {
           ? strings.permissions.notAllowed
           : undefined,
       run: () => opts.flatten?.onClick?.(),
+    },
+    {
+      id: "resetForm",
+      name: strings.forms.reset,
+      aliases: [...aliases.resetForm],
+      shortcutBadge: opts.resetFormBlocked,
+      fromMenu: true,
+      menuSection: "actions",
+      menuKind: "item",
+      visibleInMenu: true,
+      menuDisabled: !opts.onResetForm,
+      enabled: hasDoc && Boolean(opts.onResetForm && !opts.resetFormBlocked),
+      disabledReason: !hasDoc
+        ? strings.commands.noDocument
+        : opts.resetFormBlocked,
+      run: () => opts.onResetForm?.(),
     },
     {
       id: "export",
@@ -569,6 +598,19 @@ export function createCommands(opts: CommandOptions): Command[] {
       enabled: hasDoc && Boolean(opts.onDocumentProperties),
       disabledReason: !hasDoc ? strings.commands.noDocument : undefined,
       run: () => opts.onDocumentProperties?.(),
+    },
+    {
+      id: "accessibilityCheck",
+      name: menu.accessibilityCheck,
+      aliases: [...aliases.accessibilityCheck],
+      fromMenu: true,
+      menuSection: "actions",
+      menuKind: "item",
+      visibleInMenu: true,
+      menuDisabled: !opts.onAccessibilityCheck,
+      enabled: hasDoc && Boolean(opts.onAccessibilityCheck),
+      disabledReason: !hasDoc ? strings.commands.noDocument : undefined,
+      run: () => opts.onAccessibilityCheck?.(),
     },
     {
       id: "sensitive",

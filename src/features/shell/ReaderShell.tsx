@@ -28,6 +28,7 @@ import { FindPersonalDataDialog } from "@/features/redaction/FindPersonalDataDia
 import { rectOfQuad, type RedactionMarkItem } from "@/features/redaction/model";
 import { FieldEdits, until } from "@/features/forms/edits";
 import { FlattenDialog } from "@/features/forms/FlattenDialog";
+import { ResetFormDialog } from "@/features/forms/ResetFormDialog";
 import { createFormSource, type FormsApi } from "@/features/forms/source";
 import { BlockedLinkDialog, LinkConfirmDialog } from "@/features/links/LinkDialogs";
 import { LinkEditDialog } from "@/features/links/LinkEditDialog";
@@ -75,6 +76,9 @@ import { useTextIndex } from "@/features/textIndex/useTextIndex";
 import { useSettings } from "@/features/settings/useSettings";
 import { RecalledBanner } from "@/features/passwords/RecalledBanner";
 import { RecoveryBanner } from "@/features/recovery/RecoveryBanner";
+import { LayersBanner } from "@/features/layers/LayersBanner";
+import type { LayersApi } from "@/features/layers/api";
+import { useLayers } from "@/features/layers/useLayers";
 import { SecurityBanner } from "@/features/security-banner/SecurityBanner";
 import { SecurityDetails } from "@/features/security-banner/SecurityDetails";
 import { SignatureBanner } from "@/features/signatures/SignatureBanner";
@@ -89,11 +93,13 @@ import { APP_VERSION } from "@/features/shell/version";
 import { rotate, sameSession, stepZoom, type Rotation, type ShellState, type Zoom } from "@/features/shell/model";
 import { DocumentPropertiesDialog } from "@/features/properties/DocumentPropertiesDialog";
 import type { PropertiesApi } from "@/features/properties/api";
+import { AccessibilityCheckDialog } from "@/features/accessibility/AccessibilityCheckDialog";
+import type { AccessibilityCheckApi } from "@/features/accessibility/api";
 import { PrintDialog, type PrintJob } from "@/features/print/PrintDialog";
 import { PrintPages } from "@/features/print/PrintPages";
 import { freePrintPages, LOW_RES_PRINT_DPI, PRINT_DPI, renderForPrint } from "@/features/print/render";
 import { SearchBar } from "@/features/shell/SearchBar";
-import { Sidebar } from "@/features/shell/Sidebar";
+import { Sidebar, type SidebarTab } from "@/features/shell/Sidebar";
 import { EmptyState, ErrorState, LoadingState, PasswordState } from "@/features/shell/states";
 import { StatusBar } from "@/features/shell/StatusBar";
 import { Toolbar } from "@/features/shell/Toolbar";
@@ -255,6 +261,10 @@ type ReaderShellProps = {
   loadingDelayMs?: number;
   /** Document properties and font discovery (B5-04). */
   propertiesApi?: PropertiesApi;
+  /** Read-only PDF accessibility check (B8-04, #834). */
+  accessibilityCheckApi?: AccessibilityCheckApi;
+  /** Document layers listing and view-only toggling (B5-05, #442). */
+  layersApi?: LayersApi;
   /** Read-aloud offline Windows speech API (B6-14, #599); without it (demo data, tests) the button is hidden. */
   speechApi?: SpeechApi;
 };
@@ -335,10 +345,15 @@ export function ReaderShell({
   loadingDelayMs,
   windowApi = tauriWindowApi,
   propertiesApi,
+  accessibilityCheckApi,
+  layersApi,
   speechApi,
 }: ReaderShellProps) {
   const [theme, setTheme] = useTheme();
   const [sidebarOpen, setSidebarOpen] = useState(() => !isNarrowWindow());
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("outline");
+  const [layersBannerDismissed, setLayersBannerDismissed] = useState(false);
+  const [layerRevision, setLayerRevision] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
   const [presentation, setPresentation] = useState<{ page: number } | null>(null);
   const wasAlreadyFullscreen = useRef(false);
@@ -375,6 +390,7 @@ export function ReaderShell({
   const [mergeErrorNotice, setMergeErrorNotice] = useState<string | null>(null);
   const [zoom, setZoom] = useState<Zoom>("fitWidth");
   const [layoutMode, setLayoutMode] = useState<PageLayoutMode>("single");
+  const [continuous, setContinuous] = useState(true);
   /** What a fit mode currently shows, so zoom steps continue from there. */
   const [fitPercent, setFitPercent] = useState(100);
   const [rotation, setRotation] = useState<Rotation>(0);
@@ -411,6 +427,7 @@ export function ReaderShell({
     | "signatures"
     | "commandPalette"
     | "properties"
+    | "accessibilityCheck"
     | null
   >(
     null,
@@ -442,6 +459,8 @@ export function ReaderShell({
   const [redactionMarks, setRedactionMarks] = useState<RedactionMarkItem[]>([]);
   const [redactionConfirmOpen, setRedactionConfirmOpen] = useState(false);
   const [findPersonalDataOpen, setFindPersonalDataOpen] = useState(false);
+  const [flattenOpen, setFlattenOpen] = useState(false);
+  const [resetFormCount, setResetFormCount] = useState<number | null>(null);
   const pageInputRef = useRef<HTMLInputElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLElement>(null);
@@ -458,6 +477,21 @@ export function ReaderShell({
   const search = useSearch({ api: searchApi, doc: document_?.doc, active: searchOpen });
   const linkSource = useMemo(() => (linksApi ? createLinkSource(linksApi) : undefined), [linksApi]);
   const textSource = useMemo(() => (textApi ? createTextSource(textApi) : undefined), [textApi]);
+  const handleLayersToggled = useCallback(() => {
+    textSource?.invalidate(document_?.doc);
+    setLayerRevision((rev) => rev + 1);
+    if (searchOpen) refreshSearch.current();
+  }, [textSource, document_?.doc, searchOpen]);
+  const layers = useLayers(
+    layersApi,
+    document_?.doc ?? null,
+    document_?.session,
+    handleLayersToggled,
+  );
+  const openLayersTab = useCallback(() => {
+    setSidebarOpen(true);
+    setSidebarTab("layers");
+  }, []);
   const getReadAloudSelection = useCallback(() => viewRef.current?.selection() ?? null, []);
   const scrollToReadAloudPage = useCallback((page: number) => {
     setCurrentPage(page);
@@ -492,10 +526,14 @@ export function ReaderShell({
   if (viewedDocument !== document_ && !sameSession(viewedDocument, document_)) {
     setZoom("fitWidth");
     setLayoutMode("single");
+    setContinuous(true);
     setRotation(0);
     setCurrentPage(1);
     setNavHistory(createNavigationHistory());
     setBannerDismissed([]);
+    setLayersBannerDismissed(false);
+    setLayerRevision(0);
+    setSidebarTab("outline");
     setRecoveryDismissed(false);
     setRecalledDismissed(false);
     setRememberPassword(false);
@@ -519,6 +557,8 @@ export function ReaderShell({
     setRedactionSummary(null);
     setRedactionMarks([]);
     setRedactionConfirmOpen(false);
+    setFlattenOpen(false);
+    setResetFormCount(null);
     if (
       dialog === "print" ||
       dialog === "export" ||
@@ -639,8 +679,9 @@ export function ReaderShell({
       scrollTop: canvasRef.current?.scrollTop ?? 0,
       zoom,
       layoutMode,
+      continuous,
     }),
-    [currentPage, zoom, layoutMode],
+    [currentPage, zoom, layoutMode, continuous],
   );
 
   const recordCurrentNavigation = useCallback(() => {
@@ -651,12 +692,14 @@ export function ReaderShell({
 
   const restoreLocation = (target: NavigationLocation) => {
     if (target.zoom !== zoom) setZoom(target.zoom);
+    const contChanged = target.continuous !== undefined && target.continuous !== continuous;
+    if (contChanged) setContinuous(target.continuous!);
     const clamped = Math.min(Math.max(target.page, 1), pageCount);
     setCurrentPage(clamped);
     if (target.layoutMode !== undefined && target.layoutMode !== layoutMode) {
       viewRef.current?.scrollToPage(clamped);
     } else {
-      if (canvasRef.current) canvasRef.current.scrollTop = target.scrollTop;
+      if (!contChanged && canvasRef.current) canvasRef.current.scrollTop = target.scrollTop;
       viewRef.current?.scrollToLocation({ page: clamped, scrollTop: target.scrollTop });
     }
   };
@@ -1063,13 +1106,48 @@ export function ReaderShell({
         throw error;
       });
   };
-  const [flattenOpen, setFlattenOpen] = useState(false);
   // Flattened, the document is to be saved as another file: where is asked next (by the system).
   const flatten = () => {
     setFlattenOpen(false);
     editField({ kind: "flattenForm" }).then(
       () => saveAs(),
       () => showHint(strings.forms.flattenFailed),
+    );
+  };
+  const openResetForm = async () => {
+    const currentDoc = latestDocument()?.doc ?? doc;
+    if (currentDoc === undefined || !formSource) return;
+    try {
+      const groups = new Set<number>();
+      const batchSize = 16;
+      for (let start = 0; start < pageCount; start += batchSize) {
+        const end = Math.min(start + batchSize, pageCount);
+        const batch = await Promise.all(
+          Array.from({ length: end - start }, (_, offset) => formSource.fields(currentDoc, start + offset)),
+        );
+        for (const pageFields of batch) {
+          for (const field of pageFields) {
+            if (!field.readOnly) {
+              groups.add(field.group);
+            }
+          }
+        }
+      }
+      if ((latestDocument()?.doc ?? doc) !== currentDoc) return;
+      if (groups.size === 0) {
+        showHint(strings.forms.resetEmpty);
+        return;
+      }
+      setResetFormCount(groups.size);
+    } catch {
+      showHint(strings.forms.resetFailed);
+    }
+  };
+  const resetForm = () => {
+    setResetFormCount(null);
+    editField({ kind: "resetForm" }).then(
+      () => showDoneHint(strings.forms.resetDone),
+      () => showHint(strings.forms.resetFailed),
     );
   };
   // Highlighter marks, notes and inline text boxes (B2-07, B2-30, #719).
@@ -1625,7 +1703,8 @@ export function ReaderShell({
         printJob !== null ||
         redactionConfirmOpen ||
         findPersonalDataOpen ||
-        flattenOpen
+        flattenOpen ||
+        resetFormCount !== null
       ) {
         return false;
       }
@@ -1994,6 +2073,8 @@ export function ReaderShell({
 
   const confirmApplyRedactions = async () => {
     setRedactionConfirmOpen(false);
+    setFlattenOpen(false);
+    setResetFormCount(null);
     if (!editingApi || doc === undefined) return;
     try {
       await editingApi.applyEdit(latestDocument()?.doc ?? doc, {
@@ -2046,6 +2127,8 @@ export function ReaderShell({
     theme,
     layoutMode,
     onLayoutModeChange: setLayoutMode,
+    continuous,
+    onContinuousChange: setContinuous,
     pageInputRef,
     canGoBack: canGoBack(navHistory),
     canGoForward: canGoForward(navHistory),
@@ -2074,6 +2157,7 @@ export function ReaderShell({
     onPrint: printable && permissions.print ? print : undefined,
     printBlocked: !permissions.print,
     onDocumentProperties: doc !== undefined ? () => setDialog("properties") : undefined,
+    onAccessibilityCheck: doc !== undefined ? () => setDialog("accessibilityCheck") : undefined,
     onSave: savable && document_?.unsaved ? save : undefined,
     onSaveAs: savable ? saveAs : undefined,
     onCreatePdf: createApi ? () => setDialog("create") : undefined,
@@ -2201,6 +2285,16 @@ export function ReaderShell({
       document_?.hasForm && editingApi !== undefined
         ? { onClick: fillForms ? () => setFlattenOpen(true) : undefined }
         : undefined,
+    onResetForm:
+      document_?.hasForm && fillForms && formSource ? () => void openResetForm() : undefined,
+    resetFormBlocked:
+      doc === undefined
+        ? undefined
+        : !document_?.hasForm
+          ? strings.forms.resetNoForm
+          : !permissions.fillForms
+            ? strings.permissions.notAllowed
+            : undefined,
     sensitive:
       sensitiveApi && doc !== undefined
         ? { marked: document_?.sensitive === true, onClick: () => setDialog("sensitive") }
@@ -2371,6 +2465,10 @@ export function ReaderShell({
               }}
               onJumpToAnnotation={jumpToAnnotation}
               active={active}
+              layers={layers}
+              renderVersion={layerRevision}
+              activeTab={sidebarTab}
+              onTabChange={setSidebarTab}
             />
           )}
           <div className="flex min-w-0 flex-1 flex-col">
@@ -2430,6 +2528,17 @@ export function ReaderShell({
                 onDismiss={() => {
                   setBannerDismissed((said) => [...said, bannerSays]);
                   setDetailsOpen(false);
+                  canvasRef.current?.focus();
+                }}
+              />
+            )}
+            {document_ && (document_.hiddenLayerCount ?? 0) > 0 && !layersBannerDismissed && (
+              <LayersBanner
+                hiddenCount={document_.hiddenLayerCount ?? 0}
+                truncated={document_.hiddenLayersTruncated === true}
+                onOpenLayers={openLayersTab}
+                onDismiss={() => {
+                  setLayersBannerDismissed(true);
                   canvasRef.current?.focus();
                 }}
               />
@@ -2541,10 +2650,12 @@ export function ReaderShell({
                       zoom={zoom}
                       rotation={rotation}
                       layoutMode={layoutMode}
+                      continuous={continuous}
                       scrollContainer={canvasRef}
                       active={active}
                       doc={document_.doc}
                       renderer={renderer}
+                      renderVersion={layerRevision}
                       onCurrentPageChange={setCurrentPage}
                       onEffectiveZoomChange={setFitPercent}
                       onZoomStep={(direction) => setZoom((z) => stepZoom(z, direction, fitPercent))}
@@ -2726,6 +2837,9 @@ export function ReaderShell({
               scanComplete={scanComplete}
               addresses={document_?.remoteAddresses}
               onOpenAddress={linksApi && document_?.doc !== undefined ? openRemoteAddress : undefined}
+              hiddenLayerCount={document_?.hiddenLayerCount ?? 0}
+              hiddenLayersTruncated={document_?.hiddenLayersTruncated === true}
+              onOpenLayers={openLayersTab}
               onClose={closeDetails}
             />
           )}
@@ -2776,6 +2890,9 @@ export function ReaderShell({
         />
       )}
       {flattenOpen && <FlattenDialog onConfirm={flatten} onCancel={() => setFlattenOpen(false)} />}
+      {resetFormCount !== null && (
+        <ResetFormDialog count={resetFormCount} onConfirm={resetForm} onCancel={() => setResetFormCount(null)} />
+      )}
       <RedactionConfirmDialog
         open={redactionConfirmOpen}
         summary={redactionSummary}
@@ -2944,6 +3061,18 @@ export function ReaderShell({
           onPrivacyExport={savable && !document_?.encrypted ? () => setDialog("privacyExport") : undefined}
         />
       )}
+      {doc !== undefined && (
+        <AccessibilityCheckDialog
+          open={dialog === "accessibilityCheck"}
+          onOpenChange={(open) => setDialog(open ? "accessibilityCheck" : null)}
+          doc={doc}
+          api={accessibilityCheckApi}
+          onJumpToPage={(page) => {
+            setDialog(null);
+            jumpPage(page);
+          }}
+        />
+      )}
       {savable && (
         <PrivacyExportDialog
           open={dialog === "privacyExport"}
@@ -2958,6 +3087,8 @@ export function ReaderShell({
           onOpenChange={(open) => setDialog(open ? "sanitize" : null)}
           doc={doc}
           sensitive={document_?.sensitive === true}
+          hiddenLayerCount={document_?.hiddenLayerCount ?? 0}
+          hiddenLayersTruncated={document_?.hiddenLayersTruncated === true}
           onSanitize={(args) =>
             savingApi.sanitizeCopy ? savingApi.sanitizeCopy(args) : Promise.resolve(null)
           }

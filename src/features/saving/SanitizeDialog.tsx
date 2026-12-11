@@ -25,11 +25,21 @@ type SanitizeDialogProps = {
   onOpenChange: (open: boolean) => void;
   doc: DocumentId;
   sensitive?: boolean;
+  hiddenLayerCount?: number;
+  hiddenLayersTruncated?: boolean;
   /** Writes the copy: `null` if the user closed the system's save dialog. */
   onSanitize: (args: SanitizeArgs) => Promise<SanitizeResult | null>;
 };
 
-export function SanitizeDialog({ open, onOpenChange, doc, sensitive, onSanitize }: SanitizeDialogProps) {
+export function SanitizeDialog({
+  open,
+  onOpenChange,
+  doc,
+  sensitive,
+  hiddenLayerCount = 0,
+  hiddenLayersTruncated = false,
+  onSanitize,
+}: SanitizeDialogProps) {
   const [form, setForm] = useState<SanitizeForm>(DEFAULT_SANITIZE_FORM);
   const [running, setRunning] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -119,6 +129,16 @@ export function SanitizeDialog({ open, onOpenChange, doc, sensitive, onSanitize 
             {sensitive && (
               <p className="text-sm text-muted-foreground">
                 {form.hiddenData ? t.sensitiveNote : t.sensitiveKeptNote}
+              </p>
+            )}
+
+            {hiddenLayerCount > 0 && (
+              <p
+                role="note"
+                data-testid="sanitize-hidden-layers-note"
+                className="text-sm text-amber-900 dark:text-amber-200"
+              >
+                {t.hiddenLayersNote(hiddenLayerCount, hiddenLayersTruncated)}
               </p>
             )}
 

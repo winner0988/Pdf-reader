@@ -13,6 +13,8 @@ import { RedactionConfirmDialog } from "@/features/redaction/RedactionConfirmDia
 import { RedactionPanel } from "@/features/redaction/RedactionPanel";
 import { redactionRectAt, REDACTION_HEIGHT_PT, REDACTION_WIDTH_PT } from "@/features/annotations/tools";
 import { strings } from "@/i18n";
+import { strings as enStrings } from "@/i18n/en";
+import { strings as zhTwStrings } from "@/i18n/zh-TW";
 import type { Quad, Rect, RedactionSummary } from "@/ipc/generated/contract";
 
 describe("redaction geometry and model helpers", () => {
@@ -121,11 +123,17 @@ describe("RedactionConfirmDialog", () => {
       ),
     ).toBeInTheDocument();
 
-    // 2. 5 scope caveats
+    // 2. 5 scope caveats (including the narrowed other-pages alternate-text caveat, ADR 0038)
     expect(screen.getByText(strings.redaction.dialog.scopeCaveatsTitle)).toBeInTheDocument();
     for (const caveat of strings.redaction.dialog.scopeCaveats) {
       expect(screen.getByText(caveat)).toBeInTheDocument();
     }
+    expect(zhTwStrings.redaction.dialog.scopeCaveats).toContain(
+      "其他頁面上的替代文字（標記結構的 ActualText、Alt）",
+    );
+    expect(enStrings.redaction.dialog.scopeCaveats).toContain(
+      "Replacement text on other pages (structure ActualText, Alt)",
+    );
 
     // 3. Undo caveat
     expect(screen.getByText(strings.redaction.dialog.undoCaveat)).toBeInTheDocument();

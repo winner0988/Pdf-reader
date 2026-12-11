@@ -21,6 +21,7 @@ import type { OcrTab } from "@/features/ocr/model";
 import { useOcr } from "@/features/ocr/useOcr";
 import { tauriSearchApi, type SearchApi } from "@/features/search/useSearch";
 import { tauriOutlineApi, useOutline, type OutlineApi } from "@/features/outline/useOutline";
+import { tauriLayersApi, type LayersApi } from "@/features/layers/api";
 import { tauriSpeechApi, type SpeechApi } from "@/features/readAloud/api";
 import { tauriRecentApi, type RecentApi } from "@/features/recent/api";
 import { tauriSavingApi, type SavingApi } from "@/features/saving/api";
@@ -80,6 +81,7 @@ type AppProps = {
   textIndexApi?: TextIndexApi;
   windowApi?: WindowApi;
   propertiesApi?: PropertiesApi;
+  layersApi?: LayersApi;
   speechApi?: SpeechApi;
 };
 
@@ -112,6 +114,7 @@ export default function App({
   textIndexApi = tauriTextIndexApi,
   windowApi = tauriWindowApi,
   propertiesApi = defaultPropertiesApi,
+  layersApi = tauriLayersApi,
   speechApi = tauriSpeechApi,
 }: AppProps) {
   // How recognising the text of each tab's scanned pages goes arrives with the open events (B2-10).
@@ -201,7 +204,7 @@ export default function App({
   return (
     <SettingsProvider api={settingsApi}>
       <TextIndexHost api={demo ? undefined : textIndexApi} onOpened={(tab, page) => setJump({ tab, page })}>
-      <BatchHost api={demo ? undefined : batchApi}>
+      <BatchHost api={demo ? undefined : batchApi} ocrApi={demo ? undefined : ocrApi}>
         <div className="flex h-screen flex-col">
           {state.tabs.length > 0 && !demo && (
             <TabBar
@@ -267,6 +270,7 @@ export default function App({
                   passwordsApi={api}
                   windowApi={windowApi}
                   propertiesApi={propertiesApi}
+                  layersApi={layersApi}
                   speechApi={speechApi}
                   ocr={ocr.state.get(tab.tab)}
                   fieldEdits={fieldEdits}
@@ -371,6 +375,7 @@ type TabPaneProps = {
   passwordsApi: PasswordsApi;
   windowApi?: WindowApi;
   propertiesApi?: PropertiesApi;
+  layersApi?: LayersApi;
   speechApi?: SpeechApi;
   ocr: OcrTab | undefined;
   fieldEdits: FieldEdits;

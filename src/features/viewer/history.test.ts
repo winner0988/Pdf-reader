@@ -44,18 +44,35 @@ describe("navigation history model (B4-01)", () => {
     expect(result!.nextHistory.forward).toEqual([loc(5, 500)]);
   });
 
-  it("records layoutMode in NavigationLocation", () => {
+  it("records layoutMode and continuous in NavigationLocation", () => {
     let history = createNavigationHistory();
     const locWithMode: NavigationLocation = {
       page: 2,
       scrollTop: 300,
       zoom: "fitWidth",
       layoutMode: "twoPage",
+      continuous: false,
     };
     history = recordNavigation(history, locWithMode);
-    const result = historyGoBack(history, { page: 5, scrollTop: 800, zoom: "fitWidth", layoutMode: "twoPageCover" });
+    const result = historyGoBack(history, {
+      page: 5,
+      scrollTop: 800,
+      zoom: "fitWidth",
+      layoutMode: "twoPageCover",
+      continuous: true,
+    });
     expect(result).not.toBeNull();
     expect(result!.target.layoutMode).toBe("twoPage");
+    expect(result!.target.continuous).toBe(false);
+
+    const fwdResult = historyGoForward(result!.nextHistory, {
+      page: 2,
+      scrollTop: 300,
+      zoom: "fitWidth",
+      layoutMode: "twoPage",
+      continuous: false,
+    });
+    expect(fwdResult!.target.continuous).toBe(true);
   });
 
   it("allows going forward after going back", () => {

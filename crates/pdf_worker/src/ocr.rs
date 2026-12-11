@@ -16,13 +16,15 @@ use std::time::Duration;
 use ipc_contract::limits::MAX_PAGE_TEXT_CHARS;
 use thiserror::Error;
 
-/// `TessOcrEngineMode::OEM_LSTM_ONLY`, `TessPageSegMode::PSM_AUTO` and the iterator levels
-/// `RIL_TEXTLINE`, `RIL_WORD` and `RIL_SYMBOL` (capi.h and publictypes.h).
+/// `TessOcrEngineMode::OEM_LSTM_ONLY`, `TessPageSegMode::PSM_AUTO`, the iterator levels
+/// `RIL_TEXTLINE`, `RIL_WORD` and `RIL_SYMBOL`, and `WRITING_DIRECTION_TOP_TO_BOTTOM`
+/// (`capi.h` and `publictypes.h`).
 const OEM_LSTM_ONLY: c_int = 1;
 const PSM_AUTO: c_int = 3;
 const RIL_TEXTLINE: c_int = 2;
 const RIL_WORD: c_int = 3;
 const RIL_SYMBOL: c_int = 4;
+const WRITING_DIRECTION_TOP_TO_BOTTOM: c_int = 2;
 
 /// The MuPDF version a context is made for: MuPDF 1.28.7 from fork. A MuPDF that is not
 /// this one refuses the context (the version check of `fz_new_context_imp`), and the tests of
@@ -100,6 +102,13 @@ unsafe extern "C" {
         right: *mut c_int,
         bottom: *mut c_int,
     ) -> c_int;
+    fn TessPageIteratorOrientation(
+        iterator: *mut c_void,
+        orientation: *mut c_int,
+        writing_direction: *mut c_int,
+        textline_order: *mut c_int,
+        deskew_angle: *mut f32,
+    );
     fn TessDeleteText(text: *const c_char);
     fn TessMonitorCreate() -> *mut c_void;
     fn TessMonitorDelete(monitor: *mut c_void);
@@ -357,7 +366,7 @@ impl Recogniser {
                 TessBaseAPISetSourceResolution(self.api.0, ppi);
             }
         }
-        let lines = self.read_lines(deadline, cancel);
+        let lines = self.read_lines((w, h), deadline, cancel);
         // SAFETY: a live handle; frees the picture's data and the results (the iterator over
         // them was dropped in `read_lines`).
         unsafe { TessBaseAPIClear(self.api.0) };
@@ -366,6 +375,7 @@ impl Recogniser {
 
     fn read_lines(
         &mut self,
+        image_size: (i32, i32),
         deadline: c_int,
         cancel: &AtomicBool,
     ) -> Result<Vec<OcrLine>, OcrError> {
@@ -405,8 +415,9 @@ impl Recogniser {
             return Err(OcrError::NoResult);
         }
         let mut lines: Vec<OcrLine> = Vec::new();
-        let mut line: OcrLine = Vec::new();
-        let mut chars = 0;
+        let mut current: Option<RawLine> = None;
+        let mut committed_chars = 0;
+        let mut pending_chars = 0;
         loop {
             // SAFETY: live iterators, at an element (`Next` below said so).
             let (new_line, new_word) = unsafe {
@@ -415,30 +426,45 @@ impl Recogniser {
                     TessPageIteratorIsAtBeginningOf(page, RIL_WORD) != 0,
                 )
             };
-            if new_line && !line.is_empty() {
-                lines.push(std::mem::take(&mut line));
-            }
-            let line_so_far = line.len();
-            if let Some((text, rect)) = symbol(results.0, page) {
-                if new_word
-                    && let Some(&before) = line.last()
-                    && let Some(first) = text.chars().next()
-                    && let Some(space) = space_between(before, first, rect)
-                {
-                    line.push(space);
+            if new_line || current.is_none() {
+                if let Some(raw_line) = current.take() {
+                    let built = layout_line(&raw_line, image_size);
+                    if !built.is_empty() {
+                        committed_chars += built.len();
+                        lines.push(built);
+                    }
+                    pending_chars = 0;
                 }
-                spread(&text, rect, &mut line);
+                let vertical = is_vertical_line(page);
+                let line_box = vertical.then(|| bounding_box(page, RIL_TEXTLINE)).flatten();
+                current = Some(RawLine {
+                    vertical,
+                    line_box,
+                    symbols: Vec::new(),
+                });
             }
-            chars += line.len() - line_so_far;
+            if let Some((text, rect)) = symbol(results.0, page) {
+                pending_chars += text.chars().count() + usize::from(new_word);
+                if let Some(raw_line) = current.as_mut() {
+                    raw_line.symbols.push(RawSymbol {
+                        text,
+                        rect,
+                        new_word,
+                    });
+                }
+            }
             // SAFETY: a live result iterator.
-            if chars >= MAX_RECOGNISED_CHARS
+            if committed_chars + pending_chars >= MAX_RECOGNISED_CHARS
                 || unsafe { TessResultIteratorNext(results.0, RIL_SYMBOL) } == 0
             {
                 break;
             }
         }
-        if !line.is_empty() {
-            lines.push(line);
+        if let Some(raw_line) = current.take() {
+            let built = layout_line(&raw_line, image_size);
+            if !built.is_empty() {
+                lines.push(built);
+            }
         }
         Ok(lines)
     }
@@ -454,8 +480,51 @@ extern "C" fn cancelled(this: *mut c_void, _words: c_int) -> bool {
     unsafe { &*this.cast::<AtomicBool>() }.load(Ordering::Relaxed)
 }
 
-/// The text and the box (left, top, right, bottom) of the symbol the iterator is at.
-fn symbol(results: *mut c_void, page: *mut c_void) -> Option<(String, Rect)> {
+/// One symbol read from Tesseract within a text line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RawSymbol {
+    text: String,
+    rect: Option<Rect>,
+    new_word: bool,
+}
+
+/// One text line read from Tesseract before resolving character boxes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RawLine {
+    vertical: bool,
+    line_box: Option<Rect>,
+    symbols: Vec<RawSymbol>,
+}
+
+/// The box `(left, top, right, bottom)` of the element at `level`, if Tesseract reports one.
+fn bounding_box(page: *const c_void, level: c_int) -> Option<Rect> {
+    let (mut left, mut top, mut right, mut bottom) = (0, 0, 0, 0);
+    // SAFETY: a live page iterator and four integers of this frame.
+    let found = unsafe {
+        TessPageIteratorBoundingBox(page, level, &mut left, &mut top, &mut right, &mut bottom)
+    };
+    (found != 0 && right >= left && bottom >= top).then_some((left, top, right, bottom))
+}
+
+/// Whether the block the page iterator is in is written top to bottom.
+fn is_vertical_line(page: *mut c_void) -> bool {
+    let (mut orientation, mut writing_direction, mut textline_order, mut deskew_angle) =
+        (0, 0, 0, 0.0_f32);
+    // SAFETY: a live page iterator and four local outputs of this frame.
+    unsafe {
+        TessPageIteratorOrientation(
+            page,
+            &mut orientation,
+            &mut writing_direction,
+            &mut textline_order,
+            &mut deskew_angle,
+        );
+    }
+    writing_direction == WRITING_DIRECTION_TOP_TO_BOTTOM
+}
+
+/// The text and optional box `(left, top, right, bottom)` of the symbol the iterator is at.
+fn symbol(results: *mut c_void, page: *mut c_void) -> Option<(String, Option<Rect>)> {
     // SAFETY: live iterators; the text is a NUL-terminated string Tesseract allocated, read once
     // and freed once.
     let text = unsafe {
@@ -467,19 +536,177 @@ fn symbol(results: *mut c_void, page: *mut c_void) -> Option<(String, Rect)> {
         TessDeleteText(raw);
         copy
     };
-    let (mut left, mut top, mut right, mut bottom) = (0, 0, 0, 0);
-    // SAFETY: a live page iterator and four integers of this frame.
-    let found = unsafe {
-        TessPageIteratorBoundingBox(
-            page,
-            RIL_SYMBOL,
-            &mut left,
-            &mut top,
-            &mut right,
-            &mut bottom,
-        )
+    Some((text, bounding_box(page, RIL_SYMBOL)))
+}
+
+/// Resolves the character boxes of one recognised line from Tesseract's boxes.
+///
+/// Horizontal lines keep Tesseract's per-symbol boxes unchanged. Vertical lines
+/// (`WRITING_DIRECTION_TOP_TO_BOTTOM`) hit a bug in Tesseract 5.5.2's LSTM path:
+/// `PAGE_RES_IT::ReplaceCurrentWord` stores `box_word` in rotated internal coordinates while
+/// `PageIterator::BoundingBoxInternal` skips `re_rotation()` for `RIL_SYMBOL`, clamping negative
+/// coordinates to `left = right = 0` and placing the column's x range into `top..bottom`.
+/// `RIL_TEXTLINE` does apply `re_rotation()` and stays in real image coordinates, so whenever a
+/// vertical line's symbol boxes are untrustworthy (zero width/height, outside the line box, or
+/// not progressing downwards), the characters are spread top-to-bottom across `RIL_TEXTLINE`.
+/// If `RIL_TEXTLINE` is also missing or degenerate, the line is dropped rather than emitting
+/// misplaced boxes.
+fn layout_line(raw: &RawLine, image_size: (i32, i32)) -> OcrLine {
+    if !raw.vertical {
+        return layout_horizontal_line(&raw.symbols);
+    }
+    layout_vertical_line(raw.line_box, &raw.symbols, image_size)
+}
+
+fn layout_horizontal_line(symbols: &[RawSymbol]) -> OcrLine {
+    let mut line = OcrLine::new();
+    for sym in symbols {
+        let Some(rect) = sym.rect else {
+            continue;
+        };
+        if sym.new_word
+            && let Some(&before) = line.last()
+            && let Some(first) = sym.text.chars().next()
+            && let Some(space) = space_between(before, first, rect)
+        {
+            line.push(space);
+        }
+        spread(&sym.text, rect, &mut line);
+    }
+    line
+}
+
+fn is_valid_box((left, top, right, bottom): Rect, (width, height): (i32, i32)) -> bool {
+    left >= 0 && top >= 0 && right <= width && bottom <= height && right > left && bottom > top
+}
+
+fn box_within((left, top, right, bottom): Rect, outer: Rect) -> bool {
+    left >= outer.0 && top >= outer.1 && right <= outer.2 && bottom <= outer.3
+}
+
+/// Whether every non-empty symbol of a vertical line has a positive-area box inside the image
+/// (and inside `line_box` when present) that advances top-to-bottom.
+fn vertical_symbols_are_trustworthy(
+    line_box: Option<Rect>,
+    symbols: &[RawSymbol],
+    image_size: (i32, i32),
+) -> bool {
+    if let Some(lb) = line_box
+        && !is_valid_box(lb, image_size)
+    {
+        return false;
+    }
+    let mut first: Option<Rect> = None;
+    let mut prev: Option<Rect> = None;
+    let mut count = 0usize;
+    for sym in symbols {
+        if sym.text.is_empty() {
+            continue;
+        }
+        let Some(rect) = sym.rect else {
+            return false;
+        };
+        if !is_valid_box(rect, image_size) {
+            return false;
+        }
+        if let Some(lb) = line_box
+            && !box_within(rect, lb)
+        {
+            return false;
+        }
+        if let Some(previous) = prev
+            && rect.1 < previous.1
+        {
+            return false;
+        }
+        first.get_or_insert(rect);
+        prev = Some(rect);
+        count += 1;
+    }
+    if count == 0 {
+        return false;
+    }
+    if count >= 2
+        && let (Some(first), Some(last)) = (first, prev)
+    {
+        let first_mid = i64::from(first.1) + i64::from(first.3);
+        let last_mid = i64::from(last.1) + i64::from(last.3);
+        if last_mid <= first_mid {
+            return false;
+        }
+    }
+    true
+}
+
+fn layout_vertical_line(
+    line_box: Option<Rect>,
+    symbols: &[RawSymbol],
+    image_size: (i32, i32),
+) -> OcrLine {
+    if !symbols.iter().any(|sym| !sym.text.is_empty()) {
+        return OcrLine::new();
+    }
+    if vertical_symbols_are_trustworthy(line_box, symbols, image_size) {
+        let mut line = OcrLine::new();
+        for sym in symbols {
+            if sym.text.is_empty() {
+                continue;
+            }
+            let Some(rect) = sym.rect else {
+                continue;
+            };
+            if sym.new_word
+                && let Some(&before) = line.last()
+                && let Some(first) = sym.text.chars().next()
+                && let Some(space) = vertical_space_between(before, first, rect)
+            {
+                line.push(space);
+            }
+            spread_vertical(&sym.text, rect, &mut line);
+        }
+        return line;
+    }
+    let Some(lb) = line_box.filter(|&lb| is_valid_box(lb, image_size)) else {
+        return OcrLine::new();
     };
-    (found != 0 && right >= left && bottom >= top).then_some((text, (left, top, right, bottom)))
+    let mut text = String::new();
+    for sym in symbols {
+        if sym.text.is_empty() {
+            continue;
+        }
+        if sym.new_word
+            && let Some(before) = text.chars().last()
+            && let Some(first) = sym.text.chars().next()
+            && !is_cjk(before)
+            && !is_cjk(first)
+        {
+            text.push(' ');
+        }
+        text.push_str(&sym.text);
+    }
+    let mut line = OcrLine::new();
+    if !text.is_empty() {
+        spread_vertical(&text, lb, &mut line);
+    }
+    line
+}
+
+/// The vertical space between `before` and the first character of the next word in a vertical
+/// line. Normal vertical CJK tracking can leave gaps roughly equal to a character's width, so
+/// spaces between CJK words are suppressed unless the gap is at least twice the column width.
+fn vertical_space_between(before: OcrChar, first: char, next: Rect) -> Option<OcrChar> {
+    let width = (before.right - before.left).max(next.2 - next.0);
+    let gap = next.1.saturating_sub(before.bottom);
+    if (is_cjk(before.ch) || is_cjk(first)) && i64::from(gap) < i64::from(width) * 2 {
+        return None;
+    }
+    Some(OcrChar {
+        ch: ' ',
+        left: before.left.min(next.0),
+        top: before.bottom,
+        right: before.right.max(next.2),
+        bottom: next.1.max(before.bottom),
+    })
 }
 
 /// The space between the character `before` and the first one of the next word, `first`, whose
@@ -539,6 +766,26 @@ fn spread(text: &str, (left, top, right, bottom): Rect, line: &mut OcrLine) {
             top,
             right: i32::try_from(to).unwrap_or(right),
             bottom,
+        });
+    }
+}
+
+/// Puts the characters of `text` into `line`, sharing the box top-to-bottom among them while
+/// keeping the column's width.
+fn spread_vertical(text: &str, (left, top, right, bottom): Rect, line: &mut OcrLine) {
+    let chars: Vec<char> = text.chars().collect();
+    let count = i64::try_from(chars.len()).unwrap_or(i64::MAX).max(1);
+    let height = i64::from(bottom) - i64::from(top);
+    for (index, ch) in chars.into_iter().enumerate() {
+        let index = i64::try_from(index).unwrap_or(0);
+        let from = i64::from(top) + height * index / count;
+        let to = i64::from(top) + height * (index + 1) / count;
+        line.push(OcrChar {
+            ch,
+            left,
+            top: i32::try_from(from).unwrap_or(top),
+            right,
+            bottom: i32::try_from(to).unwrap_or(bottom),
         });
     }
 }
@@ -860,5 +1107,285 @@ pub(crate) mod tests {
         let data = with_language_config(&traineddata("eng"), b"tessedit_load_sublangs chi_tra\n");
         let recogniser = Recogniser::new(name, &data).expect("loads");
         assert_eq!(recogniser.loaded_languages(), [name]);
+    }
+
+    fn raw_symbol(text: &str, rect: Option<Rect>, new_word: bool) -> RawSymbol {
+        RawSymbol {
+            text: text.to_owned(),
+            rect,
+            new_word,
+        }
+    }
+
+    #[test]
+    fn vertical_line_with_zero_width_symbol_boxes_spreads_across_line_box() {
+        // Mirrors Tesseract 5.5.2's output on `mixed.pdf` with `chi_tra_vert`: RIL_TEXTLINE is
+        // in page coordinates while every RIL_SYMBOL has left = right = 0.
+        let words = ["禁止", "攜帶", "飲料", "與", "食物"];
+        let mut symbols = Vec::new();
+        for word in words {
+            for (idx, ch) in word.chars().enumerate() {
+                symbols.push(raw_symbol(
+                    &ch.to_string(),
+                    Some((0, 1531, 0, 1594)),
+                    idx == 0,
+                ));
+            }
+        }
+        let raw = RawLine {
+            vertical: true,
+            line_box: Some((624, 461, 665, 1034)),
+            symbols,
+        };
+        let line = layout_line(&raw, (1700, 2200));
+        let text: String = line.iter().map(|c| c.ch).collect();
+        assert_eq!(text, "禁止攜帶飲料與食物");
+        assert_eq!(line.len(), 9);
+        assert_eq!(line[0].top, 461);
+        assert_eq!(line[8].bottom, 1034);
+        for c in &line {
+            assert_eq!((c.left, c.right), (624, 665));
+            assert!(c.top < c.bottom, "{c:?}");
+        }
+        assert!(line.windows(2).all(|pair| pair[0].bottom == pair[1].top));
+
+        let geometry = crate::ocr_worker::Geometry {
+            x0: 0.0,
+            y0: 0.0,
+            pixels_per_point: 200.0 / 72.0,
+            transform: None,
+        };
+        let page = crate::ocr_worker::page_text(&[line], geometry);
+        assert_eq!(page.lines.len(), 1);
+        let text_line = &page.lines[0];
+        assert_eq!(text_line.text, "禁止攜帶飲料與食物");
+        // Runs straight down along the column at x = [224.64, 239.40], y = [165.96, 372.24].
+        assert_eq!(text_line.quad.ul.x, text_line.quad.ur.x);
+        assert!(text_line.quad.ul.x > 220.0 && text_line.quad.ll.x > 220.0);
+        assert!(text_line.quad.ul.x < 245.0 && text_line.quad.ll.x < 245.0);
+        assert!((text_line.quad.ul.x - text_line.quad.ll.x).abs() > 14.0);
+        assert!(text_line.quad.ur.y > text_line.quad.ul.y + 200.0);
+        assert!(
+            text_line.edges.windows(2).all(|pair| pair[1] > pair[0]),
+            "{:?}",
+            text_line.edges
+        );
+    }
+
+    #[test]
+    fn vertical_line_with_latin_words_inserts_space_between_words() {
+        let raw = RawLine {
+            vertical: true,
+            line_box: Some((100, 200, 140, 400)),
+            symbols: vec![
+                raw_symbol("P", Some((0, 500, 0, 540)), true),
+                raw_symbol("D", Some((0, 500, 0, 540)), false),
+                raw_symbol("F", Some((0, 500, 0, 540)), false),
+                raw_symbol("O", Some((0, 500, 0, 540)), true),
+                raw_symbol("K", Some((0, 500, 0, 540)), false),
+            ],
+        };
+        let line = layout_line(&raw, (1000, 1000));
+        let text: String = line.iter().map(|c| c.ch).collect();
+        assert_eq!(text, "PDF OK");
+        assert_eq!(line.len(), 6);
+        for c in &line {
+            assert_eq!((c.left, c.right), (100, 140));
+            assert!(c.top < c.bottom, "{c:?}");
+        }
+        assert_eq!(line[0].top, 200);
+        assert_eq!(line[5].bottom, 400);
+    }
+
+    #[test]
+    fn vertical_line_with_symbol_outside_line_box_falls_back_to_line_box() {
+        let raw = RawLine {
+            vertical: true,
+            line_box: Some((600, 400, 640, 600)),
+            symbols: vec![
+                raw_symbol("甲", Some((10, 400, 50, 500)), true),
+                raw_symbol("乙", Some((10, 500, 50, 600)), false),
+            ],
+        };
+        let line = layout_line(&raw, (1000, 1000));
+        assert_eq!(
+            line,
+            vec![
+                OcrChar {
+                    ch: '甲',
+                    left: 600,
+                    top: 400,
+                    right: 640,
+                    bottom: 500,
+                },
+                OcrChar {
+                    ch: '乙',
+                    left: 600,
+                    top: 500,
+                    right: 640,
+                    bottom: 600,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn vertical_line_with_trustworthy_symbol_boxes_keeps_them() {
+        let raw = RawLine {
+            vertical: true,
+            line_box: Some((200, 100, 240, 340)),
+            symbols: vec![
+                raw_symbol("直書", Some((202, 100, 238, 220)), true),
+                raw_symbol("字", Some((204, 260, 236, 340)), true),
+            ],
+        };
+        let line = layout_line(&raw, (1000, 1000));
+        assert_eq!(
+            line,
+            vec![
+                OcrChar {
+                    ch: '直',
+                    left: 202,
+                    top: 100,
+                    right: 238,
+                    bottom: 160,
+                },
+                OcrChar {
+                    ch: '書',
+                    left: 202,
+                    top: 160,
+                    right: 238,
+                    bottom: 220,
+                },
+                OcrChar {
+                    ch: '字',
+                    left: 204,
+                    top: 260,
+                    right: 236,
+                    bottom: 340,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn vertical_line_with_degenerate_boxes_is_dropped() {
+        let broken_symbols = vec![
+            raw_symbol("禁", Some((0, 1536, 0, 1576)), true),
+            raw_symbol("止", Some((0, 1535, 0, 1576)), false),
+        ];
+        for line_box in [
+            None,
+            Some((0, 461, 0, 1034)),       // zero width
+            Some((624, 461, 665, 461)),    // zero height
+            Some((1690, 461, 1750, 1034)), // outside image width
+            Some((-10, 461, 30, 1034)),    // negative x
+        ] {
+            let raw = RawLine {
+                vertical: true,
+                line_box,
+                symbols: broken_symbols.clone(),
+            };
+            assert!(
+                layout_line(&raw, (1700, 2200)).is_empty(),
+                "expected drop for line_box={line_box:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn horizontal_line_keeps_symbol_boxes_and_word_spaces_unchanged() {
+        let raw = RawLine {
+            vertical: false,
+            line_box: None,
+            symbols: vec![
+                raw_symbol("fi", Some((10, 20, 30, 40)), true),
+                raw_symbol("t", Some((30, 20, 40, 40)), false),
+                raw_symbol("a", Some((55, 20, 65, 40)), true),
+                raw_symbol("隱", Some((70, 20, 90, 40)), true),
+                raw_symbol("私", Some((92, 20, 112, 40)), true),
+            ],
+        };
+        let line = layout_line(&raw, (500, 500));
+        assert_eq!(
+            line,
+            vec![
+                OcrChar {
+                    ch: 'f',
+                    left: 10,
+                    top: 20,
+                    right: 20,
+                    bottom: 40,
+                },
+                OcrChar {
+                    ch: 'i',
+                    left: 20,
+                    top: 20,
+                    right: 30,
+                    bottom: 40,
+                },
+                OcrChar {
+                    ch: 't',
+                    left: 30,
+                    top: 20,
+                    right: 40,
+                    bottom: 40,
+                },
+                OcrChar {
+                    ch: ' ',
+                    left: 40,
+                    top: 20,
+                    right: 55,
+                    bottom: 40,
+                },
+                OcrChar {
+                    ch: 'a',
+                    left: 55,
+                    top: 20,
+                    right: 65,
+                    bottom: 40,
+                },
+                OcrChar {
+                    ch: ' ',
+                    left: 65,
+                    top: 20,
+                    right: 70,
+                    bottom: 40,
+                },
+                OcrChar {
+                    ch: '隱',
+                    left: 70,
+                    top: 20,
+                    right: 90,
+                    bottom: 40,
+                },
+                OcrChar {
+                    ch: '私',
+                    left: 92,
+                    top: 20,
+                    right: 112,
+                    bottom: 40,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_lines_produce_no_characters() {
+        for vertical in [false, true] {
+            let empty = RawLine {
+                vertical,
+                line_box: Some((10, 10, 50, 200)),
+                symbols: Vec::new(),
+            };
+            assert!(layout_line(&empty, (500, 500)).is_empty());
+
+            let empty_text = RawLine {
+                vertical,
+                line_box: Some((10, 10, 50, 200)),
+                symbols: vec![raw_symbol("", Some((10, 10, 50, 50)), true)],
+            };
+            assert!(layout_line(&empty_text, (500, 500)).is_empty());
+        }
     }
 }
