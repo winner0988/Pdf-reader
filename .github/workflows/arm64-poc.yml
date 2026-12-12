@@ -1,0 +1,201 @@
+name: ARM64 POC
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/arm64-poc.yml"
+      - "rust-toolchain.toml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm64-poc-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  arm64-poc:
+    name: Rust & Worker (Windows ARM64 POC)
+    runs-on: windows-11-arm
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        id: rustup
+        continue-on-error: true
+        run: |
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          rustup toolchain install
+          $code = $LASTEXITCODE
+          $sw.Stop()
+          "seconds=$([math]::Round($sw.Elapsed.TotalSeconds, 1))" >> $env:GITHUB_OUTPUT
+          if ($code -ne 0) { exit $code }
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        continue-on-error: true
+        with:
+          shared-key: arm64-poc
+          cache-on-failure: true
+
+      - name: Inspect ARM64 runner environment
+        id: inspect
+        continue-on-error: true
+        run: |
+          Write-Host "=== Architecture ==="
+          Write-Host "PROCESSOR_ARCHITECTURE=$env:PROCESSOR_ARCHITECTURE"
+          Write-Host "PROCESSOR_ARCHITEW6432=$env:PROCESSOR_ARCHITEW6432"
+          Write-Host "OSArchitecture=$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)"
+          Write-Host "ProcessArchitecture=$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture)"
+
+          Write-Host "`n=== Rust ==="
+          rustc -vV
+          rustup show
+          rustup target list --installed
+
+          Write-Host "`n=== LLVM / Clang ==="
+          foreach ($dir in @("C:\Program Files\LLVM\bin", "C:\Program Files (x86)\LLVM\bin")) {
+            Write-Host "Check ${dir}: $(Test-Path $dir)"
+            if (Test-Path $dir) {
+              Get-ChildItem $dir -Filter *clang* | Select-Object Name, Length
+            }
+          }
+          foreach ($cmd in @("clang", "clang-cl", "cl", "msbuild", "7z", "node", "pnpm", "tauri-driver", "msedgedriver", "makensis")) {
+            $found = Get-Command $cmd -ErrorAction SilentlyContinue
+            if ($found) {
+              Write-Host "${cmd}: $($found.Source)"
+            } else {
+              Write-Host "${cmd}: <not on PATH>"
+            }
+          }
+          if (Test-Path "C:\Program Files\LLVM\bin\clang.exe") {
+            & "C:\Program Files\LLVM\bin\clang.exe" --version
+          }
+          if (Test-Path "C:\Program Files\LLVM\bin\clang-cl.exe") {
+            & "C:\Program Files\LLVM\bin\clang-cl.exe" --version
+          }
+
+          Write-Host "`n=== Visual Studio & MSVC ==="
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            & $vswhere -all -products * -format json
+            $vsPath = & $vswhere -latest -products * -property installationPath
+            if ($vsPath) {
+              $clFiles = Get-ChildItem (Join-Path $vsPath "VC\Tools\MSVC") -Recurse -Filter cl.exe -ErrorAction SilentlyContinue
+              $clFiles | ForEach-Object {
+                Write-Host "cl.exe: $($_.FullName)"
+              }
+              $arm64Cl = $clFiles | Where-Object { $_.FullName -match 'arm64\\cl\.exe$' } | Select-Object -First 1
+              if ($arm64Cl) {
+                & $arm64Cl.FullName 2>&1 | Select-Object -First 3
+              }
+            }
+          } else {
+            Write-Host "vswhere.exe not found"
+          }
+
+          Write-Host "`n=== WebView2 / Edge / Drivers ==="
+          $runtime = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $keys = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$runtime",
+                  "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$runtime",
+                  "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$runtime"
+          foreach ($k in $keys) {
+            if (Test-Path $k) {
+              Write-Host "${k}: $((Get-ItemProperty $k).pv)"
+            }
+          }
+          foreach ($p in @(
+            "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            "C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            "C:\Program Files (x86)\Microsoft\EdgeWebView\Application"
+          )) {
+            Write-Host "${p}: $(Test-Path $p)"
+          }
+
+      - name: Install qpdf
+        id: qpdf
+        continue-on-error: true
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $url = "https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip"
+          $expectedHash = "db87077e683630c1217e0e8f9a20a9749d952ab676e881c3689187763a5de25d"
+          $zipPath = Join-Path $env:RUNNER_TEMP "qpdf-12.4.2-msvc64.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zipPath
+          $actualHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          if ($actualHash -ne $expectedHash) {
+            Write-Error "qpdf SHA-256 mismatch: expected $expectedHash, got $actualHash"
+            exit 1
+          }
+          $extractDir = Join-Path $env:RUNNER_TEMP "qpdf-12.4.2"
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+          $binDir = Join-Path $extractDir "qpdf-12.4.2-msvc64\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $binDir
+          & (Join-Path $binDir "qpdf.exe") --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build pdf_worker (MuPDF + Tesseract)
+        id: build_worker
+        continue-on-error: true
+        run: |
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          cargo build -p pdf_worker --locked
+          $code = $LASTEXITCODE
+          $sw.Stop()
+          "seconds=$([math]::Round($sw.Elapsed.TotalSeconds, 1))" >> $env:GITHUB_OUTPUT
+          if ($code -ne 0) { exit $code }
+
+      - name: Test sandbox
+        id: test_sandbox
+        continue-on-error: true
+        run: |
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          cargo test -p sandbox --locked
+          $code = $LASTEXITCODE
+          $sw.Stop()
+          "seconds=$([math]::Round($sw.Elapsed.TotalSeconds, 1))" >> $env:GITHUB_OUTPUT
+          if ($code -ne 0) { exit $code }
+
+      - name: Test pdf_worker
+        id: test_worker
+        continue-on-error: true
+        run: |
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          cargo test -p pdf_worker --locked
+          $code = $LASTEXITCODE
+          $sw.Stop()
+          "seconds=$([math]::Round($sw.Elapsed.TotalSeconds, 1))" >> $env:GITHUB_OUTPUT
+          if ($code -ne 0) { exit $code }
+
+      - name: Build pdf-reader (src-tauri)
+        id: build_app
+        continue-on-error: true
+        run: |
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          cargo build -p pdf-reader --locked
+          $code = $LASTEXITCODE
+          $sw.Stop()
+          "seconds=$([math]::Round($sw.Elapsed.TotalSeconds, 1))" >> $env:GITHUB_OUTPUT
+          if ($code -ne 0) { exit $code }
+
+      - name: Summarize POC results
+        if: always()
+        run: |
+          @(
+            "## Windows ARM64 POC Summary",
+            "",
+            "| Step | Outcome | Duration (s) |",
+            "|---|---|---|",
+            "| Install Rust toolchain | ${{ steps.rustup.outcome }} | ${{ steps.rustup.outputs.seconds }} |",
+            "| Inspect runner environment | ${{ steps.inspect.outcome }} | - |",
+            "| Install qpdf | ${{ steps.qpdf.outcome }} | - |",
+            "| Build pdf_worker | ${{ steps.build_worker.outcome }} | ${{ steps.build_worker.outputs.seconds }} |",
+            "| Test sandbox | ${{ steps.test_sandbox.outcome }} | ${{ steps.test_sandbox.outputs.seconds }} |",
+            "| Test pdf_worker | ${{ steps.test_worker.outcome }} | ${{ steps.test_worker.outputs.seconds }} |",
+            "| Build pdf-reader | ${{ steps.build_app.outcome }} | ${{ steps.build_app.outputs.seconds }} |"
+          ) | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
