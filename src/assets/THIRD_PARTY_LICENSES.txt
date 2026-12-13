@@ -197,9 +197,9 @@ Rust crates
 - selectors 0.41.0 | MPL-2.0 | https://github.com/servo/stylo | L40
     The package has no licence file: this is the standard text of its licence.
 - semver 1.0.28 | MIT OR Apache-2.0 | https://github.com/dtolnay/semver | L20, L14
-- serde 1.0.229 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | L20, L14
-- serde_core 1.0.229 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | L20, L14
-- serde_derive 1.0.229 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | L20, L14
+- serde 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | L20, L14
+- serde_core 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | L20, L14
+- serde_derive 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | L20, L14
 - serde_derive_internals 0.29.1 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | L20, L14
 - serde_json 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json | L20, L14
 - serde_repr 0.1.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/serde-repr | L20, L14
@@ -210,7 +210,7 @@ Rust crates
 - serialize-to-javascript 0.1.2 | MIT OR Apache-2.0 | https://github.com/chippers/serialize-to-javascript | L4, L111
 - serialize-to-javascript-impl 0.1.2 | MIT OR Apache-2.0 | https://github.com/chippers/serialize-to-javascript | L4, L111
 - servo_arc 0.5.0 | MIT OR Apache-2.0 | https://github.com/servo/stylo | L4, L14
-- sha2 0.11.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes | L4, L112
+- sha2 0.11.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes | L4, L112
 - simd-adler32 0.3.10 | MIT | https://github.com/mcountryman/simd-adler32 | L113
 - similar 3.2.1 | Apache-2.0 | https://github.com/mitsuhiko/similar | L4
 - siphasher 1.0.3 | MIT/Apache-2.0 | https://github.com/jedisct1/rust-siphash | L114
@@ -316,12 +316,12 @@ JavaScript packages
 - @tauri-apps/api 2.13.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri#readme | L20, L124
 - class-variance-authority 0.7.1 | Apache-2.0 | https://github.com/joe-bell/cva#readme | L158
 - clsx 2.1.1 | MIT | https://github.com/lukeed/clsx#readme | L159
-- lucide-react 1.84.0 | ISC | https://lucide.dev | L160
+- lucide-react 1.88.0 | ISC | https://lucide.dev | L160
 - react 19.3.1 | MIT | https://react.dev/ | L161
 - react-dom 19.3.1 | MIT | https://react.dev/ | L161
 - reselect 5.3.0 | MIT | https://github.com/reduxjs/reselect#readme | L162
 - scheduler 0.28.0 | MIT | https://react.dev/ | L161
-- tailwind-merge 3.7.1 | MIT | https://github.com/dcastil/tailwind-merge | L163
+- tailwind-merge 3.7.3 | MIT | https://github.com/dcastil/tailwind-merge | L163
 - tw-animate-css 1.4.0 | MIT | https://github.com/Wombosvideo/tw-animate-css#readme | L164
 - use-sync-external-store 1.7.0 | MIT | https://github.com/react/react#readme | L161
 
@@ -1069,7 +1069,7 @@ builds) is in the public domain.
 --- end of LICENSE.TXT ---
 
 ----- L4 -----
-Used by: Gumbo, Tesseract OCR, Tesseract language data (tessdata_fast: eng, chi_tra), arrayvec 0.7.8, base64 0.23.1, bit-set 0.11.1, bit-vec 0.10.2, bitflags 2.13.2, block-buffer 0.12.1, bytemuck 1.25.2, bytemuck_derive 1.12.1, camino 1.2.6, cfg-if 1.0.5, const-oid 0.10.2, cpufeatures 0.3.1, crossbeam-channel 0.5.17, crossbeam-utils 0.8.23, crypto-common 0.2.2, digest 0.11.3, displaydoc 0.2.7, equivalent 1.0.2, fastrand 2.5.0, flate2 1.1.10, fnv 1.0.7, form_urlencoded 1.2.3, glob 0.3.4, hashbrown 0.17.1, heck 0.5.0, html5ever 0.40.1, hybrid-array 0.4.15, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, jpeg-encoder 0.7.1, keyboard-types 0.8.3, kurbo 0.13.1, lock_api 0.4.14, log 0.4.34, markup5ever 0.40.0, mime 0.3.17, muda 0.22.0, once_cell 1.21.4, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, png 0.18.1, polycool 0.4.0, postcard 1.2.0, regex 1.13.1, regex-automata 0.4.18, regex-syntax 0.8.11, scopeguard 1.2.0, serde_with 3.23.0, serde_with_macros 3.23.0, serialize-to-javascript 0.1.2, serialize-to-javascript-impl 0.1.2, servo_arc 0.5.0, sha2 0.11.1, similar 3.2.1, smallvec 1.16.1, socket2 0.6.5, stable_deref_trait 1.2.1, string_cache 0.11.0, tendril 0.5.1, tray-icon 0.27.0, unicode-segmentation 1.13.3, url 2.5.9, utf8_iter 1.0.4, uuid 1.26.1, web_atoms 0.3.0, window-vibrancy 0.8.1, wry 0.58.2, zeroize 1.9.2
+Used by: Gumbo, Tesseract OCR, Tesseract language data (tessdata_fast: eng, chi_tra), arrayvec 0.7.8, base64 0.23.1, bit-set 0.11.1, bit-vec 0.10.2, bitflags 2.13.2, block-buffer 0.12.1, bytemuck 1.25.2, bytemuck_derive 1.12.1, camino 1.2.6, cfg-if 1.0.5, const-oid 0.10.2, cpufeatures 0.3.1, crossbeam-channel 0.5.17, crossbeam-utils 0.8.23, crypto-common 0.2.2, digest 0.11.3, displaydoc 0.2.7, equivalent 1.0.2, fastrand 2.5.0, flate2 1.1.10, fnv 1.0.7, form_urlencoded 1.2.3, glob 0.3.4, hashbrown 0.17.1, heck 0.5.0, html5ever 0.40.1, hybrid-array 0.4.15, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, jpeg-encoder 0.7.1, keyboard-types 0.8.3, kurbo 0.13.1, lock_api 0.4.14, log 0.4.34, markup5ever 0.40.0, mime 0.3.17, muda 0.22.0, once_cell 1.21.4, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, png 0.18.1, polycool 0.4.0, postcard 1.2.0, regex 1.13.1, regex-automata 0.4.18, regex-syntax 0.8.11, scopeguard 1.2.0, serde_with 3.23.0, serde_with_macros 3.23.0, serialize-to-javascript 0.1.2, serialize-to-javascript-impl 0.1.2, servo_arc 0.5.0, sha2 0.11.3, similar 3.2.1, smallvec 1.16.1, socket2 0.6.5, stable_deref_trait 1.2.1, string_cache 0.11.0, tendril 0.5.1, tray-icon 0.27.0, unicode-segmentation 1.13.3, url 2.5.9, utf8_iter 1.0.4, uuid 1.26.1, web_atoms 0.3.0, window-vibrancy 0.8.1, wry 0.58.2, zeroize 1.9.2
 
 Apache License
                            Version 2.0, January 2004
@@ -1695,7 +1695,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ----- L14 -----
-Used by: adler2 2.0.1, anyhow 1.0.104, camino 1.2.6, cargo_metadata 0.23.1, cargo-platform 0.3.3, ctor 1.0.13, displaydoc 0.2.7, dtoa 1.0.11, dyn-clone 1.0.20, erased-serde 0.4.10, fastrand 2.5.0, itoa 1.0.18, once_cell 1.21.4, pin-project-lite 0.2.19, proc-macro2 1.0.107, quote 1.0.47, rustc-hash 2.1.3, semver 1.0.28, serde 1.0.229, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.29.1, serde_json 1.0.157, serde_repr 0.1.21, serde-untagged 0.1.9, servo_arc 0.5.0, syn 2.0.119, syn 3.0.6, thiserror 2.0.21, thiserror-impl 2.0.21, typeid 1.0.3, unicode-ident 1.0.26, winnow 1.0.4, zmij 1.0.23
+Used by: adler2 2.0.1, anyhow 1.0.104, camino 1.2.6, cargo_metadata 0.23.1, cargo-platform 0.3.3, ctor 1.0.13, displaydoc 0.2.7, dtoa 1.0.11, dyn-clone 1.0.20, erased-serde 0.4.10, fastrand 2.5.0, itoa 1.0.18, once_cell 1.21.4, pin-project-lite 0.2.19, proc-macro2 1.0.107, quote 1.0.47, rustc-hash 2.1.3, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_derive_internals 0.29.1, serde_json 1.0.157, serde_repr 0.1.21, serde-untagged 0.1.9, servo_arc 0.5.0, syn 2.0.119, syn 3.0.6, thiserror 2.0.21, thiserror-impl 2.0.21, typeid 1.0.3, unicode-ident 1.0.26, winnow 1.0.4, zmij 1.0.23
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -1828,7 +1828,7 @@ IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISI
 THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ----- L20 -----
-Used by: anyhow 1.0.104, dtoa 1.0.11, dyn-clone 1.0.20, erased-serde 0.4.10, fdeflate 0.3.7, itoa 1.0.18, libc 0.2.189, miniz_oxide 0.8.9, miniz_oxide 0.9.1, num-conv 0.2.2, pin-project-lite 0.2.19, proc-macro2 1.0.107, quote 1.0.47, raw-window-handle 0.6.2, rustc-hash 2.1.3, semver 1.0.28, serde 1.0.229, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.29.1, serde_json 1.0.157, serde_repr 0.1.21, serde-untagged 0.1.9, subsetter 0.2.6, syn 2.0.119, syn 3.0.6, tauri 2.13.0, tauri-codegen 2.8.0, tauri-macros 2.8.0, tauri-plugin-single-instance 2.5.5, tauri-runtime 2.13.0, tauri-runtime-wry 2.13.0, tauri-utils 2.11.0, thiserror 2.0.21, thiserror-impl 2.0.21, time 0.3.55, time-core 0.1.9, time-macros 0.2.32, typeid 1.0.3, unicode-ident 1.0.26, @tauri-apps/api 2.13.0
+Used by: anyhow 1.0.104, dtoa 1.0.11, dyn-clone 1.0.20, erased-serde 0.4.10, fdeflate 0.3.7, itoa 1.0.18, libc 0.2.189, miniz_oxide 0.8.9, miniz_oxide 0.9.1, num-conv 0.2.2, pin-project-lite 0.2.19, proc-macro2 1.0.107, quote 1.0.47, raw-window-handle 0.6.2, rustc-hash 2.1.3, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_derive_internals 0.29.1, serde_json 1.0.157, serde_repr 0.1.21, serde-untagged 0.1.9, subsetter 0.2.6, syn 2.0.119, syn 3.0.6, tauri 2.13.0, tauri-codegen 2.8.0, tauri-macros 2.8.0, tauri-plugin-single-instance 2.5.5, tauri-runtime 2.13.0, tauri-runtime-wry 2.13.0, tauri-utils 2.11.0, thiserror 2.0.21, thiserror-impl 2.0.21, time 0.3.55, time-core 0.1.9, time-macros 0.2.32, typeid 1.0.3, unicode-ident 1.0.26, @tauri-apps/api 2.13.0
 
 Apache License
                         Version 2.0, January 2004
@@ -7536,7 +7536,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ----- L112 -----
-Used by: sha2 0.11.1
+Used by: sha2 0.11.3
 
 Copyright (c) 2016-2026 The RustCrypto Project Developers
 Copyright (c) 2016 Artyom Pavlov
@@ -10311,7 +10311,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ----- L160 -----
-Used by: lucide-react 1.84.0
+Used by: lucide-react 1.88.0
 
 ISC License
 
@@ -10408,7 +10408,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ----- L163 -----
-Used by: tailwind-merge 3.7.1
+Used by: tailwind-merge 3.7.3
 
 MIT License
 
