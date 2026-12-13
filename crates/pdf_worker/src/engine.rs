@@ -2094,6 +2094,31 @@ fn write_limited(
     write_at_most(doc, out, options, MAX_DOCUMENT_BYTES)
 }
 
+/// Writes an unencrypted copy of `doc` to `out` with `options` (`Encryption::None`), preserving
+/// `doc`'s trailer `/Encrypt` entry so `doc` itself stays encrypted on subsequent saves.
+///
+/// MuPDF's `do_pdf_save_document` deletes `/Encrypt` from `doc`'s trailer in place when
+/// `do_encrypt == PDF_ENCRYPT_NONE` while keeping `doc->crypt`; without restoring `/Encrypt`,
+/// a later `Encryption::Keep` save would encrypt streams using `doc->crypt` without writing
+/// `/Encrypt` in the trailer.
+fn write_unencrypted_copy(
+    doc: &MuPdfDocument,
+    out: &mut impl Write,
+    mut options: PdfWriteOptions,
+) -> Result<u64, EngineError> {
+    options.set_encryption(Encryption::None);
+    let mut trailer = doc.trailer()?;
+    let saved_encrypt = trailer.get_dict("Encrypt")?;
+    let result = write_limited(doc, out, options);
+    if let Some(encrypt) = saved_encrypt {
+        let restore = trailer.dict_put("Encrypt", encrypt);
+        let written = result?;
+        restore?;
+        return Ok(written);
+    }
+    result
+}
+
 /// As [`write_limited`], with `limit` bytes the most.
 fn write_at_most(
     doc: &MuPdfDocument,
