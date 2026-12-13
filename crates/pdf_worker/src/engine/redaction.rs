@@ -15,9 +15,8 @@ use ipc_contract::types::{Rect, RedactionCheck, RedactionSummary};
 use mupdf::TextPageFlags;
 use mupdf::color::AnnotationColor;
 use mupdf::pdf::{
-    Encryption, PdfAnnotationType, PdfDocument as MuPdfDocument, PdfObject, PdfPage,
-    PdfRedactImageMethod, PdfRedactLineArtMethod, PdfRedactOptions, PdfRedactTextMethod,
-    PdfWriteOptions,
+    PdfAnnotationType, PdfDocument as MuPdfDocument, PdfObject, PdfPage, PdfRedactImageMethod,
+    PdfRedactLineArtMethod, PdfRedactOptions, PdfRedactTextMethod, PdfWriteOptions,
 };
 use zeroize::Zeroizing;
 
@@ -25,7 +24,9 @@ use super::annotations::binding_rect;
 use super::redaction_alt_text::{
     AltTextScan, ResourceWalk, check_alt_text_limits, collect_alt_text, strip_parent_tree,
 };
-use super::{EngineError, PdfDocument, write_limited};
+#[cfg(test)]
+use super::write_limited;
+use super::{EngineError, PdfDocument, write_unencrypted_copy};
 
 /// How the areas are applied (ADR 0016, the POC's options): a black box where something was
 /// removed, the pixels of pictures in the area blanked, vector graphics removed when the area
@@ -187,6 +188,7 @@ impl PdfDocument {
         }
         let marked_indices: Vec<u32> = marked_pages.iter().map(|(index, _)| *index).collect();
         let mut struct_parents = check_alt_text_limits(&self.doc, &marked_indices)?;
+        let without_layers = self.without_layers()?;
 
         let mut resource_walk = ResourceWalk::default();
         let mut redacted = Vec::new();
@@ -195,7 +197,10 @@ impl PdfDocument {
             let marks: Vec<mupdf::Rect> = mark_items.iter().map(|item| item.rect).collect();
             // What the areas have before they are applied, for the check after saving.
             let number = page_number(&page)?;
-            let before = text_in_areas(&page, &marks)?;
+            let before = match &without_layers {
+                Some(copy) => text_in_areas(&copy.pdf_page(index)?, &marks)?,
+                None => text_in_areas(&page, &marks)?,
+            };
             let reaching = reaching(&page, &marks)?;
             self.remove_reaching(&mut page, reaching)?;
             page.redact_with_options(options)?;
@@ -239,13 +244,13 @@ impl PdfDocument {
             Err(EngineError::Encrypted) => {
                 let mut options = PdfWriteOptions::default();
                 options.set_garbage(true);
-                options.set_encryption(Encryption::None);
                 let mut plain = Vec::new();
-                write_limited(&self.doc, &mut plain, options)?;
+                write_unencrypted_copy(&self.doc, &mut plain, options)?;
                 PdfDocument::open(&plain, None)?
             }
             other => other?,
         };
+        let without_layers = reread.without_layers()?;
         // Where each page of the document is now: the written file keeps their order.
         let mut index_of = HashMap::new();
         for index in 0..self.page_count()? {
@@ -254,26 +259,30 @@ impl PdfDocument {
         let count = reread.page_count()?;
         let mut places = 0u32;
         let mut redacted_pages_set = HashSet::new();
-        for removed in &self.removed.areas {
-            let Some(&index) = index_of.get(&removed.page) else {
-                continue;
-            };
-            if index < count {
-                redacted_pages_set.insert(index);
-                let page = reread.pdf_page(index)?;
-                let left = text_in_areas(&page, &[removed.area])?;
-                if left.iter().any(|text| !text.trim().is_empty()) {
-                    places += 1;
+        {
+            let text_source = without_layers.as_ref().unwrap_or(&reread);
+            for removed in &self.removed.areas {
+                let Some(&index) = index_of.get(&removed.page) else {
+                    continue;
+                };
+                if index < count {
+                    redacted_pages_set.insert(index);
+                    let page = text_source.pdf_page(index)?;
+                    let left = text_in_areas(&page, &[removed.area])?;
+                    if left.iter().any(|text| !text.trim().is_empty()) {
+                        places += 1;
+                    }
                 }
             }
+            let mut all = Zeroizing::new(String::new());
+            for index in 0..count {
+                let page = text_source.pdf_page(index)?;
+                all.push_str(&page_words(&page)?);
+                all.push(' ');
+            }
+            places = places.saturating_add(count_removed_matches(&all, &self.removed.areas));
         }
-        let mut all = Zeroizing::new(String::new());
-        for index in 0..count {
-            let page = reread.pdf_page(index)?;
-            all.push_str(&page_words(&page)?);
-            all.push(' ');
-        }
-        places = places.saturating_add(count_removed_matches(&all, &self.removed.areas));
+        drop(without_layers);
 
         // Read alternate text from the same reopened document (ADR 0038, #803): named
         // `/Resources /Properties` and inline `BDC`/`DP` content-stream dictionaries (including
@@ -1226,6 +1235,192 @@ mod tests {
                 alt_text_places: 0,
                 alt_text_unchecked: true,
             }
+        );
+    }
+
+    const HIDDEN_NORMAL_ID: &str = "A123456789";
+    const HIDDEN_LISTED_PHONE: &str = "0912345678";
+    const HIDDEN_UNLISTED_EMAIL: &str = "poc@example.com";
+
+    const RECT_NORMAL: Rect = Rect {
+        x0: 60.0,
+        y0: 70.0,
+        x1: 420.0,
+        y1: 108.0,
+    };
+    const RECT_HIDDEN_LISTED: Rect = Rect {
+        x0: 60.0,
+        y0: 150.0,
+        x1: 420.0,
+        y1: 188.0,
+    };
+    const RECT_HIDDEN_UNLISTED: Rect = Rect {
+        x0: 60.0,
+        y0: 230.0,
+        x1: 420.0,
+        y1: 268.0,
+    };
+
+    fn hidden_layer_pii_pdf() -> Vec<u8> {
+        let stream = format!(
+            "BT /F1 14 Tf 72 700 Td (Normal ID {HIDDEN_NORMAL_ID}) Tj ET\n\
+             q /OC /OCHidListed BDC\nBT /F1 14 Tf 72 620 Td (Listed hidden {HIDDEN_LISTED_PHONE}) Tj ET\nEMC Q\n\
+             q /OC /OCHidUnlisted BDC\nBT /F1 14 Tf 72 540 Td (Unlisted hidden {HIDDEN_UNLISTED_EMAIL}) Tj ET\nEMC Q\n"
+        );
+        pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R 7 0 R 8 0 R] \
+             /D << /BaseState /ON /OFF [7 0 R 8 0 R] /Order [6 0 R 7 0 R] >> >> >>"
+                .to_owned(),
+            "<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R \
+             /Resources << /Font << /F1 3 0 R >> /Properties << /OCVis 6 0 R /OCHidListed 7 0 R /OCHidUnlisted 8 0 R >> >> >>"
+                .to_owned(),
+            format!("<< /Length {} >>\nstream\n{stream}endstream", stream.len()),
+            "<< /Type /OCG /Name (Visible Layer) >>".to_owned(),
+            "<< /Type /OCG /Name (Hidden Listed Layer) >>".to_owned(),
+            "<< /Type /OCG /Name (Hidden Unlisted Layer) >>".to_owned(),
+        ])
+    }
+
+    fn duplicate_across_layers_pdf() -> Vec<u8> {
+        let stream = format!(
+            "BT /F1 14 Tf 72 700 Td ({HIDDEN_NORMAL_ID}) Tj ET\n\
+             q /OC /OCHidListed BDC\nBT /F1 14 Tf 72 620 Td ({HIDDEN_LISTED_PHONE}) Tj ET\nEMC Q\n\
+             q /OC /OCHidUnlisted BDC\nBT /F1 14 Tf 72 300 Td ({HIDDEN_NORMAL_ID}) Tj ET\nEMC Q\n\
+             BT /F1 14 Tf 72 220 Td ({HIDDEN_LISTED_PHONE}) Tj ET\n"
+        );
+        pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R 7 0 R] \
+             /D << /BaseState /ON /OFF [6 0 R 7 0 R] /Order [6 0 R] >> >> >>"
+                .to_owned(),
+            "<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R \
+             /Resources << /Font << /F1 3 0 R >> /Properties << /OCHidListed 6 0 R /OCHidUnlisted 7 0 R >> >> >>"
+                .to_owned(),
+            format!("<< /Length {} >>\nstream\n{stream}endstream", stream.len()),
+            "<< /Type /OCG /Name (Hidden Listed Layer) >>".to_owned(),
+            "<< /Type /OCG /Name (Hidden Unlisted Layer) >>".to_owned(),
+        ])
+    }
+
+    #[test]
+    fn only_cover_on_hidden_layers_fails_post_save_check() {
+        let bytes = hidden_layer_pii_pdf();
+
+        // Listed default-hidden layer (/Order): cover-only leaves text behind -> places > 0.
+        let mut listed = PdfDocument::open(&bytes, None).expect("open listed");
+        listed.add_redaction(0, RECT_HIDDEN_LISTED).expect("mark");
+        listed.apply_redactions_with(ONLY_COVER).expect("apply");
+        assert!(
+            places(&listed).expect("check") > 0,
+            "ONLY_COVER on listed hidden layer must fail post-save check"
+        );
+
+        // Unlisted default-hidden layer (absent from /Order): cover-only -> places > 0.
+        let mut unlisted = PdfDocument::open(&bytes, None).expect("open unlisted");
+        unlisted
+            .add_redaction(0, RECT_HIDDEN_UNLISTED)
+            .expect("mark");
+        unlisted.apply_redactions_with(ONLY_COVER).expect("apply");
+        assert!(
+            places(&unlisted).expect("check") > 0,
+            "ONLY_COVER on unlisted hidden layer must fail post-save check"
+        );
+    }
+
+    #[test]
+    fn duplicate_across_visible_and_hidden_layers_fails_post_save_check() {
+        let bytes = duplicate_across_layers_pdf();
+
+        // Case 1: redact visible normal copy, duplicate stays in unlisted hidden layer.
+        let mut visible_redacted = PdfDocument::open(&bytes, None).expect("open case 1");
+        visible_redacted
+            .add_redaction(0, RECT_NORMAL)
+            .expect("mark");
+        visible_redacted.apply_redactions().expect("apply");
+        assert!(
+            places(&visible_redacted).expect("check") > 0,
+            "post-save check must catch remaining duplicate in unlisted hidden layer"
+        );
+
+        // Case 2: redact listed hidden copy while layer is OFF, duplicate stays in normal text.
+        let mut hidden_redacted = PdfDocument::open(&bytes, None).expect("open case 2");
+        hidden_redacted
+            .add_redaction(0, RECT_HIDDEN_LISTED)
+            .expect("mark");
+        hidden_redacted.apply_redactions().expect("apply");
+        assert!(
+            places(&hidden_redacted).expect("check") > 0,
+            "post-save check must capture `before` from hidden layers and catch visible duplicate"
+        );
+    }
+
+    #[test]
+    fn apply_redactions_removes_normal_and_hidden_layer_text_and_passes_check() {
+        use ipc_contract::types::{FindPersonalDataQuery, PersonalDataCategory};
+
+        let bytes = hidden_layer_pii_pdf();
+        let mut doc = PdfDocument::open(&bytes, None).expect("open");
+        let query = FindPersonalDataQuery {
+            categories: vec![
+                PersonalDataCategory::TaiwanId,
+                PersonalDataCategory::MobilePhone,
+                PersonalDataCategory::Email,
+            ],
+            keyword: None,
+        };
+        assert_eq!(
+            doc.find_personal_data(&query)
+                .expect("find before")
+                .matches
+                .len(),
+            3
+        );
+
+        for area in [RECT_NORMAL, RECT_HIDDEN_LISTED, RECT_HIDDEN_UNLISTED] {
+            doc.add_redaction(0, area).expect("mark");
+        }
+        doc.apply_redactions().expect("apply");
+        let (saved, check) = saved_check(&doc);
+        assert_eq!(check.map(|c| c.places), Some(0));
+
+        let reopened = PdfDocument::open(&saved, None).expect("reopen");
+        assert!(
+            reopened
+                .find_personal_data(&query)
+                .expect("find after")
+                .matches
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn encrypted_hidden_layer_only_cover_fails_post_save_check() {
+        use ipc_contract::types::Restrictions;
+
+        let plain = PdfDocument::open(&hidden_layer_pii_pdf(), None).expect("open plain");
+        let mut enc_bytes = Vec::new();
+        plain
+            .encrypted_copy(
+                Some("open-pw-825"),
+                "owner-pw-825",
+                Restrictions {
+                    print: false,
+                    copy: false,
+                    modify: false,
+                },
+                &mut enc_bytes,
+            )
+            .expect("encrypt");
+
+        let mut doc = PdfDocument::open(&enc_bytes, Some("owner-pw-825")).expect("open enc");
+        doc.add_redaction(0, RECT_HIDDEN_UNLISTED).expect("mark");
+        doc.apply_redactions_with(ONLY_COVER).expect("apply");
+        assert!(
+            places(&doc).expect("check") > 0,
+            "encrypted post-save check must catch ONLY_COVER on unlisted hidden layer"
         );
     }
 }

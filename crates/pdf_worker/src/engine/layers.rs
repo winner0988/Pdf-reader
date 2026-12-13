@@ -14,9 +14,11 @@ use ipc_contract::limits::{
 };
 use ipc_contract::text::clean_layer_name;
 use ipc_contract::types::{LayerEntry, LayerEntryKind, LayersResult};
-use mupdf::pdf::{LayerConfigUiType, PdfDocument as MuPdfDocument, PdfObject};
+use mupdf::pdf::{
+    Encryption, LayerConfigUiType, PdfDocument as MuPdfDocument, PdfObject, PdfWriteOptions,
+};
 
-use super::{EngineError, PdfDocument};
+use super::{EngineError, PdfDocument, write_limited, write_unencrypted_copy};
 
 /// Default-hidden OCG counts obtained by reading `/OCProperties` directly from the catalog
 /// before (or independently of) any in-memory toggle.
@@ -92,6 +94,35 @@ impl PdfDocument {
         self.doc.toggle_layer_config_ui(idx)?;
         self.clear_text_cache();
         self.layers()
+    }
+
+    /// Returns an in-memory copy of this document with catalog `/OCProperties` removed, rewritten,
+    /// and reopened so MuPDF's structured text extraction sees text in every layer (including
+    /// default-hidden, unlisted, locked, radio-group, `/OCMD`, and `/Usage` layers) without
+    /// modifying `self` or the user's in-memory layer toggles (Issue #825).
+    ///
+    /// Returns `Ok(None)` when the document defines no layers (`!self.has_layers()`). Any failure
+    /// (including exceeding `MAX_DOCUMENT_BYTES`) is returned as an error rather than falling back
+    /// to `self`.
+    pub(super) fn without_layers(&self) -> Result<Option<PdfDocument>, EngineError> {
+        if !self.has_layers() {
+            return Ok(None);
+        }
+        let mut options = PdfWriteOptions::default();
+        options.set_encryption(Encryption::None);
+
+        let mut mem = Vec::new();
+        write_unencrypted_copy(&self.doc, &mut mem, options)?;
+        let copy = PdfDocument::open(&mem, None)?;
+        drop(mem);
+
+        copy.doc.catalog()?.dict_delete("OCProperties")?;
+
+        let mut stripped = Vec::new();
+        write_limited(&copy.doc, &mut stripped, options)?;
+        drop(copy);
+
+        Ok(Some(PdfDocument::open(&stripped, None)?))
     }
 }
 
@@ -314,4 +345,35 @@ fn collect_listed_ocgs(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::engine::PdfDocument;
+
+    #[test]
+    fn without_layers_returns_none_for_layerless_document() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/benign/single-page.pdf");
+        let bytes = std::fs::read(path).expect("corpus");
+        let doc = PdfDocument::open(&bytes, None).expect("open");
+        assert!(!doc.has_layers());
+        assert!(doc.without_layers().expect("without_layers").is_none());
+    }
+
+    #[test]
+    fn without_layers_strips_oc_properties_in_reopened_copy_without_mutating_original() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/benign/layers-panel.pdf");
+        let bytes = std::fs::read(path).expect("corpus");
+        let doc = PdfDocument::open(&bytes, None).expect("open");
+        assert!(doc.has_layers());
+
+        let copy = doc
+            .without_layers()
+            .expect("without_layers")
+            .expect("copy for layered doc");
+        assert!(!copy.has_layers());
+        assert!(doc.has_layers());
+    }
 }

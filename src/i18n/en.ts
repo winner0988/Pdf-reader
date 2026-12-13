@@ -578,7 +578,7 @@ export const strings: Strings = {
     findPersonalData: "Find personal data…",
     findPersonalDataDialog: {
       title: "Find Personal Data and Mark for Redaction",
-      description: "Search document for pattern-matched personal data or custom keywords. Matching runs entirely in local memory; list shows masked previews only, full content is never logged.",
+      description: "Search document for pattern-matched personal data or custom keywords, including text in hidden layers (it may not be visible on the page, but marking and applying redaction will still remove it). Matching runs entirely in local memory; list shows masked previews only, full content is never logged.",
       categoriesLabel: "Search categories",
       categories: {
         taiwanId: "National ID / ARC Number",

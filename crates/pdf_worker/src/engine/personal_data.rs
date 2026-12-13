@@ -596,6 +596,8 @@ impl super::PdfDocument {
         &self,
         query: &FindPersonalDataQuery,
     ) -> Result<PersonalDataMatches, super::EngineError> {
+        let without_layers = self.without_layers()?;
+        let text_source = without_layers.as_ref().unwrap_or(self);
         let page_count = self.page_count()?;
         let mut matches = Vec::new();
         let mut has_more = false;
@@ -606,7 +608,7 @@ impl super::PdfDocument {
                 break;
             }
 
-            let text_page = self
+            let text_page = text_source
                 .load_page(page_idx)?
                 .to_text_page(mupdf::TextPageFlags::empty())?;
             let mut page_chars: Vec<PageChar> = Vec::new();
