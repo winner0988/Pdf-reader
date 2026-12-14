@@ -888,6 +888,17 @@
       "sha256": "0e43fc13f1fedf7554e8434e6071fdcd3f91896b386c7e54c363d885db4add68"
     },
     {
+      "path": "benign/scanned-two-column.pdf",
+      "category": "benign",
+      "purpose": "A 1-bit two-column scanned page with two paragraphs per column and no text layer (ADR 0040, #855).",
+      "expected": "Opens; 1 page; Tesseract PSM_AUTO reports RIL_BLOCK and RIL_PARA boundaries in column reading order.",
+      "pages": 1,
+      "findings": [],
+      "text": [],
+      "bytes": 28937,
+      "sha256": "4f0e794d6f9be373ed87d6efe3730de28a5366addb3b1eae75ee1e08077754a8"
+    },
+    {
       "path": "malicious/js-document-level.pdf",
       "category": "malicious",
       "purpose": "Document-level JavaScript in the names tree.",

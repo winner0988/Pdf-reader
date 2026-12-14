@@ -469,14 +469,22 @@ SCAN_GLYPHS = {
     " ": ("00000", "00000", "00000", "00000", "00000", "00000", "00000"),
     "A": ("01110", "10001", "10001", "11111", "10001", "10001", "10001"),
     "C": ("01110", "10001", "10000", "10000", "10000", "10001", "01110"),
+    "D": ("11110", "10001", "10001", "10001", "10001", "10001", "11110"),
     "E": ("11111", "10000", "10000", "11110", "10000", "10000", "11111"),
     "F": ("11111", "10000", "10000", "11110", "10000", "10000", "10000"),
+    "G": ("01110", "10001", "10000", "10111", "10001", "10001", "01110"),
+    "H": ("10001", "10001", "10001", "11111", "10001", "10001", "10001"),
     "I": ("01110", "00100", "00100", "00100", "00100", "00100", "01110"),
+    "K": ("10001", "10010", "10100", "11000", "10100", "10010", "10001"),
+    "L": ("10000", "10000", "10000", "10000", "10000", "10000", "11111"),
+    "N": ("10001", "11001", "10101", "10011", "10001", "10001", "10001"),
+    "O": ("01110", "10001", "10001", "10001", "10001", "10001", "01110"),
     "P": ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
     "R": ("11110", "10001", "10001", "11110", "10100", "10010", "10001"),
     "S": ("01111", "10000", "10000", "01110", "00001", "00001", "11110"),
     "T": ("11111", "00100", "00100", "00100", "00100", "00100", "00100"),
     "V": ("10001", "10001", "10001", "10001", "10001", "01010", "00100"),
+    "X": ("10001", "10001", "01010", "00100", "01010", "10001", "10001"),
     "Y": ("10001", "10001", "01010", "00100", "00100", "00100", "00100"),
 }
 
@@ -3628,6 +3636,76 @@ def benign_layout_tagged_reading_order() -> bytes:
     return doc.build()
 
 
+def benign_scanned_two_column() -> bytes:
+    """A 1-bit two-column scanned page with two 5-line paragraphs per column at ~11pt scale (ADR 0040, #855)."""
+    doc = Document("scanned-two-column")
+    width, height = 1224, 1584  # a Letter page at 144 dpi
+    cell = 3  # 15x21 px glyphs (~10.5pt body text)
+    row_bytes = (width + 7) // 8
+    rows = [bytearray(bytes([255]) * row_bytes) for _ in range(height)]
+    # Realistic two-column body layout: ~440 px wide columns (x=80..520, x=640..1080),
+    # 120 px vertical gutter, two 5-line paragraphs per column with 32 px leading and 80 px paragraph gap.
+    left_p1 = [
+        "PRIVACY FIRST SAFE PAPER",
+        "FAST START IN CLEAR SPACE",
+        "READ EVERY FILE IN PEACE",
+        "KEEP PRIVATE DATA SAFE",
+        "NO TRACE LEFT IN SPACE",
+    ]
+    left_p2 = [
+        "FIRST CASE IS STATE TEST",
+        "PRINT FILE FOR SAFE CRAFT",
+        "CLEAR TEXT IN FIRST PART",
+        "STRICT TEST IN EVERY CASE",
+        "FAST PAPER PASSES CLEAN",
+    ]
+    right_p1 = [
+        "SECRET FILE IN CRAFT TEST",
+        "STRICT PASS AT FINAL PART",
+        "CLEAN TEXT READS IN ORDER",
+        "EVERY LINE STAYS IN PLACE",
+        "CLEAR DATA IN RIGHT SIDE",
+    ]
+    right_p2 = [
+        "FINAL PART OF STRICT CASE",
+        "STATE SPACE IS FAST PAPER",
+        "CLEAR PRINT IN LAST LINES",
+        "SAFE CRAFT ENDS THIS PAGE",
+        "STRICT PASS AT THE END",
+    ]
+    placed: list[tuple[int, int, str]] = []
+    for i, text in enumerate(left_p1):
+        placed.append((80, 160 + i * 32, text))
+    for i, text in enumerate(left_p2):
+        placed.append((80, 390 + i * 32, text))
+    for i, text in enumerate(right_p1):
+        placed.append((640, 160 + i * 32, text))
+    for i, text in enumerate(right_p2):
+        placed.append((640, 390 + i * 32, text))
+    for x, y, text in placed:
+        for index, letter in enumerate(text):
+            left = x + index * 6 * cell
+            for glyph_row, bits in enumerate(SCAN_GLYPHS[letter]):
+                for glyph_column, bit in enumerate(bits):
+                    if bit != "1":
+                        continue
+                    for dy in range(cell):
+                        row = rows[y + glyph_row * cell + dy]
+                        for dx in range(cell):
+                            column = left + glyph_column * cell + dx
+                            row[column // 8] &= ~(0x80 >> (column % 8)) & 255
+    image = doc.pdf.add_stream(
+        f"/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray "
+        "/BitsPerComponent 1 /Filter /RunLengthDecode",
+        run_length_encode(b"".join(bytes(row) for row in rows)),
+    )
+    doc.add_pages([Page(
+        extra_content=b"q 612 0 0 792 0 0 cm /Im1 Do Q\n",
+        resources=f"/XObject << /Im1 {image} 0 R >> ",
+    )])
+    return doc.build()
+
+
 def benign_table_bordered() -> bytes:
     """One page with a 4x3 bordered table drawn with vector grid lines (ADR 0040, #855)."""
     doc = Document("table-bordered")
@@ -3977,6 +4055,10 @@ SAMPLES = [
            "One page with a 4x3 borderless table aligned by columns only (ADR 0040, #855).",
            "Opens; 1 page; evaluates MuPDF TABLE_HUNT detection on a borderless table.",
            1, text=["Borderless Table Report", "Baseline", "98 pct"]),
+    Sample("benign/scanned-two-column.pdf", benign_scanned_two_column,
+           "A 1-bit two-column scanned page with two paragraphs per column and no text layer (ADR 0040, #855).",
+           "Opens; 1 page; Tesseract PSM_AUTO reports RIL_BLOCK and RIL_PARA boundaries in column reading order.",
+           1),
     # malicious
     Sample("malicious/js-document-level.pdf", malicious_js_document, "Document-level JavaScript in the names tree.",
            "No script runs; finding reported.", 1, ["javaScript"]),
