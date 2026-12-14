@@ -9,19 +9,13 @@ import type { Page } from "@playwright/test";
 
 import { strings } from "../../src/i18n/zh-TW";
 import { answerFileDialog, corpus, expect, quit, test } from "./app";
+import { findOnScreen } from "./search";
 
 const t = strings.exportAnnotations;
 
 /** Searches for `query` and returns where its only hit is on screen. */
 async function find(page: Page, query: string) {
-  await page.keyboard.press("Control+f");
-  const input = page.getByRole("textbox", { name: strings.search.placeholder });
-  await input.fill(query);
-  await input.press("Enter");
-  const hit = page.locator("[data-highlights] polygon:not([data-current])");
-  await expect(hit).toHaveCount(1);
-  const box = await hit.boundingBox();
-  if (!box) throw new Error(`${query} is not on screen`);
+  const box = await findOnScreen(page, query);
   await page.keyboard.press("Escape");
   return box;
 }
@@ -230,6 +224,7 @@ test.describe("XFDF import", () => {
     await expect(dialog.getByRole("alert")).toContainText(strings.importXfdf.refusal.docTypeForbidden);
     await dialog.getByRole("button", { name: strings.importXfdf.close }).first().click();
     await expect(dialog).toBeHidden();
+    await expect(page.locator("[data-slot='dialog-overlay']")).toHaveCount(0);
     await expect(marks(page)).toHaveCount(0);
 
     // Worker and app remain usable after refusing the malicious XFDF.

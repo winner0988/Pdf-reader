@@ -71,14 +71,21 @@ export function ImportXfdfDialog({
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
   const [prevOutcome, setPrevOutcome] = useState<VisibleXfdfImportOutcome | null>(outcome);
+  // Keep the last non-null outcome rendered during the dialog's close transition so the popup
+  // does not flash blank or lose its accessible title before unmounting.
+  const [displayed, setDisplayed] = useState<VisibleXfdfImportOutcome | null>(outcome);
 
   if (outcome !== prevOutcome) {
     setPrevOutcome(outcome);
     setApplying(false);
     setApplyError(null);
+    if (outcome !== null) {
+      setDisplayed(outcome);
+    }
   }
 
   const open = outcome !== null;
+  const shown = outcome ?? displayed;
 
   const confirm = async () => {
     if (!outcome || outcome.kind !== "ready" || applying) return;
@@ -112,29 +119,29 @@ export function ImportXfdfDialog({
   return (
     <Dialog open={open} onOpenChange={(next) => !next && !applying && onClose()}>
       <DialogContent data-import-xfdf-dialog="">
-        {outcome?.kind === "ready" && (
+        {shown?.kind === "ready" && (
           <>
             <DialogHeader>
               <DialogTitle>{t.title}</DialogTitle>
               <DialogDescription>{t.description}</DialogDescription>
             </DialogHeader>
             <div className="space-y-3 text-sm">
-              <p className="font-medium text-foreground">{t.readyCount(outcome.count)}</p>
-              {outcome.styleAdjusted > 0 && (
-                <p className="text-muted-foreground">{t.styleAdjusted(outcome.styleAdjusted)}</p>
+              <p className="font-medium text-foreground">{t.readyCount(shown.count)}</p>
+              {shown.styleAdjusted > 0 && (
+                <p className="text-muted-foreground">{t.styleAdjusted(shown.styleAdjusted)}</p>
               )}
-              {totalSkippedOf(outcome.skipped) > 0 && (
+              {totalSkippedOf(shown.skipped) > 0 && (
                 <SkipBreakdown
-                  skipped={outcome.skipped}
-                  heading={t.skippedTotal(totalSkippedOf(outcome.skipped))}
+                  skipped={shown.skipped}
+                  heading={t.skippedTotal(totalSkippedOf(shown.skipped))}
                 />
               )}
-              {outcome.nameMismatch && outcome.sourceName !== null && (
+              {shown.nameMismatch && shown.sourceName !== null && (
                 <div
                   role="note"
                   className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-foreground"
                 >
-                  {t.nameMismatch(outcome.sourceName, outcome.documentName)}
+                  {t.nameMismatch(shown.sourceName, shown.documentName)}
                 </div>
               )}
               {applyError && (
@@ -148,21 +155,21 @@ export function ImportXfdfDialog({
                 {t.cancel}
               </Button>
               <Button type="button" onClick={confirm} disabled={applying}>
-                {applying ? t.applying : outcome.nameMismatch ? t.confirmAnyway : t.confirm}
+                {applying ? t.applying : shown.nameMismatch ? t.confirmAnyway : t.confirm}
               </Button>
             </DialogFooter>
           </>
         )}
-        {outcome?.kind === "empty" && (
+        {shown?.kind === "empty" && (
           <>
             <DialogHeader>
               <DialogTitle>{t.emptyTitle}</DialogTitle>
               <DialogDescription>{t.emptyDescription}</DialogDescription>
             </DialogHeader>
-            {totalSkippedOf(outcome.skipped) > 0 && (
+            {totalSkippedOf(shown.skipped) > 0 && (
               <SkipBreakdown
-                skipped={outcome.skipped}
-                heading={t.skippedOnlyTotal(totalSkippedOf(outcome.skipped))}
+                skipped={shown.skipped}
+                heading={t.skippedOnlyTotal(totalSkippedOf(shown.skipped))}
               />
             )}
             <DialogFooter>
@@ -172,14 +179,14 @@ export function ImportXfdfDialog({
             </DialogFooter>
           </>
         )}
-        {outcome?.kind === "refused" && (
+        {shown?.kind === "refused" && (
           <>
             <DialogHeader>
               <DialogTitle>{t.refusedTitle}</DialogTitle>
               <DialogDescription>{t.refusedDescription}</DialogDescription>
             </DialogHeader>
             <p role="alert" className="text-sm text-destructive">
-              {t.refusal[outcome.reason]}
+              {t.refusal[shown.reason]}
             </p>
             <DialogFooter>
               <Button type="button" onClick={onClose}>
