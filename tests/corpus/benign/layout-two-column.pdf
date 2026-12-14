@@ -1,0 +1,44 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<<  /Length 750 >>
+stream
+BT /F1 18 Tf 54 740 Td (Two-Column Research Paper) Tj ET
+BT /F1 11 Tf 54 690 Td (L1A Left column paragraph one introduces) Tj ET
+BT /F1 11 Tf 324 690 Td (R1A Right column paragraph one discusses) Tj ET
+BT /F1 11 Tf 54 676 Td (L1B the layout segmentation experiment) Tj ET
+BT /F1 11 Tf 324 676 Td (R1B evaluation metrics on synthetic) Tj ET
+BT /F1 11 Tf 54 662 Td (L1C across multiple page regions.) Tj ET
+BT /F1 11 Tf 324 662 Td (R1C multi-column document layouts.) Tj ET
+BT /F1 11 Tf 54 626 Td (L2A Left column paragraph two explains) Tj ET
+BT /F1 11 Tf 324 626 Td (R2A Right column paragraph two concludes) Tj ET
+BT /F1 11 Tf 54 612 Td (L2B how paragraph breaks split blocks.) Tj ET
+BT /F1 11 Tf 324 612 Td (R2B the reading order benchmark.) Tj ET
+
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000218 00000 n 
+0000000344 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R /ID [<9DC01080C1AD3576CBC2F467C6A425EB> <9DC01080C1AD3576CBC2F467C6A425EB>] >>
+startxref
+1146
+%%EOF
