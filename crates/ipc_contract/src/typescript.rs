@@ -456,7 +456,10 @@ pub fn bindings() -> String {
         ("maxScanDevices", MAX_SCAN_DEVICES.to_string()),
         ("minScanDpi", MIN_SCAN_DPI.to_string()),
         ("maxScanDpi", MAX_SCAN_DPI.to_string()),
-        ("maxScanThumbnailSidePx", MAX_SCAN_THUMBNAIL_SIDE_PX.to_string()),
+        (
+            "maxScanThumbnailSidePx",
+            MAX_SCAN_THUMBNAIL_SIDE_PX.to_string(),
+        ),
         ("protocolVersion", crate::PROTOCOL_VERSION.to_string()),
     ];
     out.push_str(

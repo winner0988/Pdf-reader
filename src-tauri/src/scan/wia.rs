@@ -48,7 +48,7 @@ use windows::Win32::Devices::ImageAcquisition::{
     WIA_IPA_DATATYPE, WIA_IPA_DEPTH, WIA_IPA_FORMAT, WIA_IPA_TYMED, WIA_IPS_CUR_INTENT,
     WIA_IPS_MAX_HORIZONTAL_SIZE, WIA_IPS_MAX_VERTICAL_SIZE, WIA_IPS_PAGE_SIZE, WIA_IPS_XEXTENT,
     WIA_IPS_XPOS, WIA_IPS_XRES, WIA_IPS_YEXTENT, WIA_IPS_YPOS, WIA_IPS_YRES, WIA_PAGE_A4,
-    WIA_PAGE_USLEGAL, WIA_PAGE_LETTER, WIA_PROP_LIST, WIA_PROP_RANGE, WIA_S_NO_DEVICE_AVAILABLE,
+    WIA_PAGE_LETTER, WIA_PAGE_USLEGAL, WIA_PROP_LIST, WIA_PROP_RANGE, WIA_S_NO_DEVICE_AVAILABLE,
     WIA_TRANSFER_MSG_END_OF_STREAM, WIA_TRANSFER_MSG_STATUS, WiaDevMgr2, WiaImgFmt_BMP,
     WiaImgFmt_JPEG, WiaImgFmt_PNG, WiaImgFmt_TIFF, WiaItemTypeDevice, WiaItemTypeFolder,
     WiaItemTypeImage, WiaItemTypeProgrammableDataSource, WiaItemTypeRoot, WiaItemTypeTransfer,
@@ -428,10 +428,7 @@ pub(crate) fn map_hresult(hr: HRESULT) -> ScanErrorKind {
         || hr == WIA_ERROR_ITEM_DELETED
     {
         ScanErrorKind::DeviceOffline
-    } else if hr == WIA_ERROR_BUSY
-        || hr == WIA_ERROR_WARMING_UP
-        || hr == WIA_ERROR_DEVICE_LOCKED
-    {
+    } else if hr == WIA_ERROR_BUSY || hr == WIA_ERROR_WARMING_UP || hr == WIA_ERROR_DEVICE_LOCKED {
         ScanErrorKind::DeviceBusy
     } else if hr == WIA_ERROR_DEVICE_COMMUNICATION || hr == WIA_ERROR_NETWORK_RESERVATION_FAILED {
         ScanErrorKind::CommunicationError
@@ -585,8 +582,8 @@ fn inspect_device_sources(mgr: &IWiaDevMgr2, device_id: &str) -> Vec<ScanSourceC
     let Ok(root_props) = root.cast::<IWiaPropertyStorage>() else {
         return default_source_caps();
     };
-    let caps_flags = read_prop_i32(&root_props, WIA_DPS_DOCUMENT_HANDLING_CAPABILITIES)
-        .unwrap_or(0) as u32;
+    let caps_flags =
+        read_prop_i32(&root_props, WIA_DPS_DOCUMENT_HANDLING_CAPABILITIES).unwrap_or(0) as u32;
     let bed_w = read_prop_u32(&root_props, WIA_DPS_HORIZONTAL_BED_SIZE);
     let bed_h = read_prop_u32(&root_props, WIA_DPS_VERTICAL_BED_SIZE);
     let adf_w = read_prop_u32(&root_props, WIA_DPS_HORIZONTAL_SHEET_FEED_SIZE);
@@ -616,52 +613,53 @@ fn inspect_device_sources(mgr: &IWiaDevMgr2, device_id: &str) -> Vec<ScanSourceC
             .or_else(|| transfer_items.first())
     };
 
-    let build_caps = |source: ScanSource, item: Option<&IWiaItem2>, mw: Option<u32>, mh: Option<u32>| {
-        let Some(item) = item else {
-            return ScanSourceCaps {
-                source,
-                resolutions: vec![150, 200, 300],
-                color_modes: vec![
-                    ScanColorMode::Color,
-                    ScanColorMode::Grayscale,
-                    ScanColorMode::Bw,
-                ],
-                supports_compressed: false,
-                max_width_milli_in: mw,
-                max_height_milli_in: mh,
-            };
-        };
-        let formats = enumerate_transfer_formats(item);
-        let supports_compressed = formats.iter().any(|(g, _)| *g == WiaImgFmt_JPEG);
-        let (resolutions, color_modes, item_mw, item_mh) =
-            if let Ok(props) = item.cast::<IWiaPropertyStorage>() {
-                (
-                    supported_resolutions(&props),
-                    supported_color_modes(&props),
-                    read_prop_u32(&props, WIA_IPS_MAX_HORIZONTAL_SIZE),
-                    read_prop_u32(&props, WIA_IPS_MAX_VERTICAL_SIZE),
-                )
-            } else {
-                (
-                    vec![150, 200, 300],
-                    vec![
+    let build_caps =
+        |source: ScanSource, item: Option<&IWiaItem2>, mw: Option<u32>, mh: Option<u32>| {
+            let Some(item) = item else {
+                return ScanSourceCaps {
+                    source,
+                    resolutions: vec![150, 200, 300],
+                    color_modes: vec![
                         ScanColorMode::Color,
                         ScanColorMode::Grayscale,
                         ScanColorMode::Bw,
                     ],
-                    None,
-                    None,
-                )
+                    supports_compressed: false,
+                    max_width_milli_in: mw,
+                    max_height_milli_in: mh,
+                };
             };
-        ScanSourceCaps {
-            source,
-            resolutions,
-            color_modes,
-            supports_compressed,
-            max_width_milli_in: item_mw.or(mw),
-            max_height_milli_in: item_mh.or(mh),
-        }
-    };
+            let formats = enumerate_transfer_formats(item);
+            let supports_compressed = formats.iter().any(|(g, _)| *g == WiaImgFmt_JPEG);
+            let (resolutions, color_modes, item_mw, item_mh) =
+                if let Ok(props) = item.cast::<IWiaPropertyStorage>() {
+                    (
+                        supported_resolutions(&props),
+                        supported_color_modes(&props),
+                        read_prop_u32(&props, WIA_IPS_MAX_HORIZONTAL_SIZE),
+                        read_prop_u32(&props, WIA_IPS_MAX_VERTICAL_SIZE),
+                    )
+                } else {
+                    (
+                        vec![150, 200, 300],
+                        vec![
+                            ScanColorMode::Color,
+                            ScanColorMode::Grayscale,
+                            ScanColorMode::Bw,
+                        ],
+                        None,
+                        None,
+                    )
+                };
+            ScanSourceCaps {
+                source,
+                resolutions,
+                color_modes,
+                supports_compressed,
+                max_width_milli_in: item_mw.or(mw),
+                max_height_milli_in: item_mh.or(mh),
+            }
+        };
 
     let mut sources = Vec::new();
     let has_flatbed = (caps_flags & FLATBED) != 0
@@ -861,7 +859,11 @@ fn configure_scan_item(
     }
 
     let (data_type, depth, intent) = match args.color_mode {
-        ScanColorMode::Color => (WIA_DATA_COLOR as i32, 24, WIA_INTENT_IMAGE_TYPE_COLOR as i32),
+        ScanColorMode::Color => (
+            WIA_DATA_COLOR as i32,
+            24,
+            WIA_INTENT_IMAGE_TYPE_COLOR as i32,
+        ),
         ScanColorMode::Grayscale => (
             WIA_DATA_GRAYSCALE as i32,
             8,
@@ -966,8 +968,13 @@ fn configure_scan_item(
 
 fn cancel_via_git(cookie: u32) -> windows::core::Result<()> {
     // SAFETY: COM is initialized on the calling thread; `StdGlobalInterfaceTable` is a system class.
-    let git: IGlobalInterfaceTable =
-        unsafe { CoCreateInstance(&CLSID_STD_GLOBAL_INTERFACE_TABLE, None, CLSCTX_INPROC_SERVER) }?;
+    let git: IGlobalInterfaceTable = unsafe {
+        CoCreateInstance(
+            &CLSID_STD_GLOBAL_INTERFACE_TABLE,
+            None,
+            CLSCTX_INPROC_SERVER,
+        )
+    }?;
     let mut raw_ptr: *mut c_void = null_mut();
     // SAFETY: `cookie` was registered in GIT for `IWiaTransfer`.
     unsafe { git.GetInterfaceFromGlobal(cookie, &IWiaTransfer::IID, &mut raw_ptr) }?;
@@ -982,9 +989,14 @@ fn cancel_via_git(cookie: u32) -> windows::core::Result<()> {
 
 fn register_in_git(transfer: &IWiaTransfer) -> Result<u32, ScanErrorKind> {
     // SAFETY: COM is initialized on this thread; `StdGlobalInterfaceTable` is a system class.
-    let git: IGlobalInterfaceTable =
-        unsafe { CoCreateInstance(&CLSID_STD_GLOBAL_INTERFACE_TABLE, None, CLSCTX_INPROC_SERVER) }
-            .map_err(|_| ScanErrorKind::DeviceError)?;
+    let git: IGlobalInterfaceTable = unsafe {
+        CoCreateInstance(
+            &CLSID_STD_GLOBAL_INTERFACE_TABLE,
+            None,
+            CLSCTX_INPROC_SERVER,
+        )
+    }
+    .map_err(|_| ScanErrorKind::DeviceError)?;
     // SAFETY: `transfer` is a live `IWiaTransfer`.
     unsafe { git.RegisterInterfaceInGlobal(transfer, &IWiaTransfer::IID) }
         .map_err(|_| ScanErrorKind::DeviceError)
@@ -1061,7 +1073,8 @@ impl BoundedStreamInner {
         }
         guard.pos = 0;
         let bytes = std::mem::take(&mut guard.buf);
-        let reservation = std::mem::replace(&mut guard.reservation, self.budget.empty_reservation());
+        let reservation =
+            std::mem::replace(&mut guard.reservation, self.budget.empty_reservation());
         Some(RawScannedPage::new(bytes, Some(dpi), reservation))
     }
 }
@@ -1617,11 +1630,7 @@ mod tests {
             ScanTransport::Network
         );
         assert_eq!(
-            classify_transport(
-                "local",
-                "SWD\\DAFWSDProvider\\urn:uuid:abc",
-                "WSD-port"
-            ),
+            classify_transport("local", "SWD\\DAFWSDProvider\\urn:uuid:abc", "WSD-port"),
             ScanTransport::Network
         );
         assert_eq!(
@@ -1629,11 +1638,7 @@ mod tests {
             ScanTransport::Network
         );
         assert_eq!(
-            classify_transport(
-                "local",
-                "SWD\\Escl\\{1111-2222}",
-                "SWD\\Escl\\{1111-2222}"
-            ),
+            classify_transport("local", "SWD\\Escl\\{1111-2222}", "SWD\\Escl\\{1111-2222}"),
             ScanTransport::MayBeNetwork
         );
         assert_eq!(
@@ -1644,7 +1649,10 @@ mod tests {
 
     #[test]
     fn hresult_mapping_covers_wia_and_service_errors() {
-        assert_eq!(map_hresult(WIA_ERROR_PAPER_EMPTY), ScanErrorKind::PaperEmpty);
+        assert_eq!(
+            map_hresult(WIA_ERROR_PAPER_EMPTY),
+            ScanErrorKind::PaperEmpty
+        );
         assert_eq!(map_hresult(WIA_ERROR_PAPER_JAM), ScanErrorKind::PaperJam);
         assert_eq!(map_hresult(WIA_ERROR_COVER_OPEN), ScanErrorKind::CoverOpen);
         assert_eq!(map_hresult(WIA_ERROR_OFFLINE), ScanErrorKind::DeviceOffline);

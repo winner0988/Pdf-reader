@@ -111,10 +111,8 @@ pub fn build_scan_page(
         Image::from_pixmap(&pixmap).map_err(invalid)?
     };
 
-    let (mut page_width, mut page_height) = (
-        width as f32 * 72.0 / x_dpi,
-        height as f32 * 72.0 / y_dpi,
-    );
+    let (mut page_width, mut page_height) =
+        (width as f32 * 72.0 / x_dpi, height as f32 * 72.0 / y_dpi);
     let (mut turned_width, mut turned_height) = if matches!(orientation, 5..=8) {
         (page_height, page_width)
     } else {
@@ -360,13 +358,26 @@ mod tests {
         assert!(!contains(&prepared.pdf_bytes, b"Exif"));
         assert!(!contains(&prepared.thumbnail_png, b"Canon"));
         let (tw, th) = stamp_png_size(&prepared.thumbnail_png).expect("valid thumbnail png");
-        assert_eq!((tw, th), (prepared.thumbnail_width, prepared.thumbnail_height));
+        assert_eq!(
+            (tw, th),
+            (prepared.thumbnail_width, prepared.thumbnail_height)
+        );
         assert!(tw <= MAX_SCAN_THUMBNAIL_SIDE_PX && th <= MAX_SCAN_THUMBNAIL_SIDE_PX);
 
         // Assemble two pages with rotation on the second page.
         let mut assembler = ScanPdfAssembler::new();
-        assert_eq!(assembler.append(&prepared.pdf_bytes, Rotation::None).unwrap(), 1);
-        assert_eq!(assembler.append(&prepared.pdf_bytes, Rotation::Cw90).unwrap(), 2);
+        assert_eq!(
+            assembler
+                .append(&prepared.pdf_bytes, Rotation::None)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            assembler
+                .append(&prepared.pdf_bytes, Rotation::Cw90)
+                .unwrap(),
+            2
+        );
         let mut out = Vec::new();
         let created = assembler.finish(&mut out).expect("finish");
         assert_eq!(created.pages, 2);

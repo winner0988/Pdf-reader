@@ -3126,18 +3126,27 @@ pub struct ScanPageMoveArgs {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ScanEvent {
     #[serde(rename_all = "camelCase")]
-    Progress { page_number: u32, percent: u8 },
+    Progress {
+        page_number: u32,
+        percent: u8,
+    },
     #[serde(rename_all = "camelCase")]
-    PageAdded { page: ScanPageInfo },
+    PageAdded {
+        page: ScanPageInfo,
+    },
     #[serde(rename_all = "camelCase")]
     PageFailed {
         page_number: u32,
         reason: ScanErrorKind,
     },
     #[serde(rename_all = "camelCase")]
-    Finished { added: u32 },
+    Finished {
+        added: u32,
+    },
     #[serde(rename_all = "camelCase")]
-    Failed { reason: ScanErrorKind },
+    Failed {
+        reason: ScanErrorKind,
+    },
     Cancelled,
 }
 

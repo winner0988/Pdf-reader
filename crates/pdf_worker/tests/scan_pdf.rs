@@ -81,14 +81,14 @@ fn assert_valid_png(png: &[u8], width: u32, height: u32, label: &str) {
         png.len() <= MAX_SCAN_THUMBNAIL_PNG_BYTES,
         "{label}: thumbnail exceeds cap"
     );
-    assert!(width >= 1 && width <= MAX_SCAN_THUMBNAIL_SIDE_PX);
-    assert!(height >= 1 && height <= MAX_SCAN_THUMBNAIL_SIDE_PX);
+    assert!((1..=MAX_SCAN_THUMBNAIL_SIDE_PX).contains(&width));
+    assert!((1..=MAX_SCAN_THUMBNAIL_SIDE_PX).contains(&height));
 }
 
 /// Builds a deterministic Windows BMP in memory (1, 8, or 24 bpp) with `dpi` in pixels/meter.
 fn build_bmp(width: u32, height: u32, bpp: u16, dpi: u32) -> Vec<u8> {
     let ppm = ((dpi as f64) / 0.0254).round() as u32;
-    let stride = ((width as usize * bpp as usize + 31) / 32) * 4;
+    let stride = (width as usize * bpp as usize).div_ceil(32) * 4;
     let palette_entries: usize = match bpp {
         1 => 2,
         8 => 256,
@@ -148,8 +148,18 @@ fn corpus_scan_images_produce_right_page_sizes_thumbnails_and_no_metadata() {
     let mut worker = host();
 
     let cases: [(&str, f32, f32, Rotation); 8] = [
-        ("images/scan-a4-300dpi-exif.jpg", 595.2, 840.96, Rotation::None),
-        ("images/scan-a4-600dpi-exif.jpg", 595.2, 841.92, Rotation::Cw90),
+        (
+            "images/scan-a4-300dpi-exif.jpg",
+            595.2,
+            840.96,
+            Rotation::None,
+        ),
+        (
+            "images/scan-a4-600dpi-exif.jpg",
+            595.2,
+            841.92,
+            Rotation::Cw90,
+        ),
         ("images/scan-a4-300dpi.tif", 595.2, 841.92, Rotation::Cw180),
         ("images/scan-a4-600dpi.tif", 595.32, 841.92, Rotation::Cw270),
         ("images/scan-1bpp-300dpi.bmp", 144.0, 204.0, Rotation::None),
@@ -223,8 +233,18 @@ fn corpus_scan_images_produce_right_page_sizes_thumbnails_and_no_metadata() {
     assert_near(document.pages[0].width_pt, 595.2, 1.5, "page 0 width");
     assert_near(document.pages[0].height_pt, 841.0, 1.5, "page 0 height");
     // Page 1: A4 rotated 90 deg -> landscape
-    assert_near(document.pages[1].width_pt, 841.9, 1.5, "page 1 width (cw90)");
-    assert_near(document.pages[1].height_pt, 595.2, 1.5, "page 1 height (cw90)");
+    assert_near(
+        document.pages[1].width_pt,
+        841.9,
+        1.5,
+        "page 1 width (cw90)",
+    );
+    assert_near(
+        document.pages[1].height_pt,
+        595.2,
+        1.5,
+        "page 1 height (cw90)",
+    );
 
     std::fs::remove_file(&out_path).ok();
 }

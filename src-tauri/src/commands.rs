@@ -2737,10 +2737,7 @@ pub async fn scan_cancel(app: AppHandle) -> Result<(), IpcError> {
 
 /// Removes one scanned page from the active scan session and frees its memory (B7-07, #689).
 #[tauri::command]
-pub async fn scan_remove_page(
-    app: AppHandle,
-    args: ScanPageRemoveArgs,
-) -> Result<(), IpcError> {
+pub async fn scan_remove_page(app: AppHandle, args: ScanPageRemoveArgs) -> Result<(), IpcError> {
     blocking(move || app.state::<ScanManager>().remove_page(args)).await
 }
 
@@ -2778,11 +2775,9 @@ pub async fn scan_create_pdf(
         });
     }
     let ui_strings = *app.state::<&'static crate::strings::Strings>();
-    let Some(destination) = file_dialog::save_scanned_pdf_file(
-        &window,
-        ui_strings.scan_default_file_name.to_owned(),
-    )
-    .await?
+    let Some(destination) =
+        file_dialog::save_scanned_pdf_file(&window, ui_strings.scan_default_file_name.to_owned())
+            .await?
     else {
         return Ok(None);
     };
