@@ -469,14 +469,22 @@ SCAN_GLYPHS = {
     " ": ("00000", "00000", "00000", "00000", "00000", "00000", "00000"),
     "A": ("01110", "10001", "10001", "11111", "10001", "10001", "10001"),
     "C": ("01110", "10001", "10000", "10000", "10000", "10001", "01110"),
+    "D": ("11110", "10001", "10001", "10001", "10001", "10001", "11110"),
     "E": ("11111", "10000", "10000", "11110", "10000", "10000", "11111"),
     "F": ("11111", "10000", "10000", "11110", "10000", "10000", "10000"),
+    "G": ("01110", "10001", "10000", "10111", "10001", "10001", "01110"),
+    "H": ("10001", "10001", "10001", "11111", "10001", "10001", "10001"),
     "I": ("01110", "00100", "00100", "00100", "00100", "00100", "01110"),
+    "K": ("10001", "10010", "10100", "11000", "10100", "10010", "10001"),
+    "L": ("10000", "10000", "10000", "10000", "10000", "10000", "11111"),
+    "N": ("10001", "11001", "10101", "10011", "10001", "10001", "10001"),
+    "O": ("01110", "10001", "10001", "10001", "10001", "10001", "01110"),
     "P": ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
     "R": ("11110", "10001", "10001", "11110", "10100", "10010", "10001"),
     "S": ("01111", "10000", "10000", "01110", "00001", "00001", "11110"),
     "T": ("11111", "00100", "00100", "00100", "00100", "00100", "00100"),
     "V": ("10001", "10001", "10001", "10001", "10001", "01010", "00100"),
+    "X": ("10001", "10001", "01010", "00100", "01010", "10001", "10001"),
     "Y": ("10001", "10001", "01010", "00100", "00100", "00100", "00100"),
 }
 
@@ -3412,6 +3420,347 @@ def benign_accessibility_fail() -> bytes:
     return doc.build(encrypt=encrypt)
 
 
+# --------------------------------------------------------------------------- layout samples (ADR 0040, #855)
+
+
+def add_cjk_type0_font(doc: Document, texts: list[str], *, vertical: bool = False) -> int:
+    """Adds a non-embedded CNS1 Type0 font with ToUnicode for horizontal or vertical CJK text."""
+    codes = sorted({ord(ch) for text in texts for ch in text})
+    bfchars = "\n".join(f"<{c:04X}> <{c:04X}>" for c in codes)
+    to_unicode = (
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
+        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+        f"{len(codes)} beginbfchar\n{bfchars}\nendbfchar\n"
+        "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+    ).encode("latin-1")
+    cmap = doc.pdf.add_stream("", to_unicode)
+    descriptor = doc.pdf.add(
+        "<< /Type /FontDescriptor /FontName /MingLiU /Flags 6 /FontBBox [0 -200 1000 900]"
+        " /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >>"
+    )
+    dw2 = " /DW2 [880 -1000]" if vertical else ""
+    cid_font = doc.pdf.add(
+        "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /MingLiU"
+        " /CIDSystemInfo << /Registry (Adobe) /Ordering (CNS1) /Supplement 0 >>"
+        f" /FontDescriptor {descriptor} 0 R{dw2} >>"
+    )
+    encoding = "/UniCNS-UCS2-V" if vertical else "/UniCNS-UCS2-H"
+    return doc.pdf.add(
+        f"<< /Type /Font /Subtype /Type0 /BaseFont /MingLiU /Encoding {encoding}"
+        f" /DescendantFonts [{cid_font} 0 R] /ToUnicode {cmap} 0 R >>"
+    )
+
+
+def benign_layout_two_column() -> bytes:
+    """Two-column paper whose content stream interleaves left and right rows (ADR 0040, #855)."""
+    doc = Document("layout-two-column")
+    lines = [
+        (54, 740, 18, "Two-Column Research Paper"),
+        # Interleaved row-by-row in stream order: left column (x=54) and right column (x=324)
+        (54, 690, 11, "L1A Left column paragraph one introduces"),
+        (324, 690, 11, "R1A Right column paragraph one discusses"),
+        (54, 676, 11, "L1B the layout segmentation experiment"),
+        (324, 676, 11, "R1B evaluation metrics on synthetic"),
+        (54, 662, 11, "L1C across multiple page regions."),
+        (324, 662, 11, "R1C multi-column document layouts."),
+        (54, 626, 11, "L2A Left column paragraph two explains"),
+        (324, 626, 11, "R2A Right column paragraph two concludes"),
+        (54, 612, 11, "L2B how paragraph breaks split blocks."),
+        (324, 612, 11, "R2B the reading order benchmark."),
+    ]
+    doc.add_pages([Page(lines=lines)])
+    return doc.build()
+
+
+def benign_layout_sidebar() -> bytes:
+    """Main article with a right-hand sidebar emitted mid-stream (ADR 0040, #855)."""
+    doc = Document("layout-sidebar")
+    lines = [
+        (54, 740, 18, "Main Article Heading"),
+        # Stream jumps from body P1 line 1 into sidebar, then back to body P1 and P2.
+        (54, 695, 11, "B1A Main body paragraph one opens the technical report"),
+        (415, 695, 13, "SBH Quick Facts"),
+        (415, 676, 10, "S1A Sidebar note lists memory"),
+        (415, 663, 10, "S1B limits and worker rules."),
+        (54, 681, 11, "B1B and explains how the isolated worker parses input"),
+        (54, 667, 11, "B1C without ever accessing local file paths."),
+        (54, 630, 11, "B2A Main body paragraph two summarizes the security"),
+        (54, 616, 11, "B2B boundary between the main process and worker."),
+    ]
+    # Subtle vertical divider rule between main column and sidebar
+    divider = b"q 0.7 G 0.5 w 400 580 m 400 715 l S Q\n"
+    doc.add_pages([Page(lines=lines, extra_content=divider)])
+    return doc.build()
+
+
+def benign_layout_caption_in_body() -> bytes:
+    """Body text with an embedded figure and caption emitted out of visual order (ADR 0040, #855)."""
+    doc = Document("layout-caption-in-body")
+    image = doc.pdf.add_stream(
+        "/Type /XObject /Subtype /Image /Width 32 /Height 16 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+        gradient_rgb(32, 16),
+    )
+    # Content stream emits caption before body paragraph one, and body P2 before the image.
+    lines = [
+        (54, 740, 18, "Report With Embedded Figure"),
+        (120, 520, 10, "CAP Figure 1: Architecture overview of the sandboxed worker."),
+        (54, 695, 11, "P1A Body paragraph before the figure introduces the design."),
+        (54, 681, 11, "P1B Refer to Figure 1 directly below for the layout."),
+        (54, 470, 11, "P2A Body paragraph after the figure resumes the analysis."),
+        (54, 456, 11, "P2B All extracted blocks should preserve visual flow."),
+    ]
+    img_ops = b"q 360 0 0 110 120 545 cm /Im1 Do Q\n"
+    doc.add_pages([Page(
+        lines=lines,
+        extra_content=img_ops,
+        resources=f"/XObject << /Im1 {image} 0 R >> ",
+    )])
+    return doc.build()
+
+
+MIXED_LAYOUT_ZH = [
+    "中英混排文件標題",
+    "第一段說明離線閱讀與隱私保護。",
+    "第二段測試段落邊界與區塊順序。",
+    "右欄說明補充資料與驗證方法。",
+]
+
+
+def benign_layout_mixed_zh_en() -> bytes:
+    """Two-column mixed Traditional Chinese and English layout interleaved in stream (ADR 0040, #855)."""
+    doc = Document("layout-mixed-zh-en")
+    cjk_font = add_cjk_type0_font(doc, MIXED_LAYOUT_ZH, vertical=False)
+
+    def zh_op(x: int, y: int, size: int, text: str) -> str:
+        return f"BT /F2 {size} Tf {x} {y} Td <{text.encode('utf-16-be').hex().upper()}> Tj ET"
+
+    def en_op(x: int, y: int, size: int, text: str) -> str:
+        return f"BT /F1 {size} Tf {x} {y} Td {pdf_string(text)} Tj ET"
+
+    ops = "\n".join([
+        # Full-width mixed title
+        zh_op(54, 740, 18, MIXED_LAYOUT_ZH[0]),
+        en_op(215, 740, 18, "Bilingual Layout"),
+        # Interleaved left (x=54) and right (x=324) mixed CJK+English blocks
+        zh_op(54, 690, 12, MIXED_LAYOUT_ZH[1]),
+        zh_op(324, 690, 12, MIXED_LAYOUT_ZH[3]),
+        en_op(54, 672, 11, "Offline PDF processing keeps files local."),
+        en_op(324, 672, 11, "Right column explains validation steps."),
+        zh_op(54, 632, 12, MIXED_LAYOUT_ZH[2]),
+        en_op(54, 614, 11, "Paragraph breaks keep mixed scripts aligned."),
+    ]) + "\n"
+    doc.add_pages([Page(
+        extra_content=ops.encode("latin-1"),
+        fonts=f"/F2 {cjk_font} 0 R ",
+    )])
+    return doc.build()
+
+
+VERTICAL_LAYOUT_ZH = [
+    "直書第一段右欄開始",
+    "直書第一段接續第二行",
+    "直書第二段由右往左讀",
+    "直書第二段結尾測試",
+]
+
+
+def benign_layout_vertical_zh() -> bytes:
+    """Traditional Chinese vertical text laid out right-to-left (ADR 0040, #855)."""
+    doc = Document("layout-vertical-zh")
+    cjk_font = add_cjk_type0_font(doc, VERTICAL_LAYOUT_ZH, vertical=True)
+
+    def v_op(x: int, y: int, size: int, text: str) -> str:
+        return f"BT /F2 {size} Tf {x} {y} Td <{text.encode('utf-16-be').hex().upper()}> Tj ET"
+
+    # Emitted in logical right-to-left column order (x=480 -> 450 -> 370 -> 340).
+    ops = "\n".join([
+        v_op(480, 700, 16, VERTICAL_LAYOUT_ZH[0]),
+        v_op(450, 700, 16, VERTICAL_LAYOUT_ZH[1]),
+        v_op(370, 700, 16, VERTICAL_LAYOUT_ZH[2]),
+        v_op(340, 700, 16, VERTICAL_LAYOUT_ZH[3]),
+    ]) + "\n"
+    doc.add_pages([Page(
+        extra_content=ops.encode("latin-1"),
+        fonts=f"/F2 {cjk_font} 0 R ",
+    )])
+    return doc.build()
+
+
+def benign_layout_tagged_reading_order() -> bytes:
+    """Tagged PDF (H1, P, H2, P, P) whose content stream order differs from its structure tree (ADR 0040, #855)."""
+    doc = Document("layout-tagged-reading-order")
+    doc.reserve_pages(1)
+    tree_root = doc.pdf.reserve()
+    document_elem = doc.pdf.reserve()
+
+    # Logical structure tree order: H1 (0) -> P (1) -> H2 (2) -> P (3) -> P (4)
+    elems_spec = [
+        ("H1", 0, 54, 740, 20, "Tagged Document Title"),
+        ("P", 1, 54, 690, 11, "T1 First logical paragraph in the left column."),
+        ("H2", 2, 54, 650, 15, "Tagged Section Heading"),
+        ("P", 3, 54, 624, 11, "T2 Second logical paragraph below section heading."),
+        ("P", 4, 324, 690, 11, "T3 Third logical paragraph in the right column."),
+    ]
+    elem_nums = [
+        doc.pdf.add(
+            f"<< /Type /StructElem /S /{tag} /P {document_elem} 0 R /Pg {doc.page_nums[0]} 0 R /K {mcid} >>"
+        )
+        for tag, mcid, *_ in elems_spec
+    ]
+    kids = " ".join(f"{n} 0 R" for n in elem_nums)
+    doc.pdf.set(
+        document_elem,
+        f"<< /Type /StructElem /S /Document /P {tree_root} 0 R /K [{kids}] >>",
+    )
+    parent_tree = doc.pdf.add(f"<< /Nums [0 [{kids}]] >>")
+    doc.pdf.set(
+        tree_root,
+        f"<< /Type /StructTreeRoot /K {document_elem} 0 R /ParentTree {parent_tree} 0 R /ParentTreeNextKey 1 >>",
+    )
+
+    # Deliberately scramble content-stream drawing order: 4, 2, 0, 3, 1.
+    stream_order = [4, 2, 0, 3, 1]
+    ops = []
+    for idx in stream_order:
+        tag, mcid, x, y, size, text = elems_spec[idx]
+        ops.append(f"/{tag} << /MCID {mcid} >> BDC")
+        ops.append(f"BT /F1 {size} Tf {x} {y} Td {pdf_string(text)} Tj ET")
+        ops.append("EMC")
+    doc.set_page(0, Page(
+        extra_content=("\n".join(ops) + "\n").encode("latin-1"),
+        extra=" /StructParents 0",
+    ))
+    doc.catalog_extra = f" /StructTreeRoot {tree_root} 0 R /MarkInfo << /Marked true >>"
+    return doc.build()
+
+
+def benign_scanned_two_column() -> bytes:
+    """A 1-bit two-column scanned page with two 5-line paragraphs per column at ~11pt scale (ADR 0040, #855)."""
+    doc = Document("scanned-two-column")
+    width, height = 1224, 1584  # a Letter page at 144 dpi
+    cell = 3  # 15x21 px glyphs (~10.5pt body text)
+    row_bytes = (width + 7) // 8
+    rows = [bytearray(bytes([255]) * row_bytes) for _ in range(height)]
+    # Realistic two-column body layout: ~440 px wide columns (x=80..520, x=640..1080),
+    # 120 px vertical gutter, two 5-line paragraphs per column with 32 px leading and 80 px paragraph gap.
+    left_p1 = [
+        "PRIVACY FIRST SAFE PAPER",
+        "FAST START IN CLEAR SPACE",
+        "READ EVERY FILE IN PEACE",
+        "KEEP PRIVATE DATA SAFE",
+        "NO TRACE LEFT IN SPACE",
+    ]
+    left_p2 = [
+        "FIRST CASE IS STATE TEST",
+        "PRINT FILE FOR SAFE CRAFT",
+        "CLEAR TEXT IN FIRST PART",
+        "STRICT TEST IN EVERY CASE",
+        "FAST PAPER PASSES CLEAN",
+    ]
+    right_p1 = [
+        "SECRET FILE IN CRAFT TEST",
+        "STRICT PASS AT FINAL PART",
+        "CLEAN TEXT READS IN ORDER",
+        "EVERY LINE STAYS IN PLACE",
+        "CLEAR DATA IN RIGHT SIDE",
+    ]
+    right_p2 = [
+        "FINAL PART OF STRICT CASE",
+        "STATE SPACE IS FAST PAPER",
+        "CLEAR PRINT IN LAST LINES",
+        "SAFE CRAFT ENDS THIS PAGE",
+        "STRICT PASS AT THE END",
+    ]
+    placed: list[tuple[int, int, str]] = []
+    for i, text in enumerate(left_p1):
+        placed.append((80, 160 + i * 32, text))
+    for i, text in enumerate(left_p2):
+        placed.append((80, 390 + i * 32, text))
+    for i, text in enumerate(right_p1):
+        placed.append((640, 160 + i * 32, text))
+    for i, text in enumerate(right_p2):
+        placed.append((640, 390 + i * 32, text))
+    for x, y, text in placed:
+        for index, letter in enumerate(text):
+            left = x + index * 6 * cell
+            for glyph_row, bits in enumerate(SCAN_GLYPHS[letter]):
+                for glyph_column, bit in enumerate(bits):
+                    if bit != "1":
+                        continue
+                    for dy in range(cell):
+                        row = rows[y + glyph_row * cell + dy]
+                        for dx in range(cell):
+                            column = left + glyph_column * cell + dx
+                            row[column // 8] &= ~(0x80 >> (column % 8)) & 255
+    image = doc.pdf.add_stream(
+        f"/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray "
+        "/BitsPerComponent 1 /Filter /RunLengthDecode",
+        run_length_encode(b"".join(bytes(row) for row in rows)),
+    )
+    doc.add_pages([Page(
+        extra_content=b"q 612 0 0 792 0 0 cm /Im1 Do Q\n",
+        resources=f"/XObject << /Im1 {image} 0 R >> ",
+    )])
+    return doc.build()
+
+
+def benign_table_bordered() -> bytes:
+    """One page with a 4x3 bordered table drawn with vector grid lines (ADR 0040, #855)."""
+    doc = Document("table-bordered")
+    cols_x = [72, 222, 372, 522]
+    rows_y = [660, 634, 608, 582, 556]
+    cells = [
+        ["Item", "Quarter", "Amount"],
+        ["Widget Alpha", "Q1 2026", "1200"],
+        ["Widget Beta", "Q2 2026", "3450"],
+        ["Widget Gamma", "Q3 2026", "5600"],
+    ]
+    lines: list[tuple[int, int, int, str]] = [
+        (72, 740, 18, "Bordered Table Report"),
+        (72, 706, 11, "The table below summarizes quarterly figures with full borders."),
+    ]
+    for r, row in enumerate(cells):
+        baseline = rows_y[r + 1] + 8
+        for c, text in enumerate(row):
+            lines.append((cols_x[c] + 8, baseline, 11, text))
+    lines.append((72, 510, 11, "Summary paragraph after the bordered table."))
+
+    grid_ops = ["q 0 G 0.75 w"]
+    for y in rows_y:
+        grid_ops.append(f"{cols_x[0]} {y} m {cols_x[-1]} {y} l S")
+    for x in cols_x:
+        grid_ops.append(f"{x} {rows_y[-1]} m {x} {rows_y[0]} l S")
+    grid_ops.append("Q")
+    doc.add_pages([Page(lines=lines, extra_content=("\n".join(grid_ops) + "\n").encode("latin-1"))])
+    return doc.build()
+
+
+def benign_table_borderless() -> bytes:
+    """One page with a 4x3 borderless table aligned by columns only (ADR 0040, #855)."""
+    doc = Document("table-borderless")
+    cols_x = [72, 232, 392]
+    rows_y = [650, 628, 606, 584]
+    cells = [
+        ["Metric", "Baseline", "Candidate"],
+        ["Latency", "42 ms", "19 ms"],
+        ["Memory", "128 MB", "96 MB"],
+        ["Accuracy", "91 pct", "98 pct"],
+    ]
+    lines: list[tuple[int, int, int, str]] = [
+        (72, 740, 18, "Borderless Table Report"),
+        (72, 706, 11, "The table below aligns three columns using whitespace only."),
+    ]
+    for r, row in enumerate(cells):
+        for c, text in enumerate(row):
+            lines.append((cols_x[c], rows_y[r], 11, text))
+    lines.append((72, 536, 11, "Summary paragraph after the borderless table."))
+
+    doc.add_pages([Page(lines=lines)])
+    return doc.build()
+
+
 @dataclass
 class Sample:
     path: str
@@ -3674,6 +4023,42 @@ SAMPLES = [
            "form field without /TU on page 1, wrong /Tabs on pages 1 and 3, and /Table without /TH on page 3 (#834).",
            "Opens without password; all ten read-only accessibility checks fail with exact counts and page numbers.",
            21, text=["Accessibility fail sample page 1", "Accessibility fail sample page 3"]),
+    Sample("benign/layout-two-column.pdf", benign_layout_two_column,
+           "Two-column paper whose content stream interleaves left and right rows (ADR 0040, #855).",
+           "Opens; 1 page; reading-order benchmark compares default, SEGMENT+PARAGRAPH_BREAK and COLLECT_STRUCTURE.",
+           1, text=["Two-Column Research Paper", "L1A", "R2B"]),
+    Sample("benign/layout-sidebar.pdf", benign_layout_sidebar,
+           "Main article with a right-hand sidebar emitted mid-stream (ADR 0040, #855).",
+           "Opens; 1 page; reading-order benchmark compares default, SEGMENT+PARAGRAPH_BREAK and COLLECT_STRUCTURE.",
+           1, text=["Main Article Heading", "Quick Facts", "B2B"]),
+    Sample("benign/layout-caption-in-body.pdf", benign_layout_caption_in_body,
+           "Body text with an embedded figure and caption emitted out of visual order (ADR 0040, #855).",
+           "Opens; 1 page; reading-order benchmark compares default, SEGMENT+PARAGRAPH_BREAK and COLLECT_STRUCTURE.",
+           1, text=["Report With Embedded Figure", "CAP Figure 1", "P2B"]),
+    Sample("benign/layout-mixed-zh-en.pdf", benign_layout_mixed_zh_en,
+           "Two-column mixed Traditional Chinese and English layout interleaved in stream (ADR 0040, #855).",
+           "Opens; 1 page; reading-order benchmark compares default, SEGMENT+PARAGRAPH_BREAK and COLLECT_STRUCTURE.",
+           1, text=[MIXED_LAYOUT_ZH[0], "Bilingual Layout", "Right column explains validation steps."]),
+    Sample("benign/layout-vertical-zh.pdf", benign_layout_vertical_zh,
+           "Traditional Chinese vertical text laid out right-to-left (ADR 0040, #855).",
+           "Opens; 1 page; reading-order benchmark compares default, SEGMENT+PARAGRAPH_BREAK and COLLECT_STRUCTURE.",
+           1, text=[VERTICAL_LAYOUT_ZH[0], VERTICAL_LAYOUT_ZH[3]]),
+    Sample("benign/layout-tagged-reading-order.pdf", benign_layout_tagged_reading_order,
+           "Tagged PDF (H1, P, H2, P, P) whose content stream order differs from its structure tree (ADR 0040, #855).",
+           "Opens; 1 page; reading-order benchmark compares default, SEGMENT+PARAGRAPH_BREAK and COLLECT_STRUCTURE.",
+           1, text=["Tagged Document Title", "T1", "T3"]),
+    Sample("benign/table-bordered.pdf", benign_table_bordered,
+           "One page with a 4x3 bordered table drawn with vector grid lines (ADR 0040, #855).",
+           "Opens; 1 page; evaluates MuPDF TABLE_HUNT detection on a bordered table.",
+           1, text=["Bordered Table Report", "Widget Alpha", "5600"]),
+    Sample("benign/table-borderless.pdf", benign_table_borderless,
+           "One page with a 4x3 borderless table aligned by columns only (ADR 0040, #855).",
+           "Opens; 1 page; evaluates MuPDF TABLE_HUNT detection on a borderless table.",
+           1, text=["Borderless Table Report", "Baseline", "98 pct"]),
+    Sample("benign/scanned-two-column.pdf", benign_scanned_two_column,
+           "A 1-bit two-column scanned page with two paragraphs per column and no text layer (ADR 0040, #855).",
+           "Opens; 1 page; Tesseract PSM_AUTO reports RIL_BLOCK and RIL_PARA boundaries in column reading order.",
+           1),
     # malicious
     Sample("malicious/js-document-level.pdf", malicious_js_document, "Document-level JavaScript in the names tree.",
            "No script runs; finding reported.", 1, ["javaScript"]),

@@ -17,10 +17,12 @@ use ipc_contract::limits::MAX_PAGE_TEXT_CHARS;
 use thiserror::Error;
 
 /// `TessOcrEngineMode::OEM_LSTM_ONLY`, `TessPageSegMode::PSM_AUTO`, the iterator levels
-/// `RIL_TEXTLINE`, `RIL_WORD` and `RIL_SYMBOL`, and `WRITING_DIRECTION_TOP_TO_BOTTOM`
-/// (`capi.h` and `publictypes.h`).
+/// `RIL_BLOCK`, `RIL_PARA`, `RIL_TEXTLINE`, `RIL_WORD` and `RIL_SYMBOL`, and
+/// `WRITING_DIRECTION_TOP_TO_BOTTOM` (`capi.h` and `publictypes.h`).
 const OEM_LSTM_ONLY: c_int = 1;
 const PSM_AUTO: c_int = 3;
+const RIL_BLOCK: c_int = 0;
+const RIL_PARA: c_int = 1;
 const RIL_TEXTLINE: c_int = 2;
 const RIL_WORD: c_int = 3;
 const RIL_SYMBOL: c_int = 4;
@@ -243,6 +245,17 @@ pub struct OcrChar {
 /// A line of characters recognised, in reading order, spaces between its words included.
 pub type OcrLine = Vec<OcrChar>;
 
+/// One recognised text line together with Tesseract's layout block and paragraph boundaries
+/// (`RIL_BLOCK`, `RIL_PARA`, ADR 0040, #855).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OcrLayoutLine {
+    pub block_index: u32,
+    pub para_index: u32,
+    pub block_box: Option<(i32, i32, i32, i32)>,
+    pub para_box: Option<(i32, i32, i32, i32)>,
+    pub chars: OcrLine,
+}
+
 /// Tesseract with one language's data, ready to recognise pictures one after another. There is
 /// one at a time in a process.
 pub struct Recogniser {
@@ -345,6 +358,21 @@ impl Recogniser {
         time: Duration,
         cancel: &AtomicBool,
     ) -> Result<Vec<OcrLine>, OcrError> {
+        self.recognise_with_layout(grey, width, height, ppi, time, cancel)
+            .map(|lines| lines.into_iter().map(|line| line.chars).collect())
+    }
+
+    /// Recognises `grey` like [`Self::recognise`], additionally keeping Tesseract's `RIL_BLOCK`
+    /// and `RIL_PARA` indices and bounding boxes for each line (ADR 0040, #855).
+    pub fn recognise_with_layout(
+        &mut self,
+        grey: &[u8],
+        width: u32,
+        height: u32,
+        ppi: u32,
+        time: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<OcrLayoutLine>, OcrError> {
         if width == 0
             || height == 0
             || width > MAX_OCR_SIDE_PX
@@ -378,7 +406,7 @@ impl Recogniser {
         image_size: (i32, i32),
         deadline: c_int,
         cancel: &AtomicBool,
-    ) -> Result<Vec<OcrLine>, OcrError> {
+    ) -> Result<Vec<OcrLayoutLine>, OcrError> {
         // SAFETY: no arguments; the monitor is owned by `monitor`.
         let raw = unsafe { TessMonitorCreate() };
         if raw.is_null() {
@@ -414,39 +442,76 @@ impl Recogniser {
         if page.is_null() {
             return Err(OcrError::NoResult);
         }
-        let mut lines: Vec<OcrLine> = Vec::new();
-        let mut current: Option<RawLine> = None;
+        struct PendingLine {
+            raw: RawLine,
+            block_index: u32,
+            para_index: u32,
+            block_box: Option<Rect>,
+            para_box: Option<Rect>,
+        }
+
+        let mut lines: Vec<OcrLayoutLine> = Vec::new();
+        let mut current: Option<PendingLine> = None;
         let mut committed_chars = 0;
         let mut pending_chars = 0;
+        let mut started = false;
+        let mut block_index = 0u32;
+        let mut para_index = 0u32;
         loop {
             // SAFETY: live iterators, at an element (`Next` below said so).
-            let (new_line, new_word) = unsafe {
+            let (new_block, new_para, new_line, new_word) = unsafe {
                 (
+                    TessPageIteratorIsAtBeginningOf(page, RIL_BLOCK) != 0,
+                    TessPageIteratorIsAtBeginningOf(page, RIL_PARA) != 0,
                     TessPageIteratorIsAtBeginningOf(page, RIL_TEXTLINE) != 0,
                     TessPageIteratorIsAtBeginningOf(page, RIL_WORD) != 0,
                 )
             };
-            if new_line || current.is_none() {
-                if let Some(raw_line) = current.take() {
-                    let built = layout_line(&raw_line, image_size);
+            if started {
+                if new_block {
+                    block_index = block_index.saturating_add(1);
+                }
+                if new_para || new_block {
+                    para_index = para_index.saturating_add(1);
+                }
+            } else {
+                started = true;
+            }
+            if new_line || new_para || new_block || current.is_none() {
+                if let Some(pending) = current.take() {
+                    let built = layout_line(&pending.raw, image_size);
                     if !built.is_empty() {
                         committed_chars += built.len();
-                        lines.push(built);
+                        lines.push(OcrLayoutLine {
+                            block_index: pending.block_index,
+                            para_index: pending.para_index,
+                            block_box: pending.block_box,
+                            para_box: pending.para_box,
+                            chars: built,
+                        });
                     }
                     pending_chars = 0;
                 }
                 let vertical = is_vertical_line(page);
                 let line_box = vertical.then(|| bounding_box(page, RIL_TEXTLINE)).flatten();
-                current = Some(RawLine {
-                    vertical,
-                    line_box,
-                    symbols: Vec::new(),
+                let block_box = bounding_box(page, RIL_BLOCK);
+                let para_box = bounding_box(page, RIL_PARA);
+                current = Some(PendingLine {
+                    raw: RawLine {
+                        vertical,
+                        line_box,
+                        symbols: Vec::new(),
+                    },
+                    block_index,
+                    para_index,
+                    block_box,
+                    para_box,
                 });
             }
             if let Some((text, rect)) = symbol(results.0, page) {
                 pending_chars += text.chars().count() + usize::from(new_word);
-                if let Some(raw_line) = current.as_mut() {
-                    raw_line.symbols.push(RawSymbol {
+                if let Some(pending) = current.as_mut() {
+                    pending.raw.symbols.push(RawSymbol {
                         text,
                         rect,
                         new_word,
@@ -460,10 +525,16 @@ impl Recogniser {
                 break;
             }
         }
-        if let Some(raw_line) = current.take() {
-            let built = layout_line(&raw_line, image_size);
+        if let Some(pending) = current.take() {
+            let built = layout_line(&pending.raw, image_size);
             if !built.is_empty() {
-                lines.push(built);
+                lines.push(OcrLayoutLine {
+                    block_index: pending.block_index,
+                    para_index: pending.para_index,
+                    block_box: pending.block_box,
+                    para_box: pending.para_box,
+                    chars: built,
+                });
             }
         }
         Ok(lines)

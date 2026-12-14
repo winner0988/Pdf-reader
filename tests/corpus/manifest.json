@@ -769,6 +769,136 @@
       "sha256": "54e933fd050555a79b5d51921078801190e473a2a9c9d364549cafe854b0f3a7"
     },
     {
+      "path": "benign/layout-two-column.pdf",
+      "category": "benign",
+      "purpose": "Two-column paper whose content stream interleaves left and right rows (ADR 0040, #855).",
+      "expected": "Opens; 1 page; reading-order benchmark compares default, SEGMENT+PARAGRAPH_BREAK and COLLECT_STRUCTURE.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Two-Column Research Paper",
+        "L1A",
+        "R2B"
+      ],
+      "bytes": 1406,
+      "sha256": "d1cd35d72d79501e52b3e5a2ed2d4a8945f02ad0bff204da1a0bdb0abbacde1b"
+    },
+    {
+      "path": "benign/layout-sidebar.pdf",
+      "category": "benign",
+      "purpose": "Main article with a right-hand sidebar emitted mid-stream (ADR 0040, #855).",
+      "expected": "Opens; 1 page; reading-order benchmark compares default, SEGMENT+PARAGRAPH_BREAK and COLLECT_STRUCTURE.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Main Article Heading",
+        "Quick Facts",
+        "B2B"
+      ],
+      "bytes": 1328,
+      "sha256": "3eafbac2d50dd3a4ef1994fc8a861a806c167036f67ea5bd8f7d7ffb23659723"
+    },
+    {
+      "path": "benign/layout-caption-in-body.pdf",
+      "category": "benign",
+      "purpose": "Body text with an embedded figure and caption emitted out of visual order (ADR 0040, #855).",
+      "expected": "Opens; 1 page; reading-order benchmark compares default, SEGMENT+PARAGRAPH_BREAK and COLLECT_STRUCTURE.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Report With Embedded Figure",
+        "CAP Figure 1",
+        "P2B"
+      ],
+      "bytes": 2921,
+      "sha256": "865d17e69d57b41312e56694996ee45845626f88bc40a2afd44c65e56c12172b"
+    },
+    {
+      "path": "benign/layout-mixed-zh-en.pdf",
+      "category": "benign",
+      "purpose": "Two-column mixed Traditional Chinese and English layout interleaved in stream (ADR 0040, #855).",
+      "expected": "Opens; 1 page; reading-order benchmark compares default, SEGMENT+PARAGRAPH_BREAK and COLLECT_STRUCTURE.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "中英混排文件標題",
+        "Bilingual Layout",
+        "Right column explains validation steps."
+      ],
+      "bytes": 2801,
+      "sha256": "7a07abeeabb7c22f792f61a903679cd343a65f997774a0988b73f213f1924741"
+    },
+    {
+      "path": "benign/layout-vertical-zh.pdf",
+      "category": "benign",
+      "purpose": "Traditional Chinese vertical text laid out right-to-left (ADR 0040, #855).",
+      "expected": "Opens; 1 page; reading-order benchmark compares default, SEGMENT+PARAGRAPH_BREAK and COLLECT_STRUCTURE.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "直書第一段右欄開始",
+        "直書第二段結尾測試"
+      ],
+      "bytes": 2187,
+      "sha256": "127db6b25bc8733da82ec827c289ed8c9ffe33365e27fbba6cc6ab7c9c26a1f6"
+    },
+    {
+      "path": "benign/layout-tagged-reading-order.pdf",
+      "category": "benign",
+      "purpose": "Tagged PDF (H1, P, H2, P, P) whose content stream order differs from its structure tree (ADR 0040, #855).",
+      "expected": "Opens; 1 page; reading-order benchmark compares default, SEGMENT+PARAGRAPH_BREAK and COLLECT_STRUCTURE.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Tagged Document Title",
+        "T1",
+        "T3"
+      ],
+      "bytes": 1967,
+      "sha256": "e259b82ee63c1ead3b0463cfca19e69508254ac0569d54619dba8c1d032d7ff7"
+    },
+    {
+      "path": "benign/table-bordered.pdf",
+      "category": "benign",
+      "purpose": "One page with a 4x3 bordered table drawn with vector grid lines (ADR 0040, #855).",
+      "expected": "Opens; 1 page; evaluates MuPDF TABLE_HUNT detection on a bordered table.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Bordered Table Report",
+        "Widget Alpha",
+        "5600"
+      ],
+      "bytes": 1562,
+      "sha256": "63b6eff82d54acc0a9016a39a0c59cef9b6b28010ce663467a0d879c60d17a2c"
+    },
+    {
+      "path": "benign/table-borderless.pdf",
+      "category": "benign",
+      "purpose": "One page with a 4x3 borderless table aligned by columns only (ADR 0040, #855).",
+      "expected": "Opens; 1 page; evaluates MuPDF TABLE_HUNT detection on a borderless table.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Borderless Table Report",
+        "Baseline",
+        "98 pct"
+      ],
+      "bytes": 1348,
+      "sha256": "0e43fc13f1fedf7554e8434e6071fdcd3f91896b386c7e54c363d885db4add68"
+    },
+    {
+      "path": "benign/scanned-two-column.pdf",
+      "category": "benign",
+      "purpose": "A 1-bit two-column scanned page with two paragraphs per column and no text layer (ADR 0040, #855).",
+      "expected": "Opens; 1 page; Tesseract PSM_AUTO reports RIL_BLOCK and RIL_PARA boundaries in column reading order.",
+      "pages": 1,
+      "findings": [],
+      "text": [],
+      "bytes": 28937,
+      "sha256": "4f0e794d6f9be373ed87d6efe3730de28a5366addb3b1eae75ee1e08077754a8"
+    },
+    {
       "path": "malicious/js-document-level.pdf",
       "category": "malicious",
       "purpose": "Document-level JavaScript in the names tree.",

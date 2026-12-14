@@ -1,0 +1,43 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<<  /Length 672 >>
+stream
+BT /F1 18 Tf 54 740 Td (Main Article Heading) Tj ET
+BT /F1 11 Tf 54 695 Td (B1A Main body paragraph one opens the technical report) Tj ET
+BT /F1 13 Tf 415 695 Td (SBH Quick Facts) Tj ET
+BT /F1 10 Tf 415 676 Td (S1A Sidebar note lists memory) Tj ET
+BT /F1 10 Tf 415 663 Td (S1B limits and worker rules.) Tj ET
+BT /F1 11 Tf 54 681 Td (B1B and explains how the isolated worker parses input) Tj ET
+BT /F1 11 Tf 54 667 Td (B1C without ever accessing local file paths.) Tj ET
+BT /F1 11 Tf 54 630 Td (B2A Main body paragraph two summarizes the security) Tj ET
+BT /F1 11 Tf 54 616 Td (B2B boundary between the main process and worker.) Tj ET
+q 0.7 G 0.5 w 400 580 m 400 715 l S Q
+
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000218 00000 n 
+0000000344 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R /ID [<2AE48CB4DCC29D721AEB2231E43B177D> <2AE48CB4DCC29D721AEB2231E43B177D>] >>
+startxref
+1068
+%%EOF
