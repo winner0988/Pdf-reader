@@ -270,9 +270,25 @@ pub fn bindings() -> String {
         LayerEntry,
         LayersResult,
         ToggleLayerArgs,
+        ScanPageId,
+        ScanSource,
+        ScanColorMode,
+        ScanPaperSize,
+        ScanTransport,
+        ScanSourceCaps,
+        ScanDevice,
+        ScanErrorKind,
+        ScanListResult,
+        ScanStartArgs,
+        ScanPageInfo,
+        ScanPageRemoveArgs,
+        ScanPageRotateArgs,
+        ScanPageMoveArgs,
+        ScanEvent,
+        ScanCreateResult,
     );
 
-    let limits: [(&str, String); 104] = [
+    let limits: [(&str, String); 112] = [
         ("maxPageCount", MAX_PAGE_COUNT.to_string()),
         ("maxSourceBytes", MAX_SOURCE_BYTES.to_string()),
         ("maxSourcesBytes", MAX_SOURCES_BYTES.to_string()),
@@ -433,6 +449,14 @@ pub fn bindings() -> String {
             ACCESSIBILITY_CHECK_COUNT.to_string(),
         ),
         ("maxAccessibilityPages", MAX_ACCESSIBILITY_PAGES.to_string()),
+        ("maxScanPageBytes", MAX_SCAN_PAGE_BYTES.to_string()),
+        ("maxScanBufferBytes", MAX_SCAN_BUFFER_BYTES.to_string()),
+        ("maxScanPages", MAX_SCAN_PAGES.to_string()),
+        ("scanPageTimeoutSecs", SCAN_PAGE_TIMEOUT_SECS.to_string()),
+        ("maxScanDevices", MAX_SCAN_DEVICES.to_string()),
+        ("minScanDpi", MIN_SCAN_DPI.to_string()),
+        ("maxScanDpi", MAX_SCAN_DPI.to_string()),
+        ("maxScanThumbnailSidePx", MAX_SCAN_THUMBNAIL_SIDE_PX.to_string()),
         ("protocolVersion", crate::PROTOCOL_VERSION.to_string()),
     ];
     out.push_str(

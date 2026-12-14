@@ -777,6 +777,53 @@ impl WorkerHost {
         })
     }
 
+    /// Decodes one scanned image in a dedicated scan worker into a clean single-page PDF and PNG
+    /// thumbnail (B7-07, #689, ADR 0031). Returns `ScanPageAdded`.
+    pub fn scan_add_page(
+        &mut self,
+        bytes: Vec<u8>,
+        dpi: Option<(u32, u32)>,
+    ) -> Result<WorkerResponse, HostError> {
+        self.request_within(SAVE_TIMEOUT, |request| WorkerRequest::ScanAddPage {
+            request,
+            bytes,
+            dpi,
+        })
+    }
+
+    /// Appends one clean single-page scanned PDF with `rotation` into the scan worker's output
+    /// document (B7-07, #689, ADR 0031). Returns `ScanPageAppended`.
+    pub fn scan_append_page(
+        &mut self,
+        first: bool,
+        pdf_bytes: Vec<u8>,
+        rotation: ipc_contract::types::Rotation,
+    ) -> Result<WorkerResponse, HostError> {
+        self.request_within(SAVE_TIMEOUT, |request| WorkerRequest::ScanAppendPage {
+            request,
+            first,
+            pdf_bytes,
+            rotation,
+        })
+    }
+
+    /// Writes the assembled scanned PDF to `file` (write-only handle) (B7-07, #689, ADR 0031).
+    /// Returns `ScanPdfWritten`.
+    pub fn scan_write_pdf(&mut self, file: &File) -> Result<WorkerResponse, HostError> {
+        self.ensure_running()?;
+        let handle = self
+            .connection
+            .as_ref()
+            .expect("running")
+            .process
+            .duplicate_write_only(file)
+            .map_err(HostError::Spawn)?;
+        self.request_within(SAVE_TIMEOUT, |request| WorkerRequest::ScanWritePdf {
+            request,
+            file: FileHandle(handle),
+        })
+    }
+
     /// Sends a request built by `make` (which receives a fresh request id) and returns the
     /// validated response. Worker-reported errors come back as [`HostError::Worker`].
     pub fn request(
@@ -994,7 +1041,10 @@ fn response_request(response: &WorkerResponse) -> Option<RequestId> {
         | WorkerResponse::MergeSourceRemoved { request, .. }
         | WorkerResponse::MergeAppended { request, .. }
         | WorkerResponse::MergeWritten { request, .. }
-        | WorkerResponse::Layers { request, .. } => Some(*request),
+        | WorkerResponse::Layers { request, .. }
+        | WorkerResponse::ScanPageAdded { request, .. }
+        | WorkerResponse::ScanPageAppended { request, .. }
+        | WorkerResponse::ScanPdfWritten { request, .. } => Some(*request),
         WorkerResponse::Error { request, .. } => *request,
     }
 }
@@ -1131,6 +1181,15 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         }
         WorkerRequest::GetLayers { .. } | WorkerRequest::ToggleLayer { .. } => {
             matches!(response, WorkerResponse::Layers { .. })
+        }
+        WorkerRequest::ScanAddPage { .. } => {
+            matches!(response, WorkerResponse::ScanPageAdded { .. })
+        }
+        WorkerRequest::ScanAppendPage { .. } => {
+            matches!(response, WorkerResponse::ScanPageAppended { .. })
+        }
+        WorkerRequest::ScanWritePdf { .. } => {
+            matches!(response, WorkerResponse::ScanPdfWritten { .. })
         }
         WorkerRequest::Cancel { .. } | WorkerRequest::Close { .. } | WorkerRequest::Shutdown => {
             false

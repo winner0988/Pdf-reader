@@ -12,7 +12,7 @@ use ipc_contract::frame::{self, FrameError};
 use ipc_contract::limits::{
     MAX_CREATE_SOURCES, MAX_DOCUMENT_BYTES, MAX_ERROR_MESSAGE_BYTES, MAX_LINKS_PER_PAGE,
     MAX_MERGE_SOURCES, MAX_OCR_PAGE_MILLIS, MAX_OUTLINE_DEPTH, MAX_OUTLINE_ITEMS, MAX_PAGE_COUNT,
-    MAX_PAGE_SIDE_PT, MAX_PAGE_TEXT_CHARS, MAX_SEARCH_HITS, MAX_SOURCE_BYTES,
+    MAX_PAGE_SIDE_PT, MAX_PAGE_TEXT_CHARS, MAX_SCAN_PAGE_BYTES, MAX_SEARCH_HITS, MAX_SOURCE_BYTES,
     MAX_SOURCE_TEXT_BOXES, MAX_SOURCES_BYTES, MAX_STAMP_PNG_BYTES, MAX_STAMP_SOURCE_BYTES,
     MAX_TEXT_BYTES, MAX_UNDO_EDITS,
 };
@@ -20,8 +20,8 @@ use ipc_contract::ocr::{check_language_data, is_language_name};
 use ipc_contract::text::clean_display_text;
 use ipc_contract::types::{
     AttachmentId, DocumentId, ImageQuality, LinkId, MergeSourceId, OutlineItem, OutlineResult,
-    PageLink, PageSize, Password, Rect, RequestId, Restrictions, SanitizeOptions, TextBoxInfo,
-    Watermark,
+    PageLink, PageSize, Password, Rect, RequestId, Restrictions, Rotation, SanitizeOptions,
+    TextBoxInfo, Watermark,
 };
 use ipc_contract::validate::{Validate, check_prepare_text_boxes_request, stamp_png_size};
 use ipc_contract::worker::{
@@ -31,9 +31,9 @@ use ipc_contract::worker::{
 };
 
 use crate::engine::{
-    DocumentOutline, EngineError, OcrKnown, PdfBuilder, PdfDocument, SourceOutlineInput,
-    TextBoxFont, build_merged_outline, inspect_font, prepare_stamp_picture, prepare_text_box,
-    prepare_text_boxes,
+    DocumentOutline, EngineError, OcrKnown, PdfBuilder, PdfDocument, ScanPdfAssembler,
+    SourceOutlineInput, TextBoxFont, build_merged_outline, build_scan_page, inspect_font,
+    prepare_stamp_picture, prepare_text_box, prepare_text_boxes,
 };
 use crate::handle;
 use crate::ocr::OcrError;
@@ -55,6 +55,8 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
     // Clean source copies and in-progress document for multi-file merge (B5-03, ADR 0032).
     let mut merge_sources: HashMap<MergeSourceId, KeptMergeSource> = HashMap::new();
     let mut merge_target: Option<MergeTarget> = None;
+    // In-progress PDF assembled from scanned pages (B7-07, #689, ADR 0031).
+    let mut scan_target: Option<ScanPdfAssembler> = None;
 
     // Wiped after decoding: an Open request may carry a password (MVP-16).
     while let Some(request) = frame::receive_wiped::<_, WorkerRequest>(&mut input)? {
@@ -895,6 +897,26 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                 identifier,
                 file,
             )),
+            WorkerRequest::ScanAddPage {
+                request,
+                bytes,
+                dpi,
+            } => Some(scan_add_page(request, &bytes, dpi)),
+            WorkerRequest::ScanAppendPage {
+                request,
+                first,
+                pdf_bytes,
+                rotation,
+            } => Some(scan_append_page(
+                &mut scan_target,
+                request,
+                first,
+                &pdf_bytes,
+                rotation,
+            )),
+            WorkerRequest::ScanWritePdf { request, file } => {
+                Some(scan_write_pdf(&mut scan_target, request, file))
+            }
             WorkerRequest::Shutdown => break,
         };
         if let Some(response) = response {
@@ -1691,6 +1713,89 @@ fn create_pdf(request: RequestId, sources: &[CreateSource], file: FileHandle) ->
     };
     match builder.finish(&mut file) {
         Ok(created) => WorkerResponse::Created {
+            request,
+            bytes: created.bytes,
+            pages: created.pages,
+        },
+        Err(engine) => engine_error(request, &engine, WorkerErrorCode::Internal),
+    }
+}
+
+/// Decodes one untrusted scanned image into a clean single-page PDF and PNG thumbnail
+/// (B7-07, #689, ADR 0031).
+fn scan_add_page(request: RequestId, bytes: &[u8], dpi: Option<(u32, u32)>) -> WorkerResponse {
+    if bytes.is_empty() {
+        return error(request, WorkerErrorCode::Corrupted, "empty scanned image");
+    }
+    if bytes.len() > MAX_SCAN_PAGE_BYTES {
+        return error(
+            request,
+            WorkerErrorCode::LimitExceeded,
+            "scanned image exceeds limit",
+        );
+    }
+    match build_scan_page(bytes, dpi) {
+        Ok(prepared) => WorkerResponse::ScanPageAdded {
+            request,
+            pdf_bytes: prepared.pdf_bytes,
+            width_pt: prepared.width_pt,
+            height_pt: prepared.height_pt,
+            thumbnail_png: prepared.thumbnail_png,
+            thumbnail_width: prepared.thumbnail_width,
+            thumbnail_height: prepared.thumbnail_height,
+        },
+        Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+    }
+}
+
+/// Appends one prepared scanned page PDF into this worker's in-progress output document
+/// (B7-07, #689, ADR 0031).
+fn scan_append_page(
+    target: &mut Option<ScanPdfAssembler>,
+    request: RequestId,
+    first: bool,
+    pdf_bytes: &[u8],
+    rotation: Rotation,
+) -> WorkerResponse {
+    if first {
+        *target = Some(ScanPdfAssembler::new());
+    }
+    let Some(assembler) = target.as_mut() else {
+        return error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "no active scanned PDF assembly",
+        );
+    };
+    match assembler.append(pdf_bytes, rotation) {
+        Ok(pages) => WorkerResponse::ScanPageAppended { request, pages },
+        Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+    }
+}
+
+/// Writes the assembled scanned PDF to `file` (write-only handle) without `/Info` or metadata,
+/// then drops the in-progress document (B7-07, #689, ADR 0031).
+fn scan_write_pdf(
+    target: &mut Option<ScanPdfAssembler>,
+    request: RequestId,
+    file: FileHandle,
+) -> WorkerResponse {
+    let Some(assembler) = target.take() else {
+        return error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "no active scanned PDF assembly",
+        );
+    };
+    let Some(mut file) = handle::take_file(file) else {
+        return error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "invalid file handle",
+        );
+    };
+    match assembler.finish(&mut file) {
+        Ok(created) => WorkerResponse::ScanPdfWritten {
             request,
             bytes: created.bytes,
             pages: created.pages,
