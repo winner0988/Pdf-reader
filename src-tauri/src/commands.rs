@@ -17,8 +17,8 @@ use ipc_contract::types::{
     DecryptArgs, DocumentFonts, DocumentId, DocumentInfo, DocumentProperties, EditArgs,
     EncryptArgs, ErrorCode, ExplorerCreateStatus, ExportAnnotationSummaryArgs, ExportArgs,
     ExportCompareTextArgs, ExportCompareTextOutcome, ExportEvent, ExportFormat, ExportXfdfArgs,
-    FileRecordingArgs, FindPersonalDataQuery, FontImport, FontInfo, FormField, IndexSearchArgs,
-    IndexSearchEvent, IpcError, LanguageImport, LayersResult, LinkArgs, LinkPreview, MarkCheck,
+    FileRecordingArgs, FindPersonalDataQuery, FontImport, FontInfo, FormField, ImportXfdfArgs,
+    IndexSearchArgs, IndexSearchEvent, IpcError, LanguageImport, LayersResult, LinkArgs, LinkPreview, MarkCheck,
     MergeAddOutcome, MergeProgressEvent, MergeRemoveArgs, MergeResult, MergeRunArgs,
     MergeUnlockArgs, OcrArgs, OcrFocusArgs, OcrLanguages, OpenEvent, OpenIndexedArgs,
     OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksCopyArgs, PageText,
@@ -30,7 +30,7 @@ use ipc_contract::types::{
     SignResult, SignatureImage, SignatureImageArgs, SignatureReport, SigningFile, SigningFileKey,
     SigningKey, SigningStoreKey, SpeakArgs, SpeechEvent, SpeechVoice, StampImageInfo,
     StoreCertificate, TabId, TextBoxInfo, TextIndexStatus, ToggleLayerArgs, UndoArgs, UnlockArgs,
-    UnlockOutcome, UnlockSourceArgs, UpdateCheck, WatermarkContent, XfdfOutcome,
+    UnlockOutcome, UnlockSourceArgs, UpdateCheck, WatermarkContent, XfdfImportOutcome, XfdfOutcome,
 };
 use ipc_contract::validate::{Validate, check_clipboard_text, check_page_index};
 use tauri::ipc::{Channel, Response};
@@ -1552,6 +1552,26 @@ pub async fn export_annotations_xfdf(
         skipped: exported.skipped,
         truncated: exported.truncated,
     })
+}
+
+/// Lets the user choose an XFDF file in the system's open dialog, reads it with a size check on
+/// the open handle, parses it in the document's sandboxed worker, prepares any text box fonts,
+/// and returns only an opaque import id and summary counts (B5-10, #447, ADR 0033).
+///
+/// Refused before showing the dialog when the document author forbids annotations (MVP-19).
+#[tauri::command]
+pub async fn pick_xfdf_import(
+    app: AppHandle,
+    window: WebviewWindow,
+    args: ImportXfdfArgs,
+) -> Result<XfdfImportOutcome, IpcError> {
+    let ImportXfdfArgs { doc } = args;
+    app.state::<Documents>().check_can_annotate(doc)?;
+    let Some(path) = file_dialog::pick_xfdf_file(&window).await? else {
+        return Ok(XfdfImportOutcome::Cancelled);
+    };
+    let worker_app = app.clone();
+    blocking(move || worker_app.state::<Documents>().prepare_xfdf_import(doc, &path)).await
 }
 
 /// The open document `doc`, if its author allows copying its content (MVP-19).

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use ipc_contract::attachments::{attachment_extension, clean_attachment_name};
 use ipc_contract::limits::{
     MAX_CREATE_SOURCES, MAX_DISPLAY_NAME_BYTES, MAX_PAGE_COUNT, MAX_SOURCE_BYTES,
-    MAX_STAMP_SOURCE_BYTES, MAX_TABS, MAX_TEXT_BYTES, MAX_UNDO_EDITS,
+    MAX_STAMP_SOURCE_BYTES, MAX_TABS, MAX_TEXT_BYTES, MAX_UNDO_EDITS, MAX_XFDF_IMPORT_BYTES,
 };
 use ipc_contract::raster::{check_region, encode_raster, fit_scale};
 use ipc_contract::text::{clean_display_text, is_web_address};
@@ -30,7 +30,8 @@ use ipc_contract::types::{
     RedactionSummary, RememberedPasswords, RemoteAddressArgs, RenderPageArgs, Restrictions,
     SanitizeOptions, SanitizeResult, SaveAttachmentResult, SaveResult, SearchHit,
     SearchableCopyResult, SecurityReport, SignCheck, SignatureReport, SignatureStatus, SourceId,
-    StampImageInfo, TabId, TextBoxInfo, ToggleLayerArgs, UnlockOutcome,
+    StampImageInfo, TabId, TextBoxInfo, ToggleLayerArgs, UnlockOutcome, XfdfImportOutcome,
+    XfdfRefusalReason,
 };
 use ipc_contract::validate::{
     Validate, check_editable_line_text, check_page_index, check_prepared_text_boxes_count,
@@ -38,8 +39,9 @@ use ipc_contract::validate::{
 };
 use ipc_contract::worker::{
     ExportedAnnotations, FontData, InsertedTextBox, InspectedFont, NewSignature, OcrFinished,
-    OcrOutcome, OcrPageState, PasswordKey, PreparedTextBoxModel, SourceTextBox, TextBoxModel,
-    UnknownFile, WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse,
+    OcrOutcome, OcrPageState, ParsedXfdfAnnotation, ParsedXfdfOutcome, PasswordKey,
+    PreparedTextBoxModel, PreparedXfdfAnnotation, SourceTextBox, TextBoxModel, UnknownFile,
+    WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse,
 };
 use worker_host::{HostConfig, HostError, MAX_DOCUMENT_BYTES, WorkerHost};
 
@@ -47,6 +49,7 @@ use crate::attachments::{is_dangerous_attachment, mark_from_internet};
 use crate::credentials::{CredentialError, Credentials};
 use crate::export::ImageKind;
 use crate::history::History;
+use crate::imports::{Full as ImportsFull, Imports};
 use crate::ocr::{OcrLink, PAGE_MILLIS, Tabs};
 use crate::pictures::{Full, Pictures};
 use crate::recovery::{Found, JournalId, Journals, Named, TooLarge};
@@ -181,6 +184,8 @@ struct OpenDocument {
     pictures: Pictures,
     /// The prepared words of the text boxes of the history (B2-29).
     text_boxes: TextBoxes,
+    /// Prepared XFDF annotation imports kept for the history (B5-10, #447, ADR 0033).
+    imports: Imports,
     /// What is known of the file's password (B2-25); the key only for a file opened with one.
     password: PasswordFacts,
     /// The file is signed, as the worker said when it opened it: the sensitive mark is not
@@ -419,6 +424,7 @@ impl Documents {
                 pending_source: None,
                 pictures: Pictures::default(),
                 text_boxes: TextBoxes::default(),
+                imports: Imports::default(),
                 password: facts,
                 signed: facts_of_file.signed,
                 identifier: facts_of_file.identifier,
@@ -682,10 +688,25 @@ impl Documents {
                     *ocr_lines = Some(page_text.lines);
                 }
             }
+            if let Edit::ImportAnnotations { import } = &recorded_edit {
+                if !document.imports.is_fresh(*import, document.edit_count) {
+                    return Err(invalid_argument(
+                        "the document changed after the XFDF file was parsed; please import again",
+                    ));
+                }
+                if let Some(items) = document.imports.slice(*import)
+                    && items.iter().any(|item| item.page() >= page_count)
+                {
+                    return Err(invalid_argument(
+                        "imported annotations refer to a page outside the document",
+                    ));
+                }
+            }
             let edit = worker_edit(
                 &document.sources,
                 &document.pictures,
                 &document.text_boxes,
+                &document.imports,
                 &recorded_edit,
             )?;
             if !document.history.has_room() {
@@ -700,6 +721,7 @@ impl Documents {
             let (kept, lost) = journalled(&edits);
             let pictures = document.pictures.used_by(kept);
             let text_boxes = document.text_boxes.used_by(kept);
+            let imports = document.imports.used_by(kept);
             Journals::check(
                 &document.path,
                 document.identity,
@@ -707,6 +729,7 @@ impl Documents {
                 Named {
                     pictures: &pictures,
                     text_boxes: &text_boxes,
+                    imports: &imports,
                 },
                 lost,
             )
@@ -768,6 +791,7 @@ impl Documents {
                         &document.sources,
                         &document.pictures,
                         &document.text_boxes,
+                        &document.imports,
                         edit,
                     )
                 })
@@ -803,6 +827,7 @@ impl Documents {
                         &document.sources,
                         &document.pictures,
                         &document.text_boxes,
+                        &document.imports,
                         edit,
                     )
                 })?;
@@ -853,8 +878,14 @@ impl Documents {
                 .as_ref()
                 .map(|found| found.text_boxes.clone())
                 .unwrap_or_default();
+            let imports = document
+                .recovered
+                .as_ref()
+                .map(|found| found.imports.clone())
+                .unwrap_or_default();
             document.pictures.restore(pictures);
             document.text_boxes.restore(text_boxes);
+            document.imports.restore(imports);
             // On failure the offer stays: the worker may only have been unlucky.
             replay(document, &edits)?;
             if let Some(found) = document.recovered.take() {
@@ -2255,6 +2286,216 @@ impl Documents {
         })
     }
 
+    /// Whether annotations may be added to `doc` (B5-10, #447, ADR 0033): checked before showing
+    /// the XFDF open dialog.
+    pub fn check_can_annotate(&self, doc: DocumentId) -> Result<(), IpcError> {
+        self.with_document(doc, |document| {
+            if document.info.permissions.annotate {
+                Ok(())
+            } else {
+                Err(not_allowed())
+            }
+        })
+    }
+
+    /// Reads an XFDF file from `path` on an open handle (checking regular file and
+    /// `MAX_XFDF_BYTES`), parses it in `doc`'s sandboxed worker, prepares any text box font
+    /// subsets, checks the resulting journal-format byte size against `MAX_XFDF_IMPORT_BYTES`
+    /// (3 MiB, including 2x hex-encoded subsets), and keeps the prepared payload under an opaque
+    /// `AnnotationImportId` (B5-10, #447, ADR 0033).
+    pub fn prepare_xfdf_import(
+        &self,
+        doc: DocumentId,
+        path: &Path,
+    ) -> Result<XfdfImportOutcome, IpcError> {
+        let fonts = self.fonts();
+        // Check annotation permission before reading any bytes from disk.
+        self.check_can_annotate(doc)?;
+        let bytes = match crate::imports::read_xfdf_file(path) {
+            Ok(bytes) => bytes,
+            Err(reason) => return Ok(XfdfImportOutcome::Refused { reason }),
+        };
+        self.with_document(doc, |document| {
+            if !document.info.permissions.annotate {
+                return Err(not_allowed());
+            }
+            let base_edit_count = document.edit_count;
+            let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+            let document_name = document.info.display_name.clone();
+
+            let response = request(document, |request, doc| WorkerRequest::ParseXfdf {
+                request,
+                doc,
+                bytes: bytes.clone(),
+            })?;
+            let WorkerResponse::XfdfParsed { outcome, .. } = response else {
+                return Err(unexpected_on(document, "ParseXfdf"));
+            };
+            let parsed = match outcome {
+                ParsedXfdfOutcome::Parsed(parsed) => parsed,
+                ParsedXfdfOutcome::Refused(reason) => {
+                    return Ok(XfdfImportOutcome::Refused { reason });
+                }
+            };
+            if parsed.items.iter().any(|item| item.page() >= page_count) {
+                return Err(unexpected_on(document, "ParseXfdf"));
+            }
+
+            // Prepare font subsets for any FreeText annotations via the shared batch pipeline.
+            let mut text_box_sources: Vec<SourceTextBox> = Vec::new();
+            for item in &parsed.items {
+                if let ParsedXfdfAnnotation::TextBox {
+                    page,
+                    rect,
+                    text,
+                    font_family,
+                    style,
+                    ..
+                } = item
+                {
+                    text_box_sources.push(SourceTextBox {
+                        page: *page,
+                        rect: *rect,
+                        text: text.clone(),
+                        font_family: font_family.clone().unwrap_or_default(),
+                        style: *style,
+                        callout: None,
+                    });
+                }
+            }
+            let prepared_models = if text_box_sources.is_empty() {
+                Vec::new()
+            } else {
+                let (models, fatal) =
+                    prepare_text_box_models_with_host(&mut document.host, &fonts, &text_box_sources);
+                if let Some(error) = fatal {
+                    return Err(lost_on(document, &error));
+                }
+                models
+            };
+
+            let mut skipped = parsed.skipped;
+            let mut style_adjusted = parsed.style_adjusted;
+            let mut prepared_items = Vec::with_capacity(parsed.items.len());
+            let mut tb_cursor = 0usize;
+
+            for item in parsed.items {
+                match item {
+                    ParsedXfdfAnnotation::Highlight {
+                        mark_kind,
+                        page,
+                        quads,
+                        color,
+                    } => prepared_items.push(PreparedXfdfAnnotation::Highlight {
+                        mark_kind,
+                        page,
+                        quads,
+                        color,
+                    }),
+                    ParsedXfdfAnnotation::Note { page, at, text } => {
+                        prepared_items.push(PreparedXfdfAnnotation::Note { page, at, text });
+                    }
+                    ParsedXfdfAnnotation::Ink {
+                        page,
+                        strokes,
+                        color,
+                        width,
+                    } => prepared_items.push(PreparedXfdfAnnotation::Ink {
+                        page,
+                        strokes,
+                        color,
+                        width,
+                    }),
+                    ParsedXfdfAnnotation::Stamp { page, rect, stamp } => {
+                        prepared_items.push(PreparedXfdfAnnotation::Stamp { page, rect, stamp });
+                    }
+                    ParsedXfdfAnnotation::Shape {
+                        page,
+                        shape,
+                        color,
+                        width,
+                    } => prepared_items.push(PreparedXfdfAnnotation::Shape {
+                        page,
+                        shape,
+                        color,
+                        width,
+                    }),
+                    ParsedXfdfAnnotation::TextBox {
+                        page,
+                        rect,
+                        style,
+                        style_adjusted: item_adjusted,
+                        ..
+                    } => {
+                        let model = prepared_models.get(tb_cursor).cloned().flatten();
+                        tb_cursor += 1;
+                        if let Some(model) = model {
+                            prepared_items.push(PreparedXfdfAnnotation::TextBox {
+                                page,
+                                rect,
+                                model,
+                                style,
+                            });
+                        } else {
+                            skipped.font_unavailable = skipped.font_unavailable.saturating_add(1);
+                            if item_adjusted {
+                                style_adjusted = style_adjusted.saturating_sub(1);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if prepared_items.is_empty() {
+                return Ok(XfdfImportOutcome::Empty { skipped });
+            }
+
+            // Measure the exact serialized size in crash-recovery journal format (including 2x
+            // lowercase-hex font subsets for every text box) against MAX_XFDF_IMPORT_BYTES (3 MiB).
+            let Some(journal_bytes) = crate::recovery::import_journal_bytes(&prepared_items) else {
+                return Ok(XfdfImportOutcome::Refused {
+                    reason: XfdfRefusalReason::TooMuchData,
+                });
+            };
+            if journal_bytes > MAX_XFDF_IMPORT_BYTES {
+                let has_text_box = prepared_items
+                    .iter()
+                    .any(|item| matches!(item, PreparedXfdfAnnotation::TextBox { .. }));
+                return Ok(XfdfImportOutcome::Refused {
+                    reason: if has_text_box {
+                        XfdfRefusalReason::TooManyTextBoxes
+                    } else {
+                        XfdfRefusalReason::TooMuchData
+                    },
+                });
+            }
+
+            let count = u32::try_from(prepared_items.len()).unwrap_or(u32::MAX);
+            let source_name = parsed.source_name;
+            let name_mismatch = source_name
+                .as_deref()
+                .is_some_and(|src| !src.eq_ignore_ascii_case(&document_name));
+
+            let import = document
+                .imports
+                .add(prepared_items, base_edit_count, document.history.all())
+                .map_err(|ImportsFull| IpcError {
+                    code: ErrorCode::LimitExceeded,
+                    message: "too many unsaved annotation imports: save first".to_owned(),
+                })?;
+
+            Ok(XfdfImportOutcome::Ready {
+                import,
+                count,
+                style_adjusted,
+                skipped,
+                source_name,
+                document_name,
+                name_mismatch,
+            })
+        })
+    }
+
     /// Prepares text box models for inserted pages (B3-23, ADR 0019 §3).
     ///
     /// Tries the original font family first, then falls back through the default sequence
@@ -3278,6 +3519,7 @@ impl Documents {
             let (kept, lost) = journalled(document.history.applied());
             let pictures = document.pictures.used_by(kept);
             let text_boxes = document.text_boxes.used_by(kept);
+            let imports = document.imports.used_by(kept);
             let _ = journals.write(
                 id,
                 &document.path,
@@ -3286,6 +3528,7 @@ impl Documents {
                 Named {
                     pictures: &pictures,
                     text_boxes: &text_boxes,
+                    imports: &imports,
                 },
                 lost,
             );
@@ -3313,12 +3556,14 @@ impl Documents {
         };
         let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
         let applicable = found.same_file
-            && pages_after_all(&found.edits, page_count, document.info.permissions).is_ok();
+            && pages_after_all(&found.edits, page_count, document.info.permissions).is_ok()
+            && imports_applicable(&found, page_count, document.info.permissions);
         // Edits that were left out (B2-06) are not made again unasked: the document would be
         // without what they did, and the user is told.
         if own && applicable && found.lost == 0 {
             document.pictures.restore(found.pictures.clone());
             document.text_boxes.restore(found.text_boxes.clone());
+            document.imports.restore(found.imports.clone());
             if replay(document, &found.edits).is_ok() {
                 document.journal = Some(found.id);
                 self.keep_journal(document);
@@ -3467,6 +3712,7 @@ fn pages_after(
         Edit::SetLinkTarget { link, .. } | Edit::DeleteLink { link, .. } => {
             Some(vec![link.page_index])
         }
+        Edit::ImportAnnotations { .. } => Some(Vec::new()),
         _ => None,
     };
     // Redaction (B2-19, ADR 0016) changes what the pages say, marks included: the author's
@@ -3689,7 +3935,8 @@ fn pages_after(
         | Edit::SetLinkTarget { .. }
         | Edit::DeleteLink { .. }
         | Edit::CorrectRecognisedText { .. }
-        | Edit::EditTextLine { .. } => Ok(page_count),
+        | Edit::EditTextLine { .. }
+        | Edit::ImportAnnotations { .. } => Ok(page_count),
     }
 }
 
@@ -3719,6 +3966,27 @@ fn pages_after_all(
     })
 }
 
+/// Checks that every `Edit::ImportAnnotations` in `found` only targets pages that exist at the
+/// point in the edit history where it is replayed (B5-10, #447).
+fn imports_applicable(found: &Found, page_count: u32, permissions: DocumentPermissions) -> bool {
+    let mut current_pages = page_count;
+    for edit in &found.edits {
+        if let Edit::ImportAnnotations { import } = edit {
+            let Some((_, items)) = found.imports.iter().find(|(id, _)| id == import) else {
+                return false;
+            };
+            if items.iter().any(|item| item.page() >= current_pages) {
+                return false;
+            }
+        }
+        let Ok(next_pages) = pages_after(edit, current_pages, permissions, &|_| None) else {
+            return false;
+        };
+        current_pages = next_pages;
+    }
+    true
+}
+
 /// Makes `edits` (from a recovery journal, B2-13) on `document`, which has no edits applied, and
 /// makes them its history. Checked first, as edits from the page are; if the worker fails
 /// partway, the document is opened again from its file before the next request.
@@ -3738,6 +4006,7 @@ fn replay(document: &mut OpenDocument, edits: &[Edit]) -> Result<(), IpcError> {
             &document.sources,
             &document.pictures,
             &document.text_boxes,
+            &document.imports,
             edit,
         )?;
         let (next_pages, next_labels) = edit_in_worker(document, &edit).inspect_err(|_| {
@@ -3765,6 +4034,7 @@ fn worker_edit(
     sources: &Sources,
     pictures: &Pictures,
     text_boxes: &TextBoxes,
+    imports: &Imports,
     edit: &Edit,
 ) -> Result<WorkerEdit, IpcError> {
     WorkerEdit::of(
@@ -3772,11 +4042,13 @@ fn worker_edit(
         |source| sources.bytes_and_text_boxes(source),
         |image| pictures.png(image),
         |model| text_boxes.model(model),
+        |import| imports.items(import),
     )
     .map_err(|unknown| match unknown {
         UnknownFile::Source => invalid_argument("no such source file"),
         UnknownFile::Picture => invalid_argument("no such picture"),
         UnknownFile::TextBox => invalid_argument("no such prepared text"),
+        UnknownFile::Import => invalid_argument("no such prepared annotation import"),
     })
 }
 
@@ -3975,6 +4247,7 @@ fn reopen(document: &mut OpenDocument) -> Result<DocumentId, IpcError> {
             &document.sources,
             &document.pictures,
             &document.text_boxes,
+            &document.imports,
             edit,
         )?;
         let take_long = takes_pages(&edit);
@@ -4084,6 +4357,33 @@ pub(crate) fn prepare_text_boxes_with_host(
     fonts: &crate::fonts::Fonts,
     source_boxes: &[SourceTextBox],
 ) -> (Vec<InsertedTextBox>, Option<HostError>) {
+    let (models, fatal) = prepare_text_box_models_with_host(host, fonts, source_boxes);
+    let mut inserted = Vec::new();
+    for (stb, model) in source_boxes
+        .iter()
+        .take(ipc_contract::limits::MAX_SOURCE_TEXT_BOXES as usize)
+        .zip(models)
+    {
+        if let Some(model) = model {
+            inserted.push(InsertedTextBox {
+                page: stb.page,
+                rect: stb.rect,
+                model,
+                style: stb.style,
+                callout: stb.callout.clone(),
+            });
+        }
+    }
+    (inserted, fatal)
+}
+
+/// Batch-prepares text box font subsets aligned 1-to-1 with `source_boxes` (up to
+/// `MAX_SOURCE_TEXT_BOXES`). Used by both page merge (ADR 0019) and XFDF import (ADR 0033).
+pub(crate) fn prepare_text_box_models_with_host(
+    host: &mut WorkerHost,
+    fonts: &crate::fonts::Fonts,
+    source_boxes: &[SourceTextBox],
+) -> (Vec<Option<TextBoxModel>>, Option<HostError>) {
     const FALLBACK_FAMILIES: &[&str] = &[
         "Microsoft JhengHei",
         "Microsoft YaHei",
@@ -4100,6 +4400,7 @@ pub(crate) fn prepare_text_boxes_with_host(
 
     struct PendingItem<'a> {
         stb: &'a SourceTextBox,
+        valid_text: bool,
         candidate_families: Vec<&'a str>,
         current_candidate_idx: usize,
         model: Option<TextBoxModel>,
@@ -4108,10 +4409,12 @@ pub(crate) fn prepare_text_boxes_with_host(
     let mut pending: Vec<PendingItem> = source_boxes
         .iter()
         .take(ipc_contract::limits::MAX_SOURCE_TEXT_BOXES as usize)
-        .filter(|stb| check_text_box_text(&stb.text).is_ok())
         .map(|stb| {
+            let valid_text = check_text_box_text(&stb.text).is_ok();
             let mut candidates = Vec::with_capacity(1 + FALLBACK_FAMILIES.len());
-            candidates.push(stb.font_family.as_str());
+            if !stb.font_family.is_empty() {
+                candidates.push(stb.font_family.as_str());
+            }
             for &fallback in FALLBACK_FAMILIES {
                 if !candidates.iter().any(|&c| c.eq_ignore_ascii_case(fallback)) {
                     candidates.push(fallback);
@@ -4119,6 +4422,7 @@ pub(crate) fn prepare_text_boxes_with_host(
             }
             PendingItem {
                 stb,
+                valid_text,
                 candidate_families: candidates,
                 current_candidate_idx: 0,
                 model: None,
@@ -4132,7 +4436,10 @@ pub(crate) fn prepare_text_boxes_with_host(
             std::collections::BTreeMap::new();
 
         for (idx, item) in pending.iter().enumerate() {
-            if item.model.is_none() && item.current_candidate_idx < item.candidate_families.len() {
+            if item.valid_text
+                && item.model.is_none()
+                && item.current_candidate_idx < item.candidate_families.len()
+            {
                 let family = item.candidate_families[item.current_candidate_idx];
                 let key = family.to_ascii_lowercase();
                 groups
@@ -4148,18 +4455,25 @@ pub(crate) fn prepare_text_boxes_with_host(
         }
 
         for (_, (family_name, item_indices)) in groups {
-            let mut family_fonts: Vec<&FontInfo> = available_fonts
+            let exact_name = available_fonts
                 .iter()
-                .filter(|f| f.family.eq_ignore_ascii_case(&family_name))
-                .collect();
-            if family_fonts.is_empty() {
-                for &idx in &item_indices {
-                    pending[idx].current_candidate_idx += 1;
+                .find(|f| f.name.eq_ignore_ascii_case(&family_name));
+            let chosen_font = if let Some(exact) = exact_name {
+                exact
+            } else {
+                let mut family_fonts: Vec<&FontInfo> = available_fonts
+                    .iter()
+                    .filter(|f| f.family.eq_ignore_ascii_case(&family_name))
+                    .collect();
+                if family_fonts.is_empty() {
+                    for &idx in &item_indices {
+                        pending[idx].current_candidate_idx += 1;
+                    }
+                    continue;
                 }
-                continue;
-            }
-            family_fonts.sort_by_key(|f| (f.bold, f.italic));
-            let chosen_font = family_fonts[0];
+                family_fonts.sort_by_key(|f| (f.bold, f.italic));
+                family_fonts[0]
+            };
 
             let font_file = match font_cache.entry(chosen_font.id) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
@@ -4235,20 +4549,7 @@ pub(crate) fn prepare_text_boxes_with_host(
         }
     }
 
-    let mut inserted = Vec::new();
-    for item in pending {
-        if let Some(model) = item.model {
-            inserted.push(InsertedTextBox {
-                page: item.stb.page,
-                rect: item.stb.rect,
-                model,
-                style: item.stb.style,
-                callout: item.stb.callout.clone(),
-            });
-        }
-    }
-
-    (inserted, fatal)
+    (pending.into_iter().map(|item| item.model).collect(), fatal)
 }
 
 /// Opens a PDF file the user chose to take pages from (B2-06), read-only, for the worker: it
@@ -14175,6 +14476,280 @@ mod with_worker {
                 !after_undo.entries[2].visible,
                 "undo reopens the file and resets layer visibility to file defaults"
             );
+        }
+
+        #[test]
+        fn xfdf_import_checks_name_mismatch_stale_edits_undo_redo_and_crash_recovery() {
+            let dir = std::env::temp_dir().join(format!(
+                "pdf-reader-xfdf-main-test-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let pdf_copy = dir.join("target-doc.pdf");
+            std::fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign/single-page.pdf"),
+                &pdf_copy,
+            )
+            .unwrap();
+            let recovery_dir = dir.join("recovery");
+
+            let documents = Documents::new(worker());
+            documents.set_journals(Journals::new(Some(recovery_dir.clone())));
+            let info = open_in(&documents, &pdf_copy);
+
+            // 1. Filename mismatch detection (case-insensitive match vs mismatch vs absent <f href>)
+            let xfdf_mismatch = dir.join("mismatch.xfdf");
+            std::fs::write(
+                &xfdf_mismatch,
+                br##"<?xml version="1.0" encoding="UTF-8"?>
+<xfdf xmlns="http://ns.adobe.com/xfdf/">
+<annots>
+  <text page="0" rect="50,600,70,620"><contents>Note A</contents></text>
+  <freetext page="0" rect="100,300,300,360">
+    <defaultstyle>font-family: "Arial"; font-size: 14pt; color: #000000</defaultstyle>
+    <contents>Hello Box</contents>
+  </freetext>
+</annots>
+<f href="other-doc.pdf"/>
+</xfdf>"##,
+            )
+            .unwrap();
+            let XfdfImportOutcome::Ready {
+                import: first_import,
+                count,
+                source_name,
+                document_name,
+                name_mismatch,
+                ..
+            } = documents
+                .prepare_xfdf_import(info.doc, &xfdf_mismatch)
+                .expect("prepare mismatch")
+            else {
+                panic!("expected Ready");
+            };
+            assert_eq!(count, 2);
+            assert_eq!(source_name.as_deref(), Some("other-doc.pdf"));
+            assert_eq!(document_name, "target-doc.pdf");
+            assert!(name_mismatch);
+
+            // 2. If another edit happens between prepare and apply, stale import is refused.
+            let after_note = opened_info(
+                documents
+                    .apply_edit(&EditArgs {
+                        doc: info.doc,
+                        edit: Edit::AddNote {
+                            page: 0,
+                            at: ipc_contract::types::Point { x: 10.0, y: 10.0 },
+                            text: "Intervening".to_owned(),
+                        },
+                    })
+                    .unwrap(),
+            );
+            let stale_err = documents
+                .apply_edit(&EditArgs {
+                    doc: after_note.doc,
+                    edit: Edit::ImportAnnotations {
+                        import: first_import,
+                    },
+                })
+                .unwrap_err();
+            assert_eq!(stale_err.code, ErrorCode::InvalidArgument);
+
+            // Undo the intervening note so we have a clean slate.
+            let clean = opened_info(documents.undo(after_note.doc, None).unwrap());
+
+            // 3. Matching filename (different case) -> name_mismatch is false; apply, undo, redo.
+            let xfdf_match = dir.join("match.xfdf");
+            std::fs::write(
+                &xfdf_match,
+                br##"<?xml version="1.0" encoding="UTF-8"?>
+<xfdf xmlns="http://ns.adobe.com/xfdf/">
+<annots>
+  <text page="0" rect="50,600,70,620"><contents>Note B</contents></text>
+  <stamp page="0" rect="100,400,250,440" icon="Approved"/>
+  <freetext page="0" rect="100,300,300,360">
+    <defaultstyle>font-family: "Arial"; font-size: 14pt; color: #000000</defaultstyle>
+    <contents>Recovered Box</contents>
+  </freetext>
+</annots>
+<f href="TARGET-DOC.PDF"/>
+</xfdf>"##,
+            )
+            .unwrap();
+            let XfdfImportOutcome::Ready {
+                import: fresh_import,
+                count,
+                name_mismatch,
+                ..
+            } = documents
+                .prepare_xfdf_import(clean.doc, &xfdf_match)
+                .expect("prepare match")
+            else {
+                panic!("expected Ready");
+            };
+            assert_eq!(count, 3);
+            assert!(!name_mismatch);
+
+            let imported = opened_info(
+                documents
+                    .apply_edit(&EditArgs {
+                        doc: clean.doc,
+                        edit: Edit::ImportAnnotations {
+                            import: fresh_import,
+                        },
+                    })
+                    .unwrap(),
+            );
+            assert!(imported.unsaved);
+            assert_eq!(documents.page_annotations(imported.doc, 0).unwrap().len(), 3);
+
+            // Undo removes all 3 annotations in one step; redo restores all 3.
+            let undone = opened_info(documents.undo(imported.doc, None).unwrap());
+            assert_eq!(documents.page_annotations(undone.doc, 0).unwrap().len(), 0);
+            let redone = opened_info(documents.redo(undone.doc).unwrap());
+            assert_eq!(documents.page_annotations(redone.doc, 0).unwrap().len(), 3);
+
+            // 4. Crash recovery: drop Documents without saving/closing, reopen in a fresh Documents
+            // with the same recovery folder -> Recovery::Available -> recover() restores all 3!
+            drop(documents);
+            let after_crash = Documents::new(worker());
+            after_crash.set_journals(Journals::new(Some(recovery_dir)));
+            let reopened = open_in(&after_crash, &pdf_copy);
+            assert_eq!(reopened.recovery, Recovery::Available);
+            let recovered = opened_info(after_crash.recover(reopened.doc).unwrap());
+            let annots = after_crash.page_annotations(recovered.doc, 0).unwrap();
+            assert_eq!(annots.len(), 3);
+            assert!(annots.iter().any(|a| a.text.as_deref() == Some("Recovered Box")));
+
+            drop(after_crash);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn xfdf_import_rejects_whole_import_when_text_box_font_subsets_exceed_3_mib_and_obeys_author_permissions() {
+            let dir = std::env::temp_dir().join(format!(
+                "pdf-reader-xfdf-limits-test-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+
+            // 1. Author forbids annotations (RC4 corpus, /P -44) -> rejected before and during import
+            let docs_perm = Documents::new(worker());
+            let rc4 = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../tests/corpus/benign/encrypted-rc4-40.pdf");
+            let (_, rc4_info) = unlocked(&docs_perm, &rc4);
+            assert!(!rc4_info.permissions.annotate);
+            let perm_err = docs_perm.check_can_annotate(rc4_info.doc).unwrap_err();
+            assert_eq!(perm_err.code, ErrorCode::InvalidArgument);
+            assert!(perm_err.message.contains("author"));
+            let tiny_xfdf = dir.join("tiny.xfdf");
+            std::fs::write(
+                &tiny_xfdf,
+                br#"<?xml version="1.0" encoding="UTF-8"?><xfdf><annots><text page="0" rect="10,700,30,720"><contents>hi</contents></text></annots></xfdf>"#,
+            )
+            .unwrap();
+            let prep_err = docs_perm
+                .prepare_xfdf_import(rc4_info.doc, &tiny_xfdf)
+                .unwrap_err();
+            assert_eq!(prep_err.code, ErrorCode::InvalidArgument);
+            assert!(prep_err.message.contains("author"));
+
+            // 2. Small XML with many Chinese text boxes (~25 KiB XML, well under 3 MiB before
+            // font preparation, but > 3 MiB in journal JSON once CJK font subsets are hex-encoded):
+            // must be rejected as a whole with TooManyTextBoxes!
+            let docs = Documents::new(worker());
+            let single = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../tests/corpus/benign/single-page.pdf");
+            let info = open_in(&docs, &single);
+
+            let mut cjk_xml = String::from(
+                r#"<?xml version="1.0" encoding="UTF-8"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><annots>"#,
+            );
+            // 120 Chinese text boxes: XML is ~22 KiB, but 120 CJK subsets * ~48 KB hex JSON ~= 5.8 MiB > 3 MiB
+            for i in 0..120 {
+                cjk_xml.push_str(&format!(
+                    r#"<freetext page="0" rect="50,500,250,560"><defaultstyle>font-family: "Microsoft JhengHei"; font-size: 12pt; color: #000000</defaultstyle><contents>繁體中文測試文字方塊編號{i}驗證字型子集大小上限</contents></freetext>"#
+                ));
+            }
+            cjk_xml.push_str("</annots></xfdf>");
+            let cjk_xfdf = dir.join("cjk-overflow.xfdf");
+            std::fs::write(&cjk_xfdf, cjk_xml.as_bytes()).unwrap();
+            assert!(cjk_xml.len() < 64 * 1024);
+
+            let outcome = docs
+                .prepare_xfdf_import(info.doc, &cjk_xfdf)
+                .expect("prepare cjk overflow");
+            assert_eq!(
+                outcome,
+                XfdfImportOutcome::Refused {
+                    reason: XfdfRefusalReason::TooManyTextBoxes
+                },
+                "import whose text box font subsets exceed 3 MiB must be refused as a whole"
+            );
+
+            // 3. Combined journal limit: when existing unsaved edits already consume space and
+            // adding an otherwise valid import pushes the total journal past 4 MiB, apply_edit
+            // rejects with LimitExceeded while leaving the document unchanged.
+            let recovery_dir = dir.join("recovery-cap");
+            let pdf_copy = dir.join("cap.pdf");
+            std::fs::copy(&single, &pdf_copy).unwrap();
+            let docs_cap = Documents::new(worker());
+            docs_cap.set_journals(Journals::new(Some(recovery_dir)));
+            let mut cur = open_in(&docs_cap, &pdf_copy);
+
+            // Prepare a ~2.5 MiB CJK import (55 boxes * ~46 KiB hex ~= 2.5 MiB <= 3 MiB).
+            let mut medium_xml = String::from(
+                r#"<?xml version="1.0" encoding="UTF-8"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><annots>"#,
+            );
+            for i in 0..55 {
+                medium_xml.push_str(&format!(
+                    r#"<freetext page="0" rect="50,500,250,560"><defaultstyle>font-family: "Microsoft JhengHei"; font-size: 12pt; color: #000000</defaultstyle><contents>繁體中文測試文字方塊編號{i}驗證日誌上限與崩潰復原檢查</contents></freetext>"#
+                ));
+            }
+            medium_xml.push_str("</annots></xfdf>");
+            let medium_xfdf = dir.join("medium-cjk.xfdf");
+            std::fs::write(&medium_xfdf, medium_xml.as_bytes()).unwrap();
+
+            // First import succeeds (~2.5 MiB <= 3 MiB, total journal ~2.5 MiB <= 4 MiB).
+            let XfdfImportOutcome::Ready { import: imp1, .. } = docs_cap
+                .prepare_xfdf_import(cur.doc, &medium_xfdf)
+                .expect("first medium import")
+            else {
+                panic!("expected first medium import Ready");
+            };
+            cur = opened_info(
+                docs_cap
+                    .apply_edit(&EditArgs {
+                        doc: cur.doc,
+                        edit: Edit::ImportAnnotations { import: imp1 },
+                    })
+                    .expect("first apply fits"),
+            );
+            assert_eq!(docs_cap.page_annotations(cur.doc, 0).unwrap().len(), 55);
+
+            // Second identical import passes 3 MiB single-import cap, but combined ~5.0 MiB > 4 MiB
+            // journal cap -> apply_edit refuses with LimitExceeded and document still has 55!
+            let XfdfImportOutcome::Ready { import: imp2, .. } = docs_cap
+                .prepare_xfdf_import(cur.doc, &medium_xfdf)
+                .expect("second medium import")
+            else {
+                panic!("expected second medium import Ready");
+            };
+            let err = docs_cap
+                .apply_edit(&EditArgs {
+                    doc: cur.doc,
+                    edit: Edit::ImportAnnotations { import: imp2 },
+                })
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::LimitExceeded);
+            assert_eq!(docs_cap.page_annotations(cur.doc, 0).unwrap().len(), 55);
+
+            drop(docs_cap);
+            drop(docs);
+            drop(docs_perm);
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }

@@ -1,3 +1,4 @@
+use ipc_contract::text::is_valid_xfdf_font_family;
 use ipc_contract::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedLineEnding,
 };
@@ -220,7 +221,7 @@ fn format_annotation(out: &mut String, item: &ExportedAnnotation) {
             }
         }
         ExportedAnnotationKind::TextBox => {
-            if let Some(style) = item.text_style {
+            if let Some(style) = item.text_style.as_ref() {
                 let just = match style.justification {
                     1 => "centered",
                     2 => "right",
@@ -276,7 +277,7 @@ fn format_annotation(out: &mut String, item: &ExportedAnnotation) {
         children.push(format!("<vertices>{}</vertices>", pts.join(";")));
     }
 
-    if let (ExportedAnnotationKind::TextBox, Some(style)) = (item.kind, item.text_style) {
+    if let (ExportedAnnotationKind::TextBox, Some(style)) = (item.kind, item.text_style.as_ref()) {
         let r_f = format_coord(f32::from(style.color[0]) / 255.0);
         let g_f = format_coord(f32::from(style.color[1]) / 255.0);
         let b_f = format_coord(f32::from(style.color[2]) / 255.0);
@@ -285,8 +286,19 @@ fn format_annotation(out: &mut String, item: &ExportedAnnotation) {
         children.push(format!(
             "<defaultappearance>/Helvetica {size_f} Tf {r_f} {g_f} {b_f} rg</defaultappearance>"
         ));
+        let default_style = match style
+            .font_family
+            .as_deref()
+            .filter(|name| is_valid_xfdf_font_family(name))
+        {
+            Some(family) => format!(
+                "font-family: \"{family}\"; font-size: {size_f}pt; color: {hex}"
+            ),
+            None => format!("font: {size_f}pt Helvetica; color: {hex}"),
+        };
         children.push(format!(
-            "<defaultstyle>font: {size_f}pt Helvetica; color: {hex}</defaultstyle>"
+            "<defaultstyle>{}</defaultstyle>",
+            escape_text_content(&default_style)
         ));
     }
 
@@ -526,6 +538,7 @@ mod tests {
                         size: 14.0,
                         color: [26, 51, 153],
                         justification: 0,
+                        font_family: None,
                     }),
                     vertices: vec![],
                     cloudy: false,
@@ -558,5 +571,75 @@ mod tests {
         assert!(!result.contains("creationdate="));
         assert!(!result.contains("subject="));
         assert!(!result.contains("<ids"));
+    }
+
+    #[test]
+    fn text_box_font_family_is_quoted_in_defaultstyle_only_and_unsafe_names_fall_back_to_helvetica() {
+        let make = |font_family: Option<&str>| {
+            let annotations = ExportedAnnotations {
+                items: vec![ExportedAnnotation {
+                    kind: ExportedAnnotationKind::TextBox,
+                    page: 0,
+                    rect: [72.0, 600.0, 272.0, 660.0],
+                    name: "pdf-reader-1-1".to_string(),
+                    in_reply_to: None,
+                    color: None,
+                    interior: None,
+                    opacity: None,
+                    width: None,
+                    print: true,
+                    hidden: false,
+                    icon: None,
+                    contents: Some("Hello".to_string()),
+                    quads: vec![],
+                    ink: vec![],
+                    line: None,
+                    line_endings: None,
+                    text_style: Some(ipc_contract::worker::ExportedTextStyle {
+                        size: 12.0,
+                        color: [0, 0, 0],
+                        justification: 0,
+                        font_family: font_family.map(str::to_owned),
+                    }),
+                    vertices: vec![],
+                    cloudy: false,
+                    callout: None,
+                    fringe: None,
+                }],
+                skipped: 0,
+                truncated: false,
+            };
+            file(&annotations, "doc.pdf")
+        };
+
+        let valid = make(Some("Microsoft JhengHei"));
+        assert!(valid.contains(
+            "<defaultappearance>/Helvetica 12 Tf 0 0 0 rg</defaultappearance>"
+        ));
+        assert!(valid.contains(
+            "<defaultstyle>font-family: \"Microsoft JhengHei\"; font-size: 12pt; color: #000000</defaultstyle>"
+        ));
+
+        for bad in [
+            "Bad\"Quote",
+            "Bad\\Slash",
+            "Bad;Semi",
+            "Bad<Lt",
+            "Bad>Gt",
+            "Bad&Amp",
+            "Bad\nCtrl",
+            "Bad\u{202E}Bidi",
+            "",
+        ] {
+            let out = make(Some(bad));
+            assert!(
+                out.contains("<defaultappearance>/Helvetica 12 Tf 0 0 0 rg</defaultappearance>"),
+                "defaultappearance changed for {bad:?}"
+            );
+            assert!(
+                out.contains("<defaultstyle>font: 12pt Helvetica; color: #000000</defaultstyle>"),
+                "unsafe font family {bad:?} did not fall back to Helvetica: {out}"
+            );
+        }
     }
 }
