@@ -112,6 +112,7 @@ mod stamp_image;
 mod text_box;
 mod watermark;
 mod xfdf;
+mod xfdf_import;
 
 pub use signatures::{SignatureField, SignatureFields};
 pub use signing::{PreparedSignature, prepare_signature};

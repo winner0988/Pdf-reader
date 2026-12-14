@@ -3,7 +3,7 @@
 //! left-to-right-safe text before it leaves the worker, and the main process rejects anything
 //! that was not.
 
-use crate::limits::{MAX_PAGE_LABEL_BYTES, MAX_TEXT_BYTES, MAX_URI_BYTES};
+use crate::limits::{MAX_FONT_NAME_BYTES, MAX_PAGE_LABEL_BYTES, MAX_TEXT_BYTES, MAX_URI_BYTES};
 use crate::types::{BlockedAction, LinkTarget};
 
 /// Characters that change how surrounding text is displayed without being visible themselves:
@@ -123,6 +123,20 @@ pub fn clean_page_label(text: &str, max_bytes: usize) -> String {
 /// invisible formatting characters.
 pub fn is_clean_page_label(text: &str) -> bool {
     text.len() <= MAX_PAGE_LABEL_BYTES && !text.chars().any(is_forbidden_label_char)
+}
+
+/// Whether `name` is a valid font family name for XFDF `<defaultstyle>` `font-family`
+/// (B5-10, #447, ADR 0033): non-empty, trimmed, within `MAX_FONT_NAME_BYTES`, and free of control
+/// characters, invisible formatting characters, and `"`, `\`, `;`, `<`, `>`, `&`.
+pub fn is_valid_xfdf_font_family(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_FONT_NAME_BYTES
+        && name.trim() == name
+        && !name.chars().any(|c| {
+            c.is_control()
+                || is_invisible_format(c)
+                || matches!(c, '"' | '\\' | ';' | '<' | '>' | '&')
+        })
 }
 
 /// A character of a page's text as it is selected and copied (MVP-15): whitespace and control

@@ -532,3 +532,16 @@ pub const ACCESSIBILITY_CHECK_COUNT: u32 = 10;
 /// (B8-04, Issue #834). Further failing pages are omitted and `pages_truncated` is set;
 /// the failing count is still counted up to the traversal limit.
 pub const MAX_ACCESSIBILITY_PAGES: u32 = 100;
+
+/// Largest XFDF file read for importing annotations (B5-10, #447, ADR 0033), in bytes.
+/// Checked on the open file handle in the main process, read capped at `MAX_XFDF_BYTES + 1`,
+/// and checked again by the worker.
+pub const MAX_XFDF_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum XML element nesting depth accepted when parsing XFDF (B5-10, #447, ADR 0033).
+pub const MAX_XFDF_DEPTH: usize = 32;
+
+/// Largest projected crash-recovery journal size (in JSON bytes, including hex-encoded text box
+/// font subsets) accepted for a single XFDF annotation import (B5-10, #447, ADR 0033).
+/// Leaves 1 MiB headroom below the 4 MiB `MAX_JOURNAL_BYTES` limit.
+pub const MAX_XFDF_IMPORT_BYTES: usize = 3 * 1024 * 1024;
