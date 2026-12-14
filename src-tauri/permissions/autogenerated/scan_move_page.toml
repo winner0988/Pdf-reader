@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-scan-move-page"
+description = "Enables the scan_move_page command without any pre-configured scope."
+commands.allow = ["scan_move_page"]
+
+[[permission]]
+identifier = "deny-scan-move-page"
+description = "Denies the scan_move_page command without any pre-configured scope."
+commands.deny = ["scan_move_page"]

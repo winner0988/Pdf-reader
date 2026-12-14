@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-scan-remove-page"
+description = "Enables the scan_remove_page command without any pre-configured scope."
+commands.allow = ["scan_remove_page"]
+
+[[permission]]
+identifier = "deny-scan-remove-page"
+description = "Denies the scan_remove_page command without any pre-configured scope."
+commands.deny = ["scan_remove_page"]

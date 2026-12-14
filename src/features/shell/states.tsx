@@ -13,6 +13,7 @@ import { strings } from "@/i18n";
 export function EmptyState({
   onOpen,
   onCreate,
+  onScan,
   onMerge,
   onSearchAll,
   recent,
@@ -20,6 +21,8 @@ export function EmptyState({
   onOpen: () => void;
   /** Makes a PDF of files (B3-03); without it (demo data, tests) it is not offered. */
   onCreate?: () => void;
+  /** Creates a PDF from a WIA scanner (B7-07, #689); without it (demo data, tests) it is not offered. */
+  onScan?: () => void;
   /** Combines multiple PDFs into a new file (B5-03, #440); without it, not offered. */
   onMerge?: () => void;
   /** Searches every document opened before (B3-21); offered only while the text index is on. */
@@ -35,11 +38,16 @@ export function EmptyState({
         {t.openButton}
       </Button>
       <p className="text-sm text-muted-foreground">{t.dropHint}</p>
-      {(onCreate || onMerge || onSearchAll) && (
+      {(onCreate || onScan || onMerge || onSearchAll) && (
         <div className="flex flex-wrap justify-center gap-2">
           {onCreate && (
             <Button variant="outline" onClick={onCreate}>
               {t.createButton}
+            </Button>
+          )}
+          {onScan && (
+            <Button variant="outline" onClick={onScan}>
+              {t.scanButton}
             </Button>
           )}
           {onMerge && (
