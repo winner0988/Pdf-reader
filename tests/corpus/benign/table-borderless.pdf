@@ -1,0 +1,48 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<<  /Length 692 >>
+stream
+BT /F1 18 Tf 72 740 Td (Borderless Table Report) Tj ET
+BT /F1 11 Tf 72 706 Td (The table below aligns three columns using whitespace only.) Tj ET
+BT /F1 11 Tf 72 650 Td (Metric) Tj ET
+BT /F1 11 Tf 232 650 Td (Baseline) Tj ET
+BT /F1 11 Tf 392 650 Td (Candidate) Tj ET
+BT /F1 11 Tf 72 628 Td (Latency) Tj ET
+BT /F1 11 Tf 232 628 Td (42 ms) Tj ET
+BT /F1 11 Tf 392 628 Td (19 ms) Tj ET
+BT /F1 11 Tf 72 606 Td (Memory) Tj ET
+BT /F1 11 Tf 232 606 Td (128 MB) Tj ET
+BT /F1 11 Tf 392 606 Td (96 MB) Tj ET
+BT /F1 11 Tf 72 584 Td (Accuracy) Tj ET
+BT /F1 11 Tf 232 584 Td (91 pct) Tj ET
+BT /F1 11 Tf 392 584 Td (98 pct) Tj ET
+BT /F1 11 Tf 72 536 Td (Summary paragraph after the borderless table.) Tj ET
+
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000218 00000 n 
+0000000344 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R /ID [<201CC5066D62BF829C8842E4D3248896> <201CC5066D62BF829C8842E4D3248896>] >>
+startxref
+1088
+%%EOF

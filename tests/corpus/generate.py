@@ -3628,6 +3628,61 @@ def benign_layout_tagged_reading_order() -> bytes:
     return doc.build()
 
 
+def benign_table_bordered() -> bytes:
+    """One page with a 4x3 bordered table drawn with vector grid lines (ADR 0040, #855)."""
+    doc = Document("table-bordered")
+    cols_x = [72, 222, 372, 522]
+    rows_y = [660, 634, 608, 582, 556]
+    cells = [
+        ["Item", "Quarter", "Amount"],
+        ["Widget Alpha", "Q1 2026", "1200"],
+        ["Widget Beta", "Q2 2026", "3450"],
+        ["Widget Gamma", "Q3 2026", "5600"],
+    ]
+    lines: list[tuple[int, int, int, str]] = [
+        (72, 740, 18, "Bordered Table Report"),
+        (72, 706, 11, "The table below summarizes quarterly figures with full borders."),
+    ]
+    for r, row in enumerate(cells):
+        baseline = rows_y[r + 1] + 8
+        for c, text in enumerate(row):
+            lines.append((cols_x[c] + 8, baseline, 11, text))
+    lines.append((72, 510, 11, "Summary paragraph after the bordered table."))
+
+    grid_ops = ["q 0 G 0.75 w"]
+    for y in rows_y:
+        grid_ops.append(f"{cols_x[0]} {y} m {cols_x[-1]} {y} l S")
+    for x in cols_x:
+        grid_ops.append(f"{x} {rows_y[-1]} m {x} {rows_y[0]} l S")
+    grid_ops.append("Q")
+    doc.add_pages([Page(lines=lines, extra_content=("\n".join(grid_ops) + "\n").encode("latin-1"))])
+    return doc.build()
+
+
+def benign_table_borderless() -> bytes:
+    """One page with a 4x3 borderless table aligned by columns only (ADR 0040, #855)."""
+    doc = Document("table-borderless")
+    cols_x = [72, 232, 392]
+    rows_y = [650, 628, 606, 584]
+    cells = [
+        ["Metric", "Baseline", "Candidate"],
+        ["Latency", "42 ms", "19 ms"],
+        ["Memory", "128 MB", "96 MB"],
+        ["Accuracy", "91 pct", "98 pct"],
+    ]
+    lines: list[tuple[int, int, int, str]] = [
+        (72, 740, 18, "Borderless Table Report"),
+        (72, 706, 11, "The table below aligns three columns using whitespace only."),
+    ]
+    for r, row in enumerate(cells):
+        for c, text in enumerate(row):
+            lines.append((cols_x[c], rows_y[r], 11, text))
+    lines.append((72, 536, 11, "Summary paragraph after the borderless table."))
+
+    doc.add_pages([Page(lines=lines)])
+    return doc.build()
+
+
 @dataclass
 class Sample:
     path: str
@@ -3914,6 +3969,14 @@ SAMPLES = [
            "Tagged PDF (H1, P, H2, P, P) whose content stream order differs from its structure tree (ADR 0040, #855).",
            "Opens; 1 page; reading-order benchmark compares default, SEGMENT+PARAGRAPH_BREAK and COLLECT_STRUCTURE.",
            1, text=["Tagged Document Title", "T1", "T3"]),
+    Sample("benign/table-bordered.pdf", benign_table_bordered,
+           "One page with a 4x3 bordered table drawn with vector grid lines (ADR 0040, #855).",
+           "Opens; 1 page; evaluates MuPDF TABLE_HUNT detection on a bordered table.",
+           1, text=["Bordered Table Report", "Widget Alpha", "5600"]),
+    Sample("benign/table-borderless.pdf", benign_table_borderless,
+           "One page with a 4x3 borderless table aligned by columns only (ADR 0040, #855).",
+           "Opens; 1 page; evaluates MuPDF TABLE_HUNT detection on a borderless table.",
+           1, text=["Borderless Table Report", "Baseline", "98 pct"]),
     # malicious
     Sample("malicious/js-document-level.pdf", malicious_js_document, "Document-level JavaScript in the names tree.",
            "No script runs; finding reported.", 1, ["javaScript"]),

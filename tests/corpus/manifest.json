@@ -858,6 +858,36 @@
       "sha256": "e259b82ee63c1ead3b0463cfca19e69508254ac0569d54619dba8c1d032d7ff7"
     },
     {
+      "path": "benign/table-bordered.pdf",
+      "category": "benign",
+      "purpose": "One page with a 4x3 bordered table drawn with vector grid lines (ADR 0040, #855).",
+      "expected": "Opens; 1 page; evaluates MuPDF TABLE_HUNT detection on a bordered table.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Bordered Table Report",
+        "Widget Alpha",
+        "5600"
+      ],
+      "bytes": 1562,
+      "sha256": "63b6eff82d54acc0a9016a39a0c59cef9b6b28010ce663467a0d879c60d17a2c"
+    },
+    {
+      "path": "benign/table-borderless.pdf",
+      "category": "benign",
+      "purpose": "One page with a 4x3 borderless table aligned by columns only (ADR 0040, #855).",
+      "expected": "Opens; 1 page; evaluates MuPDF TABLE_HUNT detection on a borderless table.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Borderless Table Report",
+        "Baseline",
+        "98 pct"
+      ],
+      "bytes": 1348,
+      "sha256": "0e43fc13f1fedf7554e8434e6071fdcd3f91896b386c7e54c363d885db4add68"
+    },
+    {
       "path": "malicious/js-document-level.pdf",
       "category": "malicious",
       "purpose": "Document-level JavaScript in the names tree.",

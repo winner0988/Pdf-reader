@@ -1,0 +1,59 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<<  /Length 906 >>
+stream
+BT /F1 18 Tf 72 740 Td (Bordered Table Report) Tj ET
+BT /F1 11 Tf 72 706 Td (The table below summarizes quarterly figures with full borders.) Tj ET
+BT /F1 11 Tf 80 642 Td (Item) Tj ET
+BT /F1 11 Tf 230 642 Td (Quarter) Tj ET
+BT /F1 11 Tf 380 642 Td (Amount) Tj ET
+BT /F1 11 Tf 80 616 Td (Widget Alpha) Tj ET
+BT /F1 11 Tf 230 616 Td (Q1 2026) Tj ET
+BT /F1 11 Tf 380 616 Td (1200) Tj ET
+BT /F1 11 Tf 80 590 Td (Widget Beta) Tj ET
+BT /F1 11 Tf 230 590 Td (Q2 2026) Tj ET
+BT /F1 11 Tf 380 590 Td (3450) Tj ET
+BT /F1 11 Tf 80 564 Td (Widget Gamma) Tj ET
+BT /F1 11 Tf 230 564 Td (Q3 2026) Tj ET
+BT /F1 11 Tf 380 564 Td (5600) Tj ET
+BT /F1 11 Tf 72 510 Td (Summary paragraph after the bordered table.) Tj ET
+q 0 G 0.75 w
+72 660 m 522 660 l S
+72 634 m 522 634 l S
+72 608 m 522 608 l S
+72 582 m 522 582 l S
+72 556 m 522 556 l S
+72 556 m 72 660 l S
+222 556 m 222 660 l S
+372 556 m 372 660 l S
+522 556 m 522 660 l S
+Q
+
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000218 00000 n 
+0000000344 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R /ID [<4F2CB4F7E8E7594B606289DE9910F4AA> <4F2CB4F7E8E7594B606289DE9910F4AA>] >>
+startxref
+1302
+%%EOF
