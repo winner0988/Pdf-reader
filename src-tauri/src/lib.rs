@@ -39,6 +39,7 @@ mod recent;
 mod recovery;
 mod render;
 mod saving;
+mod scan;
 mod search;
 mod sensitive;
 mod settings;
