@@ -12,7 +12,9 @@ import type {
   ExportEvent,
   ExportFormat,
   ExportXfdfArgs,
+  ImportXfdfArgs,
   RequestId,
+  XfdfImportOutcome,
   XfdfOutcome,
 } from "@/ipc/generated/contract";
 import { nextRequestId } from "@/ipc/requests";
@@ -42,6 +44,11 @@ export type ExportApi = {
    * Without it, the menu item is disabled.
    */
   exportAnnotationsXfdf?: (args: ExportXfdfArgs) => Promise<XfdfOutcome>;
+  /**
+   * Picks and parses an XFDF file for importing annotations into the open document (#447, ADR 0033).
+   * Without it, the menu item is disabled.
+   */
+  pickXfdfImport?: (args: ImportXfdfArgs) => Promise<XfdfImportOutcome>;
 };
 
 /** What the annotation summary dialog needs (B3-18). */
@@ -58,4 +65,5 @@ export const tauriExportApi: ExportApi = {
   cancel: (request) => invoke<void>("cancel", { request }),
   exportAnnotationSummary: (args) => invoke<AnnotationSummaryOutcome>("export_annotation_summary", { args }),
   exportAnnotationsXfdf: (args) => invoke<XfdfOutcome>("export_annotations_xfdf", { args }),
+  pickXfdfImport: (args) => invoke<XfdfImportOutcome>("pick_xfdf_import", { args }),
 };
