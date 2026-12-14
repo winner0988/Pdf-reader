@@ -10,8 +10,8 @@ use std::io::sink;
 use std::sync::OnceLock;
 
 use ipc_contract::types::{
-    AnnotationId, BookmarkId, CalloutLine, CropMargins, Edit, EditableLinesPage, FieldId,
-    HighlightColor, HighlightMark, InkColor, InkWidth, LinkId, NewLinkTarget, PageCorner,
+    AnnotationId, AnnotationImportId, BookmarkId, CalloutLine, CropMargins, Edit, EditableLinesPage,
+    FieldId, HighlightColor, HighlightMark, InkColor, InkWidth, LinkId, NewLinkTarget, PageCorner,
     PageMarkPages, PageMarkPosition, PageMarks, PageNumberFormat, PageNumberMark, Point, Quad,
     Rect, Restrictions, Rgb, Rotation, SanitizeOptions, Shape, SourceId, StampImageId, StampName,
     TextAlign, TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark, WatermarkContent,
@@ -19,7 +19,8 @@ use ipc_contract::types::{
 };
 use ipc_contract::validate::Validate;
 use ipc_contract::worker::{
-    NewSignature, PageNumberParts, SigningTime, VisibleSignature, WorkerEdit, WorkerPageMarks,
+    NewSignature, PageNumberParts, PreparedXfdfAnnotation, SigningTime, VisibleSignature,
+    WorkerEdit, WorkerPageMarks,
 };
 use libfuzzer_sys::arbitrary::Unstructured;
 use libfuzzer_sys::fuzz_target;
@@ -163,7 +164,7 @@ fuzz_target!(|data: &[u8]| {
     let mut applied_edits = Vec::new();
 
     for _ in 0..num_edits {
-        let kind = u.int_in_range(0..=40).unwrap_or(0);
+        let kind = u.int_in_range(0..=41).unwrap_or(0);
         let p = (u.int_in_range(0..=255).unwrap_or(0) as u32) % page_count;
 
         let edit = match kind {
@@ -686,7 +687,10 @@ fuzz_target!(|data: &[u8]| {
                     ocr_lines: None,
                 }
             }
-            _ => Edit::ResetForm,
+            40 => Edit::ResetForm,
+            _ => Edit::ImportAnnotations {
+                import: AnnotationImportId(1),
+            },
         };
 
         if edit.validate().is_err() {
@@ -698,6 +702,44 @@ fuzz_target!(|data: &[u8]| {
             |_source_id| Some((pdf_bytes.to_vec(), vec![])),
             |_image_id| Some(stamp_png.to_vec()),
             |_model_id| text_box_model.clone(),
+            |_import_id| {
+                let mut items = vec![
+                    PreparedXfdfAnnotation::Note {
+                        page: p,
+                        at: Point { x: 72.0, y: 72.0 },
+                        text: "Fuzz import".to_string(),
+                    },
+                    PreparedXfdfAnnotation::Highlight {
+                        mark_kind: TextMarkKind::Highlight,
+                        page: p,
+                        quads: vec![Quad {
+                            ul: Point { x: 72.0, y: 72.0 },
+                            ur: Point { x: 200.0, y: 72.0 },
+                            ll: Point { x: 72.0, y: 84.0 },
+                            lr: Point { x: 200.0, y: 84.0 },
+                        }],
+                        color: HighlightColor::Yellow,
+                    },
+                ];
+                if let Some(model) = text_box_model.clone() {
+                    items.push(PreparedXfdfAnnotation::TextBox {
+                        page: p,
+                        rect: Rect {
+                            x0: 72.0,
+                            y0: 120.0,
+                            x1: 240.0,
+                            y1: 160.0,
+                        },
+                        model,
+                        style: TextBoxStyle {
+                            size: 14.0,
+                            color: Rgb { r: 0, g: 0, b: 0 },
+                            align: TextAlign::Left,
+                        },
+                    });
+                }
+                Some(items)
+            },
         ) {
             Ok(w) => w,
             Err(_) => continue,
