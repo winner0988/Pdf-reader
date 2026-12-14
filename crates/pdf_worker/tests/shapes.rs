@@ -181,6 +181,7 @@ fn polygon_polyline_and_cloudy_borders_create_render_edit_save_merge_and_export(
             },
             color: InkColor::Red,
             width: InkWidth::Thin,
+            author: None,
         },
     })
     .expect("add cloudy rectangle");
@@ -202,6 +203,7 @@ fn polygon_polyline_and_cloudy_borders_create_render_edit_save_merge_and_export(
             },
             color: InkColor::Blue,
             width: InkWidth::Medium,
+            author: None,
         },
     })
     .expect("add cloudy polygon");
@@ -222,6 +224,7 @@ fn polygon_polyline_and_cloudy_borders_create_render_edit_save_merge_and_export(
             },
             color: InkColor::Green,
             width: InkWidth::Thick,
+            author: None,
         },
     })
     .expect("add polyline");
@@ -603,6 +606,7 @@ fn worker_rejects_invalid_and_out_of_page_vertices_and_downgrades_foreign_polygo
                     shape: bad.clone(),
                     color: InkColor::Black,
                     width: InkWidth::Thin,
+                    author: None,
                 },
             })
             .unwrap_err();
@@ -636,6 +640,7 @@ fn polygon_and_polyline_round_trip_on_rotated_pages() {
                 },
                 color: InkColor::Blue,
                 width: InkWidth::Medium,
+                author: None,
             },
         })
         .expect("add polygon on rotated page");

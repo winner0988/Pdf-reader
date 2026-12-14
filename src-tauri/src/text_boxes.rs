@@ -152,6 +152,7 @@ mod tests {
                 align: TextAlign::Left,
             },
             callout: None,
+            author: None,
         }
     }
 

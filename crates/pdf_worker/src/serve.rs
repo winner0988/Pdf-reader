@@ -1081,8 +1081,20 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
             mark_kind,
             marks,
             color,
-        } => document.add_text_marks(*mark_kind, marks, *color)?,
-        WorkerEdit::AddNote { page, at, text } => document.add_note(*page, *at, text)?,
+            author,
+        } => document.add_text_marks_with_author(*mark_kind, marks, *color, author.as_deref())?,
+        WorkerEdit::AddNote {
+            page,
+            at,
+            text,
+            author,
+        } => document.add_note_with_author(*page, *at, text, author.as_deref())?,
+        WorkerEdit::AddReply {
+            page,
+            in_reply_to,
+            text,
+            author,
+        } => document.add_reply(*page, *in_reply_to, text, author.as_deref())?,
         WorkerEdit::DeleteAnnotation { page, annotation } => {
             document.delete_annotation(*page, *annotation)?;
         }
@@ -1111,14 +1123,21 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
             strokes,
             color,
             width,
-        } => document.add_ink(*page, strokes, *color, *width)?,
-        WorkerEdit::AddStamp { page, rect, stamp } => document.add_stamp(*page, *rect, *stamp)?,
+            author,
+        } => document.add_ink_with_author(*page, strokes, *color, *width, author.as_deref())?,
+        WorkerEdit::AddStamp {
+            page,
+            rect,
+            stamp,
+            author,
+        } => document.add_stamp_with_author(*page, *rect, *stamp, author.as_deref())?,
         WorkerEdit::AddShape {
             page,
             shape,
             color,
             width,
-        } => document.add_shape(*page, shape, *color, *width)?,
+            author,
+        } => document.add_shape_with_author(*page, shape, *color, *width, author.as_deref())?,
         WorkerEdit::SetLineEnds {
             page,
             annotation,
@@ -1153,8 +1172,13 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
             annotation,
             rect,
         } => document.set_annotation_rect(*page, *annotation, *rect)?,
-        WorkerEdit::AddImageStamp { page, rect, png } => {
-            document.add_image_stamp(*page, *rect, png)?;
+        WorkerEdit::AddImageStamp {
+            page,
+            rect,
+            png,
+            author,
+        } => {
+            document.add_image_stamp_with_author(*page, *rect, png, author.as_deref())?;
         }
         WorkerEdit::PlaceTextBox {
             page,
@@ -1162,8 +1186,16 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
             model,
             style,
             callout,
+            author,
         } => {
-            document.place_text_box(*page, *rect, model, style, callout.as_ref())?;
+            document.place_text_box_with_author(
+                *page,
+                *rect,
+                model,
+                style,
+                callout.as_ref(),
+                author.as_deref(),
+            )?;
         }
         WorkerEdit::SetTextBox {
             page,

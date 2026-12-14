@@ -258,6 +258,7 @@ fn search_then_place_text_box_finds_new_text() {
             model,
             style,
             callout: None,
+            author: None,
         },
     );
 

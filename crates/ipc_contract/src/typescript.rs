@@ -135,6 +135,7 @@ pub fn bindings() -> String {
         BookmarkId,
         AnnotationKind,
         PictureView,
+        AnnotationReply,
         PageAnnotation,
         RedactionSummary,
         AccessibilityCheckId,
@@ -272,7 +273,7 @@ pub fn bindings() -> String {
         ToggleLayerArgs,
     );
 
-    let limits: [(&str, String); 104] = [
+    let limits: [(&str, String); 106] = [
         ("maxPageCount", MAX_PAGE_COUNT.to_string()),
         ("maxSourceBytes", MAX_SOURCE_BYTES.to_string()),
         ("maxSourcesBytes", MAX_SOURCES_BYTES.to_string()),
@@ -318,6 +319,8 @@ pub fn bindings() -> String {
         ("maxAnnotationQuads", MAX_ANNOTATION_QUADS.to_string()),
         ("maxHighlightPages", MAX_HIGHLIGHT_PAGES.to_string()),
         ("maxNoteTextBytes", MAX_NOTE_TEXT_BYTES.to_string()),
+        ("maxReplyDepth", MAX_REPLY_DEPTH.to_string()),
+        ("maxAuthorNameChars", MAX_AUTHOR_NAME_CHARS.to_string()),
         ("maxTextBoxBytes", MAX_TEXT_BOX_BYTES.to_string()),
         ("minTextBoxSize", MIN_TEXT_BOX_SIZE.to_string()),
         ("maxTextBoxSize", MAX_TEXT_BOX_SIZE.to_string()),

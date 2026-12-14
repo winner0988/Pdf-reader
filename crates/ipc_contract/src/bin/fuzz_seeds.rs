@@ -451,6 +451,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     vertices: None,
                     shape_cloudy: false,
                     callout: None,
+                    author: None,
+                    date: None,
+                    replies: Vec::new(),
                 },
                 PageAnnotation {
                     id: AnnotationId(13),
@@ -470,6 +473,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     vertices: None,
                     shape_cloudy: false,
                     callout: None,
+                    author: Some("Alice".to_owned()),
+                    date: None,
+                    replies: Vec::new(),
                 },
                 PageAnnotation {
                     id: AnnotationId(14),
@@ -493,6 +499,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     vertices: None,
                     shape_cloudy: false,
                     callout: None,
+                    author: None,
+                    date: None,
+                    replies: Vec::new(),
                 },
                 PageAnnotation {
                     id: AnnotationId(15),
@@ -515,6 +524,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     vertices: None,
                     shape_cloudy: false,
                     callout: None,
+                    author: None,
+                    date: None,
+                    replies: Vec::new(),
                 },
             ],
         },
@@ -725,6 +737,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         y1: 90.0,
                     },
                     text: "Privacy".to_owned(),
+                    author: None,
+                    date: None,
+                    replies: Vec::new(),
                 }],
                 truncated: false,
             },
@@ -1216,6 +1231,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }],
                 }],
                 color: HighlightColor::Green,
+                author: None,
             },
         },
         WorkerRequest::Edit {
@@ -1233,6 +1249,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }],
                 }],
                 color: HighlightColor::Blue,
+                author: None,
             },
         },
         WorkerRequest::Edit {
@@ -1250,6 +1267,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }],
                 }],
                 color: HighlightColor::Pink,
+                author: None,
             },
         },
         WorkerRequest::Edit {
@@ -1267,6 +1285,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }],
                 }],
                 color: HighlightColor::Yellow,
+                author: None,
             },
         },
         WorkerRequest::Edit {
@@ -1276,6 +1295,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 page: 1,
                 at: Point { x: 100.0, y: 120.0 },
                 text: "附註".to_owned(),
+                author: None,
+            },
+        },
+        WorkerRequest::Edit {
+            request,
+            doc,
+            edit: WorkerEdit::AddReply {
+                page: 1,
+                in_reply_to: AnnotationId(13),
+                text: "回覆".to_owned(),
+                author: Some("Alice".to_owned()),
             },
         },
         WorkerRequest::Edit {
@@ -1379,6 +1409,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ],
                 color: InkColor::Red,
                 width: InkWidth::Medium,
+                author: None,
             },
         },
         WorkerRequest::Edit {
@@ -1393,6 +1424,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     y1: 122.0,
                 },
                 stamp: StampName::Approved,
+                author: None,
             },
         },
         WorkerRequest::Edit {
@@ -1434,6 +1466,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
                 color: InkColor::Blue,
                 width: InkWidth::Thin,
+                author: None,
             },
         },
         WorkerRequest::Edit {
@@ -1451,6 +1484,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
                 color: InkColor::Green,
                 width: InkWidth::Medium,
+                author: None,
             },
         },
         WorkerRequest::Edit {
@@ -1465,6 +1499,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
                 color: InkColor::Black,
                 width: InkWidth::Thick,
+                author: None,
             },
         },
         WorkerRequest::Edit {
@@ -1479,6 +1514,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
                 color: InkColor::Red,
                 width: InkWidth::Medium,
+                author: None,
             },
         },
         WorkerRequest::Edit {
@@ -1516,6 +1552,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
                 color: InkColor::Red,
                 width: InkWidth::Medium,
+                author: None,
             },
         },
         WorkerRequest::Edit {
@@ -1532,6 +1569,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
                 color: InkColor::Green,
                 width: InkWidth::Thin,
+                author: None,
             },
         },
         WorkerRequest::Edit {
@@ -1688,6 +1726,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     y1: 164.0,
                 },
                 png: stamp_png(),
+                author: None,
             },
         },
         WorkerRequest::GetTextBox {
@@ -1763,6 +1802,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ],
                     arrow: true,
                 }),
+                author: None,
             },
         },
         WorkerRequest::Edit {

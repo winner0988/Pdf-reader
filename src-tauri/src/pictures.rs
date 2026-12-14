@@ -107,6 +107,7 @@ mod tests {
                 y1: 50.0,
             },
             image,
+            author: None,
         }
     }
 

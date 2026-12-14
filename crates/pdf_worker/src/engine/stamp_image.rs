@@ -154,6 +154,19 @@ impl PdfDocument {
         rect: Rect,
         png: &[u8],
     ) -> Result<AnnotationId, EngineError> {
+        self.add_image_stamp_with_author(index, rect, png, None)
+    }
+
+    /// As [`add_image_stamp`](Self::add_image_stamp), writing `author` into `/T` when given
+    /// (B5-08, ADR 0035).
+    pub fn add_image_stamp_with_author(
+        &mut self,
+        index: u32,
+        rect: Rect,
+        png: &[u8],
+        author: Option<&str>,
+    ) -> Result<AnnotationId, EngineError> {
+        super::annotations::check_optional_author(author)?;
         stamp_png_size(png).map_err(|_| EngineError::InvalidEdit("not a stamp picture"))?;
         let pixmap = Image::from_bytes(png)?.to_pixmap()?;
         let picture = Image::from_pixmap(&pixmap)?;
@@ -184,6 +197,9 @@ impl PdfDocument {
         let mut annotation = page.add_stamp_annotation(binding_rect(rect), "Picture")?;
         annotation.object().dict_put("AP", appearance)?;
         annotation.set_rect(binding_rect(rect))?;
+        if let Some(name) = author {
+            annotation.set_author(name)?;
+        }
         annotation.update()?;
         let id = u32::try_from(annotation.xref()?).map_err(|_| EngineError::TooComplex)?;
         Ok(AnnotationId(id))

@@ -290,6 +290,8 @@ pub fn run() {
                 .build()?;
             // The window's icon is the one that stands out against Windows' taskbar (UX-04).
             app_icon::follow_windows_mode(app.handle());
+            app.state::<Documents>()
+                .set_settings(settings_store.clone());
             app.manage(settings_store);
             app.manage(Arc::new(Ocr::new(Languages::with_language(
                 bundled_languages(app.app_handle()),

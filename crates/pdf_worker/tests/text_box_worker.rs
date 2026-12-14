@@ -92,6 +92,7 @@ fn place(
             model: model.clone(),
             style: STYLE,
             callout: None,
+            author: None,
         },
     })
 }

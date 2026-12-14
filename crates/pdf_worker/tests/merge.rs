@@ -253,6 +253,7 @@ fn app_annotations_are_recreated_on_inserted_pages() {
                 quads: vec![quad],
             }],
             color: HighlightColor::Yellow,
+            author: None,
         },
     })
     .expect("highlight");
@@ -265,6 +266,7 @@ fn app_annotations_are_recreated_on_inserted_pages() {
             page: 0,
             at: Point { x: 100.0, y: 200.0 },
             text: "Source Note".to_owned(),
+            author: None,
         },
     })
     .expect("note");
@@ -278,6 +280,7 @@ fn app_annotations_are_recreated_on_inserted_pages() {
             strokes: vec![vec![Point { x: 50.0, y: 50.0 }, Point { x: 60.0, y: 60.0 }]],
             color: InkColor::Red,
             width: InkWidth::Medium,
+            author: None,
         },
     })
     .expect("ink");
@@ -295,6 +298,7 @@ fn app_annotations_are_recreated_on_inserted_pages() {
                 y1: 250.0,
             },
             stamp: StampName::Approved,
+            author: None,
         },
     })
     .expect("standard stamp");
@@ -317,6 +321,7 @@ fn app_annotations_are_recreated_on_inserted_pages() {
                 y1: 350.0,
             },
             png,
+            author: None,
         },
     })
     .expect("picture stamp");
@@ -357,6 +362,7 @@ fn app_annotations_are_recreated_on_inserted_pages() {
             model: model.clone(),
             style: tb_style,
             callout: None,
+            author: None,
         },
     })
     .expect("text box");
@@ -498,6 +504,7 @@ fn malicious_actions_on_source_annotations_are_stripped() {
                 quads: vec![quad],
             }],
             color: HighlightColor::Yellow,
+            author: None,
         },
     })
     .expect("add highlight");
@@ -670,6 +677,7 @@ fn invalid_annotations_are_skipped_while_valid_are_kept() {
                 quads: vec![quad],
             }],
             color: HighlightColor::Yellow,
+            author: None,
         },
     })
     .expect("add valid highlight");
@@ -681,6 +689,7 @@ fn invalid_annotations_are_skipped_while_valid_are_kept() {
             page: 0,
             at: Point { x: 100.0, y: 200.0 },
             text: "Valid Note".to_owned(),
+            author: None,
         },
     })
     .expect("add valid note");
@@ -697,6 +706,7 @@ fn invalid_annotations_are_skipped_while_valid_are_kept() {
                 y1: 250.0,
             },
             stamp: StampName::Approved,
+            author: None,
         },
     })
     .expect("add valid stamp");
@@ -875,6 +885,7 @@ fn rotated_source_page_preserves_annotation_geometry() {
                 quads: vec![quad],
             }],
             color: HighlightColor::Yellow,
+            author: None,
         },
     })
     .expect("add highlight");
@@ -887,6 +898,7 @@ fn rotated_source_page_preserves_annotation_geometry() {
             page: 0,
             at: note_at,
             text: "Rotated Page Note".to_owned(),
+            author: None,
         },
     })
     .expect("add note");
@@ -1578,6 +1590,7 @@ fn merge_carries_underline_strikeout_and_squiggly_annotations() {
                 }],
             }],
             color: HighlightColor::Blue,
+            author: None,
         },
     })
     .expect("underline");
@@ -1598,6 +1611,7 @@ fn merge_carries_underline_strikeout_and_squiggly_annotations() {
                 }],
             }],
             color: HighlightColor::Pink,
+            author: None,
         },
     })
     .expect("strikeout");
@@ -1618,6 +1632,7 @@ fn merge_carries_underline_strikeout_and_squiggly_annotations() {
                 }],
             }],
             color: HighlightColor::Green,
+            author: None,
         },
     })
     .expect("squiggly");
@@ -1764,6 +1779,7 @@ fn merge_carries_shape_annotations() {
             },
             color: InkColor::Red,
             width: InkWidth::Thin,
+            author: None,
         },
     })
     .expect("add rectangle");
@@ -1784,6 +1800,7 @@ fn merge_carries_shape_annotations() {
             },
             color: InkColor::Blue,
             width: InkWidth::Medium,
+            author: None,
         },
     })
     .expect("add ellipse");
@@ -1801,6 +1818,7 @@ fn merge_carries_shape_annotations() {
             },
             color: InkColor::Green,
             width: InkWidth::Thick,
+            author: None,
         },
     })
     .expect("add line");
@@ -1818,6 +1836,7 @@ fn merge_carries_shape_annotations() {
             },
             color: InkColor::Black,
             width: InkWidth::Medium,
+            author: None,
         },
     })
     .expect("add arrow");
@@ -2110,6 +2129,7 @@ fn replace_pages_recreates_annotations_within_range_only() {
             page: 0,
             at: Point { x: 100.0, y: 200.0 },
             text: "Page 0 Note".to_owned(),
+            author: None,
         },
     })
     .expect("note 0");
@@ -2120,6 +2140,7 @@ fn replace_pages_recreates_annotations_within_range_only() {
             page: 1,
             at: Point { x: 100.0, y: 200.0 },
             text: "Page 1 Note".to_owned(),
+            author: None,
         },
     })
     .expect("note 1");

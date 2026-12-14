@@ -16,7 +16,8 @@ use crate::text::{
 };
 use crate::types::{
     AccessibilityCheckItem, AccessibilityReport, AccessibilityStatus, AddSignatureImageArgs,
-    AnnotationKind, AnnotationSummary, AnnotationSummaryItem, AnnotationSummaryKind,
+    AnnotationKind, AnnotationReply, AnnotationSummary, AnnotationSummaryItem,
+    AnnotationSummaryKind,
     AttachmentInfo, AttachmentSource, BatchArgs, BatchOperation, CalloutLine, CompareTextArgs,
     CompareTextResult, CompressArgs, CropMargins, DecryptArgs, DocumentFontEntry, DocumentFonts,
     DocumentInfo, DocumentProperties, Edit, EditArgs, EncryptArgs, ExportArgs,
@@ -674,12 +675,28 @@ impl Validate for WorkerResponse {
                 Ok(())
             }
             WorkerResponse::PageAnnotations { annotations, .. } => {
-                check_count(
-                    "page annotations",
-                    annotations.len(),
-                    MAX_ANNOTATIONS_PER_PAGE,
-                )?;
-                annotations.iter().try_for_each(PageAnnotation::validate)
+                let mut total = annotations.len();
+                let mut ids = HashSet::with_capacity(annotations.len());
+                for annotation in annotations {
+                    if annotation.id.0 == 0 || !ids.insert(annotation.id) {
+                        return Err(ValidationError::Invalid {
+                            what: "page annotations",
+                            reason: "duplicate or zero annotation id",
+                        });
+                    }
+                    total = total.saturating_add(annotation.replies.len());
+                    check_count("page annotations", total, MAX_ANNOTATIONS_PER_PAGE)?;
+                    for reply in &annotation.replies {
+                        if !ids.insert(reply.id) {
+                            return Err(ValidationError::Invalid {
+                                what: "page annotations",
+                                reason: "duplicate annotation or reply id",
+                            });
+                        }
+                    }
+                    annotation.validate()?;
+                }
+                check_count("page annotations", total, MAX_ANNOTATIONS_PER_PAGE)
             }
             WorkerResponse::PageFields {
                 page_index, fields, ..
@@ -2056,6 +2073,21 @@ impl Validate for ExportArgs {
     }
 }
 
+/// Bytes counted for one item (text, author, and replies) toward
+/// `MAX_ANNOTATION_SUMMARY_TOTAL_BYTES` (B3-18, B5-08).
+pub fn annotation_summary_item_bytes(item: &AnnotationSummaryItem) -> usize {
+    let mut bytes = item
+        .text
+        .len()
+        .saturating_add(item.author.as_deref().map_or(0, str::len));
+    for reply in &item.replies {
+        bytes = bytes
+            .saturating_add(reply.text.len())
+            .saturating_add(reply.author.as_deref().map_or(0, str::len));
+    }
+    bytes
+}
+
 impl Validate for AnnotationSummary {
     fn validate(&self) -> Result<(), ValidationError> {
         check_count(
@@ -2066,7 +2098,7 @@ impl Validate for AnnotationSummary {
         let mut bytes = 0usize;
         for item in &self.items {
             item.validate()?;
-            bytes += item.text.len();
+            bytes = bytes.saturating_add(annotation_summary_item_bytes(item));
         }
         check_count(
             "annotation summary text bytes",
@@ -2090,6 +2122,20 @@ impl Validate for AnnotationSummaryItem {
             });
         }
         self.rect.validate()?;
+        if let Some(author) = &self.author {
+            check_read_author("annotation author", author)?;
+        }
+        if let Some(date) = &self.date {
+            date.validate()?;
+        }
+        check_count(
+            "annotation replies",
+            self.replies.len(),
+            MAX_ANNOTATIONS_PER_PAGE,
+        )?;
+        for reply in &self.replies {
+            reply.validate()?;
+        }
         let max = MAX_ANNOTATION_SUMMARY_TEXT_BYTES;
         match self.kind {
             AnnotationSummaryKind::Highlight
@@ -2410,7 +2456,10 @@ impl Validate for Edit {
                 }
                 Ok(())
             }
-            Edit::AddHighlight { marks, .. } => {
+            Edit::AddHighlight { marks, author, .. } => {
+                if let Some(author) = author {
+                    check_stored_author_name(author)?;
+                }
                 if marks.is_empty() {
                     return Err(ValidationError::Invalid {
                         what: "highlight",
@@ -2439,9 +2488,35 @@ impl Validate for Edit {
                 }
                 Ok(())
             }
-            Edit::AddNote { page, at, text } => {
+            Edit::AddNote {
+                page,
+                at,
+                text,
+                author,
+            } => {
                 check_annotated_page(*page)?;
                 at.validate()?;
+                if let Some(author) = author {
+                    check_stored_author_name(author)?;
+                }
+                check_note_text(text)
+            }
+            Edit::AddReply {
+                page,
+                in_reply_to,
+                text,
+                author,
+            } => {
+                check_annotated_page(*page)?;
+                if in_reply_to.0 == 0 {
+                    return Err(ValidationError::Invalid {
+                        what: "reply target",
+                        reason: "zero annotation id",
+                    });
+                }
+                if let Some(author) = author {
+                    check_stored_author_name(author)?;
+                }
                 check_note_text(text)
             }
             Edit::DeleteAnnotation { page, .. } | Edit::SetHighlightColor { page, .. } => {
@@ -2456,8 +2531,16 @@ impl Validate for Edit {
                 check_field_value(value)
             }
             Edit::FlattenForm | Edit::ResetForm => Ok(()),
-            Edit::AddInk { page, strokes, .. } => {
+            Edit::AddInk {
+                page,
+                strokes,
+                author,
+                ..
+            } => {
                 check_annotated_page(*page)?;
+                if let Some(author) = author {
+                    check_stored_author_name(author)?;
+                }
                 if strokes.is_empty() {
                     return Err(ValidationError::Invalid {
                         what: "ink",
@@ -2483,12 +2566,16 @@ impl Validate for Edit {
                 rect,
                 style,
                 callout,
+                author,
                 ..
             } => {
                 check_annotated_page(*page)?;
                 check_annotation_rect(rect)?;
                 if let Some(callout) = callout {
                     callout.validate()?;
+                }
+                if let Some(author) = author {
+                    check_stored_author_name(author)?;
                 }
                 style.validate()
             }
@@ -2508,9 +2595,19 @@ impl Validate for Edit {
                 }
                 Ok(())
             }
-            Edit::AddStamp { page, rect, .. }
-            | Edit::AddImageStamp { page, rect, .. }
-            | Edit::SetAnnotationRect { page, rect, .. } => {
+            Edit::AddStamp {
+                page, rect, author, ..
+            }
+            | Edit::AddImageStamp {
+                page, rect, author, ..
+            } => {
+                check_annotated_page(*page)?;
+                if let Some(author) = author {
+                    check_stored_author_name(author)?;
+                }
+                check_annotation_rect(rect)
+            }
+            Edit::SetAnnotationRect { page, rect, .. } => {
                 check_annotated_page(*page)?;
                 check_annotation_rect(rect)
             }
@@ -2522,8 +2619,16 @@ impl Validate for Edit {
                 check_annotated_page(*page)?;
                 check_annotation_rect(rect)
             }
-            Edit::AddShape { page, shape, .. } => {
+            Edit::AddShape {
+                page,
+                shape,
+                author,
+                ..
+            } => {
                 check_annotated_page(*page)?;
+                if let Some(author) = author {
+                    check_stored_author_name(author)?;
+                }
                 shape.validate()
             }
             Edit::SetLineEnds { page, from, to, .. } => {
@@ -3550,7 +3655,110 @@ impl Validate for PageAnnotation {
             }
             callout.validate()?;
         }
+        if let Some(author) = &self.author {
+            check_read_author("annotation author", author)?;
+        }
+        if let Some(date) = &self.date {
+            date.validate()?;
+        }
+        check_count(
+            "annotation replies",
+            self.replies.len(),
+            MAX_ANNOTATIONS_PER_PAGE,
+        )?;
+        for reply in &self.replies {
+            reply.validate()?;
+        }
         Ok(())
+    }
+}
+
+impl Validate for AnnotationReply {
+    fn validate(&self) -> Result<(), ValidationError> {
+        if self.id.0 == 0 {
+            return Err(ValidationError::Invalid {
+                what: "annotation reply",
+                reason: "zero id",
+            });
+        }
+        check_cleaned_note("reply text", &self.text, MAX_NOTE_TEXT_BYTES)?;
+        if let Some(author) = &self.author {
+            check_read_author("reply author", author)?;
+        }
+        if let Some(date) = &self.date {
+            date.validate()?;
+        }
+        Ok(())
+    }
+}
+
+/// Checks an author name read from an untrusted PDF annotation (`/T`).
+fn check_read_author(what: &'static str, author: &str) -> Result<(), ValidationError> {
+    if author.is_empty() {
+        return Err(ValidationError::Invalid {
+            what,
+            reason: "empty author",
+        });
+    }
+    check_text(what, author, MAX_TEXT_BYTES)?;
+    check_clean(what, author)
+}
+
+/// Checks a user-entered display name for `Settings::author_name` (B5-08, ADR 0035): single line,
+/// at most `MAX_AUTHOR_NAME_CHARS` Unicode scalar values, no control characters or invisible
+/// formatting characters. Empty or whitespace-only is allowed and treated as unset.
+pub fn check_author_name(name: &str) -> Result<(), ValidationError> {
+    let chars = name.chars().count();
+    if chars > MAX_AUTHOR_NAME_CHARS {
+        return Err(ValidationError::TooLong {
+            what: "author display name",
+            len: chars,
+            max: MAX_AUTHOR_NAME_CHARS,
+        });
+    }
+    if name
+        .chars()
+        .any(|c| c.is_control() || is_invisible_format(c))
+    {
+        return Err(ValidationError::Invalid {
+            what: "author display name",
+            reason: "contains control or invisible formatting characters",
+        });
+    }
+    Ok(())
+}
+
+/// Checks a main-process-filled `author` name stored in an `Edit` or recovery journal: must be
+/// non-empty, already trimmed, and valid per [`check_author_name`].
+pub fn check_stored_author_name(name: &str) -> Result<(), ValidationError> {
+    check_author_name(name)?;
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed != name {
+        return Err(ValidationError::Invalid {
+            what: "annotation author",
+            reason: "must be non-empty and trimmed",
+        });
+    }
+    Ok(())
+}
+
+/// Normalizes `Settings::author_name`: trims surrounding whitespace and treats whitespace-only as
+/// unset (`None`).
+pub fn normalize_author_name(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Whether the current user may edit a reply with `reply_author` under ADR 0035 Option 4A:
+/// allowed when the reply has no author, or when its author equals the user's current non-empty
+/// display name.
+pub fn can_edit_reply(reply_author: Option<&str>, current_author: &str) -> bool {
+    match reply_author {
+        None => true,
+        Some(author) => {
+            let current = current_author.trim();
+            !current.is_empty() && author == current
+        }
     }
 }
 
@@ -3758,7 +3966,8 @@ impl Validate for Settings {
         if let Some(voice_id) = &self.speech_voice_id {
             check_speech_voice_id(voice_id)?;
         }
-        check_speech_rate(self.speech_rate)
+        check_speech_rate(self.speech_rate)?;
+        check_author_name(&self.author_name)
     }
 }
 
@@ -4510,6 +4719,9 @@ mod tests {
             vertices: None,
             shape_cloudy: false,
             callout: None,
+            author: None,
+            date: None,
+            replies: Vec::new(),
         };
         let view = |angle: f32, width: f32, height: f32| {
             Some(PictureView {
@@ -4549,6 +4761,7 @@ mod tests {
             },
             color: InkColor::Red,
             width: InkWidth::Thin,
+            author: None,
         };
         assert!(rect_shape.validate().is_ok());
 
@@ -4566,6 +4779,7 @@ mod tests {
             },
             color: InkColor::Red,
             width: InkWidth::Thin,
+            author: None,
         };
         assert!(empty_rect.validate().is_err());
 
@@ -4582,6 +4796,7 @@ mod tests {
             },
             color: InkColor::Green,
             width: InkWidth::Medium,
+            author: None,
         };
         assert!(zero_rect.validate().is_err());
 
@@ -4595,6 +4810,7 @@ mod tests {
             },
             color: InkColor::Black,
             width: InkWidth::Thick,
+            author: None,
         };
         assert!(line.validate().is_ok());
 
@@ -4607,6 +4823,7 @@ mod tests {
             },
             color: InkColor::Blue,
             width: InkWidth::Medium,
+            author: None,
         };
         assert!(arrow.validate().is_ok());
 
@@ -4620,6 +4837,7 @@ mod tests {
             },
             color: InkColor::Black,
             width: InkWidth::Thin,
+            author: None,
         };
         assert!(same_ends.validate().is_err());
 
@@ -4636,6 +4854,7 @@ mod tests {
             },
             color: InkColor::Black,
             width: InkWidth::Thin,
+            author: None,
         };
         assert!(nan_line.validate().is_err());
 
@@ -4698,6 +4917,7 @@ mod tests {
             },
             color: InkColor::Blue,
             width: InkWidth::Medium,
+            author: None,
         };
         assert!(valid_poly.validate().is_ok());
 
@@ -4708,6 +4928,7 @@ mod tests {
             },
             color: InkColor::Black,
             width: InkWidth::Thin,
+            author: None,
         };
         assert!(valid_polyline.validate().is_ok());
 
@@ -4772,6 +4993,7 @@ mod tests {
                 shape: bad.clone(),
                 color: InkColor::Black,
                 width: InkWidth::Thin,
+                author: None,
             };
             assert!(edit.validate().is_err(), "expected err for {bad:?}");
         }
@@ -5889,6 +6111,7 @@ mod tests {
             model: TextBoxModelId(3),
             style: style(size),
             callout: None,
+            author: None,
         };
         assert!(text_box(12.0, rect).validate().is_ok());
         assert!(
@@ -5929,6 +6152,7 @@ mod tests {
                 model: TextBoxModelId(3),
                 style: style(12.0),
                 callout: None,
+                author: None,
             }
             .validate()
             .is_err()
@@ -6005,6 +6229,7 @@ mod tests {
                     align: TextAlign::Center,
                 },
                 callout: None,
+                author: None,
             }
         );
         assert!(edit.validate().is_ok());
@@ -6041,6 +6266,7 @@ mod tests {
                 align: TextAlign::Left,
             },
             callout: Some(callout.clone()),
+            author: None,
         };
         assert!(with_callout.validate().is_ok());
         let set_callout = Edit::SetTextBoxCallout {
@@ -6429,6 +6655,7 @@ mod tests {
             mark_kind: TextMarkKind::Highlight,
             marks,
             color: HighlightColor::Yellow,
+            author: None,
         };
         assert!(
             highlight(vec![mark(0, vec![quad(72.0)])])
@@ -6487,6 +6714,7 @@ mod tests {
             page: 0,
             at: Point { x: 72.0, y: 72.0 },
             text: text.to_owned(),
+            author: None,
         };
         assert!(
             note("第一行\n  second line, with  its spaces")
@@ -6542,6 +6770,7 @@ mod tests {
                 mark_kind: TextMarkKind::Highlight,
                 marks: vec![mark(0, vec![quad(1.0)])],
                 color: HighlightColor::Yellow,
+                author: None,
             }
         );
         assert!(legacy_edit.validate().is_ok());
@@ -6566,6 +6795,7 @@ mod tests {
                     mark_kind: enum_kind,
                     marks: vec![mark(0, vec![quad(1.0)])],
                     color: HighlightColor::Pink,
+                    author: None,
                 }
             );
             assert!(edit.validate().is_ok());
@@ -6588,6 +6818,7 @@ mod tests {
             strokes,
             color: InkColor::Red,
             width: InkWidth::Thin,
+            author: None,
         };
         let at = |x: f32| Point { x, y: 72.0 };
         assert!(
@@ -6624,6 +6855,7 @@ mod tests {
             strokes: vec![vec![at(1.0)]],
             color: InkColor::Black,
             width: InkWidth::Thick,
+            author: None,
         };
         assert!(on_page(MAX_PAGE_COUNT).validate().is_err());
 
@@ -6750,6 +6982,7 @@ mod tests {
             page: 0,
             rect,
             stamp: StampName::Approved,
+            author: None,
         };
         let moved = |rect: Rect| Edit::SetAnnotationRect {
             page: 0,
@@ -6760,6 +6993,7 @@ mod tests {
             page: 0,
             rect,
             image: StampImageId(1),
+            author: None,
         };
         for make in [stamp, moved, picture] {
             assert!(
@@ -6799,6 +7033,7 @@ mod tests {
                 page: MAX_PAGE_COUNT,
                 rect: rect(10.0, 10.0, 100.0, 60.0),
                 image: StampImageId(1),
+                author: None,
             }
             .validate()
             .is_err()
@@ -6813,6 +7048,7 @@ mod tests {
                 page: 1,
                 rect: rect(1.0, 2.0, 91.0, 52.0),
                 image: StampImageId(4),
+                author: None,
             }
         );
 
@@ -6828,6 +7064,7 @@ mod tests {
                 strokes: vec![vec![Point { x: 1.0, y: 2.0 }, Point { x: 3.0, y: 4.0 }]],
                 color: InkColor::Blue,
                 width: InkWidth::Medium,
+                author: None,
             }
         );
         assert!(
@@ -6866,6 +7103,9 @@ mod tests {
             vertices: None,
             shape_cloudy: false,
             callout: None,
+            author: None,
+            date: None,
+            replies: Vec::new(),
         };
         let response = |annotations: Vec<PageAnnotation>| WorkerResponse::PageAnnotations {
             request: RequestId(1),
@@ -6918,6 +7158,9 @@ mod tests {
             vertices: None,
             shape_cloudy: false,
             callout: None,
+            author: None,
+            date: None,
+            replies: Vec::new(),
         };
 
         // Normal lines and arrows with valid line_ends and shape style pass.
@@ -8014,6 +8257,9 @@ mod tests {
                 y1: 90.0,
             },
             text: text.to_owned(),
+            author: None,
+            date: None,
+            replies: Vec::new(),
         };
         let summary = |items: Vec<AnnotationSummaryItem>| AnnotationSummary {
             items,

@@ -464,6 +464,10 @@ pub struct Settings {
     /// Preferred speaking rate for read aloud (B6-14, #599): `0.5`–`6.0`, default `1.0`.
     #[serde(default = "default_speech_rate")]
     pub speech_rate: f64,
+    /// Optional display name written into `/T` of newly created annotations and replies
+    /// (B5-08, ADR 0035). Empty string means no author is written.
+    #[serde(default)]
+    pub author_name: String,
 }
 
 impl Default for Settings {
@@ -477,6 +481,7 @@ impl Default for Settings {
             text_index: false,
             speech_voice_id: None,
             speech_rate: default_speech_rate(),
+            author_name: String::new(),
         }
     }
 }
@@ -841,9 +846,34 @@ pub enum Edit {
         mark_kind: TextMarkKind,
         marks: Vec<HighlightMark>,
         color: HighlightColor,
+        /// Optional author display name filled by the main process from settings (B5-08, ADR 0035).
+        /// Never sent by the frontend (`apply_edit` refuses it if present).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(skip)]
+        author: Option<String>,
     },
     /// Puts a note (a `Text` annotation) saying `text` at `at` on page `page` (B2-07).
-    AddNote { page: u32, at: Point, text: String },
+    AddNote {
+        page: u32,
+        at: Point,
+        text: String,
+        /// Optional author display name filled by the main process from settings (B5-08, ADR 0035).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(skip)]
+        author: Option<String>,
+    },
+    /// Adds a reply (`Text` annotation with `/IRT` pointing to `in_reply_to`, without `/Popup`)
+    /// on page `page` (B5-08, ADR 0035).
+    #[serde(rename_all = "camelCase")]
+    AddReply {
+        page: u32,
+        in_reply_to: AnnotationId,
+        text: String,
+        /// Optional author display name filled by the main process from settings (B5-08, ADR 0035).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(skip)]
+        author: Option<String>,
+    },
     /// Removes annotation `annotation` of page `page`: one the app added, or one the document
     /// had (B2-07).
     DeleteAnnotation { page: u32, annotation: AnnotationId },
@@ -867,12 +897,18 @@ pub enum Edit {
         strokes: Vec<Vec<Point>>,
         color: InkColor,
         width: InkWidth,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(skip)]
+        author: Option<String>,
     },
     /// Puts a standard stamp (a `Stamp` annotation) over `rect` on page `page` (B2-08).
     AddStamp {
         page: u32,
         rect: Rect,
         stamp: StampName,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(skip)]
+        author: Option<String>,
     },
     /// Puts a picture of the user's own over `rect` on page `page` as a stamp (B2-08). `image` is
     /// what `pick_stamp_image` made of the picture's file: only its pixels, kept by the main
@@ -881,6 +917,9 @@ pub enum Edit {
         page: u32,
         rect: Rect,
         image: StampImageId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(skip)]
+        author: Option<String>,
     },
     /// Puts a text box over `rect` on page `page` (B2-28, ADR 0018): a `FreeText` annotation
     /// saying the words of `model` (what `prepare_text_box` made of them and their font), set in
@@ -896,6 +935,9 @@ pub enum Edit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         callout: Option<CalloutLine>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(skip)]
+        author: Option<String>,
     },
     /// Gives the text box `annotation` of page `page` another `style`, and other words if `model`
     /// is given (what `prepare_text_box` made of them and their font); without it, the words and
@@ -944,6 +986,9 @@ pub enum Edit {
         shape: Shape,
         color: InkColor,
         width: InkWidth,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(skip)]
+        author: Option<String>,
     },
     /// Moves and resizes the line or arrow `annotation` of page `page` to connect `from` and `to` (B4-05).
     #[serde(rename_all = "camelCase")]
@@ -1092,6 +1137,57 @@ pub enum Edit {
         #[ts(skip)]
         ocr_lines: Option<Vec<TextLine>>,
     },
+}
+
+impl Edit {
+    /// Whether this edit carries a main-process-filled `author` display name (B5-08, ADR 0035).
+    /// `apply_edit` refuses edits where the caller supplied one.
+    pub fn has_author(&self) -> bool {
+        matches!(
+            self,
+            Self::AddHighlight {
+                author: Some(_),
+                ..
+            } | Self::AddNote {
+                author: Some(_),
+                ..
+            } | Self::AddReply {
+                author: Some(_),
+                ..
+            } | Self::AddInk {
+                author: Some(_),
+                ..
+            } | Self::AddStamp {
+                author: Some(_),
+                ..
+            } | Self::AddImageStamp {
+                author: Some(_),
+                ..
+            } | Self::AddTextBox {
+                author: Some(_),
+                ..
+            } | Self::AddShape {
+                author: Some(_),
+                ..
+            }
+        )
+    }
+
+    /// Sets the main-process-filled `author` display name on annotation-creating edits (B5-08,
+    /// ADR 0035). No-op for edits that do not create annotations.
+    pub fn set_author(&mut self, value: Option<String>) {
+        match self {
+            Self::AddHighlight { author, .. }
+            | Self::AddNote { author, .. }
+            | Self::AddReply { author, .. }
+            | Self::AddInk { author, .. }
+            | Self::AddStamp { author, .. }
+            | Self::AddImageStamp { author, .. }
+            | Self::AddTextBox { author, .. }
+            | Self::AddShape { author, .. } => *author = value,
+            _ => {}
+        }
+    }
 }
 
 /// The font of a line of page text, as far as the page tells (B7-13, #750, ADR 0036): what the
@@ -1790,6 +1886,35 @@ pub struct PageAnnotation {
     #[serde(default)]
     #[ts(optional)]
     pub callout: Option<CalloutLine>,
+    /// Cleaned author display name (`/T`, `MAX_TEXT_BYTES`), if present (B5-08, ADR 0035).
+    #[serde(default)]
+    #[ts(optional)]
+    pub author: Option<String>,
+    /// Parsed modification (`/M`) or creation (`/CreationDate`) date, if valid (B5-08, ADR 0035).
+    #[serde(default)]
+    #[ts(optional)]
+    pub date: Option<PdfDate>,
+    /// Replies attached to this annotation in page `/Annots` order (B5-08, ADR 0035).
+    #[serde(default)]
+    pub replies: Vec<AnnotationReply>,
+}
+
+/// One reply in an annotation's reply thread (B5-08, ADR 0035).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationReply {
+    pub id: AnnotationId,
+    /// Cleaned note text (`MAX_NOTE_TEXT_BYTES`).
+    pub text: String,
+    /// Cleaned author display name (`/T`, `MAX_TEXT_BYTES`), if present and non-empty.
+    pub author: Option<String>,
+    /// Parsed modification (`/M`) or creation (`/CreationDate`) date, if valid.
+    pub date: Option<PdfDate>,
+    /// Whether the current user may edit this reply's text (ADR 0035 Option 4A: true when
+    /// `author` is `None` or matches the current `Settings::author_name`). Filled by the main
+    /// process.
+    #[serde(default)]
+    pub editable: bool,
 }
 
 /// How a picture stamp is turned (B3-01), for the page to draw its outline: the picture is
@@ -3718,6 +3843,17 @@ pub struct AnnotationSummaryItem {
     /// text); what a note or text box says, as a note's text; empty for a drawing or a stamp,
     /// which are listed by kind only.
     pub text: String,
+    /// Cleaned author display name (`/T`, `MAX_TEXT_BYTES`), if present (B5-08, ADR 0035).
+    #[serde(default)]
+    #[ts(optional)]
+    pub author: Option<String>,
+    /// Parsed modification (`/M`) or creation (`/CreationDate`) date, if valid (B5-08, ADR 0035).
+    #[serde(default)]
+    #[ts(optional)]
+    pub date: Option<PdfDate>,
+    /// Replies attached to this annotation in page `/Annots` order (B5-08, ADR 0035).
+    #[serde(default)]
+    pub replies: Vec<AnnotationReply>,
 }
 
 /// The annotations of a document (B3-18), page by page and on a page as it is read: from the top
@@ -4360,6 +4496,7 @@ mod tests {
             text_index: true,
             speech_voice_id: Some("voice-1".to_owned()),
             speech_rate: 1.5,
+            author_name: "Alice".to_owned(),
         };
         let json = serde_json::to_value(&settings).unwrap();
         assert_eq!(
@@ -4372,13 +4509,14 @@ mod tests {
                 "ocrLanguage": "eng",
                 "textIndex": true,
                 "speechVoiceId": "voice-1",
-                "speechRate": 1.5
+                "speechRate": 1.5,
+                "authorName": "Alice"
             })
         );
         let with = |name: &str, value: serde_json::Value| {
             let mut json = serde_json::json!({
                 "theme": "dark", "language": "system", "recordRecentFiles": false, "ocrAuto": true, "ocrLanguage": null,
-                "textIndex": false, "speechVoiceId": null, "speechRate": 1.0
+                "textIndex": false, "speechVoiceId": null, "speechRate": 1.0, "authorName": ""
             });
             json[name] = value;
             json

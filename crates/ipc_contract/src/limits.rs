@@ -208,6 +208,13 @@ pub const MAX_HIGHLIGHT_PAGES: u32 = 100;
 /// reports.
 pub const MAX_NOTE_TEXT_BYTES: u32 = 4_096;
 
+/// Deepest `/IRT` reply chain followed before falling back to a standalone note (B5-08, ADR 0035).
+pub const MAX_REPLY_DEPTH: u32 = 64;
+
+/// Longest display name written into `/T` of newly created annotations and replies, in Unicode
+/// scalar values (B5-08, ADR 0035).
+pub const MAX_AUTHOR_NAME_CHARS: usize = 64;
+
 /// Most bytes the text of a text box has (B2-28, ADR 0018): about 1,300 Chinese characters.
 pub const MAX_TEXT_BOX_BYTES: usize = 4_096;
 

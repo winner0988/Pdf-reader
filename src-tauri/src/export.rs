@@ -745,6 +745,9 @@ mod tests {
                     y1: 90.0,
                 },
                 text: text.to_owned(),
+                author: None,
+                date: None,
+                replies: Vec::new(),
             };
         let summary = AnnotationSummary {
             items: vec![
