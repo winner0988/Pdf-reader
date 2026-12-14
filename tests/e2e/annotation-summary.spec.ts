@@ -228,7 +228,7 @@ test.describe("XFDF import", () => {
     const dialog = page.getByRole("dialog", { name: strings.importXfdf.refusedTitle });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole("alert")).toContainText(strings.importXfdf.refusal.docTypeForbidden);
-    await dialog.getByRole("button", { name: strings.importXfdf.close }).click();
+    await dialog.getByRole("button", { name: strings.importXfdf.close }).first().click();
     await expect(dialog).toBeHidden();
     await expect(marks(page)).toHaveCount(0);
 
