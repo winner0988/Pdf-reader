@@ -1,6 +1,6 @@
 # 註解匯出成 XFDF（B5-09）
 
-工作卡 [#446](https://github.com/winner0988/Pdf-reader/issues/446)；ISO 19444-1（XML Forms Data Format, XFDF）標準相容的註解匯出功能。另見 [annotation-summary.md](annotation-summary.md)。
+工作卡 [#446](https://github.com/winner0988/Pdf-reader/issues/446)；ISO 19444-1（XML Forms Data Format, XFDF）標準相容的註解匯出功能。另見 [xfdf-import.md](xfdf-import.md)（從 XFDF 匯入註解，B5-10）與 [annotation-summary.md](annotation-summary.md)。
 
 將 PDF 中的註解匯出為標準 XFDF 1.0 XML 格式，使其他 PDF 軟體（如 Adobe Acrobat Reader）能完整匯入並呈現標記、附註、手繪線條與形狀。
 
@@ -43,7 +43,7 @@ sequenceDiagram
 | `/Text` | `<text>` | `page`, `rect`, `color`, `opacity`, `icon`, `flags`, `name`, `inreplyto` | `<contents>` |
 | `/Ink` | `<ink>` | `page`, `rect`, `color`, `opacity`, `width`, `flags`, `name` | `<inklist><gesture>...</gesture></inklist>` |
 | `/Stamp`（標準印章） | `<stamp>` | `page`, `rect`, `flags`, `name`, `icon` | - |
-| `/FreeText`（含圖說 `/IT /FreeTextCallout`） | `<freetext>`（ISO 19444-1 § 6.4.15） | `page`, `rect`, `color`, `width`, `flags`, `name`, `justification`；圖說另含 `intent="FreeTextCallout"`, `callout`, `head`, `fringe` | `<defaultappearance>`, `<defaultstyle>`, `<contents>` |
+| `/FreeText`（含圖說 `/IT /FreeTextCallout`） | `<freetext>`（ISO 19444-1 § 6.4.15） | `page`, `rect`, `color`, `width`, `flags`, `name`, `justification`；圖說另含 `intent="FreeTextCallout"`, `callout`, `head`, `fringe` | `<defaultappearance>`（固定 `/Helvetica`）, `<defaultstyle>`（若字型名稱通過安全檢查則寫出 `font-family: "<name>"`，見 [ADR 0033](../adr/0033-xfdf-import.md)）, `<contents>` |
 | `/Square` | `<square>` | `page`, `rect`, `color`, `interior-color`, `opacity`, `width`, `flags`, `name`, `style`, `intensity` | - |
 | `/Circle` | `<circle>` | `page`, `rect`, `color`, `interior-color`, `opacity`, `width`, `flags`, `name` | - |
 | `/Line` | `<line>` | `page`, `rect`, `color`, `opacity`, `width`, `start`, `end`, `head`, `tail`, `flags`, `name` | `<contents>` |
