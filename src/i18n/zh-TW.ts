@@ -585,7 +585,7 @@ export const strings = {
     findPersonalData: "找出個資…",
     findPersonalDataDialog: {
       title: "找出個資並標記遮蔽",
-      description: "在文件中找出符合規則的個資或自訂關鍵字。比對只在這台電腦的記憶體中進行；清單只顯示遮住一部分的預覽，完整內容不會寫入任何記錄。",
+      description: "在文件中找出符合規則的個資或自訂關鍵字，也包括隱藏圖層裡的字（頁面上可能看不到，標記並套用遮蔽後一樣會移除）。比對只在這台電腦的記憶體中進行；清單只顯示遮住一部分的預覽，完整內容不會寫入任何記錄。",
       categoriesLabel: "搜尋類別",
       categories: {
         taiwanId: "身分證字號／新式居留證",
