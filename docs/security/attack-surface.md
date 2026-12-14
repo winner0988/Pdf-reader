@@ -24,8 +24,9 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 邊界 | 不可信的一方 | 通道 | 主要的防線 |
 |---|---|---|---|
-| WebView → 主行程 | 前端頁面（假設可能被注入程式碼） | Tauri IPC（`ipc:`、`http://ipc.localhost`） | capability 只開放 app 自己的 119 個命令（§4）；每個命令檢查參數（§1）；前端只拿得到代號，拿不到路徑 |
+| WebView → 主行程 | 前端頁面（假設可能被注入程式碼） | Tauri IPC（`ipc:`、`http://ipc.localhost`） | capability 只開放 app 自己的 127 個命令（§4）；每個命令檢查參數（§1）；前端只拿得到代號，拿不到路徑 |
 | worker → 主行程 | `pdf_worker`（假設已被惡意檔案控制） | worker 標準輸入、輸出上的 postcard frame，每個 ≤ `MAX_FRAME_BYTES`（80 MiB） | 沙盒（§2.1）；每個回應都先驗證（§2.2）；逾時 |
+| 掃描器 → 主行程 → 專用 worker | WIA 2.0 驅動程式送來的影像位元組（含 Windows `stisvc` 轉接的 WSD／eSCL 區域網路掃描器） | 專用 MTA 執行緒上的記憶體 `IStream`（不寫暫存檔）→ 專用沙盒 worker | `IStream::Write` 實收位元組上限 64 MiB／合計 256 MiB／200 頁／單頁逾時 300 秒；影像只在沙盒 worker 解碼並去中繼資料；主行程與 worker 不連網 |
 | 檔案 → worker | PDF 與其他要讀的檔案 | 主行程開好的唯讀檔案代號，或主行程讀好的位元組 | 沙盒；程式庫見 §2.3 |
 | 檔案 → 主行程 | app 資料夾的檔案；使用者匯入的語言資料、字型、`.pfx` | 主行程自己讀 | 大小上限與格式檢查（§3） |
 | 網路 → 主行程 | 檢查更新的回覆 | WinHTTP，只連一個固定的網址（§5） | ≤ 1 MiB，只讀版本號 |
@@ -38,9 +39,9 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 3. 寫到使用者的檔案時，先寫同一個資料夾裡新建的暫存檔，寫完（存檔還要再檢查）才改名取代。批次只寫新的檔名，不取代任何檔案（§6）。
 4. 只有 `src-tauri/src/update_check.rs` 會連網，而且只在使用者按「檢查更新」時（ADR 0009，§5）。
 
-## 1. 前端能呼叫的命令（119 個）
+## 1. 前端能呼叫的命令（127 個）
 
-- **數目一致**：`generate_handler!`、`src-tauri/build.rs` 的 `AppManifest::commands`、`src-tauri/capabilities/main.json` 的 `allow-*` 都是同樣的 108 個（整理時以 diff 確認）。CI 的 `scripts/ci/check-security-config.mjs` 檢查前兩者一致，也檢查 capability 只用它允許清單裡的權限。每個權限的用途寫在那份允許清單裡，下表不再重複。
+- **數目一致**：`generate_handler!`、`src-tauri/build.rs` 的 `AppManifest::commands`、`src-tauri/capabilities/main.json` 的 `allow-*` 都是同樣的 127 個（整理時以 diff 確認）。CI 的 `scripts/ci/check-security-config.mjs` 檢查前兩者一致，也檢查 capability 只用它允許清單裡的權限。每個權限的用途寫在那份允許清單裡，下表不再重複。
 - **自由文字**：沒有命令接受路徑或 URI。會帶自由文字的只有這些參數：密碼、剪貼簿的文字、搜尋字串、個資的關鍵字、註解與文字方塊的文字、表單欄位的值、書籤標題、浮水印與頁面標記的文字、簽章的理由、朗讀的純文字與語音代號、設定、OCR 語言代碼。
 - **參數檢查**：參數先由 serde 解碼成固定的型別，型別不對就拒絕；再由 `crates/ipc_contract/src/validate.rs` 檢查（表中寫成 `XxxArgs`）。上限都在 `crates/ipc_contract/src/limits.rs`。主行程沒有另外限制一個 IPC 訊息的大小，參數整個解碼後才檢查（§9）。
 - **對話框**：都是 Windows 的 `IFileDialog`（`src-tauri/src/file_dialog.rs`），一律加 `FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT`，只能選真的檔案，也不記入 Windows 的最近使用。另存的對話框再加 `FOS_OVERWRITEPROMPT`。
@@ -234,6 +235,19 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `resume_speech` | 繼續已暫停的朗讀 | 沒有參數 | 獨立 COM 執行緒呼叫 `MediaPlayer::Play` | `speech.rs` |
 | `stop_speech` | 停止目前進行中的朗讀 | 沒有參數 | 獨立 COM 執行緒停止並釋放 `MediaPlayer`；視窗／app 關閉時亦自動停止 | `read-aloud.spec.ts`；`speech.rs` |
 
+### 1.15 從掃描器掃描（8 個）
+
+| 命令 | 做什麼 | 主行程的檢查與上限 | 對話框、寫入、行程 | 測試 |
+|---|---|---|---|---|
+| `scan_list_devices` | 透過 WIA 2.0 列出本機與系統已安裝的掃描器（來源、色彩、解析度、傳輸標示） | 沒有參數；最多回傳 `MAX_SCAN_DEVICES`（64）台、每來源最多 `MAX_SCAN_RESOLUTIONS`（32）組 DPI；不回傳系統路徑 | 專用 MTA 執行緒呼叫 `IWiaDevMgr2`（不用系統對話框） | `scan.spec.ts`；`scan::` 單元測試 |
+| `scan_start` | 開始一次平台或送紙器掃描，進度與縮圖透過 channel 送回 | `ScanStartArgs`：裝置 ID 非空且 ≤ 512 bytes、DPI 介於 `MIN_SCAN_DPI`–`MAX_SCAN_DPI`（50–2400）、不允許同時重入同一台尚未結束的裝置；單頁原始影像 ≤ 64 MiB（`IStream` 實收截斷）、未釋放合計 ≤ 256 MiB、總頁數 ≤ `MAX_SCAN_PAGES`（200）、單頁逾時 300 秒 | 專用 MTA 執行緒 `IWiaTransfer::Download` 寫進記憶體 `BoundedStream`（不寫暫存檔）→ 專用沙盒 worker `ScanAddPage`（完成後主行程即釋放原始位元組） | `scan::` 單元測試；worker `scan_pdf.rs` |
+| `scan_cancel` | 取消目前進行中的掃描並立即恢復介面 | 沒有參數；遲到頁面一律丟棄，該裝置維持忙碌鎖定直到硬體結束 | 跨執行緒 GIT 呼叫 `IWiaTransfer::Cancel` | `scan::` 單元測試；`Scan.test.tsx` |
+| `scan_remove_page` | 從掃描清單移除一頁並釋放記憶體 | `ScanPageRemoveArgs`：頁代號須存在於工作階段 | 釋放該頁單頁 PDF 緩衝區 | `scan::` 單元測試；`Scan.test.tsx` |
+| `scan_rotate_page` | 旋轉已掃描的一頁（90° 倍數） | `ScanPageRotateArgs`：頁代號須存在、`Rotation` 固定枚舉 | 僅更新工作階段中的旋轉狀態 | `scan::` 單元測試；`Scan.test.tsx` |
+| `scan_move_page` | 調整已掃描頁面的順序 | `ScanPageMoveArgs`：頁代號須存在、目標索引 `< MAX_SCAN_PAGES`（200） | 僅更新工作階段中的頁面順序 | `scan::` 單元測試；`Scan.test.tsx` |
+| `scan_create_pdf` | 將所有已掃描頁面組裝成新 PDF 並於新分頁開啟 | 沒有路徑參數；須至少 1 頁且 ≤ `MAX_SCAN_PAGES`（200） | 另存對話框（`*.pdf`）；專用沙盒 worker 逐頁 `ScanAppendPage` 並以只能寫的暫存檔 handle 執行 `ScanWritePdf`，檢查後改名取代，最後釋放工作階段與 worker | `scan::` 單元測試；worker `scan_pdf.rs` |
+| `scan_close_session` | 關閉對話框或視窗時取消掃描並釋放所有緩衝區與專用 worker | 沒有參數 | 取消進行中的掃描、清空記憶體並結束專用 worker | `scan::` 單元測試；`Scan.test.tsx` |
+
 ## 2. worker
 
 ### 2.1 沙盒
@@ -273,9 +287,9 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | Windows CryptoAPI（`crypt.rs`） | 簽章的 CMS 與憑證；憑證鏈只用本機的快取 | Windows | 沒有：Linux 的 fuzz 跑不到（#426 只 fuzz 讀簽章欄位） |
 | jpeg-encoder 0.7.1 | 只編碼 worker 自己渲染的像素，不解析輸入 | 純 Rust（不開 `simd`） | 不需要 |
 
-### 2.4 worker 的請求（62 個）
+### 2.4 worker 的請求（65 個）
 
-除了另外註明的，請求都送到那個分頁自己的 worker（ADR 0012）。用新的 worker 的有：驗證剛簽好的副本、批次的每個檔案、`CreatePdf`、`InspectFont`、批次的浮水印圖片，以及多份合併專用 worker（`MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite`）。
+除了另外註明的，請求都送到那個分頁自己的 worker（ADR 0012）。用新的 worker 的有：驗證剛簽好的副本、批次的每個檔案、`CreatePdf`、`InspectFont`、批次的浮水印圖片、多份合併專用 worker（`MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite`），以及掃描專用 worker（`ScanAddPage`、`ScanAppendPage`、`ScanWritePdf`）。
 
 | 請求 | 讀或寫什麼 | 程式碼（`crates/pdf_worker/src/`） | 測試 | fuzz |
 |---|---|---|---|---|
@@ -327,6 +341,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `PrepareTextBox`、`PrepareTextBoxes` | 字型檔（≤ 64 MiB） | `engine/text_box.rs`、`engine/text_box/` | worker `text_box_worker.rs`、`fonts.rs` | `text_box_font` |
 | `InspectFont` | 要匯入的字型檔 | `engine/text_box/font.rs` | worker `text_box_worker.rs` | `text_box_font`（#428） |
 | `CreatePdf` | 圖片、HTML、純文字、EPUB、XPS、SVG、docx、xlsx、pptx（唯讀代號） | `engine/create.rs` | worker `create_pdf.rs` | `create_pdf` |
+| `ScanAddPage`、`ScanAppendPage`、`ScanWritePdf` | 掃描專用 worker：解碼單頁掃描影像（JPEG 去 EXIF、TIFF／BMP 解像素以 Flate 壓縮，≤ 64 MiB、≤ 6,400 萬畫素）產出乾淨單頁 PDF 與 PNG 縮圖；依旋轉逐頁組裝並寫到只能寫的代號，不含 `/Info`（B7-07、ADR 0031） | `engine/scan_page.rs`、`serve.rs` | worker `scan_pdf.rs`；`scan::` 單元測試 | `create_pdf` |
 | `OcrLoad` | `.traineddata`（≤ 64 MiB；worker 再跑一次 `check_language_data`） | `ocr.rs` | worker `ocr.rs` | `ocr`（#431） |
 | `OcrPage`、`OcrPoll`、`OcrStop` | 掃描頁：判斷、渲染成灰階、辨識、做成文字層 | `engine/ocr.rs`、`ocr_worker.rs`、`text_layer.rs` | worker `ocr.rs`、`search_cache.rs` | `ocr`（#431） |
 | `Close` | 關閉文件 | `serve.rs` | `tabs.spec.ts` | `worker_messages` |
@@ -380,7 +395,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 項目 | 設定 | 檢查 |
 |---|---|---|
-| capability | `src-tauri/capabilities/main.json`：只給 `main` 視窗；108 個 `allow-*`；沒有 `core:*`、`dialog`、`fs`；沒有 `remote`，外部網頁拿不到 IPC | `check-security-config.mjs`（靜態）；`refused-commands.spec.ts`（#425） |
+| capability | `src-tauri/capabilities/main.json`：只給 `main` 視窗；127 個 `allow-*`；沒有 `core:*`、`dialog`、`fs`；沒有 `remote`，外部網頁拿不到 IPC | `check-security-config.mjs`（靜態）；`refused-commands.spec.ts`（#425） |
 | CSP | `default-src 'self'`、`script-src 'self'`、`style-src 'self'`、`img-src 'self' data: blob:`、`font-src 'self'`、`connect-src ipc: http://ipc.localhost`、`object-src`／`base-uri`／`form-action`／`frame-src` 都是 `'none'` | `check-security-config.mjs`（正式版與 `vite.config.ts` 的開發用 CSP）；`check-dist.mjs`（建置產物不引用外部資源）；`csp.spec.ts`（#613） |
 | 全域 API | `withGlobalTauri: false` | — |
 | 開發人員工具 | `tauri` 沒有開 `devtools` 功能，正式版沒有開發人員工具 | 人工檢查（manual-checks §3） |
