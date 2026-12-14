@@ -994,6 +994,47 @@ impl PdfDocument {
         Ok(text)
     }
 
+    /// Exercises MuPDF's experimental and structure-tree stext flags (`SEGMENT`, `PARAGRAPH_BREAK`,
+    /// `TABLE_HUNT`, `COLLECT_STRUCTURE`, plus `SEGMENT | PARAGRAPH_BREAK` and
+    /// `SEGMENT | COLLECT_VECTORS | TABLE_HUNT`) on page `index` and walks every emitted block,
+    /// line, character and depth-first text output (ADR 0040 POC item 3, #855).
+    pub fn exercise_stext_layout(&self, index: u32) -> Result<[usize; 6], EngineError> {
+        const FLAG_SETS: [TextPageFlags; 6] = [
+            TextPageFlags::SEGMENT,
+            TextPageFlags::PARAGRAPH_BREAK,
+            TextPageFlags::TABLE_HUNT,
+            TextPageFlags::COLLECT_STRUCTURE,
+            TextPageFlags::SEGMENT.union(TextPageFlags::PARAGRAPH_BREAK),
+            TextPageFlags::SEGMENT
+                .union(TextPageFlags::COLLECT_VECTORS)
+                .union(TextPageFlags::TABLE_HUNT),
+        ];
+        let page = self.load_page(index)?;
+        let mut counts = [0usize; 6];
+        for (slot, flags) in counts.iter_mut().zip(FLAG_SETS) {
+            let text_page = page.to_text_page(flags)?;
+            let mut visited = 0usize;
+            for block in text_page.blocks() {
+                let _ = block.r#type();
+                let _ = block.bounds();
+                visited += 1;
+                for line in block.lines() {
+                    let _ = line.bounds();
+                    let _ = line.wmode();
+                    for ch in line.chars() {
+                        let _ = ch.char();
+                        let _ = ch.quad();
+                    }
+                }
+            }
+            if let Ok(text) = text_page.to_text() {
+                visited += usize::from(!text.is_empty());
+            }
+            *slot = visited;
+        }
+        Ok(counts)
+    }
+
     fn load_page(&self, index: u32) -> Result<Page, EngineError> {
         if index >= self.page_count()? {
             return Err(EngineError::PageOutOfRange(index));

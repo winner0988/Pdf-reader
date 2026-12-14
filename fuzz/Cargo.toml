@@ -118,3 +118,10 @@ path = "fuzz_targets/merge_pdfs.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "stext_layout"
+path = "fuzz_targets/stext_layout.rs"
+test = false
+doc = false
+bench = false
