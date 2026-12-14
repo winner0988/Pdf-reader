@@ -267,9 +267,9 @@ fn heading_level_num(level: HeadingLevel) -> u8 {
     }
 }
 
-/// Parses Markdown with CommonMark + GFM (tables, strikethrough, tasklists, footnotes, GFM alerts)
-/// + math enabled, asserting that every document block contains ONLY plain `Event::Text` nodes and
-/// no unexpected HTML, links, images, code, math, tables, rules, emphasis or footnotes appear.
+/// Parses Markdown with CommonMark, GFM (tables, strikethrough, tasklists, footnotes, GFM alerts)
+/// and math enabled, asserting that every document block contains ONLY plain `Event::Text` nodes
+/// and no unexpected HTML, links, images, code, math, tables, rules, emphasis or footnotes appear.
 fn parse_and_verify_strict(md: &str) -> Vec<ParsedElement> {
     assert!(!md.starts_with('\u{FEFF}'), "must not start with BOM");
     assert!(!md.contains('\r'), "must use LF line endings only");

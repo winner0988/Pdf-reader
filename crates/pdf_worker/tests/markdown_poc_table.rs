@@ -154,7 +154,8 @@ fn table_hunt_evaluation_on_bordered_borderless_and_non_table() {
         ),
     ];
 
-    let samples: &[(&str, &str, Option<&[&[&str]]>)] = &[
+    type ExpectedTable = &'static [&'static [&'static str]];
+    let samples: &[(&str, &str, Option<ExpectedTable>)] = &[
         (
             "bordered 4x3",
             "benign/table-bordered.pdf",
