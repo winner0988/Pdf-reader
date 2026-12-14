@@ -34,7 +34,7 @@
 ### `mupdf-sys` 的來源
 
 - **為什麼用 fork**：crates.io 停在 0.8.0，內附的是 1.27.2。第一次建置時 cargo 要下載 MuPDF 與它所有第三方函式庫的 git 歷史（約 850 MB），之後存在 `~/.cargo/git`。
-- **分支與 commit**：來源是 <https://github.com/winner0988/mupdf-rs> 的分支 `v0.8.0-mupdf-1.28`，commit 為 `1b803e42afb4b2818fac2bbbc46b0bfbf8790a93`。它帶了：
+- **分支與 commit**：來源是 <https://github.com/winner0988/mupdf-rs> 的分支 `v0.8.0-mupdf-1.28`，commit 為 `3add151ab69942749e794e46358a02f8d34a2f45`。它帶了：
   - 子模組指到 MuPDF 1.28.7（`7f219ad862f17bb33eb1f4f716a8c03c1b588d9e`，#799）；
   - `src/page.rs` 補上 `table_hunt_options`（`vertically_collapse_bordered_cells: 0`，行為與 1.27.2 相同）；
   - 根目錄 `Cargo.toml` 的字型 crate 拿掉 `path`，改從 crates.io 取；
@@ -70,9 +70,10 @@
     - 唯讀的讀取：`PdfPage::inline_marked_content_alt_text`（`src/pdf/marked_content.rs`，膠水同在 `pdf_marked_content.c`）用 MuPDF 的直譯器讀頁面的內容與它畫的 Form XObject，回報直接寫在 `BDC`、`DP` 屬性字典裡的 `/ActualText`、`/Alt`、`/E`（鍵、字串或非字串、在第幾層表單），不改文件；畫自己的表單只在第一次進去時讀。表單巢狀深度、進入表單的次數與回報筆數都有上限，超過就以 `FZ_ERROR_LIMIT` 失敗，不會回傳變短的清單；直譯器跳過的語法錯誤另外計數。worker 的 `redaction_alt_text::inline_alt_text` 用和 `ResourceWalk` 一樣的上限（深度 32、表單 10,000 次）加上 100,000 筆，碰到上限或有語法錯誤都回報 `TooComplex`；遮蔽後的檢查（B2-20）經由 `collect_alt_text` 逐頁呼叫它，任一頁出錯則記成未檢查完並繼續讀下一頁；
     - 拿掉與讀取走同樣的內容：頁面自己的內容串流，以及從那裡畫的 Form XObject（任何深度）。pattern、soft mask、Type 3 字形與註解外觀都不在內，MuPDF 的遮蔽本來就不改寫它們；
     - 測試在 fork 的 `tests/test_marked_content_alt_text.rs`（三個鍵、`DP`、其他鍵留著、`#54` 跳脫的鍵名、具名屬性不動、兩層表單、單一遮蔽註解、沒開選項的負向對照、讀取的上限與循環，以及兩邊走法可能分歧的樣本：表單畫兩次、在空的剪裁區裡、沒畫、在關掉的圖層裡、沒有自己資源的表單再畫表單，存檔後檔案裡留下替代文字的，正好是讀取讀得到的）。畫自己的表單會讓 MuPDF 的遮蔽以 `exception stack overflow!` 失敗（有沒有開選項都一樣，上游原本的行為），測試也記下來；這個 repo 的 `crates/pdf_worker/tests/redaction_alt_text_poc.rs` 的 A1a、A1b、A1c、A3、A6 確認 worker 遮蔽存檔之後檔案裡沒有這些替代文字。
+  - 字型名稱（#858）：`Font::name()` 原本以 `CStr::to_str().unwrap()` 讀 MuPDF 的字型名稱，名稱不是 UTF-8 就 panic。MuPDF 把 PDF 字型的 `/BaseFont` 原樣複製進 `char name[32]`，舊的中文檔案常用 Big5 或 GBK 寫名稱，31 bytes 的上限也可能切在一個字中間。現在 `name()` 把這些位元組換成 U+FFFD，回傳 `Cow<str>`；新增的 `name_bytes()` 給 MuPDF 留下的原始位元組，比對字型時用它（`crates/pdf_worker/src/engine/edit_text.rs`）。測試在 fork 的 `src/font.rs`（切在字中間的名稱）與這個 repo 的 `edit_text.rs`（Big5 名稱、切在字中間的名稱）。
 - **已移除的建置期修補**：OpenJPEG（#539）與 lcms2（#562）的修正已經在 1.28.6 內附的版本裡，建置期修補已經拿掉。
 - **舊分支保留**：`v0.8.0-bundled-fixes`（`1989036c0019c1b7f23ccf075024e3997a66c1bc`）保留不動。
-- 根目錄與 `fuzz/` 的 `Cargo.toml` 以 `[patch.crates-io]` 指向同一個 `rev`（`1b803e42afb4b2818fac2bbbc46b0bfbf8790a93`），`deny.toml` 的 `allow-git` 允許此 repository。
+- 根目錄與 `fuzz/` 的 `Cargo.toml` 以 `[patch.crates-io]` 指向同一個 `rev`（`3add151ab69942749e794e46358a02f8d34a2f45`），`deny.toml` 的 `allow-git` 允許此 repository。
 - **什麼時候可以拿掉 fork**：MuPDF 內附的 Tesseract 到 5.5.4 以上時，Tesseract 的修補與上面的檢查都拿掉；MuPDF 內附的 FreeType 到 2.15.0 以上時，FreeType 的修補拿掉；crates.io 上的 `mupdf`、`mupdf-sys` 也帶了這樣的 MuPDF 時，在升級的 PR 裡刪除兩個 `Cargo.toml` 的 `[patch.crates-io]` 與 `deny.toml` 的 `allow-git`，這一節改回 crates.io。
   - fork 也以 `FZ_ENABLE_MD=0` 關掉 Markdown 讀取器（#572）：crates.io 的 `mupdf-sys` 也要能關掉它，才能拿掉 fork，否則 `markdown_reader_is_compiled_out` 會失敗。
   - 文字擷取的修補（#628、#629、#638、#678）也要上游修好才能拿掉，否則 `crates/pdf_worker/tests/text.rs` 的 `text_that_is_drawn_and_clipped_comes_out_once`、`a_text_object_that_clips_and_then_draws_keeps_its_clip`、`a_clipped_glyph_that_stands_for_two_letters_gives_both` 與 `glyph_names_give_the_characters_they_stand_for` 會失敗。
