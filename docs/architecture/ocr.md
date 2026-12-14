@@ -78,7 +78,7 @@ sequenceDiagram
 
 ## 結果放在哪裡
 
-只在該文件的 worker 的記憶體中（`PdfDocument` 的 `OcrPages`）；不寫進 PDF、不進最近開啟的檔案或復原日誌，關閉文件就丟棄（ADR 0015）。唯一例外（[ADR 0037](../adr/0037-scan-edit-writes-recognised-text.md)）：使用者在只有記憶體 OCR 文字的掃描頁套用「編輯文字」時，主行程以 `GetOcrPageText` 取回該頁辨識行並隨該筆 `Edit::EditTextLine` 存入編輯歷史與復原日誌（使復原、重做與當機還原可確定性重播），套用時將該頁其餘水平辨識行寫成 `3 Tr` 隱形文字層並清除該頁記憶體中的 OCR 結果，存檔後才會寫進檔案。
+只在該文件的 worker 的記憶體中（`PdfDocument` 的 `OcrPages`）；不寫進 PDF、不進最近開啟的檔案或復原日誌，關閉文件就丟棄（ADR 0015）。唯一例外（[ADR 0037](../adr/0037-scan-edit-writes-recognised-text.md)）：使用者在只有記憶體 OCR 文字的掃描頁套用「編輯文字」時，主行程以 `GetOcrPageText` 取回該頁辨識行並隨該筆 `Edit::EditTextLine` 存入編輯歷史與復原日誌（使復原、重做與當機還原可確定性重播），套用時將該頁其餘可寫入方向（左到右橫書與上到下直書）的辨識行寫成 `3 Tr` 隱形文字層並清除該頁記憶體中的 OCR 結果，存檔後才會寫進檔案。
 
 - **以頁面物件的編號為鍵**，不是頁碼：頁面會被刪除、移動、插入，辨識出的文字跟著頁面走。刪除與新插入的頁面清掉它的鍵。
 - **轉動頁面**（`RotatePages`）清掉那些頁面的結果（它們是以轉動前的樣子辨識的），並換新的 `epoch`：正在辨識的結果到了也丟掉，因為 `epoch` 不同。
@@ -103,17 +103,17 @@ Tesseract 與 Leptonica 隨 `mupdf-sys` 建置，版本由 fork 的 `mupdf` =0.8
 
 ## 已知限制
 
-- 直書的文字需要 `*_vert` 的語言資料（匯入後可以用）；「另存為可搜尋的 PDF」不寫入直排文字層。沒有偵測頁面方向，轉了 90 度的掃描檔要先轉正再辨識（轉動頁面會重新辨識）。
+- 直書的文字需要 `*_vert` 的語言資料（匯入後可以用）；上到下的直書行（±45° 內）與左到右的橫書行都會寫進文字層，其他方向（右到左、下到上、斜向）不寫入。沒有偵測頁面方向，轉了 90 度的掃描檔要先轉正再辨識（轉動頁面會重新辨識）。
 - 一次只用一種語言；繁體中文的資料也認得英文與數字，英文的資料不認得中文。
 - 搜尋「PDF閱讀器」找不到辨識結果「PDF 閱讀器」：中日韓字元與英文字母之間有沒有空白，辨識無從得知，依空隙大小猜。
 - 字元外框只是估計，選取時的標示邊緣可能差幾個像素。
 
 ## 另存為可搜尋的 PDF（B4-08，#416）
 
-決定見 [ADR 0028](../adr/0028-searchable-pdf-text-layer.md)。把已經在 worker 記憶體（`OcrPages`）中辨識好的掃描頁文字寫成隱藏文字層，整份重寫為新副本，不修改原檔，副本也不自動開啟或不加入最近開啟的檔案。
+決定見 [ADR 0028](../adr/0028-searchable-pdf-text-layer.md) 與 [ADR 0039](../adr/0039-vertical-ocr-text-layer.md)（選項 A）。把已經在 worker 記憶體（`OcrPages`）中辨識好的掃描頁文字寫成隱藏文字層，整份重寫為新副本，不修改原檔，副本也不自動開啟或不加入最近開啟的檔案。
 
 - **字型**：使用 Tesseract `src/api/pdf_ttf.h` 的 573 位元組空白 TrueType 字型 `GlyphLessFont`（Apache-2.0），整份文件只嵌入一次，建為 Type0（`Identity-H`）搭配 CIDFontType2（`/DW 1000`）與 `ToUnicode` CMap（每段 `bfrange` 最多 256 個字碼且不跨低位元組邊界，每個 `beginbfrange` 區塊最多 100 筆，符合 PDF 32000-1 §9.10.3）。
-- **混合排版**：每一行水平文字以統一字級（`Tf`）與基線放置，詞與詞之間顯式寫出 U+0020 空白，逐字以水平縮放（`Tz`）對齊 OCR 字元寬度；超出基本多文種平面（`> U+FFFF`）的字元以 `/Span << /ActualText <FEFF…> >> BDC … EMC` 包覆 UTF-16 代理對輸出。直排文字行略過不寫，單頁字數維持 `MAX_PAGE_TEXT_CHARS` 上限。
+- **混合排版與方向規則**：每一行以統一字級（`Tf`）與基線放置，詞與詞之間顯式寫出 U+0020 空白，逐字以縮放（`Tz`）對齊 OCR 字元寬度；超出基本多文種平面（`> U+FFFF`）的字元以 `/Span << /ActualText <FEFF…> >> BDC … EMC` 包覆 UTF-16 代理對輸出。只寫入左到右的橫書與上到下的直書（`ul → ur` 各自在 ±45° 內，直書依 ADR 0039 選項 A 沿直行旋轉為橫書文字矩陣並保持原本字序，共用同一個 `GlyphLessFont`）；右到左、下到上、斜向（含 45° 邊界）與退化的四邊形略過不寫，避免反向或錯切的辨識行打亂閱讀與複製順序。單頁字數維持 `MAX_PAGE_TEXT_CHARS` 上限。
 - **頁面內容與座標**：原頁面內容串流以 `q … Q` 包覆後再附加 `3 Tr`（不可見）文字串流，確保原內容未配對的 `cm`／狀態不污染文字層；座標以 `page_to_pdf`（MuPDF `page_ctm` 的反矩陣）從頁面座標轉回 PDF 使用者空間，正確處理 `/Rotate` 與非原點 `MediaBox`/`CropBox`。原本就有文字的頁面完全不修改。
 - **請求與命令**：worker 新增 `WorkerRequest::SearchableCopy` / `WorkerResponse::Searchable`；主行程新增 `searchable_copy` Tauri 命令（預設檔名 `<檔名>（可搜尋）.pdf`、拒絕覆寫原檔、拒絕加密與已簽章文件且不寫出檔案、保留機敏文件識別碼）。前端透過「⋯」選單「另存為可搜尋的 PDF…」開啟專用對話框，重用既有排程器完成辨識後呼叫 `searchable_copy` 並列出略過的頁面與原因。
 - **批次處理**（B8-03，#833）：批次處理的 `BatchOperation::SearchableCopy` 對每個檔案重用與單一文件相同的 `OcrPage`、`OcrLoad`、`OcrPoll`、`OcrStop` 與 `SearchableCopy` 請求，細節與准入規則見 [batch.md](batch.md#辨識文字並另存為可搜尋的-pdfb8-03)。

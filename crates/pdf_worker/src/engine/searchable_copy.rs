@@ -8,10 +8,12 @@
 //!   Type0 / CIDFontType2 / Identity-H font with a 65,536-entry `CIDToGIDMap` (all mapped to GID 1)
 //!   and a PDF 32000-1 §9.10.3 compliant `ToUnicode` CMap (256 codes per `bfrange`, at most 100
 //!   entries per `beginbfrange` block).
-//! - Layout (ADR 0028 hybrid): one font size and one baseline per horizontal line, explicit U+0020
-//!   spaces between words, and per-character horizontal positioning via `Tz` (re-synced with `Tm`
-//!   only if drift exceeds 0.25 pt). Non-BMP characters (> U+FFFF) are encoded as UTF-16 surrogate
-//!   pairs wrapped in `/Span << /ActualText <FEFF...> >> BDC ... EMC`.
+//! - Layout (ADR 0028 hybrid, extended by ADR 0039 Option A): one font size and one baseline
+//!   per writable line (left-to-right horizontal or top-to-bottom vertical, written as rotated
+//!   horizontal text along the vertical column), explicit U+0020 spaces between words, and
+//!   per-character positioning along the line via `Tz` (re-synced with `Tm` only if drift exceeds
+//!   0.25 pt). Non-BMP characters (> U+FFFF) are encoded as UTF-16 surrogate pairs wrapped in
+//!   `/Span << /ActualText <FEFF...> >> BDC ... EMC`.
 //! - Isolation: each modified page's original content streams are enclosed in `[q, ..., Q]` before
 //!   appending `BT 3 Tr ... ET`, and coordinates are mapped from MuPDF page space into PDF user
 //!   space via [`PdfDocument::page_to_pdf`] (handling `/Rotate` and non-zero MediaBox/CropBox).
@@ -21,7 +23,7 @@ use std::io::Write;
 
 use ipc_contract::limits::MAX_PAGE_TEXT_CHARS;
 use ipc_contract::types::{
-    PageText as TextLayer, SearchableSkipReason, SearchableSkippedPage, TextLine,
+    PageText as TextLayer, Quad, SearchableSkipReason, SearchableSkippedPage, TextLine,
 };
 use mupdf::pdf::{PdfDocument as MuPdfDocument, PdfObject, PdfWriteOptions};
 use mupdf::{Buffer, Matrix};
@@ -185,19 +187,48 @@ pub(super) fn write_glyphless_font(doc: &mut MuPdfDocument) -> Result<PdfObject,
     Ok(doc.add_object(&type0)?)
 }
 
-/// Returns true when `line` runs horizontally left-to-right (within ±45° of horizontal).
-/// Vertical lines (e.g. from `*_vert` traineddata) are skipped per ADR 0028 Decision 2.
-fn is_horizontal_line(line: &TextLine) -> bool {
-    let dx = line.quad.ur.x - line.quad.ul.x;
-    let dy = line.quad.ur.y - line.quad.ul.y;
-    dx.is_finite() && dy.is_finite() && dx > dy.abs()
+/// Returns `(dx, dy, line_len, up_dx, up_dy, line_height)` when all four corners of `q` are
+/// finite and both length and height exceed `1e-4` pt (i.e. not a degenerate quad).
+fn quad_dimensions(q: &Quad) -> Option<(f32, f32, f32, f32, f32, f32)> {
+    if ![
+        q.ul.x, q.ul.y, q.ur.x, q.ur.y, q.ll.x, q.ll.y, q.lr.x, q.lr.y,
+    ]
+    .iter()
+    .all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let dx = q.ur.x - q.ul.x;
+    let dy = q.ur.y - q.ul.y;
+    let line_len = dx.hypot(dy);
+    let up_dx = q.ul.x - q.ll.x;
+    let up_dy = q.ul.y - q.ll.y;
+    let line_height = up_dx.hypot(up_dy);
+    (line_len > 1e-4 && line_len.is_finite() && line_height > 1e-4 && line_height.is_finite())
+        .then_some((dx, dy, line_len, up_dx, up_dy, line_height))
+}
+
+/// Returns true when `line` has a valid, non-degenerate quad running horizontally left-to-right
+/// (`dx > |dy|`, within ±45° of `+x`) or vertically top-to-bottom (`dy > |dx|`, within ±45° of
+/// downward `+y` in page space), per ADR 0028 and ADR 0039 Option A.
+///
+/// Right-to-left, bottom-to-top, and diagonal lines (including exact ±45°/±135°) are skipped
+/// because inverted or mis-segmented OCR runs would emit text backwards or upside-down and
+/// scramble reading/copy order. Degenerate quads (zero length, zero height, or non-finite
+/// coordinates) are always skipped to avoid singular `Tm` matrices.
+fn is_writable_line(line: &TextLine) -> bool {
+    let Some((dx, dy, ..)) = quad_dimensions(&line.quad) else {
+        return false;
+    };
+    dx > dy.abs() || dy > dx.abs()
 }
 
 /// Builds the invisible text layer content stream (`BT 3 Tr ... ET`) for one page using the
-/// ADR 0028 hybrid layout: one font size and one baseline per horizontal line, explicit U+0020
-/// spaces between words, and per-character horizontal positioning via `Tz`.
+/// ADR 0028 hybrid layout (extended to vertical lines via ADR 0039 Option A): one font size and
+/// one baseline per writable line, explicit U+0020 spaces between words, and per-character
+/// positioning along the writing direction via `Tz`.
 ///
-/// Returns `None` if no writable horizontal characters exist.
+/// Returns `None` if no writable characters exist.
 pub(super) fn build_page_text_stream(
     lines: &[TextLine],
     inverse: &Matrix,
@@ -211,7 +242,7 @@ pub(super) fn build_page_text_stream(
         if chars_written >= max_chars {
             break;
         }
-        if !is_horizontal_line(line) {
+        if !is_writable_line(line) {
             continue;
         }
         let char_count = line.text.chars().count();
@@ -220,20 +251,10 @@ pub(super) fn build_page_text_stream(
         }
 
         let q = &line.quad;
-        let dx = q.ur.x - q.ul.x;
-        let dy = q.ur.y - q.ul.y;
-        let line_len = dx.hypot(dy);
-        if !(line_len > 1e-4 && line_len.is_finite()) {
+        let Some((dx, dy, line_len, up_dx, up_dy, line_height)) = quad_dimensions(q) else {
             continue;
-        }
+        };
         let (ux, uy) = (dx / line_len, dy / line_len);
-
-        let up_dx = q.ul.x - q.ll.x;
-        let up_dy = q.ul.y - q.ll.y;
-        let line_height = up_dx.hypot(up_dy);
-        if !(line_height > 1e-4 && line_height.is_finite()) {
-            continue;
-        }
         let (up_x, up_y) = (up_dx / line_height, up_dy / line_height);
         let fontsize = line_height.max(0.5);
 
@@ -1129,7 +1150,7 @@ mod tests {
     }
 
     #[test]
-    fn vertical_lines_are_skipped_and_skip_reasons_are_reported() {
+    fn unwritable_directions_are_skipped_and_skip_reasons_are_reported() {
         let mut pdf = MuPdfDocument::new();
         let mut white =
             Pixmap::new_with_w_h(&Colorspace::device_gray(), 40, 40, false).expect("pixmap");
@@ -1159,10 +1180,10 @@ mod tests {
         pdf.write_to(&mut bytes).expect("write");
         let mut doc = PdfDocument::from_bytes(&bytes).expect("open");
 
-        // Page 0: vertical line only -> NoText
-        let mut vert = TextLayerBuilder::new(100);
-        vert.push_line("直書字".chars().enumerate().map(|(i, c)| {
-            let y = 50.0 + i as f32 * 14.0;
+        // Page 0: bottom-to-top vertical line only (not writable) -> NoText
+        let mut btt = TextLayerBuilder::new(100);
+        btt.push_line("下到上".chars().enumerate().map(|(i, c)| {
+            let y = 200.0 - i as f32 * 14.0;
             (
                 c,
                 Quad {
@@ -1179,7 +1200,7 @@ mod tests {
                 },
             )
         }));
-        doc.ocr_set_text_for_test(0, vert.finish());
+        doc.ocr_set_text_for_test(0, btt.finish());
 
         // Page 1: empty OCR result -> NoText
         doc.ocr_set_text_for_test(
@@ -1261,5 +1282,129 @@ mod tests {
             Some(id),
             "sensitive document identifier must survive in searchable copy"
         );
+    }
+
+    #[test]
+    fn direction_checks_allow_ltr_and_ttb_within_45_deg_and_skip_others_and_degenerate() {
+        let writes = |line: &TextLine| {
+            let stream_ok =
+                build_page_text_stream(std::slice::from_ref(line), &Matrix::IDENTITY, "F")
+                    .is_some();
+            assert_eq!(is_writable_line(line), stream_ok);
+            stream_ok
+        };
+        let line_with_quad = |text: &str, quad: Quad| TextLine {
+            text: text.to_owned(),
+            quad,
+            edges: vec![0.0, 20.0],
+        };
+        // Angle in degrees from page +x (rightward), clockwise toward +y (downward).
+        let rotated_line = |text: &str, angle_deg: f32| {
+            let rad = angle_deg.to_radians();
+            let (ux, uy) = (rad.cos(), rad.sin());
+            let (dx, dy) = (-uy, ux);
+            let len = 20.0;
+            let h = 14.0;
+            let ul = Point { x: 100.0, y: 100.0 };
+            let ur = Point {
+                x: ul.x + ux * len,
+                y: ul.y + uy * len,
+            };
+            let ll = Point {
+                x: ul.x + dx * h,
+                y: ul.y + dy * h,
+            };
+            let lr = Point {
+                x: ur.x + dx * h,
+                y: ur.y + dy * h,
+            };
+            line_with_quad(text, Quad { ul, ur, ll, lr })
+        };
+
+        // Writable: horizontal LTR (0°, ±44°) and vertical TTB (90°, ±44° from downward = 46°/134°).
+        for (label, angle) in [
+            ("horizontal 0°", 0.0),
+            ("horizontal +44°", 44.0),
+            ("horizontal -44°", -44.0),
+            ("vertical 90°", 90.0),
+            ("vertical -44° from +y (46°)", 46.0),
+            ("vertical +44° from +y (134°)", 134.0),
+        ] {
+            assert!(
+                writes(&rotated_line("A", angle)),
+                "{label} must be writable"
+            );
+        }
+
+        // Unwritable boundaries (±46° outside writable sectors), RTL, BTT, and exact 45° diagonals.
+        for (label, angle) in [
+            ("horizontal -46°", -46.0),
+            ("vertical +46° from +y (136°)", 136.0),
+            ("right-to-left 180°", 180.0),
+            ("bottom-to-top -90°", -90.0),
+        ] {
+            assert!(
+                !writes(&rotated_line("A", angle)),
+                "{label} must be skipped"
+            );
+        }
+        for (label, dx, dy, ux, uy) in [
+            ("exact +45°", 20.0, 20.0, -10.0, 10.0),
+            ("exact -45°", 20.0, -20.0, 10.0, 10.0),
+            ("exact +135°", -20.0, 20.0, -10.0, -10.0),
+        ] {
+            let ul = Point { x: 100.0, y: 100.0 };
+            let quad = Quad {
+                ul,
+                ur: Point {
+                    x: ul.x + dx,
+                    y: ul.y + dy,
+                },
+                ll: Point {
+                    x: ul.x + ux,
+                    y: ul.y + uy,
+                },
+                lr: Point {
+                    x: ul.x + dx + ux,
+                    y: ul.y + dy + uy,
+                },
+            };
+            assert!(
+                !writes(&line_with_quad("A", quad)),
+                "{label} must be skipped"
+            );
+        }
+
+        // Degenerate quads: zero length, zero height, and non-finite coordinates.
+        let zero_len = line_with_quad(
+            "A",
+            Quad {
+                ul: Point { x: 100.0, y: 100.0 },
+                ur: Point { x: 100.0, y: 100.0 },
+                ll: Point { x: 100.0, y: 114.0 },
+                lr: Point { x: 100.0, y: 114.0 },
+            },
+        );
+        assert!(!writes(&zero_len), "zero-length quad must be skipped");
+
+        let zero_height = line_with_quad(
+            "A",
+            Quad {
+                ul: Point { x: 100.0, y: 100.0 },
+                ur: Point { x: 120.0, y: 100.0 },
+                ll: Point { x: 100.0, y: 100.0 },
+                lr: Point { x: 120.0, y: 100.0 },
+            },
+        );
+        assert!(!writes(&zero_height), "zero-height quad must be skipped");
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut q = rotated_line("A", 90.0).quad;
+            q.lr.x = bad;
+            assert!(
+                !writes(&line_with_quad("A", q)),
+                "non-finite quad ({bad}) must be skipped"
+            );
+        }
     }
 }
