@@ -127,7 +127,8 @@ pub fn run() {
             app.state::<ExplorerCreate>().enqueue(launch.create_from);
             show_window(app);
         }))
-        .manage(Documents::new(worker))
+        .manage(Documents::new(worker.clone()))
+        .manage(scan::ScanManager::new_wia(worker))
         .manage(OpenEvents::default())
         .manage(ExplorerCreate::new())
         .manage(capture::CaptureGuard::default())
@@ -262,6 +263,14 @@ pub fn run() {
             commands::pause_speech,
             commands::resume_speech,
             commands::stop_speech,
+            commands::scan_list_devices,
+            commands::scan_start,
+            commands::scan_cancel,
+            commands::scan_remove_page,
+            commands::scan_rotate_page,
+            commands::scan_move_page,
+            commands::scan_create_pdf,
+            commands::scan_close_session,
         ])
         .on_window_event(commands::on_window_event)
         .setup(move |app| {

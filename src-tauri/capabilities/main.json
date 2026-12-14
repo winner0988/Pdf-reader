@@ -122,6 +122,14 @@
     "allow-speak-text",
     "allow-pause-speech",
     "allow-resume-speech",
-    "allow-stop-speech"
+    "allow-stop-speech",
+    "allow-scan-list-devices",
+    "allow-scan-start",
+    "allow-scan-cancel",
+    "allow-scan-remove-page",
+    "allow-scan-rotate-page",
+    "allow-scan-move-page",
+    "allow-scan-create-pdf",
+    "allow-scan-close-session"
   ]
 }

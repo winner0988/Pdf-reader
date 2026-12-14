@@ -52,6 +52,7 @@ impl BufferBudget {
         }
     }
 
+    #[cfg(test)]
     pub fn used(&self) -> usize {
         self.used.load(Ordering::Acquire)
     }
@@ -63,6 +64,7 @@ impl BufferBudget {
         }
     }
 
+    #[cfg(test)]
     pub fn try_reserve(self: &Arc<Self>, bytes: usize) -> Option<BufferReservation> {
         let mut res = self.empty_reservation();
         if self.try_grow(&mut res, bytes) {

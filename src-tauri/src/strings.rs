@@ -81,6 +81,8 @@ pub struct Strings {
     pub create_pdf_dialog_title: &'static str,
     pub create_pdf_same_file_title: &'static str,
     pub create_pdf_same_file_message: &'static str,
+    pub scan_save_dialog_title: &'static str,
+    pub scan_default_file_name: &'static str,
 
     pub merge_sources_dialog_title: &'static str,
     pub merge_save_dialog_title: &'static str,
@@ -703,6 +705,8 @@ pub static ZH_TW: Strings = Strings {
     create_pdf_dialog_title: "建立 PDF：選擇 PDF 的位置",
     create_pdf_same_file_title: "請選擇其他檔案",
     create_pdf_same_file_message: "建立 PDF 不會改動原本的檔案。請選擇原檔以外的位置或檔名。",
+    scan_save_dialog_title: "從掃描器建立 PDF：選擇 PDF 的位置",
+    scan_default_file_name: "掃描.pdf",
 
     merge_sources_dialog_title: "合併多個 PDF：選擇要加入的 PDF",
     merge_save_dialog_title: "合併多個 PDF：選擇儲存位置",
@@ -936,6 +940,8 @@ pub static EN: Strings = Strings {
     create_pdf_dialog_title: "Create PDF: Choose Destination for PDF",
     create_pdf_same_file_title: "Please Choose Another File",
     create_pdf_same_file_message: "Creating a PDF does not modify the source files. Please choose a different location or filename.",
+    scan_save_dialog_title: "Create PDF from Scanner: Choose Destination",
+    scan_default_file_name: "scanned.pdf",
 
     merge_sources_dialog_title: "Merge PDFs: Select PDF Files",
     merge_save_dialog_title: "Merge PDFs: Choose Save Location",
@@ -1249,6 +1255,8 @@ mod tests {
             ("create_svg_filter_name", s.create_svg_filter_name),
             ("create_office_filter_name", s.create_office_filter_name),
             ("create_pdf_dialog_title", s.create_pdf_dialog_title),
+            ("scan_save_dialog_title", s.scan_save_dialog_title),
+            ("scan_default_file_name", s.scan_default_file_name),
             ("create_pdf_same_file_title", s.create_pdf_same_file_title),
             (
                 "create_pdf_same_file_message",

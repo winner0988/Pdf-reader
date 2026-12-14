@@ -125,6 +125,14 @@
     { "id": "allow-speak-text", "reason": "B6-14, #599: synthesize plain text in memory with an installed offline Windows voice (never SSML, never URIs or files) and stream UTF-16 word boundaries on a channel" },
     { "id": "allow-pause-speech", "reason": "B6-14, #599: pause active read-aloud playback in the main process" },
     { "id": "allow-resume-speech", "reason": "B6-14, #599: resume paused read-aloud playback in the main process" },
-    { "id": "allow-stop-speech", "reason": "B6-14, #599: stop active read-aloud playback in the main process" }
+    { "id": "allow-stop-speech", "reason": "B6-14, #599: stop active read-aloud playback in the main process" },
+    { "id": "allow-scan-list-devices", "reason": "B7-07, #689, ADR 0031: list available WIA 2.0 scanners and their capabilities (opaque ids, cleaned names, transport classification; no paths)" },
+    { "id": "allow-scan-start", "reason": "B7-07, #689, ADR 0031: start scanning pages via WIA 2.0 into bounded in-memory IStream (64 MiB/page, 256 MiB buffer) decoded by a dedicated sandboxed worker; no paths" },
+    { "id": "allow-scan-cancel", "reason": "B7-07, #689, ADR 0031: cancel an active WIA transfer immediately and discard late results; no arguments" },
+    { "id": "allow-scan-remove-page", "reason": "B7-07, #689, ADR 0031: remove one scanned page by id from the active scan session and free its memory" },
+    { "id": "allow-scan-rotate-page", "reason": "B7-07, #689, ADR 0031: rotate one scanned page by id in the active scan session" },
+    { "id": "allow-scan-move-page", "reason": "B7-07, #689, ADR 0031: reorder one scanned page by id in the active scan session" },
+    { "id": "allow-scan-create-pdf", "reason": "B7-07, #689, ADR 0031: save assembled scanned pages as a new PDF via the main process save dialog and dedicated sandboxed worker, then open in a new tab; paths stay in the main process" },
+    { "id": "allow-scan-close-session", "reason": "B7-07, #689, ADR 0031: cancel any active scan, discard all scanned pages, and terminate the dedicated scan worker; no arguments" }
   ]
 }

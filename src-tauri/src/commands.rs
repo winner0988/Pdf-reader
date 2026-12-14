@@ -24,13 +24,15 @@ use ipc_contract::types::{
     OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksCopyArgs, PageText,
     PagesSource, Password, PersonalDataMatches, PrepareSignatureStampArgs, PrepareTextBoxArgs,
     PreparedTextBox, RecentFile, RecentId, RedactionSummary, RememberedPasswords,
-    RemoteAddressArgs, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, RequestId, SanitizeArgs,
-    SanitizeResult, SaveAttachmentResult, SaveResult, SearchArgs, SearchEvent, SearchableCopyArgs,
-    SearchableCopyResult, SensitiveArgs, SensitiveFile, SensitiveId, Settings, SignArgs, SignCheck,
-    SignResult, SignatureImage, SignatureImageArgs, SignatureReport, SigningFile, SigningFileKey,
-    SigningKey, SigningStoreKey, SpeakArgs, SpeechEvent, SpeechVoice, StampImageInfo,
-    StoreCertificate, TabId, TextBoxInfo, TextIndexStatus, ToggleLayerArgs, UndoArgs, UnlockArgs,
-    UnlockOutcome, UnlockSourceArgs, UpdateCheck, WatermarkContent, XfdfOutcome,
+    RemoteAddressArgs, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, RequestId, Rotation,
+    SanitizeArgs, SanitizeResult, SaveAttachmentResult, SaveResult, ScanCreateResult, ScanEvent,
+    ScanListResult, ScanPageMoveArgs, ScanPageRemoveArgs, ScanPageRotateArgs, ScanStartArgs,
+    SearchArgs, SearchEvent, SearchableCopyArgs, SearchableCopyResult, SensitiveArgs,
+    SensitiveFile, SensitiveId, Settings, SignArgs, SignCheck, SignResult, SignatureImage,
+    SignatureImageArgs, SignatureReport, SigningFile, SigningFileKey, SigningKey, SigningStoreKey,
+    SpeakArgs, SpeechEvent, SpeechVoice, StampImageInfo, StoreCertificate, TabId, TextBoxInfo,
+    TextIndexStatus, ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockOutcome, UnlockSourceArgs,
+    UpdateCheck, WatermarkContent, XfdfOutcome,
 };
 use ipc_contract::validate::{Validate, check_clipboard_text, check_page_index};
 use tauri::ipc::{Channel, Response};
@@ -52,6 +54,7 @@ use crate::merge_pdfs::{self, MergeManager};
 use crate::ocr::Ocr;
 use crate::recent::RecentFiles;
 use crate::render::Renderer;
+use crate::scan::ScanManager;
 use crate::search::{self, Searches};
 use crate::sensitive::SensitiveFiles;
 use crate::settings::SettingsStore;
@@ -2699,6 +2702,109 @@ pub async fn cancel_merge_pdfs(app: AppHandle) -> Result<(), IpcError> {
     .await
 }
 
+/// Lists available WIA 2.0 scanners and their capabilities (B7-07, #689, ADR 0031).
+#[tauri::command]
+pub async fn scan_list_devices(app: AppHandle) -> Result<ScanListResult, IpcError> {
+    blocking(move || Ok(app.state::<ScanManager>().list_devices())).await
+}
+
+/// Starts scanning from a WIA scanner and streams progress, worker-decoded thumbnails, and errors
+/// on `on_event` (B7-07, #689, ADR 0031). Never takes file paths.
+#[tauri::command]
+pub async fn scan_start(
+    app: AppHandle,
+    args: ScanStartArgs,
+    on_event: Channel<ScanEvent>,
+) -> Result<(), IpcError> {
+    blocking(move || {
+        app.state::<ScanManager>().start_scan(args, &|event| {
+            let _ = on_event.send(event);
+        })
+    })
+    .await
+}
+
+/// Cancels an active scan immediately without waiting for hardware `Download()` to finish
+/// (B7-07, #689, ADR 0031). Already-scanned pages remain in the session.
+#[tauri::command]
+pub async fn scan_cancel(app: AppHandle) -> Result<(), IpcError> {
+    blocking(move || {
+        app.state::<ScanManager>().cancel_scan();
+        Ok(())
+    })
+    .await
+}
+
+/// Removes one scanned page from the active scan session and frees its memory (B7-07, #689).
+#[tauri::command]
+pub async fn scan_remove_page(
+    app: AppHandle,
+    args: ScanPageRemoveArgs,
+) -> Result<(), IpcError> {
+    blocking(move || app.state::<ScanManager>().remove_page(args)).await
+}
+
+/// Rotates one scanned page in the active scan session and returns its new rotation (B7-07, #689).
+#[tauri::command]
+pub async fn scan_rotate_page(
+    app: AppHandle,
+    args: ScanPageRotateArgs,
+) -> Result<Rotation, IpcError> {
+    blocking(move || app.state::<ScanManager>().rotate_page(args)).await
+}
+
+/// Moves one scanned page to `args.to_index` in the active scan session (B7-07, #689).
+#[tauri::command]
+pub async fn scan_move_page(app: AppHandle, args: ScanPageMoveArgs) -> Result<(), IpcError> {
+    blocking(move || app.state::<ScanManager>().move_page(args)).await
+}
+
+/// Shows the system Save dialog, writes the assembled scanned PDF through the dedicated sandboxed
+/// scan worker, opens the new PDF in a tab, and closes the scan session (B7-07, #689, ADR 0031).
+/// Returns `None` if the user cancels the Save dialog (keeping scanned pages in the session).
+#[tauri::command]
+pub async fn scan_create_pdf(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<Option<ScanCreateResult>, IpcError> {
+    let has_pages = {
+        let app = app.clone();
+        blocking(move || app.state::<ScanManager>().has_pages()).await?
+    };
+    if !has_pages {
+        return Err(IpcError {
+            code: ErrorCode::InvalidArgument,
+            message: "no scanned pages".to_owned(),
+        });
+    }
+    let ui_strings = *app.state::<&'static crate::strings::Strings>();
+    let Some(destination) = file_dialog::save_scanned_pdf_file(
+        &window,
+        ui_strings.scan_default_file_name.to_owned(),
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let created = {
+        let (app, destination) = (app.clone(), destination.clone());
+        blocking(move || app.state::<ScanManager>().create_pdf(&destination)).await?
+    };
+    open_paths(&app, vec![destination]);
+    Ok(Some(created))
+}
+
+/// Cancels any active scan, discards all scanned pages, and terminates the dedicated scan worker
+/// (B7-07, #689, ADR 0031).
+#[tauri::command]
+pub async fn scan_close_session(app: AppHandle) -> Result<(), IpcError> {
+    blocking(move || {
+        app.state::<ScanManager>().close_session();
+        Ok(())
+    })
+    .await
+}
+
 /// Asks for a picture (PNG or JPEG) in the system's open dialog and makes it into what a stamp
 /// of `doc` is made of (B2-08, docs/architecture/annotations.md). The path stays in the main
 /// process: the file is opened here, read-only, and the document's worker, which keeps only its
@@ -3086,6 +3192,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     if matches!(event, WindowEvent::Destroyed) {
         app.state::<SpeechService>().stop();
         app.state::<MergeManager>().cancel();
+        app.state::<ScanManager>().close_session();
         return;
     }
     if let WindowEvent::CloseRequested { api, .. } = event {
