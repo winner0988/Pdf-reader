@@ -2962,15 +2962,36 @@ def fast_scan_jpeg_with_exif(width: int, height: int, dpi: int) -> bytes:
     return bytes(out)
 
 
-def scan_tiff_deflate(width: int, height: int, dpi: int) -> bytes:
-    """A big-endian RGB TIFF at `dpi` using Deflate compression (tag 259 = 8) with private metadata
-    tags (Make, Model, Software, DateTime, Artist) that the scan worker must strip (#689)."""
-    # One solid light-gray row repeated `height` times compresses with zlib to ~25-100 KB even at 600 dpi.
-    row = bytes((235, 240, 245)) * width
-    compressor = zlib.compressobj(level=6)
-    chunks = [compressor.compress(row) for _ in range(height)]
-    chunks.append(compressor.flush())
-    strip_data = b"".join(chunks)
+def packbits_repeat_row(byte_val: int, count: int) -> bytes:
+    """Encodes a row of `count` identical bytes with TIFF PackBits (pure Python, identical across OSes)."""
+    out = bytearray()
+    rem = count
+    while rem >= 2:
+        run = min(rem, 128)
+        out.append((257 - run) & 0xFF)
+        out.append(byte_val)
+        rem -= run
+    if rem == 1:
+        out.append(0)
+        out.append(byte_val)
+    return bytes(out)
+
+
+def scan_tiff_packbits(width: int, height: int, dpi: int, monochrome: bool = False) -> bytes:
+    """A big-endian TIFF at `dpi` using deterministic pure-Python PackBits compression (tag 259 = 32773)
+    with private metadata tags (Make, Model, Software, DateTime, Artist) that the scan worker must strip (#689)."""
+    if monochrome:
+        row_bytes = (width + 7) // 8
+        strip_data = packbits_repeat_row(0xFF, row_bytes) * height
+        bps_entry = (0x0102, 3, 1, struct.pack(">H", 1))
+        photometric = 1  # BlackIsZero
+        spp = 1
+    else:
+        row_bytes = width * 3
+        strip_data = packbits_repeat_row(0xEC, row_bytes) * height
+        bps_entry = (0x0102, 3, 3, struct.pack(">HHH", 8, 8, 8))
+        photometric = 2  # RGB
+        spp = 3
 
     make = PRIVATE_MAKE.encode() + b"\x00"
     model = PRIVATE_MODEL.encode() + b"\x00"
@@ -2982,13 +3003,13 @@ def scan_tiff_deflate(width: int, height: int, dpi: int) -> bytes:
         entries = [
             (0x0100, 4, 1, struct.pack(">I", width)),               # ImageWidth
             (0x0101, 4, 1, struct.pack(">I", height)),              # ImageLength
-            (0x0102, 3, 3, struct.pack(">HHH", 8, 8, 8)),           # BitsPerSample
-            (0x0103, 3, 1, struct.pack(">H", 8)),                   # Compression = Adobe Deflate
-            (0x0106, 3, 1, struct.pack(">H", 2)),                   # PhotometricInterpretation = RGB
+            bps_entry,                                              # BitsPerSample
+            (0x0103, 3, 1, struct.pack(">H", 32773)),               # Compression = PackBits
+            (0x0106, 3, 1, struct.pack(">H", photometric)),         # PhotometricInterpretation
             (0x010F, 2, len(make), make),                           # Make (private)
             (0x0110, 2, len(model), model),                         # Model (private)
             (0x0111, 4, 1, struct.pack(">I", strip_offset)),        # StripOffsets
-            (0x0115, 3, 1, struct.pack(">H", 3)),                   # SamplesPerPixel
+            (0x0115, 3, 1, struct.pack(">H", spp)),                 # SamplesPerPixel
             (0x0116, 4, 1, struct.pack(">I", height)),              # RowsPerStrip
             (0x0117, 4, 1, struct.pack(">I", len(strip_data))),     # StripByteCounts
             (0x011A, 5, 1, rationals((dpi, 1))),                    # XResolution
@@ -4031,12 +4052,12 @@ IMAGE_SAMPLES = [
     ("images/scan-a4-600dpi-exif.jpg", lambda: fast_scan_jpeg_with_exif(4960, 7016, 600),
      f"A 4960 x 7016 (A4 at 600 dpi, ~34.8 MP) JPEG with JFIF 600 dpi and camera EXIF (#689).",
      "Becomes an A4 PDF page (~595 x 842 pt) within MAX_PIXELS (not blocked by MAX_RASTER_PIXELS) with no EXIF."),
-    ("images/scan-a4-300dpi.tif", lambda: scan_tiff_deflate(2480, 3508, 300),
-     f"A 2480 x 3508 (A4 at 300 dpi) Deflate-compressed RGB TIFF with private tags ('{PRIVATE_MAKE}', "
+    ("images/scan-a4-300dpi.tif", lambda: scan_tiff_packbits(2480, 3508, 300),
+     f"A 2480 x 3508 (A4 at 300 dpi) PackBits-compressed RGB TIFF with private tags ('{PRIVATE_MAKE}', "
      f"'{PRIVATE_AUTHOR_NAME}') (#689).",
      "Becomes an A4 PDF page (~595 x 842 pt), Flate-compressed, with no TIFF metadata or /Info."),
-    ("images/scan-a4-600dpi.tif", lambda: scan_tiff_deflate(4961, 7016, 600),
-     "A 4961 x 7016 (A4 at 600 dpi, ~34.8 MP) Deflate-compressed RGB TIFF with private tags (#689).",
+    ("images/scan-a4-600dpi.tif", lambda: scan_tiff_packbits(4961, 7016, 600, monochrome=True),
+     "A 4961 x 7016 (A4 at 600 dpi, ~34.8 MP) PackBits-compressed 1-bpp TIFF with private tags (#689).",
      "Becomes an A4 PDF page (~595 x 842 pt) without tripping MAX_RASTER_PIXELS, with no TIFF metadata."),
     ("images/scan-1bpp-300dpi.bmp", lambda: scan_bmp(600, 850, 1, 300),
      "A 600 x 850 1-bpp monochrome Windows BMP at 300 dpi (#689).",

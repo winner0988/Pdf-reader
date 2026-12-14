@@ -1495,18 +1495,18 @@
     {
       "path": "images/scan-a4-300dpi.tif",
       "category": "images",
-      "purpose": "A 2480 x 3508 (A4 at 300 dpi) Deflate-compressed RGB TIFF with private tags ('Canon', 'Jane Q. Private-Author') (#689).",
+      "purpose": "A 2480 x 3508 (A4 at 300 dpi) PackBits-compressed RGB TIFF with private tags ('Canon', 'Jane Q. Private-Author') (#689).",
       "expected": "Becomes an A4 PDF page (~595 x 842 pt), Flate-compressed, with no TIFF metadata or /Info.",
-      "bytes": 27054,
-      "sha256": "13883efe8a764a6de1c6efc9906b4400320138aad27ee2c546f1acbd73afd349"
+      "bytes": 414272,
+      "sha256": "ec4bbc583204d8ec1770e503e7076414b84bed1a7fde2b6cbd70632544fd71c8"
     },
     {
       "path": "images/scan-a4-600dpi.tif",
       "category": "images",
-      "purpose": "A 4961 x 7016 (A4 at 600 dpi, ~34.8 MP) Deflate-compressed RGB TIFF with private tags (#689).",
+      "purpose": "A 4961 x 7016 (A4 at 600 dpi, ~34.8 MP) PackBits-compressed 1-bpp TIFF with private tags (#689).",
       "expected": "Becomes an A4 PDF page (~595 x 842 pt) without tripping MAX_RASTER_PIXELS, with no TIFF metadata.",
-      "bytes": 104588,
-      "sha256": "ac35a7924f8f139cc1326802da6a5c1a6bc0bccfcdc8633ec2bd9148e9467522"
+      "bytes": 70482,
+      "sha256": "1437370114e30adc9891615459bc5d794d7f65db4c0a64793ad64e42c7c82073"
     },
     {
       "path": "images/scan-1bpp-300dpi.bmp",
