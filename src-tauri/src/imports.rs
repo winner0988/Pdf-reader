@@ -104,7 +104,9 @@ impl Imports {
         self.kept.retain(|entry| used.contains(&entry.id));
         let approx = approx_bytes_of(&items);
         let used_bytes: usize = self.kept.iter().map(|e| e.approx_bytes).sum();
-        if self.kept.len() >= MAX_IMPORTS || used_bytes.saturating_add(approx) > MAX_IMPORT_MEMORY_BYTES {
+        if self.kept.len() >= MAX_IMPORTS
+            || used_bytes.saturating_add(approx) > MAX_IMPORT_MEMORY_BYTES
+        {
             return Err(Full);
         }
         let id = AnnotationImportId(self.next);
@@ -120,7 +122,10 @@ impl Imports {
 
     /// The prepared imports referenced by `edits`, each once in first-use order: what a crash
     /// recovery journal keeps.
-    pub fn used_by<'a>(&'a self, edits: &[Edit]) -> Vec<(AnnotationImportId, &'a [PreparedXfdfAnnotation])> {
+    pub fn used_by<'a>(
+        &'a self,
+        edits: &[Edit],
+    ) -> Vec<(AnnotationImportId, &'a [PreparedXfdfAnnotation])> {
         let mut found: Vec<(AnnotationImportId, &[PreparedXfdfAnnotation])> = Vec::new();
         for id in edits.iter().filter_map(used_by) {
             if found.iter().all(|(seen, _)| *seen != id)
@@ -215,7 +220,7 @@ mod tests {
         let b = imports.add(sample_items(), 1, [&edit_a]).unwrap();
         assert!(imports.items(a).is_some());
         assert!(imports.items(b).is_some());
-        assert_eq!(imports.used_by(&[edit_a.clone()]).len(), 1);
+        assert_eq!(imports.used_by(std::slice::from_ref(&edit_a)).len(), 1);
 
         // Unused entry `b` is dropped on the next add.
         let c = imports.add(sample_items(), 2, [&edit_a]).unwrap();
@@ -246,7 +251,9 @@ mod tests {
         let exact = dir.join("exact.xfdf");
         fs::write(&exact, vec![b'a'; 16]).unwrap();
         assert_eq!(
-            read_xfdf_handle(File::open(&exact).unwrap(), 16).unwrap().len(),
+            read_xfdf_handle(File::open(&exact).unwrap(), 16)
+                .unwrap()
+                .len(),
             16
         );
         let over = dir.join("over.xfdf");

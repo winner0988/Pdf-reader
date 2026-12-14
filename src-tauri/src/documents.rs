@@ -2366,8 +2366,11 @@ impl Documents {
             let prepared_models = if text_box_sources.is_empty() {
                 Vec::new()
             } else {
-                let (models, fatal) =
-                    prepare_text_box_models_with_host(&mut document.host, &fonts, &text_box_sources);
+                let (models, fatal) = prepare_text_box_models_with_host(
+                    &mut document.host,
+                    &fonts,
+                    &text_box_sources,
+                );
                 if let Some(error) = fatal {
                     return Err(lost_on(document, &error));
                 }
@@ -14480,15 +14483,14 @@ mod with_worker {
 
         #[test]
         fn xfdf_import_checks_name_mismatch_stale_edits_undo_redo_and_crash_recovery() {
-            let dir = std::env::temp_dir().join(format!(
-                "pdf-reader-xfdf-main-test-{}",
-                std::process::id()
-            ));
+            let dir = std::env::temp_dir()
+                .join(format!("pdf-reader-xfdf-main-test-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let pdf_copy = dir.join("target-doc.pdf");
             std::fs::copy(
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign/single-page.pdf"),
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../tests/corpus/benign/single-page.pdf"),
                 &pdf_copy,
             )
             .unwrap();
@@ -14602,7 +14604,10 @@ mod with_worker {
                     .unwrap(),
             );
             assert!(imported.unsaved);
-            assert_eq!(documents.page_annotations(imported.doc, 0).unwrap().len(), 3);
+            assert_eq!(
+                documents.page_annotations(imported.doc, 0).unwrap().len(),
+                3
+            );
 
             // Undo removes all 3 annotations in one step; redo restores all 3.
             let undone = opened_info(documents.undo(imported.doc, None).unwrap());
@@ -14620,14 +14625,19 @@ mod with_worker {
             let recovered = opened_info(after_crash.recover(reopened.doc).unwrap());
             let annots = after_crash.page_annotations(recovered.doc, 0).unwrap();
             assert_eq!(annots.len(), 3);
-            assert!(annots.iter().any(|a| a.text.as_deref() == Some("Recovered Box")));
+            assert!(
+                annots
+                    .iter()
+                    .any(|a| a.text.as_deref() == Some("Recovered Box"))
+            );
 
             drop(after_crash);
             let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[test]
-        fn xfdf_import_rejects_whole_import_when_text_box_font_subsets_exceed_3_mib_and_obeys_author_permissions() {
+        fn xfdf_import_rejects_whole_import_when_text_box_font_subsets_exceed_3_mib_and_obeys_author_permissions()
+         {
             let dir = std::env::temp_dir().join(format!(
                 "pdf-reader-xfdf-limits-test-{}",
                 std::process::id()

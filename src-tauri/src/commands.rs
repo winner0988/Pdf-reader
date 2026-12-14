@@ -18,9 +18,9 @@ use ipc_contract::types::{
     EncryptArgs, ErrorCode, ExplorerCreateStatus, ExportAnnotationSummaryArgs, ExportArgs,
     ExportCompareTextArgs, ExportCompareTextOutcome, ExportEvent, ExportFormat, ExportXfdfArgs,
     FileRecordingArgs, FindPersonalDataQuery, FontImport, FontInfo, FormField, ImportXfdfArgs,
-    IndexSearchArgs, IndexSearchEvent, IpcError, LanguageImport, LayersResult, LinkArgs, LinkPreview, MarkCheck,
-    MergeAddOutcome, MergeProgressEvent, MergeRemoveArgs, MergeResult, MergeRunArgs,
-    MergeUnlockArgs, OcrArgs, OcrFocusArgs, OcrLanguages, OpenEvent, OpenIndexedArgs,
+    IndexSearchArgs, IndexSearchEvent, IpcError, LanguageImport, LayersResult, LinkArgs,
+    LinkPreview, MarkCheck, MergeAddOutcome, MergeProgressEvent, MergeRemoveArgs, MergeResult,
+    MergeRunArgs, MergeUnlockArgs, OcrArgs, OcrFocusArgs, OcrLanguages, OpenEvent, OpenIndexedArgs,
     OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksCopyArgs, PageText,
     PagesSource, Password, PersonalDataMatches, PrepareSignatureStampArgs, PrepareTextBoxArgs,
     PreparedTextBox, RecentFile, RecentId, RedactionSummary, RememberedPasswords,
@@ -1571,7 +1571,12 @@ pub async fn pick_xfdf_import(
         return Ok(XfdfImportOutcome::Cancelled);
     };
     let worker_app = app.clone();
-    blocking(move || worker_app.state::<Documents>().prepare_xfdf_import(doc, &path)).await
+    blocking(move || {
+        worker_app
+            .state::<Documents>()
+            .prepare_xfdf_import(doc, &path)
+    })
+    .await
 }
 
 /// The open document `doc`, if its author allows copying its content (MVP-19).

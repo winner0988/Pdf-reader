@@ -291,9 +291,9 @@ fn format_annotation(out: &mut String, item: &ExportedAnnotation) {
             .as_deref()
             .filter(|name| is_valid_xfdf_font_family(name))
         {
-            Some(family) => format!(
-                "font-family: \"{family}\"; font-size: {size_f}pt; color: {hex}"
-            ),
+            Some(family) => {
+                format!("font-family: \"{family}\"; font-size: {size_f}pt; color: {hex}")
+            }
             None => format!("font: {size_f}pt Helvetica; color: {hex}"),
         };
         children.push(format!(
@@ -574,7 +574,8 @@ mod tests {
     }
 
     #[test]
-    fn text_box_font_family_is_quoted_in_defaultstyle_only_and_unsafe_names_fall_back_to_helvetica() {
+    fn text_box_font_family_is_quoted_in_defaultstyle_only_and_unsafe_names_fall_back_to_helvetica()
+    {
         let make = |font_family: Option<&str>| {
             let annotations = ExportedAnnotations {
                 items: vec![ExportedAnnotation {
@@ -613,9 +614,7 @@ mod tests {
         };
 
         let valid = make(Some("Microsoft JhengHei"));
-        assert!(valid.contains(
-            "<defaultappearance>/Helvetica 12 Tf 0 0 0 rg</defaultappearance>"
-        ));
+        assert!(valid.contains("<defaultappearance>/Helvetica 12 Tf 0 0 0 rg</defaultappearance>"));
         assert!(valid.contains(
             "<defaultstyle>font-family: \"Microsoft JhengHei\"; font-size: 12pt; color: #000000</defaultstyle>"
         ));

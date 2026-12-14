@@ -10,12 +10,12 @@ use std::io::sink;
 use std::sync::OnceLock;
 
 use ipc_contract::types::{
-    AnnotationId, AnnotationImportId, BookmarkId, CalloutLine, CropMargins, Edit, EditableLinesPage,
-    FieldId, HighlightColor, HighlightMark, InkColor, InkWidth, LinkId, NewLinkTarget, PageCorner,
-    PageMarkPages, PageMarkPosition, PageMarks, PageNumberFormat, PageNumberMark, Point, Quad,
-    Rect, Restrictions, Rgb, Rotation, SanitizeOptions, Shape, SourceId, StampImageId, StampName,
-    TextAlign, TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark, WatermarkContent,
-    WatermarkPages, WatermarkPlace,
+    AnnotationId, AnnotationImportId, BookmarkId, CalloutLine, CropMargins, Edit,
+    EditableLinesPage, FieldId, HighlightColor, HighlightMark, InkColor, InkWidth, LinkId,
+    NewLinkTarget, PageCorner, PageMarkPages, PageMarkPosition, PageMarks, PageNumberFormat,
+    PageNumberMark, Point, Quad, Rect, Restrictions, Rgb, Rotation, SanitizeOptions, Shape,
+    SourceId, StampImageId, StampName, TextAlign, TextBoxModelId, TextBoxStyle, TextMarkKind,
+    Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
 };
 use ipc_contract::validate::Validate;
 use ipc_contract::worker::{

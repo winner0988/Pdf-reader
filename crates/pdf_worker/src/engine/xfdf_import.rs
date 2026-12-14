@@ -243,8 +243,8 @@ impl PdfDocument {
             let page = self.pdf_page(index)?;
             let bounds = page.bounds()?;
             let ctm = page.object().page_ctm()?;
-            let existing_annots =
-                u32::try_from(page.annotations().count().min(u32::MAX as usize)).unwrap_or(u32::MAX);
+            let existing_annots = u32::try_from(page.annotations().count().min(u32::MAX as usize))
+                .unwrap_or(u32::MAX);
             pages.push(PageGeometry {
                 bounds,
                 ctm,
@@ -574,10 +574,7 @@ fn enter_element(
             if *total_annots_seen > MAX_SOURCE_ANNOTATIONS {
                 return Err(XfdfRefusalReason::TooManyAnnotations);
             }
-            *current_annot = Some(AnnotBuilder::new(
-                local.to_ascii_lowercase(),
-                attrs.clone(),
-            ));
+            *current_annot = Some(AnnotBuilder::new(local.to_ascii_lowercase(), attrs.clone()));
             Ok(FrameRole::AnnotItem)
         }
         FrameRole::AnnotItem => {
@@ -1385,7 +1382,10 @@ fn map_ink_style(
     // ISO 19444-1 / PDF default border width is 1.0 pt (`InkWidth::Thin`), matching what B5-09
     // export omits when width == 1.0.
     let width = if let Some(w_str) = raw_width {
-        let w: f32 = w_str.trim().parse().map_err(|_| SkipReason::InvalidGeometry)?;
+        let w: f32 = w_str
+            .trim()
+            .parse()
+            .map_err(|_| SkipReason::InvalidGeometry)?;
         if !w.is_finite() || w < 0.0 || w > MAX_PAGE_SIDE_PT {
             return Err(SkipReason::InvalidGeometry);
         }
@@ -1420,7 +1420,11 @@ fn parse_font_family_token(raw: &str) -> Option<String> {
     let unquoted = trimmed
         .strip_prefix('"')
         .and_then(|s| s.strip_suffix('"'))
-        .or_else(|| trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .or_else(|| {
+            trimmed
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+        })
         .unwrap_or(trimmed)
         .trim();
     if is_valid_xfdf_font_family(unquoted) {
@@ -1633,7 +1637,9 @@ fn validate_xml_chars(s: &str) -> Result<(), XfdfRefusalReason> {
     Ok(())
 }
 
-fn resolve_general_ref(gen_ref: &quick_xml::events::BytesRef<'_>) -> Result<char, XfdfRefusalReason> {
+fn resolve_general_ref(
+    gen_ref: &quick_xml::events::BytesRef<'_>,
+) -> Result<char, XfdfRefusalReason> {
     if let Some(ch) = gen_ref.resolve_char_ref().map_err(map_xml_err)? {
         if !is_xml10_char(ch) {
             return Err(XfdfRefusalReason::MalformedXml);

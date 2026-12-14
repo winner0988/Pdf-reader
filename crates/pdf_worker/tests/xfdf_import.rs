@@ -430,7 +430,14 @@ Line 2]]></contents>
         .expect("freetext");
     assert_eq!(tb.0, Some("Microsoft JhengHei"));
     assert_eq!(tb.1.size, 16.0);
-    assert_eq!(tb.1.color, Rgb { r: 0x11, g: 0x22, b: 0x33 });
+    assert_eq!(
+        tb.1.color,
+        Rgb {
+            r: 0x11,
+            g: 0x22,
+            b: 0x33
+        }
+    );
     assert_eq!(tb.1.align, TextAlign::Center);
 
     // Verify line with head=OpenArrow swapped endpoints so arrow is at `to`
@@ -456,16 +463,42 @@ Line 2]]></contents>
     let page_annots = doc.page_annotations(0).expect("page annotations");
     assert_eq!(page_annots.len(), 11);
     assert!(page_annots.iter().any(|a| a.kind == AnnotationKind::Highlight && a.color == Some(HighlightColor::Yellow)));
-    assert!(page_annots.iter().any(|a| a.kind == AnnotationKind::Underline && a.color == Some(HighlightColor::Blue)));
-    assert!(page_annots.iter().any(|a| a.kind == AnnotationKind::StrikeOut && a.color == Some(HighlightColor::Green)));
-    assert!(page_annots.iter().any(|a| a.kind == AnnotationKind::Squiggly && a.color == Some(HighlightColor::Pink)));
+    assert!(
+        page_annots
+            .iter()
+            .any(|a| a.kind == AnnotationKind::Underline && a.color == Some(HighlightColor::Blue))
+    );
+    assert!(
+        page_annots
+            .iter()
+            .any(|a| a.kind == AnnotationKind::StrikeOut && a.color == Some(HighlightColor::Green))
+    );
+    assert!(
+        page_annots
+            .iter()
+            .any(|a| a.kind == AnnotationKind::Squiggly && a.color == Some(HighlightColor::Pink))
+    );
     assert!(page_annots.iter().any(|a| a.kind == AnnotationKind::Note));
     assert!(page_annots.iter().any(|a| a.kind == AnnotationKind::Ink));
     assert!(page_annots.iter().any(|a| a.kind == AnnotationKind::Stamp));
-    assert!(page_annots.iter().any(|a| a.kind == AnnotationKind::TextBox));
-    assert!(page_annots.iter().any(|a| a.kind == AnnotationKind::Rectangle && a.shape_color == Some(InkColor::Black) && a.shape_width == Some(InkWidth::Thin)));
-    assert!(page_annots.iter().any(|a| a.kind == AnnotationKind::Ellipse && a.shape_color == Some(InkColor::Green) && a.shape_width == Some(InkWidth::Thick)));
-    assert!(page_annots.iter().any(|a| a.kind == AnnotationKind::Arrow && a.shape_color == Some(InkColor::Blue) && a.shape_width == Some(InkWidth::Medium)));
+    assert!(
+        page_annots
+            .iter()
+            .any(|a| a.kind == AnnotationKind::TextBox)
+    );
+    assert!(
+        page_annots
+            .iter()
+            .any(|a| a.kind == AnnotationKind::Rectangle
+                && a.shape_color == Some(InkColor::Black)
+                && a.shape_width == Some(InkWidth::Thin))
+    );
+    assert!(page_annots.iter().any(|a| a.kind == AnnotationKind::Ellipse
+        && a.shape_color == Some(InkColor::Green)
+        && a.shape_width == Some(InkWidth::Thick)));
+    assert!(page_annots.iter().any(|a| a.kind == AnnotationKind::Arrow
+        && a.shape_color == Some(InkColor::Blue)
+        && a.shape_width == Some(InkWidth::Medium)));
 
     // Save PDF and check with qpdf + verify forbidden keys absent
     let mut saved = Vec::new();
@@ -474,9 +507,18 @@ Line 2]]></contents>
 
     let saved_str = String::from_utf8_lossy(&saved);
     assert!(!saved_str.contains("/JS"), "saved PDF must not contain /JS");
-    assert!(!saved_str.contains("/JavaScript"), "saved PDF must not contain /JavaScript");
-    assert!(!saved_str.contains("/Launch"), "saved PDF must not contain /Launch");
-    assert!(!saved_str.contains("EvilAuthor"), "author must not be imported");
+    assert!(
+        !saved_str.contains("/JavaScript"),
+        "saved PDF must not contain /JavaScript"
+    );
+    assert!(
+        !saved_str.contains("/Launch"),
+        "saved PDF must not contain /Launch"
+    );
+    assert!(
+        !saved_str.contains("EvilAuthor"),
+        "author must not be imported"
+    );
 
     // Reopen saved PDF and inspect annotation dictionaries directly
     let reopened = mupdf::pdf::PdfDocument::from_bytes(&saved).expect("reopen mupdf");
@@ -535,7 +577,8 @@ fn rotated_page_and_shifted_mediabox_coordinates_round_trip() {
         x1: 320.0,
         y1: 260.0,
     };
-    doc.add_note(1, orig_note_at, "Rotated note").expect("add note");
+    doc.add_note(1, orig_note_at, "Rotated note")
+        .expect("add note");
     doc.add_shape(
         1,
         &Shape::Rectangle {
@@ -559,8 +602,16 @@ fn rotated_page_and_shifted_mediabox_coordinates_round_trip() {
     assert_eq!(exported.items.len(), 2);
 
     // Build XFDF from exported user-space coordinates
-    let note_exp = exported.items.iter().find(|i| i.contents.as_deref() == Some("Rotated note")).unwrap();
-    let rect_exp = exported.items.iter().find(|i| i.contents.is_none()).unwrap();
+    let note_exp = exported
+        .items
+        .iter()
+        .find(|i| i.contents.as_deref() == Some("Rotated note"))
+        .unwrap();
+    let rect_exp = exported
+        .items
+        .iter()
+        .find(|i| i.contents.is_none())
+        .unwrap();
     let xfdf = format!(
         r##"<?xml version="1.0" encoding="UTF-8"?>
 <xfdf xmlns="http://ns.adobe.com/xfdf/">
@@ -569,8 +620,14 @@ fn rotated_page_and_shifted_mediabox_coordinates_round_trip() {
 <square page="1" rect="{},{},{},{}" color="#1A4DD9" width="2.5"/>
 </annots>
 </xfdf>"##,
-        note_exp.rect[0], note_exp.rect[1], note_exp.rect[2], note_exp.rect[3],
-        rect_exp.rect[0], rect_exp.rect[1], rect_exp.rect[2], rect_exp.rect[3],
+        note_exp.rect[0],
+        note_exp.rect[1],
+        note_exp.rect[2],
+        note_exp.rect[3],
+        rect_exp.rect[0],
+        rect_exp.rect[1],
+        rect_exp.rect[2],
+        rect_exp.rect[3],
     );
 
     let ParsedXfdfOutcome::Parsed(parsed) = doc.parse_xfdf(xfdf.as_bytes()).expect("parse") else {
@@ -578,22 +635,38 @@ fn rotated_page_and_shifted_mediabox_coordinates_round_trip() {
     };
     assert_eq!(parsed.items.len(), 2);
 
-    let imported_note = parsed.items.iter().find_map(|i| match i {
-        ParsedXfdfAnnotation::Note { page, at, .. } => Some((*page, *at)),
-        _ => None,
-    }).expect("note");
+    let imported_note = parsed
+        .items
+        .iter()
+        .find_map(|i| match i {
+            ParsedXfdfAnnotation::Note { page, at, .. } => Some((*page, *at)),
+            _ => None,
+        })
+        .expect("note");
     assert_eq!(imported_note.0, 1);
-    assert!((imported_note.1.x - orig_note_at.x).abs() < 0.05, "note x mismatch: {:?}", imported_note.1);
-    assert!((imported_note.1.y - orig_note_at.y).abs() < 0.05, "note y mismatch: {:?}", imported_note.1);
+    assert!(
+        (imported_note.1.x - orig_note_at.x).abs() < 0.05,
+        "note x mismatch: {:?}",
+        imported_note.1
+    );
+    assert!(
+        (imported_note.1.y - orig_note_at.y).abs() < 0.05,
+        "note y mismatch: {:?}",
+        imported_note.1
+    );
 
-    let imported_rect = parsed.items.iter().find_map(|i| match i {
-        ParsedXfdfAnnotation::Shape {
-            page,
-            shape: Shape::Rectangle { rect, .. },
-            ..
-        } => Some((*page, *rect)),
-        _ => None,
-    }).expect("rect");
+    let imported_rect = parsed
+        .items
+        .iter()
+        .find_map(|i| match i {
+            ParsedXfdfAnnotation::Shape {
+                page,
+                shape: Shape::Rectangle { rect, .. },
+                ..
+            } => Some((*page, *rect)),
+            _ => None,
+        })
+        .expect("rect");
     assert_eq!(imported_rect.0, 1);
     assert!(
         (imported_rect.1.x0 - orig_page_rect.x0).abs() < 0.05,
@@ -668,12 +741,16 @@ fn skips_all_reasons_and_handles_boundaries_and_style_adjustments() {
     assert_eq!(parsed.style_adjusted, 2);
 
     // Invalid font_family in `<defaultstyle>` must become None and size clamped to 288.0
-    let tb = parsed.items.iter().find_map(|i| match i {
-        ParsedXfdfAnnotation::TextBox {
-            font_family, style, ..
-        } => Some((font_family.as_deref(), style.size)),
-        _ => None,
-    }).expect("freetext");
+    let tb = parsed
+        .items
+        .iter()
+        .find_map(|i| match i {
+            ParsedXfdfAnnotation::TextBox {
+                font_family, style, ..
+            } => Some((font_family.as_deref(), style.size)),
+            _ => None,
+        })
+        .expect("freetext");
     assert_eq!(tb.0, None);
     assert_eq!(tb.1, 288.0);
 }
@@ -683,7 +760,8 @@ fn skips_annotations_beyond_per_page_and_text_box_limits() {
     // 1. Page limit: fill page with MAX_ANNOTATIONS_PER_PAGE - 1 notes, import 2 -> 1 imported, 1 skipped (exceeds_limit)
     let mut doc = PdfDocument::from_bytes(&corpus("benign/single-page.pdf")).expect("open");
     for _ in 0..(MAX_ANNOTATIONS_PER_PAGE - 1) {
-        doc.add_note(0, Point { x: 10.0, y: 10.0 }, "e").expect("add");
+        doc.add_note(0, Point { x: 10.0, y: 10.0 }, "e")
+            .expect("add");
     }
     let xfdf = r#"<?xml version="1.0" encoding="UTF-8"?><xfdf><annots>
       <text page="0" rect="10,700,30,720"><contents>a</contents></text>

@@ -2158,14 +2158,14 @@ impl Validate for ExportedTextStyle {
                 what: "exported text style justification",
             });
         }
-        if let Some(ref family) = self.font_family {
-            if family.len() > MAX_FONT_NAME_BYTES {
-                return Err(ValidationError::TooLong {
-                    what: "exported text style font family",
-                    len: family.len(),
-                    max: MAX_FONT_NAME_BYTES,
-                });
-            }
+        if let Some(ref family) = self.font_family
+            && family.len() > MAX_FONT_NAME_BYTES
+        {
+            return Err(ValidationError::TooLong {
+                what: "exported text style font family",
+                len: family.len(),
+                max: MAX_FONT_NAME_BYTES,
+            });
         }
         Ok(())
     }
@@ -2182,7 +2182,11 @@ impl Validate for ParsedXfdfAnnotation {
                         reason: "empty",
                     });
                 }
-                check_count("imported highlight quads", quads.len(), MAX_ANNOTATION_QUADS)?;
+                check_count(
+                    "imported highlight quads",
+                    quads.len(),
+                    MAX_ANNOTATION_QUADS,
+                )?;
                 quads.iter().try_for_each(Quad::validate)
             }
             ParsedXfdfAnnotation::Note { page, at, text } => {
@@ -2337,7 +2341,11 @@ impl Validate for PreparedXfdfAnnotation {
                         reason: "empty",
                     });
                 }
-                check_count("prepared highlight quads", quads.len(), MAX_ANNOTATION_QUADS)?;
+                check_count(
+                    "prepared highlight quads",
+                    quads.len(),
+                    MAX_ANNOTATION_QUADS,
+                )?;
                 quads.iter().try_for_each(Quad::validate)
             }
             PreparedXfdfAnnotation::Note { page, at, text } => {

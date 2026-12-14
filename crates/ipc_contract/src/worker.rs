@@ -947,9 +947,7 @@ pub enum WorkerEdit {
     /// As [`Edit::ImportAnnotations`], with all prepared annotations (including text box font
     /// subsets) carried to the worker to rebuild with the app's own creation functions (B5-10,
     /// #447, ADR 0033).
-    ImportAnnotations {
-        items: Vec<PreparedXfdfAnnotation>,
-    },
+    ImportAnnotations { items: Vec<PreparedXfdfAnnotation> },
 }
 
 /// What the worker says of a line of page text and new words for it (B7-13, #750, ADR 0036):
@@ -2411,7 +2409,8 @@ mod tests {
         };
         let models = |id: TextBoxModelId| (id == TextBoxModelId(4)).then(sample_model);
         // Without new words, none are looked for: the box keeps the words it has.
-        let kept = WorkerEdit::of(&edit(None, None), |_| None, |_| None, |_| None, |_| None).unwrap();
+        let kept =
+            WorkerEdit::of(&edit(None, None), |_| None, |_| None, |_| None, |_| None).unwrap();
         assert!(matches!(
             kept,
             WorkerEdit::SetTextBox {
@@ -2426,7 +2425,14 @@ mod tests {
             x1: 240.0,
             y1: 90.0,
         };
-        let new = WorkerEdit::of(&edit(Some(4), Some(grown)), |_| None, |_| None, models, |_| None).unwrap();
+        let new = WorkerEdit::of(
+            &edit(Some(4), Some(grown)),
+            |_| None,
+            |_| None,
+            models,
+            |_| None,
+        )
+        .unwrap();
         let WorkerEdit::SetTextBox {
             model: Some(ref words),
             rect,
@@ -2591,7 +2597,14 @@ mod tests {
             assert_eq!(postcard::from_bytes::<WorkerEdit>(&bytes).unwrap(), edit);
         }
         assert_eq!(
-            WorkerEdit::of(&Edit::ApplyRedactions, |_| None, |_| None, |_| None, |_| None).unwrap(),
+            WorkerEdit::of(
+                &Edit::ApplyRedactions,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None
+            )
+            .unwrap(),
             WorkerEdit::ApplyRedactions
         );
     }
@@ -2655,7 +2668,8 @@ mod tests {
             ),
         ];
         for (frontend_edit, worker_edit) in edits {
-            let made = WorkerEdit::of(&frontend_edit, |_| None, |_| None, |_| None, |_| None).unwrap();
+            let made =
+                WorkerEdit::of(&frontend_edit, |_| None, |_| None, |_| None, |_| None).unwrap();
             assert_eq!(made, worker_edit);
             let bytes = postcard::to_allocvec(&made).unwrap();
             assert_eq!(postcard::from_bytes::<WorkerEdit>(&bytes).unwrap(), made);
@@ -3141,7 +3155,8 @@ mod tests {
             },
             target: NewLinkTarget::Page { page: 3 },
         };
-        let worker_edit = WorkerEdit::of(&app_edit, |_| None, |_| None, |_| None, |_| None).unwrap();
+        let worker_edit =
+            WorkerEdit::of(&app_edit, |_| None, |_| None, |_| None, |_| None).unwrap();
         assert_eq!(worker_edit, edits[0]);
     }
 
