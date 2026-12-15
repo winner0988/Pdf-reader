@@ -1444,6 +1444,7 @@ describe("DocumentView", () => {
         shapeCloudy: false,
         shapeColor: null,
         shapeWidth: null,
+        replies: [],
       };
       const annotations = createAnnotationSource({
         getPageAnnotations: (_doc, page) => Promise.resolve(page === 4 ? [annot] : []),

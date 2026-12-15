@@ -67,7 +67,8 @@ export type AnnotationSource = {
   loaded(doc: DocumentId, pageIndex: number): PageAnnotation[] | undefined;
 };
 
-export function createAnnotationSource(api: AnnotationsApi): AnnotationSource {
+export function createAnnotationSource(api: AnnotationsApi, _cacheKey?: string): AnnotationSource {
+  void _cacheKey;
   let cachedDoc: DocumentId | null = null;
   const pages = new Map<number, Promise<PageAnnotation[]>>();
   const arrived = new Map<number, PageAnnotation[]>();

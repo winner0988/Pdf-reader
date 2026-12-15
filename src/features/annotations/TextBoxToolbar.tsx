@@ -2,7 +2,7 @@
 // page and when an existing text box is selected. Decoupled from FreeText storage so other inline
 // text editors (such as #593) can reuse the same formatting controls.
 
-import { Pencil, Trash2 } from "lucide-react";
+import { MessageSquare, Pencil, Trash2 } from "lucide-react";
 import { useId, type KeyboardEvent } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -61,6 +61,10 @@ export type TextBoxToolbarProps = {
   onToggleCalloutArrow?: () => void;
   /** Optional Delete button (shown when a text box is selected, not actively typing). */
   onDelete?: () => void;
+  /** Number of replies attached to this text box (B5-08). */
+  replyCount?: number;
+  /** Opens the reply thread dialog for this text box (B5-08). */
+  onOpenReplies?: () => void;
   /** Non-blocking notices (missing bold/italic, fallback font preview, viewOnly, overflow). */
   statusNotes?: readonly string[];
   /** Blocking error shown with `role="alert"` (missing glyphs, refused font, invalid size, etc.). */
@@ -99,6 +103,8 @@ export function TextBoxToolbar({
   onToggleCallout,
   onToggleCalloutArrow,
   onDelete,
+  replyCount = 0,
+  onOpenReplies,
   statusNotes = [],
   problem,
   showFontsHelp = true,
@@ -272,13 +278,28 @@ export function TextBoxToolbar({
           </Button>
         )}
 
+        {onOpenReplies && (!disabled || replyCount > 0) && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label={a.replies.openThread(replyCount)}
+            title={a.replies.openThread(replyCount)}
+            onClick={onOpenReplies}
+            className="h-7 gap-1 px-1.5 text-xs"
+          >
+            <MessageSquare className="size-3.5" />
+            {replyCount > 0 && <span>{replyCount}</span>}
+          </Button>
+        )}
+
         {onDelete && (
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            aria-label={a.delete}
-            title={disabledReason ?? a.delete}
+            aria-label={replyCount > 0 ? a.deleteWithReplies(replyCount) : a.delete}
+            title={disabledReason ?? (replyCount > 0 ? a.deleteWithReplies(replyCount) : a.delete)}
             disabled={disabled}
             onClick={onDelete}
           >

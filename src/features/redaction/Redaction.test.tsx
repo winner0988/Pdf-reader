@@ -71,6 +71,7 @@ describe("redaction geometry and model helpers", () => {
         shapeCloudy: false,
         shapeColor: null,
         shapeWidth: null,
+        replies: [],
       },
     });
 
@@ -221,6 +222,7 @@ describe("RedactionPanel", () => {
           shapeCloudy: false,
           shapeColor: null,
           shapeWidth: null,
+          replies: [],
         },
       },
       {
@@ -237,6 +239,7 @@ describe("RedactionPanel", () => {
           shapeCloudy: false,
           shapeColor: null,
           shapeWidth: null,
+          replies: [],
         },
       },
     ];

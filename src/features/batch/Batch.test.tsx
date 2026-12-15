@@ -489,6 +489,7 @@ describe("a batch (B3-04)", () => {
       textIndex: false,
       speechVoiceId: null,
       speechRate: 1.0,
+      authorName: "",
     };
     const settingsApi: SettingsApi = {
       get: vi.fn(() => Promise.resolve(settings)),

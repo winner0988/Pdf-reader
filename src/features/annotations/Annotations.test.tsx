@@ -42,6 +42,7 @@ const highlight: PageAnnotation = {
   shapeCloudy: false,
   shapeColor: null,
   shapeWidth: null,
+  replies: [],
 };
 const note: PageAnnotation = {
   id: 5,
@@ -55,6 +56,7 @@ const note: PageAnnotation = {
   shapeCloudy: false,
   shapeColor: null,
   shapeWidth: null,
+  replies: [],
 };
 
 /** Client coordinates of a point on page `index`, in page points, at 100% (jsdom puts the view at 0, 0). */
@@ -270,6 +272,7 @@ describe("text markups: underline, strikeout, squiggly (B4-04)", () => {
       shapeCloudy: false,
       shapeColor: null,
       shapeWidth: null,
+      replies: [],
     };
     const { editing, user } = await setup(ALL_PERMISSIONS, [underlineAnnot]);
     const mark = await screen.findByRole("button", { name: annotationLabel(underlineAnnot) });
@@ -458,6 +461,7 @@ describe("PageAnnotations", () => {
     shapeCloudy: false,
     shapeColor: null,
     shapeWidth: null,
+    replies: [],
   };
 
   /** On document 1, whose list is `list`; `edit()` makes it document 2, whose list `answer` gives. */
@@ -572,6 +576,7 @@ describe("PageAnnotations", () => {
       shapeWidth: "thin",
       vertices: null,
       shapeCloudy: false,
+      replies: [],
     };
     const { editing, user } = await setup(ALL_PERMISSIONS, [rectAnnot]);
     const outline = await screen.findByRole("button", { name: annotationLabel(rectAnnot) });
@@ -626,6 +631,7 @@ describe("PageAnnotations", () => {
       shapeWidth: "medium",
       vertices: null,
       shapeCloudy: false,
+      replies: [],
     };
     const { editing } = await setup(ALL_PERMISSIONS, [arrowAnnot]);
     const outline = await screen.findByRole("button", { name: annotationLabel(arrowAnnot) });
@@ -660,6 +666,7 @@ describe("PageAnnotations", () => {
       shapeWidth: "thin",
       vertices: null,
       shapeCloudy: false,
+      replies: [],
     };
     const { editing } = await setup(ALL_PERMISSIONS, [lineAtEdge]);
     const outline = await screen.findByRole("button", { name: annotationLabel(lineAtEdge) });
@@ -688,6 +695,7 @@ describe("PageAnnotations", () => {
       shapeWidth: "thin",
       vertices: null,
       shapeCloudy: false,
+      replies: [],
     };
     const ellipseAnnot: PageAnnotation = {
       id: 24,
@@ -701,6 +709,7 @@ describe("PageAnnotations", () => {
       shapeWidth: "medium",
       vertices: null,
       shapeCloudy: false,
+      replies: [],
     };
 
     const { editing, user } = await setup(ALL_PERMISSIONS, [rectAnnot, ellipseAnnot]);
@@ -739,6 +748,7 @@ describe("PageAnnotations", () => {
         { x: 200, y: 100 },
         { x: 150, y: 180 },
       ],
+      replies: [],
     };
 
     const { editing, user } = await setup(ALL_PERMISSIONS, [polyAnnot]);
@@ -801,6 +811,7 @@ describe("PageAnnotations", () => {
         { x: 200, y: 100 },
         { x: 150, y: 180 },
       ],
+      replies: [],
     };
 
     const { editing, user } = await setup(ALL_PERMISSIONS, [polyAnnot]);
@@ -864,6 +875,7 @@ describe("PageAnnotations", () => {
         { x: 200, y: 100 },
         { x: 150, y: 180 },
       ],
+      replies: [],
     };
 
     const { onEdit, edit, answer } = mountEdited([polyAnnot], 27);

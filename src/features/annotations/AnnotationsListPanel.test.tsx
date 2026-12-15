@@ -20,6 +20,7 @@ const sampleItems: AnnotationSummaryItem[] = [
     kind: "highlight",
     rect: dummyRect,
     text: "Highlighted text on page 1",
+    replies: [],
   },
   {
     id: 102 as AnnotationId,
@@ -27,6 +28,7 @@ const sampleItems: AnnotationSummaryItem[] = [
     kind: "note",
     rect: dummyRect,
     text: "Note content on page 1",
+    replies: [],
   },
   {
     id: 103 as AnnotationId,
@@ -34,6 +36,7 @@ const sampleItems: AnnotationSummaryItem[] = [
     kind: "textBox",
     rect: dummyRect,
     text: "Text box on page 2",
+    replies: [],
   },
   {
     id: 104 as AnnotationId,
@@ -41,6 +44,7 @@ const sampleItems: AnnotationSummaryItem[] = [
     kind: "ink",
     rect: dummyRect,
     text: "",
+    replies: [],
   },
   {
     id: 105 as AnnotationId,
@@ -48,6 +52,7 @@ const sampleItems: AnnotationSummaryItem[] = [
     kind: "stamp",
     rect: dummyRect,
     text: "",
+    replies: [],
   },
   {
     id: 106 as AnnotationId,
@@ -55,6 +60,7 @@ const sampleItems: AnnotationSummaryItem[] = [
     kind: "rectangle",
     rect: dummyRect,
     text: "",
+    replies: [],
   },
   {
     id: 107 as AnnotationId,
@@ -62,6 +68,7 @@ const sampleItems: AnnotationSummaryItem[] = [
     kind: "underline",
     rect: dummyRect,
     text: "Underlined text on page 4",
+    replies: [],
   },
   {
     id: 108 as AnnotationId,
@@ -69,6 +76,7 @@ const sampleItems: AnnotationSummaryItem[] = [
     kind: "arrow",
     rect: dummyRect,
     text: "",
+    replies: [],
   },
 ];
 
@@ -174,6 +182,7 @@ describe("AnnotationsListPanel", () => {
           kind: "highlight",
           rect: dummyRect,
           text: longText,
+          replies: [],
         },
       ],
       truncated: false,
@@ -219,24 +228,25 @@ describe("AnnotationsListPanel", () => {
       expect(screen.getAllByTestId("annotation-list-item")).toHaveLength(8);
     });
 
-    const listbox = screen.getByRole("listbox");
+    const items = screen.getAllByTestId("annotation-list-item");
 
     // Press ArrowDown to move to second item
-    fireEvent.keyDown(listbox, { key: "ArrowDown" });
-    const items = screen.getAllByTestId("annotation-list-item");
-    expect(items[1]).toHaveAttribute("aria-selected", "true");
+    items[0]!.focus();
+    fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
+    expect(items[1]).toHaveAttribute("aria-current", "true");
+    expect(items[1]).toHaveFocus();
 
-    // Press Enter to activate second item
-    fireEvent.keyDown(listbox, { key: "Enter" });
+    // Activate second item
+    fireEvent.click(items[1]!);
     expect(onJumpToAnnotation).toHaveBeenCalledWith(0, 102);
 
     // Press End to move to last item
-    fireEvent.keyDown(listbox, { key: "End" });
-    expect(items[7]).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(items[1]!, { key: "End" });
+    expect(items[7]).toHaveAttribute("aria-current", "true");
 
     // Press Home to move to first item
-    fireEvent.keyDown(listbox, { key: "Home" });
-    expect(items[0]).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(items[7]!, { key: "Home" });
+    expect(items[0]).toHaveAttribute("aria-current", "true");
 
     // Click on item
     fireEvent.click(items[2]!);

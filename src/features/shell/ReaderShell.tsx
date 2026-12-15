@@ -511,9 +511,10 @@ export function ReaderShell({
     readAloud.closeBar();
     canvasRef.current?.focus();
   }, [readAloud]);
+  const authorName = settingsNow?.authorName ?? "";
   const annotationSource = useMemo(
-    () => (annotationsApi ? createAnnotationSource(annotationsApi) : undefined),
-    [annotationsApi],
+    () => (annotationsApi ? createAnnotationSource(annotationsApi, authorName) : undefined),
+    [annotationsApi, authorName],
   );
   const formSource = useMemo(() => (formsApi ? createFormSource(formsApi) : undefined), [formsApi]);
 
@@ -2464,6 +2465,9 @@ export function ReaderShell({
                 onOpenFindPersonalData: () => setFindPersonalDataOpen(true),
               }}
               onJumpToAnnotation={jumpToAnnotation}
+              annotationsAllowed={permissions.annotate}
+              onAnnotationEdit={annotations.edit}
+              annotationRefreshKey={authorName}
               active={active}
               layers={layers}
               renderVersion={layerRevision}
@@ -2675,6 +2679,7 @@ export function ReaderShell({
                       annotationsApi={annotationsApi}
                       onAnnotationEdit={annotations.edit}
                       onEditNote={annotations.editNote}
+                      onOpenReplies={annotations.openReplies}
                       onEditTextBox={annotations.editTextBox}
                       onNewTextBox={annotations.newTextBox}
                       inlineTextBox={inlineTextBoxSession}
@@ -2913,7 +2918,16 @@ export function ReaderShell({
       {annotations.note && (
         <NoteDialog
           initial={annotations.note.kind === "edit" ? (annotations.note.annotation.text ?? "") : null}
+          annotation={annotations.note.kind === "add" ? undefined : annotations.note.annotation}
+          mode={annotations.note.kind}
+          doc={doc}
+          page={annotations.note.page}
+          source={annotationSource}
+          allowed={annotations.enabled}
           onSave={annotations.saveNote}
+          onAddReply={annotations.addReply}
+          onEditReply={annotations.editReply}
+          onDeleteReply={annotations.deleteReply}
           onCancel={annotations.closeNote}
         />
       )}

@@ -18,6 +18,7 @@ export function useAnnotationSummary(
   active: boolean,
   api: AnnotationsListApi = tauriAnnotationsListApi,
   delayMs = 300,
+  refreshKey?: string | number,
 ) {
   const [state, setState] = useState<AnnotationSummaryState>({ status: "idle" });
 
@@ -53,7 +54,7 @@ export function useAnnotationSummary(
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [doc, active, api, delayMs]);
+  }, [doc, active, api, delayMs, refreshKey]);
 
   return state;
 }

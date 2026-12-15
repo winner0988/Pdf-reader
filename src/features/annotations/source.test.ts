@@ -15,6 +15,7 @@ const annotation = (id: number): PageAnnotation => ({
   shapeCloudy: false,
   shapeColor: null,
   shapeWidth: null,
+  replies: [],
 });
 
 describe("the annotations of each page", () => {

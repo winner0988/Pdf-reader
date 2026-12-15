@@ -16,6 +16,7 @@ import { errorCodeOf } from "@/features/viewer/renderer";
 import { strings } from "@/i18n";
 import {
   LIMITS,
+  type AnnotationId,
   type DocumentId,
   type Edit,
   type FontInfo,
@@ -26,10 +27,11 @@ import {
   type TextMarkKind,
 } from "@/ipc/generated/contract";
 
-/** The note a dialog is open for: a new one at a place on a page, or what one already says. */
+/** The note or reply thread a dialog is open for (B2-07, B5-08). */
 export type NoteTarget =
   | { kind: "add"; page: number; at: Point }
-  | { kind: "edit"; page: number; annotation: PageAnnotation };
+  | { kind: "edit"; page: number; annotation: PageAnnotation }
+  | { kind: "replies"; page: number; annotation: PageAnnotation };
 
 /** The text box being typed inline on a page: a new one or one already there (#719). */
 export type TextBoxTarget =
@@ -76,10 +78,18 @@ export type AnnotationActions = {
   contextMenuAt(clientX: number, clientY: number): void;
   /** Opens the dialog for a new note where the context menu was opened. */
   newNote(): void;
-  /** Opens the dialog for what the note `annotation` of `page` says. */
+  /** Opens the dialog for what the note `annotation` of `page` says (and its replies). */
   editNote(page: number, annotation: PageAnnotation): void;
+  /** Opens the reply thread dialog for any annotation on `page` (B5-08). */
+  openReplies(page: number, annotation: PageAnnotation): void;
   note: NoteTarget | null;
   saveNote(text: string): void;
+  /** Adds a reply to the annotation currently open in the note/replies dialog. */
+  addReply(text: string): void;
+  /** Edits an existing editable reply in the note/replies dialog. */
+  editReply(replyId: AnnotationId, text: string): void;
+  /** Deletes a reply (and any nested replies to it) in the note/replies dialog. */
+  deleteReply(replyId: AnnotationId): void;
   closeNote(): void;
   /** Text boxes can be put down and changed (the main process has what they need). */
   textBoxes: boolean;
@@ -213,16 +223,32 @@ export function useAnnotations({
       opening();
       setNote({ kind: "edit", page, annotation });
     },
+    openReplies(page, annotation) {
+      opening();
+      setNote({ kind: "replies", page, annotation });
+    },
     note,
     saveNote(text) {
       const target = note;
       setNote(null);
-      if (!target) return;
+      if (!target || target.kind === "replies") return;
       edit(
         target.kind === "add"
           ? { kind: "addNote", page: target.page, at: target.at, text }
           : { kind: "setNoteText", page: target.page, annotation: target.annotation.id, text },
       );
+    },
+    addReply(text) {
+      if (!note || note.kind === "add") return;
+      edit({ kind: "addReply", page: note.page, inReplyTo: note.annotation.id, text });
+    },
+    editReply(replyId, text) {
+      if (!note || note.kind === "add") return;
+      edit({ kind: "setNoteText", page: note.page, annotation: replyId, text });
+    },
+    deleteReply(replyId) {
+      if (!note || note.kind === "add") return;
+      edit({ kind: "deleteAnnotation", page: note.page, annotation: replyId });
     },
     closeNote() {
       setNote(null);

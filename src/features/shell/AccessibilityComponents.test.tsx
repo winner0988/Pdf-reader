@@ -841,6 +841,7 @@ describe("what the window shows", () => {
           shapeCloudy: false,
           shapeColor: null,
           shapeWidth: null,
+          replies: [],
         },
       },
     ];
@@ -862,20 +863,35 @@ describe("what the window shows", () => {
     render(
       <AnnotationsListPanel
         doc={1 as DocumentId}
+        allowed
+        onEdit={vi.fn()}
         api={{
           getAnnotationSummary: vi.fn().mockResolvedValue({
             items: [
               {
                 id: 1,
-                page: 0,
-                kind: "text",
+                pageIndex: 0,
+                kind: "note",
+                rect: { x0: 10, y0: 10, x1: 30, y1: 30 },
                 text: "附註內容",
+                author: "Reviewer A",
+                replies: [
+                  {
+                    id: 10,
+                    text: "第一則回覆",
+                    author: "Bob",
+                    date: null,
+                    editable: true,
+                  },
+                ],
               },
               {
                 id: 2,
-                page: 1,
+                pageIndex: 1,
                 kind: "highlight",
+                rect: { x0: 10, y0: 10, x1: 100, y1: 30 },
                 text: "高亮標記",
+                replies: [],
               },
             ],
             truncated: false,
@@ -884,7 +900,7 @@ describe("what the window shows", () => {
         delayMs={0}
       />,
     );
-    await screen.findByRole("listbox");
+    await screen.findByRole("list", { name: "註解" });
     await expectAccessible(everything(), {
       skip: { region: "the panel is shown without the sidebar that has it in the window" },
     });

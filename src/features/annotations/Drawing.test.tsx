@@ -29,6 +29,7 @@ const drawing: PageAnnotation = {
   shapeCloudy: false,
   shapeColor: null,
   shapeWidth: null,
+  replies: [],
 };
 const stamp: PageAnnotation = {
   id: 9,
@@ -42,6 +43,7 @@ const stamp: PageAnnotation = {
   shapeCloudy: false,
   shapeColor: null,
   shapeWidth: null,
+  replies: [],
 };
 
 /** The pointer on page 1, `x` and `y` in page points: 4 / 3 CSS pixels each at 100%, from the layer's corner. */
@@ -377,6 +379,7 @@ describe("moving and resizing a drawing or a stamp (B2-08)", () => {
       shapeCloudy: false,
       shapeColor: null,
       shapeWidth: null,
+      replies: [],
     };
     await setup(ALL_PERMISSIONS, [note]);
     act(() => screen.getByRole("button", { name: new RegExp(`^${t.noteSaying("n")}$`) }).focus());

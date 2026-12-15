@@ -109,3 +109,19 @@ export function noteText(typed: string): string {
 export function noteTooLong(text: string): boolean {
   return new TextEncoder().encode(text).length > LIMITS.maxNoteTextBytes;
 }
+
+/**
+ * Validates a user-entered display name (`Settings.authorName`, B5-08, ADR 0035): single line,
+ * at most `LIMITS.maxAuthorNameChars` Unicode scalar values, no control characters (including CR/LF/TAB)
+ * and no invisible formatting characters. Empty or whitespace-only is valid and treated as unset.
+ */
+export function authorNameProblem(raw: string): "tooLong" | "invalid" | null {
+  let count = 0;
+  for (const ch of raw) {
+    count += 1;
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp === 0x000a || cp === 0x000d || refused(cp)) return "invalid";
+  }
+  if (count > LIMITS.maxAuthorNameChars) return "tooLong";
+  return null;
+}

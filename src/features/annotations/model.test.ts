@@ -16,6 +16,7 @@ const highlight: PageAnnotation = {
   shapeCloudy: false,
   shapeColor: null,
   shapeWidth: null,
+  replies: [],
 };
 const note: PageAnnotation = {
   id: 5,
@@ -29,6 +30,7 @@ const note: PageAnnotation = {
   shapeCloudy: false,
   shapeColor: null,
   shapeWidth: null,
+  replies: [],
 };
 
 /** Characters by code point: the invisible ones are not written out in the source. */

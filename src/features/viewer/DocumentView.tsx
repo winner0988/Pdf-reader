@@ -171,8 +171,10 @@ type DocumentViewProps = {
   onFieldEdit?: (edit: Edit) => Promise<void>;
   /** The user entered a field that has scripts: they are not run. */
   onFieldScript?: () => void;
-  /** Asks for a note's new text. */
+  /** Asks for a note's new text (and its replies). */
   onEditNote?: (page: number, annotation: PageAnnotation) => void;
+  /** Opens the reply thread dialog for any annotation (B5-08). */
+  onOpenReplies?: (page: number, annotation: PageAnnotation) => void;
   /** Starts editing a text box inline on the page (B2-30, #719). */
   onEditTextBox?: (page: number, annotation: PageAnnotation, clickClient?: { x: number; y: number }) => void;
   /** The text box tool was used on a page: where (page space), to start typing inline. */
@@ -324,6 +326,7 @@ export function DocumentView({
   annotationsApi,
   onAnnotationEdit,
   onEditNote,
+  onOpenReplies,
   onEditTextBox,
   onNewTextBox,
   inlineTextBox,
@@ -1050,6 +1053,7 @@ export function DocumentView({
           }}
           onEdit={onAnnotationEdit}
           onEditNote={onEditNote}
+          onOpenReplies={onOpenReplies}
           onEditTextBox={onEditTextBox}
           inlineTextBox={inlineTextBox}
           onProblem={onAnnotationProblem}
