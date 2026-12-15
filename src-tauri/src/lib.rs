@@ -25,6 +25,7 @@ mod file_dialog;
 mod font_jobs;
 mod fonts;
 mod history;
+mod imports;
 mod index_crypto;
 mod language;
 mod links;
@@ -206,6 +207,7 @@ pub fn run() {
             commands::export_pages,
             commands::export_annotation_summary,
             commands::export_annotations_xfdf,
+            commands::pick_xfdf_import,
             commands::compare_text,
             commands::export_compare_text,
             commands::apply_edit,

@@ -1,27 +1,21 @@
 // The annotation summary (B3-18) in the real app. Two words are marked with the highlighter, the
 // one further right first; the summary lists them as the page is read, with the words they cover,
 // in the file chosen in the system's save dialog (answered here through UI Automation).
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import type { Page } from "@playwright/test";
 
 import { strings } from "../../src/i18n/zh-TW";
-import { answerFileDialog, corpus, expect, test } from "./app";
+import { answerFileDialog, corpus, expect, quit, test } from "./app";
+import { findOnScreen } from "./search";
 
 const t = strings.exportAnnotations;
 
 /** Searches for `query` and returns where its only hit is on screen. */
 async function find(page: Page, query: string) {
-  await page.keyboard.press("Control+f");
-  const input = page.getByRole("textbox", { name: strings.search.placeholder });
-  await input.fill(query);
-  await input.press("Enter");
-  const hit = page.locator("[data-highlights] polygon:not([data-current])");
-  await expect(hit).toHaveCount(1);
-  const box = await hit.boundingBox();
-  if (!box) throw new Error(`${query} is not on screen`);
+  const box = await findOnScreen(page, query);
   await page.keyboard.press("Escape");
   return box;
 }
@@ -156,5 +150,85 @@ test.describe("XFDF export", () => {
     await page.getByRole("menuitem", { name: strings.menu.exportXfdf }).click();
     await expect(page.getByRole("contentinfo")).toContainText(strings.exportXfdf.empty);
     expect(readdirSync(folder)).toEqual([]);
+  });
+});
+
+test.describe("XFDF import", () => {
+  let folder: string;
+  test.beforeEach(() => {
+    folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-xfdf-import-"));
+  });
+  test.afterEach(() => {
+    rmSync(folder, { recursive: true, force: true });
+  });
+
+  test("imports exported XFDF annotations into another copy and undoes in one step (B5-10)", async ({ launch }) => {
+    const source = await launch(corpus("benign/mixed-text-zh-en.pdf"));
+    await expect(source.getByRole("img", { name: strings.canvas.page(1) }).first()).toHaveAttribute("data-state", "ready");
+    await highlight(source, "Reader");
+    await expect(marks(source)).toHaveCount(1);
+    await highlight(source, "Privacy");
+    await expect(marks(source)).toHaveCount(2);
+
+    const xfdfFile = path.join(folder, "exported.xfdf");
+    const saveReport = answerFileDialog(source, { path: xfdfFile });
+    await source.getByRole("button", { name: strings.toolbar.more }).click();
+    await source.getByRole("menuitem", { name: strings.menu.exportXfdf }).click();
+    await saveReport;
+    await expect(source.getByRole("contentinfo")).toContainText(strings.exportXfdf.done(2));
+    expect(existsSync(xfdfFile)).toBe(true);
+    await quit(source);
+
+    const targetPdf = path.join(folder, "mixed-text-zh-en.pdf");
+    copyFileSync(corpus("benign/mixed-text-zh-en.pdf"), targetPdf);
+    const target = await launch(targetPdf);
+    await expect(target.getByRole("img", { name: strings.canvas.page(1) }).first()).toHaveAttribute("data-state", "ready");
+    await expect(marks(target)).toHaveCount(0);
+
+    const openReport = answerFileDialog(target, { path: xfdfFile });
+    await target.getByRole("button", { name: strings.toolbar.more }).click();
+    await target.getByRole("menuitem", { name: strings.menu.importXfdf }).click();
+    await openReport;
+
+    const dialog = target.getByRole("dialog", { name: strings.importXfdf.title });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText(strings.importXfdf.readyCount(2));
+    await dialog.getByRole("button", { name: strings.importXfdf.confirm }).click();
+
+    await expect(target.getByRole("contentinfo")).toContainText(strings.importXfdf.done(2));
+    await expect(marks(target)).toHaveCount(2);
+
+    // One undo removes the whole import.
+    await target.keyboard.press("Control+z");
+    await expect(marks(target)).toHaveCount(0);
+  });
+
+  test("refuses a malicious XFDF with DOCTYPE and keeps the app usable", async ({ launch }) => {
+    const maliciousFile = path.join(folder, "malicious.xfdf");
+    writeFileSync(
+      maliciousFile,
+      '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE xfdf [<!ENTITY xxe "boom">]><xfdf xmlns="http://ns.adobe.com/xfdf/"><annots/></xfdf>',
+      "utf8",
+    );
+
+    const page = await launch(corpus("benign/mixed-text-zh-en.pdf"));
+    await expect(page.getByRole("img", { name: strings.canvas.page(1) }).first()).toHaveAttribute("data-state", "ready");
+
+    const openReport = answerFileDialog(page, { path: maliciousFile });
+    await page.getByRole("button", { name: strings.toolbar.more }).click();
+    await page.getByRole("menuitem", { name: strings.menu.importXfdf }).click();
+    await openReport;
+
+    const dialog = page.getByRole("dialog", { name: strings.importXfdf.refusedTitle });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("alert")).toContainText(strings.importXfdf.refusal.docTypeForbidden);
+    await dialog.getByRole("button", { name: strings.importXfdf.close }).first().click();
+    await expect(dialog).toBeHidden();
+    await expect(page.locator("[data-slot='dialog-overlay']")).toHaveCount(0);
+    await expect(marks(page)).toHaveCount(0);
+
+    // Worker and app remain usable after refusing the malicious XFDF.
+    await highlight(page, "Reader");
+    await expect(marks(page)).toHaveCount(1);
   });
 });

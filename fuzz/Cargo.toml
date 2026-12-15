@@ -118,3 +118,10 @@ path = "fuzz_targets/merge_pdfs.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "xfdf_import"
+path = "fuzz_targets/xfdf_import.rs"
+test = false
+doc = false
+bench = false

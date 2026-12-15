@@ -1,9 +1,9 @@
 # ADR 0040：匯出 Markdown：依閱讀順序寫出標題與段落，掃描頁先以 OCR 辨識；離線 AI 只能調整區塊的順序，不能改字
 
 ## 狀態
-提議中
+已接受
 
-（負責人 2026-12-08 提出：「PDF 轉成 MD 格式，需要 OCR 辨識與 AI 校正文字順序」。還沒有工作卡，接受後再開；決策在 Issue #821 追蹤。AI 的部分依賴 [ADR 0027](0027-offline-local-ai.md)，它還在提議中。）
+（負責人 2026-12-08 提出：「PDF 轉成 MD 格式，需要 OCR 辨識與 AI 校正文字順序」；2026-12-14 在 Claude Code 的對話中接受選項 C，第一版圖片只寫「（圖片）」，第 1 步現在開工、不等 ADR 0027〔[#821 的留言](https://github.com/winner0988/Pdf-reader/issues/821#issuecomment-7702022193)〕。第 1 步的工作卡是 [#855](https://github.com/winner0988/Pdf-reader/issues/855)，先做 POC。AI 的部分（第 2 步）依賴 [ADR 0027](0027-offline-local-ai.md)：同一天原則上接受，它的 POC 排在 1.3.0 之後。）
 
 ## 背景
 - 規格 §7「格式匯出」有 Word、純文字與圖片，沒有 Markdown。筆記軟體、文件網站和語言模型最常用 Markdown，使用者要的是標題清楚、段落順序正確、拿去就能用的文字。
