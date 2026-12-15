@@ -3647,24 +3647,21 @@ mod tests {
         // What the main process accepts.
         ipc_contract::validate::Validate::validate(&summary).expect("valid");
 
-        // Links, fields, shapes and pop-ups are not listed.
+        // Links, fields, shapes and pop-ups are not listed; same-page replies attach to their parent.
         let others = PdfDocument::from_bytes(&annotated_pdf()).expect("open");
-        let kinds: Vec<AnnotationSummaryKind> = others
-            .annotation_summary()
-            .expect("summary")
-            .items
-            .iter()
-            .map(|item| item.kind)
-            .collect();
+        let summary_others = others.annotation_summary().expect("summary");
+        let kinds: Vec<AnnotationSummaryKind> =
+            summary_others.items.iter().map(|item| item.kind).collect();
         assert_eq!(
             kinds,
             [
                 AnnotationSummaryKind::Highlight,
                 AnnotationSummaryKind::Note,
-                AnnotationSummaryKind::Note,
                 AnnotationSummaryKind::Rectangle,
             ]
         );
+        assert_eq!(summary_others.items[1].replies.len(), 1);
+        assert_eq!(summary_others.items[1].replies[0].text, "A reply");
         let empty = PdfDocument::from_bytes(&two_page_pdf()).expect("open");
         assert_eq!(
             empty.annotation_summary().expect("summary").items,
@@ -3847,11 +3844,7 @@ mod tests {
                 .iter()
                 .any(|dict| says(dict, "Existing  note\ttext"))
         );
-        assert!(
-            !dictionaries
-                .iter()
-                .any(|dict| says(dict, "Changed reply"))
-        );
+        assert!(!dictionaries.iter().any(|dict| says(dict, "Changed reply")));
         let subtype = |dict: &PdfObject| {
             dict.get_dict("Subtype")
                 .ok()
@@ -4609,15 +4602,19 @@ endstream",
         doc.add_note(0, Point { x: 400.0, y: 400.0 }, "New note")
             .expect("note");
         doc.delete_annotation(0, AnnotationId(7)).expect("delete");
-        let numbered = |doc: &PdfDocument| -> Vec<(u32, Option<String>)> {
+        let numbered = |doc: &PdfDocument| -> Vec<(u32, Option<String>, Vec<u32>)> {
             doc.page_annotations(0)
                 .expect("annotations")
                 .into_iter()
-                .map(|annotation| (annotation.id.0, annotation.text))
+                .map(|annotation| {
+                    let reply_ids = annotation.replies.iter().map(|r| r.id.0).collect();
+                    (annotation.id.0, annotation.text, reply_ids)
+                })
                 .collect()
         };
         let before = numbered(&doc);
-        assert!(before.len() >= 4, "{before:?}");
+        assert!(before.len() >= 3, "{before:?}");
+        assert_eq!(before[1].2, [10]);
         let (bytes, _) = saved(&doc);
         let reopened = PdfDocument::from_bytes(&bytes).expect("reopen");
         assert_eq!(numbered(&reopened), before);
@@ -4683,9 +4680,8 @@ endstream",
 
         let annotated = PdfDocument::from_bytes(&annotated_pdf()).expect("open");
         let (copy, _) = pages_of(&annotated, &[0]);
-        let kinds: Vec<AnnotationKind> = copy
-            .page_annotations(0)
-            .expect("annotations")
+        let copied_annots = copy.page_annotations(0).expect("annotations");
+        let kinds: Vec<AnnotationKind> = copied_annots
             .iter()
             .map(|annotation| annotation.kind)
             .collect();
@@ -4695,9 +4691,10 @@ endstream",
                 AnnotationKind::Highlight,
                 AnnotationKind::Note,
                 AnnotationKind::Rectangle,
-                AnnotationKind::Note
             ]
         );
+        assert_eq!(copied_annots[1].replies.len(), 1);
+        assert_eq!(copied_annots[1].replies[0].text, "A reply");
     }
 
     #[test]

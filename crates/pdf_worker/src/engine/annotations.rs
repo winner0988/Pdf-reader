@@ -344,9 +344,7 @@ impl PdfDocument {
         let mut page = self.pdf_page(index)?;
         let target = find(&page, in_reply_to)?;
         if target.r#type()? == PdfAnnotationType::Redact {
-            return Err(EngineError::InvalidEdit(
-                "cannot reply to a redaction mark",
-            ));
+            return Err(EngineError::InvalidEdit("cannot reply to a redaction mark"));
         }
         if has_review_state(&target)? {
             return Err(EngineError::InvalidEdit("cannot reply to a review state"));
@@ -357,7 +355,13 @@ impl PdfDocument {
         drop(target);
 
         let classified = classify_page_annotations(&page)?;
-        if classified.reply_depth.get(&parent_xref).copied().unwrap_or(0) >= MAX_REPLY_DEPTH {
+        if classified
+            .reply_depth
+            .get(&parent_xref)
+            .copied()
+            .unwrap_or(0)
+            >= MAX_REPLY_DEPTH
+        {
             return Err(EngineError::InvalidEdit("reply depth limit reached"));
         }
 
@@ -389,11 +393,7 @@ impl PdfDocument {
         {
             for idx in (0..annots.len()?).rev() {
                 let i = i32::try_from(idx).unwrap_or(i32::MAX);
-                if annots
-                    .get_array(i)?
-                    .and_then(|obj| obj.as_indirect().ok())
-                    == Some(popup_xref)
-                {
+                if annots.get_array(i)?.and_then(|obj| obj.as_indirect().ok()) == Some(popup_xref) {
                     annots.array_delete(i)?;
                 }
             }
@@ -825,9 +825,7 @@ impl PdfDocument {
                 if let Some(mut annots) = page.object().get_dict("Annots")? {
                     for idx in (0..annots.len()?).rev() {
                         let i = i32::try_from(idx).unwrap_or(i32::MAX);
-                        if annots
-                            .get_array(i)?
-                            .and_then(|obj| obj.as_indirect().ok())
+                        if annots.get_array(i)?.and_then(|obj| obj.as_indirect().ok())
                             == Some(popup_xref)
                         {
                             annots.array_delete(i)?;
@@ -1652,7 +1650,8 @@ pub(super) fn hide_replies_on_page(page: &PdfPage) -> Result<(), Error> {
     }
     for mut annot in page.annotations() {
         if let Ok(xref) = annot.xref()
-            && (classified.reply_root.contains_key(&xref) || classified.review_states.contains(&xref))
+            && (classified.reply_root.contains_key(&xref)
+                || classified.review_states.contains(&xref))
         {
             annot.set_hidden_for_editing(true)?;
         }
@@ -1852,7 +1851,9 @@ impl SummaryBuilder {
 
     /// Adds `item`; `false`, leaving it out, when it does not fit (and nothing more will).
     fn push(&mut self, item: AnnotationSummaryItem) -> bool {
-        let bytes = self.bytes.saturating_add(annotation_summary_item_bytes(&item));
+        let bytes = self
+            .bytes
+            .saturating_add(annotation_summary_item_bytes(&item));
         if self.items.len() == self.max_items || bytes > self.max_bytes {
             self.truncated = true;
             return false;

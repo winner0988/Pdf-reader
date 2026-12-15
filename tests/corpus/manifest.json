@@ -769,6 +769,20 @@
       "sha256": "54e933fd050555a79b5d51921078801190e473a2a9c9d364549cafe854b0f3a7"
     },
     {
+      "path": "benign/annotation-replies.pdf",
+      "category": "benign",
+      "purpose": "Two-page PDF with 2-level annotation replies, author/date, bidi/long author and text, /RT /Group, review state (/State), dangling /IRT, cross-page /IRT, mutual /IRT cycle, and >64-level chain (#445).",
+      "expected": "Opens; valid replies attach to their root parent and are hidden on the page; review states are hidden and omitted; group, dangling, cross-page, cyclic, and >64-depth notes stay standalone.",
+      "pages": 2,
+      "findings": [],
+      "text": [
+        "Annotation replies sample page 1",
+        "Annotation replies sample page 2"
+      ],
+      "bytes": 19462,
+      "sha256": "d22fca337f47071f2db1d667e4fdecfd0f9d7e67e78d1db4ba0a950fc41fa287"
+    },
+    {
       "path": "malicious/js-document-level.pdf",
       "category": "malicious",
       "purpose": "Document-level JavaScript in the names tree.",

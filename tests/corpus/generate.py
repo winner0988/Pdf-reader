@@ -3412,6 +3412,150 @@ def benign_accessibility_fail() -> bytes:
     return doc.build(encrypt=encrypt)
 
 
+def benign_annotation_replies() -> bytes:
+    """Two-page PDF exercising annotation reply threads and edge cases (B5-08, ADR 0035)."""
+    doc = Document("annotation-replies")
+    page_nums = doc.reserve_pages(2)
+
+    # A bright red 20x20 appearance stream used on replies and review states so rendering tests
+    # prove `set_hidden_for_editing` hides them on every render path.
+    red_ap = doc.pdf.add_stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 20 20]",
+        b"1 0 0 rg 0 0 20 20 re f\n",
+    )
+
+    # Page 2 target note (for cross-page /IRT test).
+    page2_note = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Text /Rect [72 700 92 720] /P {page_nums[1]} 0 R"
+        " /Contents (Page 2 target note) >>"
+    )
+
+    # 1. Highlight with author, date, and one reply.
+    highlight = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Highlight /Rect [72 690 220 710] /P {page_nums[0]} 0 R"
+        " /QuadPoints [72 710 220 710 72 690 220 690] /C [1 0.92 0]"
+        " /T (Reviewer A) /M (D:20261124103000+08'00') >>"
+    )
+    hl_reply = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Text /Rect [72 690 92 710] /P {page_nums[0]} 0 R"
+        f" /IRT {highlight} 0 R /Contents (Reply on highlight)"
+        " /T (Bob) /CreationDate (D:20261124104500Z)"
+        f" /AP << /N {red_ap} 0 R >> >>"
+    )
+
+    # 2. Parent note with 2-level reply thread, review state, and long/bidi author & text.
+    parent_note = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Text /Rect [72 640 92 660] /P {page_nums[0]} 0 R"
+        " /Contents (Parent discussion note) /T (Reviewer A) /CreationDate (D:20261124103500Z) >>"
+    )
+    reply1 = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Text /Rect [300 640 320 660] /P {page_nums[0]} 0 R"
+        f" /IRT {parent_note} 0 R /Contents (First reply)"
+        " /T (Bob) /M (D:20261124110000+08'00')"
+        f" /AP << /N {red_ap} 0 R >> >>"
+    )
+    bidi_author = utf16_hex("Alice\u202eHidden\u202c")
+    reply2 = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Text /Rect [340 640 360 660] /P {page_nums[0]} 0 R"
+        f" /IRT {reply1} 0 R /RT /R /Contents (Nested reply)"
+        f" /T {bidi_author} /M (not-a-valid-date)"
+        f" /AP << /N {red_ap} 0 R >> >>"
+    )
+    review_state = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Text /Rect [380 640 400 660] /P {page_nums[0]} 0 R"
+        f" /IRT {parent_note} 0 R /State (Accepted) /StateModel (Review)"
+        " /Contents (Accepted set by Reviewer A) /T (Reviewer A)"
+        f" /AP << /N {red_ap} 0 R >> >>"
+    )
+    long_author = "A" * 1500
+    long_text = "B" * 5000
+    long_reply = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Text /Rect [420 640 440 660] /P {page_nums[0]} 0 R"
+        f" /IRT {parent_note} 0 R /Contents {pdf_string(long_text)}"
+        f" /T {pdf_string(long_author)}"
+        f" /AP << /N {red_ap} 0 R >> >>"
+    )
+
+    # 3. /RT /Group -> standalone note, not a reply.
+    grouped_note = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Text /Rect [120 640 140 660] /P {page_nums[0]} 0 R"
+        f" /IRT {parent_note} 0 R /RT /Group /Contents (Grouped note) >>"
+    )
+
+    # 4. /IRT pointing to a non-existent object -> standalone note.
+    dangling_note = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Text /Rect [160 640 180 660] /P {page_nums[0]} 0 R"
+        " /IRT 99999 0 R /Contents (Dangling IRT note) >>"
+    )
+
+    # 5. /IRT pointing to an annotation on page 2 -> standalone note.
+    cross_page_note = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Text /Rect [200 640 220 660] /P {page_nums[0]} 0 R"
+        f" /IRT {page2_note} 0 R /Contents (Cross-page IRT note) >>"
+    )
+
+    # 6. Mutual /IRT cycle -> both stay standalone notes.
+    cycle_a = doc.pdf.reserve()
+    cycle_b = doc.pdf.reserve()
+    doc.pdf.set(
+        cycle_a,
+        f"<< /Type /Annot /Subtype /Text /Rect [240 640 260 660] /P {page_nums[0]} 0 R"
+        f" /IRT {cycle_b} 0 R /Contents (Cycle A) >>",
+    )
+    doc.pdf.set(
+        cycle_b,
+        f"<< /Type /Annot /Subtype /Text /Rect [280 640 300 660] /P {page_nums[0]} 0 R"
+        f" /IRT {cycle_a} 0 R /Contents (Cycle B) >>",
+    )
+
+    # 7. Deep reply chain (> 64 levels): depths 1..=64 attach to deep_root; 65 & 66 stay standalone.
+    deep_root = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Text /Rect [72 560 92 580] /P {page_nums[0]} 0 R"
+        " /Contents (Deep root) >>"
+    )
+    deep_chain: list[int] = []
+    prev = deep_root
+    for depth in range(1, 67):
+        node = doc.pdf.add(
+            f"<< /Type /Annot /Subtype /Text /Rect [72 560 92 580] /P {page_nums[0]} 0 R"
+            f" /IRT {prev} 0 R /Contents (Depth {depth}) >>"
+        )
+        deep_chain.append(node)
+        prev = node
+
+    page1_annots = [
+        highlight,
+        hl_reply,
+        parent_note,
+        reply1,
+        reply2,
+        review_state,
+        long_reply,
+        grouped_note,
+        dangling_note,
+        cross_page_note,
+        cycle_a,
+        cycle_b,
+        deep_root,
+        *deep_chain,
+    ]
+    doc.set_page(
+        0,
+        Page(
+            lines=[(72, 720, 14, "Annotation replies sample page 1")],
+            annots=page1_annots,
+        ),
+    )
+    doc.set_page(
+        1,
+        Page(
+            lines=[(72, 720, 14, "Annotation replies sample page 2")],
+            annots=[page2_note],
+        ),
+    )
+    return doc.build()
+
+
 @dataclass
 class Sample:
     path: str
@@ -3674,6 +3818,12 @@ SAMPLES = [
            "form field without /TU on page 1, wrong /Tabs on pages 1 and 3, and /Table without /TH on page 3 (#834).",
            "Opens without password; all ten read-only accessibility checks fail with exact counts and page numbers.",
            21, text=["Accessibility fail sample page 1", "Accessibility fail sample page 3"]),
+    Sample("benign/annotation-replies.pdf", benign_annotation_replies,
+           "Two-page PDF with 2-level annotation replies, author/date, bidi/long author and text, /RT /Group, "
+           "review state (/State), dangling /IRT, cross-page /IRT, mutual /IRT cycle, and >64-level chain (#445).",
+           "Opens; valid replies attach to their root parent and are hidden on the page; review states are hidden "
+           "and omitted; group, dangling, cross-page, cyclic, and >64-depth notes stay standalone.",
+           2, text=["Annotation replies sample page 1", "Annotation replies sample page 2"]),
     # malicious
     Sample("malicious/js-document-level.pdf", malicious_js_document, "Document-level JavaScript in the names tree.",
            "No script runs; finding reported.", 1, ["javaScript"]),

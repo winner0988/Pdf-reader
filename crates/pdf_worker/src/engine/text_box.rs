@@ -742,7 +742,8 @@ impl PdfDocument {
         }
         drop(page);
         let (mut page_object, inverse) = self.page_to_pdf(index)?;
-        let (source, overflow) = self.make_text_box(rect, model, style, callout, author, inverse)?;
+        let (source, overflow) =
+            self.make_text_box(rect, model, style, callout, author, inverse)?;
         let annotation = pdf::parse(&self.doc, &source)?;
         let annotation = self.doc.add_object(&annotation)?;
         match page_object.get_dict("Annots")? {

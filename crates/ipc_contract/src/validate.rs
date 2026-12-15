@@ -17,23 +17,23 @@ use crate::text::{
 use crate::types::{
     AccessibilityCheckItem, AccessibilityReport, AccessibilityStatus, AddSignatureImageArgs,
     AnnotationKind, AnnotationReply, AnnotationSummary, AnnotationSummaryItem,
-    AnnotationSummaryKind,
-    AttachmentInfo, AttachmentSource, BatchArgs, BatchOperation, CalloutLine, CompareTextArgs,
-    CompareTextResult, CompressArgs, CropMargins, DecryptArgs, DocumentFontEntry, DocumentFonts,
-    DocumentInfo, DocumentProperties, Edit, EditArgs, EncryptArgs, ExportArgs,
-    ExportCompareTextArgs, ExportFormat, FindPersonalDataQuery, FindingKind, FontImport, FontInfo,
-    FormField, IndexSearchArgs, IndexSearchEvent, IndexSnippet, IpcError, LayerEntry,
-    LayerEntryKind, LayersResult, LineEnds, LinkTarget, NewLinkTarget, OcrLanguages, OcrProgress,
-    OpenEvent, OutlineItem, OutlineResult, PageAnnotation, PageLink, PageMarkPages,
-    PageMarkPosition, PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize, PageText, Password,
-    PdfDate, PersonalDataMatch, PersonalDataMatches, Point, PrepareSignatureStampArgs,
-    PrepareTextBoxArgs, Quad, RasterRegion, RecentFile, Rect, RedactionSummary, RemoveFontArgs,
-    RemoveLanguageArgs, RenderPageArgs, Restrictions, Rotation, SanitizeArgs, SanitizeOptions,
-    SanitizeReport, SanitizeResult, SaveAttachmentResult, SearchArgs, SearchHit,
-    SearchableCopyArgs, SecurityReport, SensitiveArgs, SensitiveFile, Settings, Shape, SignArgs,
-    SignatureImageArgs, SignatureInfo, SignatureReport, SignatureStatus, SigningFileKey,
-    SigningKey, SpeakArgs, TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine, ToggleLayerArgs,
-    UndoArgs, UnlockArgs, UnlockSourceArgs, Watermark, WatermarkContent, WatermarkPages,
+    AnnotationSummaryKind, AttachmentInfo, AttachmentSource, BatchArgs, BatchOperation,
+    CalloutLine, CompareTextArgs, CompareTextResult, CompressArgs, CropMargins, DecryptArgs,
+    DocumentFontEntry, DocumentFonts, DocumentInfo, DocumentProperties, Edit, EditArgs,
+    EncryptArgs, ExportArgs, ExportCompareTextArgs, ExportFormat, FindPersonalDataQuery,
+    FindingKind, FontImport, FontInfo, FormField, IndexSearchArgs, IndexSearchEvent, IndexSnippet,
+    IpcError, LayerEntry, LayerEntryKind, LayersResult, LineEnds, LinkTarget, NewLinkTarget,
+    OcrLanguages, OcrProgress, OpenEvent, OutlineItem, OutlineResult, PageAnnotation, PageLink,
+    PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize,
+    PageText, Password, PdfDate, PersonalDataMatch, PersonalDataMatches, Point,
+    PrepareSignatureStampArgs, PrepareTextBoxArgs, Quad, RasterRegion, RecentFile, Rect,
+    RedactionSummary, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, Restrictions, Rotation,
+    SanitizeArgs, SanitizeOptions, SanitizeReport, SanitizeResult, SaveAttachmentResult,
+    SearchArgs, SearchHit, SearchableCopyArgs, SecurityReport, SensitiveArgs, SensitiveFile,
+    Settings, Shape, SignArgs, SignatureImageArgs, SignatureInfo, SignatureReport, SignatureStatus,
+    SigningFileKey, SigningKey, SpeakArgs, TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine,
+    ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockSourceArgs, Watermark, WatermarkContent,
+    WatermarkPages,
 };
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedTextStyle,
@@ -3751,12 +3751,12 @@ pub fn normalize_author_name(name: &str) -> Option<String> {
 
 /// Whether the current user may edit a reply with `reply_author` under ADR 0035 Option 4A:
 /// allowed when the reply has no author, or when its author equals the user's current non-empty
-/// display name.
+/// display name (after collapsing whitespace identically to how `/T` is read).
 pub fn can_edit_reply(reply_author: Option<&str>, current_author: &str) -> bool {
     match reply_author {
         None => true,
         Some(author) => {
-            let current = current_author.trim();
+            let current = crate::text::clean_display_text(current_author, MAX_TEXT_BYTES as usize);
             !current.is_empty() && author == current
         }
     }
@@ -9800,5 +9800,85 @@ mod tests {
         let mut dup_id = valid_report();
         dup_id.items[9].id = AccessibilityCheckId::Tagged;
         assert!(dup_id.validate().is_err());
+    }
+
+    #[test]
+    fn validates_annotation_replies_and_author_display_name() {
+        // Author display name rules: up to 64 Unicode chars, single-line, no control or invisible format chars.
+        assert!(check_author_name("").is_ok());
+        assert!(check_author_name("   ").is_ok());
+        assert!(check_author_name(&"名".repeat(MAX_AUTHOR_NAME_CHARS)).is_ok());
+        assert!(check_author_name(&"名".repeat(MAX_AUTHOR_NAME_CHARS + 1)).is_err());
+        assert!(check_author_name("Alice\nBob").is_err());
+        assert!(check_author_name("Alice\tBob").is_err());
+        assert!(check_author_name("Alice\u{202E}Bob").is_err());
+        assert!(check_author_name("Alice\u{200B}Bob").is_err());
+
+        assert_eq!(normalize_author_name("   "), None);
+        assert_eq!(normalize_author_name("  Alice  "), Some("Alice".to_owned()));
+
+        assert!(can_edit_reply(None, ""));
+        assert!(can_edit_reply(None, "Alice"));
+        assert!(!can_edit_reply(Some("Alice"), ""));
+        assert!(can_edit_reply(Some("Alice"), "Alice"));
+        assert!(can_edit_reply(Some("Alice Bob"), "  Alice  Bob  "));
+        assert!(!can_edit_reply(Some("Alice"), "Bob"));
+
+        // AddReply validation.
+        let ok = Edit::AddReply {
+            page: 0,
+            in_reply_to: AnnotationId(5),
+            text: "Looks good".to_owned(),
+            author: None,
+        };
+        assert!(ok.validate().is_ok());
+        assert!(!ok.has_author());
+
+        let zero_target = Edit::AddReply {
+            page: 0,
+            in_reply_to: AnnotationId(0),
+            text: "Looks good".to_owned(),
+            author: None,
+        };
+        assert!(zero_target.validate().is_err());
+
+        let empty_text = Edit::AddReply {
+            page: 0,
+            in_reply_to: AnnotationId(5),
+            text: "   ".to_owned(),
+            author: None,
+        };
+        assert!(empty_text.validate().is_err());
+
+        let untrimmed_author = Edit::AddReply {
+            page: 0,
+            in_reply_to: AnnotationId(5),
+            text: "Hi".to_owned(),
+            author: Some(" Alice ".to_owned()),
+        };
+        assert!(untrimmed_author.has_author());
+        assert!(untrimmed_author.validate().is_err());
+
+        // AnnotationReply validation.
+        let reply = AnnotationReply {
+            id: AnnotationId(10),
+            text: "Reply text".to_owned(),
+            author: Some("Alice".to_owned()),
+            date: None,
+            editable: true,
+        };
+        assert!(reply.validate().is_ok());
+
+        let bad_reply_id = AnnotationReply {
+            id: AnnotationId(0),
+            ..reply.clone()
+        };
+        assert!(bad_reply_id.validate().is_err());
+
+        let bad_reply_author = AnnotationReply {
+            author: Some(String::new()),
+            ..reply
+        };
+        assert!(bad_reply_author.validate().is_err());
     }
 }
