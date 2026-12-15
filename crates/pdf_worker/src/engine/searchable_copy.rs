@@ -185,23 +185,39 @@ pub(super) fn write_glyphless_font(doc: &mut MuPdfDocument) -> Result<PdfObject,
     Ok(doc.add_object(&type0)?)
 }
 
-/// Returns true when `line` runs horizontally left-to-right (within ±45° of horizontal).
-/// Vertical lines (e.g. from `*_vert` traineddata) are skipped per ADR 0028 Decision 2.
-fn is_horizontal_line(line: &TextLine) -> bool {
+/// Returns true when `line` runs horizontally left-to-right (within ±45° of horizontal), or
+/// (when `allow_vertical` is true for the ADR 0039 Option A POC) vertically top-to-bottom
+/// (within ±45° of downward `+y` in page space).
+///
+/// Right-to-left, bottom-to-top, and diagonal lines are always skipped so inverted or
+/// mis-segmented OCR runs never emit scrambled invisible text.
+fn is_writable_line(line: &TextLine, allow_vertical: bool) -> bool {
     let dx = line.quad.ur.x - line.quad.ul.x;
     let dy = line.quad.ur.y - line.quad.ul.y;
-    dx.is_finite() && dy.is_finite() && dx > dy.abs()
+    if !(dx.is_finite() && dy.is_finite()) {
+        return false;
+    }
+    dx > dy.abs() || (allow_vertical && dy > dx.abs())
 }
 
 /// Builds the invisible text layer content stream (`BT 3 Tr ... ET`) for one page using the
-/// ADR 0028 hybrid layout: one font size and one baseline per horizontal line, explicit U+0020
-/// spaces between words, and per-character horizontal positioning via `Tz`.
+/// ADR 0028 hybrid layout: one font size and one baseline per line, explicit U+0020 spaces
+/// between words, and per-character positioning along the writing direction via `Tz`.
 ///
-/// Returns `None` if no writable horizontal characters exist.
+/// Returns `None` if no writable characters exist.
 pub(super) fn build_page_text_stream(
     lines: &[TextLine],
     inverse: &Matrix,
     font_name: &str,
+) -> Option<String> {
+    build_page_text_stream_with_mode(lines, inverse, font_name, false)
+}
+
+fn build_page_text_stream_with_mode(
+    lines: &[TextLine],
+    inverse: &Matrix,
+    font_name: &str,
+    allow_vertical: bool,
 ) -> Option<String> {
     let mut out = String::from("BT\n3 Tr\n");
     let mut chars_written: usize = 0;
@@ -211,7 +227,7 @@ pub(super) fn build_page_text_stream(
         if chars_written >= max_chars {
             break;
         }
-        if !is_horizontal_line(line) {
+        if !is_writable_line(line, allow_vertical) {
             continue;
         }
         let char_count = line.text.chars().count();
@@ -434,6 +450,24 @@ impl PdfDocument {
     /// The open document is untouched. Encrypted documents and signed documents are refused before
     /// writing anything to `out`.
     pub fn searchable_copy(&self, out: &mut impl Write) -> Result<SearchableCopy, EngineError> {
+        self.searchable_copy_with_mode(out, false)
+    }
+
+    /// ADR 0039 Option A POC variant of [`Self::searchable_copy`] that also writes top-to-bottom
+    /// vertical lines as rotated horizontal text (`Tm` rotated along the downward column axis),
+    /// while continuing to skip right-to-left, bottom-to-top, and diagonal lines.
+    pub fn searchable_copy_vertical_poc(
+        &self,
+        out: &mut impl Write,
+    ) -> Result<SearchableCopy, EngineError> {
+        self.searchable_copy_with_mode(out, true)
+    }
+
+    fn searchable_copy_with_mode(
+        &self,
+        out: &mut impl Write,
+        allow_vertical: bool,
+    ) -> Result<SearchableCopy, EngineError> {
         if self.is_encrypted() {
             return Err(EngineError::EncryptedCopy);
         }
@@ -480,7 +514,12 @@ impl PdfDocument {
                 Ok(text) => {
                     let (mut page_obj, inverse) = copy.page_to_pdf(page_index)?;
                     let font_name = unused_font_name(&page_obj)?;
-                    match build_page_text_stream(&text.lines, &inverse, &font_name) {
+                    match build_page_text_stream_with_mode(
+                        &text.lines,
+                        &inverse,
+                        &font_name,
+                        allow_vertical,
+                    ) {
                         None => skipped.push(SearchableSkippedPage {
                             page_index,
                             reason: SearchableSkipReason::NoText,
