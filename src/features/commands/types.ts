@@ -26,6 +26,7 @@ export type CommandId =
   | "export"
   | "exportAnnotations"
   | "exportXfdf"
+  | "importXfdf"
   | "compareText"
   | "compareVisual"
   | "privacyExport"

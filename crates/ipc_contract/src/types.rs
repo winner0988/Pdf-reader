@@ -1092,6 +1092,11 @@ pub enum Edit {
         #[ts(skip)]
         ocr_lines: Option<Vec<TextLine>>,
     },
+    /// Imports a prepared batch of annotations from an XFDF file (B5-10, #447, ADR 0033).
+    /// `import` names the prepared payload kept by the main process for this document;
+    /// applying it is one undoable edit persisted in the crash recovery journal.
+    #[serde(rename_all = "camelCase")]
+    ImportAnnotations { import: AnnotationImportId },
 }
 
 /// The font of a line of page text, as far as the page tells (B7-13, #750, ADR 0036): what the
@@ -4037,6 +4042,106 @@ pub enum XfdfOutcome {
         skipped: u32,
         truncated: bool,
     },
+}
+
+/// An opaque id of a prepared XFDF annotation import kept by the main process (B5-10, #447, ADR 0033).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+pub struct AnnotationImportId(pub u32);
+
+/// Arguments for choosing and parsing an XFDF file to import into `doc` (B5-10, #447, ADR 0033).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportXfdfArgs {
+    pub doc: DocumentId,
+}
+
+/// Counts of annotations skipped during an XFDF import, grouped by reason (B5-10, #447, ADR 0033).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct XfdfSkipCounts {
+    /// Annotation element kind, stamp icon, `<imagedata>`, or `hidden`/`noview` flag not supported.
+    pub unsupported_kind: u32,
+    /// Reply annotation (`inreplyto` attribute present).
+    pub reply: u32,
+    /// Missing, non-numeric, or out-of-range `page` attribute.
+    pub page_out_of_range: u32,
+    /// Invalid coordinates, outside page bounds, too small, or empty note/text box content.
+    pub invalid_geometry: u32,
+    /// Exceeds per-annotation, per-page, or per-import text box count limit.
+    pub exceeds_limit: u32,
+    /// FreeText box whose text could not be shaped with any candidate font.
+    pub font_unavailable: u32,
+}
+
+impl XfdfSkipCounts {
+    /// Total number of skipped annotations across all reasons.
+    pub fn total(&self) -> u32 {
+        self.unsupported_kind
+            .saturating_add(self.reply)
+            .saturating_add(self.page_out_of_range)
+            .saturating_add(self.invalid_geometry)
+            .saturating_add(self.exceeds_limit)
+            .saturating_add(self.font_unavailable)
+    }
+}
+
+/// Why an XFDF file was rejected as a whole before importing (B5-10, #447, ADR 0033).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum XfdfRefusalReason {
+    /// The selected file could not be opened or read.
+    Unreadable,
+    /// The selected path is not a regular file.
+    NotRegularFile,
+    /// The XFDF file is larger than `MAX_XFDF_BYTES` (16 MiB).
+    TooLargeFile,
+    /// The XFDF file is not UTF-8 (e.g. UTF-16 BOM or non-UTF-8 encoding declaration).
+    UnsupportedEncoding,
+    /// The XML contains a forbidden `<!DOCTYPE>` declaration.
+    DocTypeForbidden,
+    /// The XML contains an undeclared or forbidden entity reference.
+    EntityForbidden,
+    /// Element nesting exceeds `MAX_XFDF_DEPTH` (32).
+    DepthExceeded,
+    /// The file is not well-formed XML 1.0.
+    MalformedXml,
+    /// The root element is not `<xfdf>` (or uses an unexpected namespace).
+    NotXfdf,
+    /// The file contains more than `MAX_SOURCE_ANNOTATIONS` (10,000) annotations.
+    TooManyAnnotations,
+    /// The projected journal size of the import exceeds `MAX_XFDF_IMPORT_BYTES` (3 MiB).
+    TooMuchData,
+    /// After preparing text box font subsets, the import exceeds `MAX_XFDF_IMPORT_BYTES` (3 MiB).
+    TooManyTextBoxes,
+}
+
+/// Result of `pick_xfdf_import`: the main process picks, reads, parses, and prepares the XFDF file
+/// without exposing any path, raw XML, or annotation payloads to the frontend (B5-10, #447, ADR 0033).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum XfdfImportOutcome {
+    /// User cancelled the file dialog: nothing was read or changed.
+    Cancelled,
+    /// Parsed and prepared; ready to apply with `Edit::ImportAnnotations { import }`.
+    #[serde(rename_all = "camelCase")]
+    Ready {
+        import: AnnotationImportId,
+        count: u32,
+        style_adjusted: u32,
+        skipped: XfdfSkipCounts,
+        /// Cleaned base name from `<f href>`, if present (never a path).
+        source_name: Option<String>,
+        /// Current document's display name (never a path).
+        document_name: String,
+        /// Whether `source_name` is present and differs from `document_name` (case-insensitive).
+        name_mismatch: bool,
+    },
+    /// Valid XFDF file, but zero annotations can be imported.
+    #[serde(rename_all = "camelCase")]
+    Empty { skipped: XfdfSkipCounts },
+    /// Rejected as a whole for security, format, or size reasons.
+    #[serde(rename_all = "camelCase")]
+    Refused { reason: XfdfRefusalReason },
 }
 
 /// Compares the text of two open documents `doc_a` and `doc_b` (B3-24, E9).

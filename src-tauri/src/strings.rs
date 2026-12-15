@@ -120,6 +120,7 @@ pub struct Strings {
     pub annotation_summary_truncated: &'static str,
 
     pub export_xfdf_dialog_title: &'static str,
+    pub import_xfdf_dialog_title: &'static str,
     pub xfdf_filter_name: &'static str,
     xfdf_file_suffix: &'static str,
 
@@ -744,6 +745,7 @@ pub static ZH_TW: Strings = Strings {
     annotation_summary_truncated: "（註解太多，其餘沒有列出。）",
 
     export_xfdf_dialog_title: "匯出註解（XFDF）",
+    import_xfdf_dialog_title: "匯入註解（XFDF）",
     xfdf_filter_name: "XFDF (*.xfdf)",
     xfdf_file_suffix: "（註解）.xfdf",
 
@@ -979,6 +981,7 @@ pub static EN: Strings = Strings {
     annotation_summary_truncated: "(Too many annotations; remainder omitted.)",
 
     export_xfdf_dialog_title: "Export Annotations (XFDF)",
+    import_xfdf_dialog_title: "Import Annotations (XFDF)",
     xfdf_filter_name: "XFDF (*.xfdf)",
     xfdf_file_suffix: " (annotations).xfdf",
 
@@ -1345,6 +1348,7 @@ mod tests {
                 s.annotation_summary_truncated,
             ),
             ("export_xfdf_dialog_title", s.export_xfdf_dialog_title),
+            ("import_xfdf_dialog_title", s.import_xfdf_dialog_title),
             ("xfdf_filter_name", s.xfdf_filter_name),
             ("xfdf_file_suffix", s.xfdf_file_suffix),
             ("kind_highlight", s.kind_highlight),

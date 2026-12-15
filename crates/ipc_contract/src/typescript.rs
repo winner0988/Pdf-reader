@@ -243,6 +243,11 @@ pub fn bindings() -> String {
         AnnotationSummaryOutcome,
         ExportXfdfArgs,
         XfdfOutcome,
+        AnnotationImportId,
+        ImportXfdfArgs,
+        XfdfSkipCounts,
+        XfdfRefusalReason,
+        XfdfImportOutcome,
         AnnotationSummaryKind,
         AnnotationSummaryItem,
         AnnotationSummary,
@@ -288,7 +293,7 @@ pub fn bindings() -> String {
         ScanCreateResult,
     );
 
-    let limits: [(&str, String); 112] = [
+    let limits: [(&str, String); 115] = [
         ("maxPageCount", MAX_PAGE_COUNT.to_string()),
         ("maxSourceBytes", MAX_SOURCE_BYTES.to_string()),
         ("maxSourcesBytes", MAX_SOURCES_BYTES.to_string()),
@@ -460,6 +465,9 @@ pub fn bindings() -> String {
             "maxScanThumbnailSidePx",
             MAX_SCAN_THUMBNAIL_SIDE_PX.to_string(),
         ),
+        ("maxXfdfBytes", MAX_XFDF_BYTES.to_string()),
+        ("maxXfdfDepth", MAX_XFDF_DEPTH.to_string()),
+        ("maxXfdfImportBytes", MAX_XFDF_IMPORT_BYTES.to_string()),
         ("protocolVersion", crate::PROTOCOL_VERSION.to_string()),
     ];
     out.push_str(

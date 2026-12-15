@@ -48,6 +48,7 @@ import type { SigningApi } from "@/features/signing/api";
 import { SignDialog } from "@/features/signing/SignDialog";
 import type { ExportApi } from "@/features/export/api";
 import { AnnotationSummaryDialog } from "@/features/export/AnnotationSummaryDialog";
+import { ImportXfdfDialog, type VisibleXfdfImportOutcome } from "@/features/annotations/ImportXfdfDialog";
 import { CompareDialog, type CompareTabOption } from "@/features/compare/CompareDialog";
 import { VisualCompareDialog } from "@/features/compare/VisualCompareDialog";
 import type { CompareApi } from "@/features/compare/api";
@@ -894,6 +895,19 @@ export function ReaderShell({
       }
     } catch {
       showHint(strings.exportXfdf.failed());
+    }
+  };
+  const [importXfdfOutcome, setImportXfdfOutcome] = useState<VisibleXfdfImportOutcome | null>(null);
+  const importXfdf = async () => {
+    const currentDoc = latestDocument()?.doc ?? document_?.doc;
+    if (!exportApi?.pickXfdfImport || !editingApi || currentDoc === undefined) return;
+    try {
+      const outcome = await exportApi.pickXfdfImport({ doc: currentDoc });
+      if (outcome.kind !== "cancelled") {
+        setImportXfdfOutcome(outcome);
+      }
+    } catch {
+      showHint(strings.importXfdf.failed);
     }
   };
   /** Pages chosen in the thumbnails to be saved as a file of their own (B2-06). */
@@ -2188,6 +2202,17 @@ export function ReaderShell({
         : undefined,
     exportXfdfBlocked:
       exportApi?.exportAnnotationsXfdf !== undefined && !permissions.copy,
+    onImportXfdf:
+      exportApi?.pickXfdfImport &&
+      editingApi !== undefined &&
+      document_?.doc !== undefined &&
+      permissions.annotate
+        ? importXfdf
+        : undefined,
+    importXfdfBlocked:
+      exportApi?.pickXfdfImport !== undefined &&
+      editingApi !== undefined &&
+      !permissions.annotate,
     onCompareText:
       compareApi !== undefined &&
       doc !== undefined &&
@@ -3195,6 +3220,19 @@ export function ReaderShell({
           api={summaryApi}
           onClose={() => setDialog(null)}
           onFinished={showHint}
+        />
+      )}
+      {editingApi !== undefined && doc !== undefined && (
+        <ImportXfdfDialog
+          outcome={importXfdfOutcome}
+          onClose={() => setImportXfdfOutcome(null)}
+          onConfirm={(importId) =>
+            editingApi.applyEdit(latestDocument()?.doc ?? doc, {
+              kind: "importAnnotations",
+              import: importId,
+            })
+          }
+          onFinished={showDoneHint}
         />
       )}
       {compareApi && doc !== undefined && otherTabs && otherTabs.length > 0 && (

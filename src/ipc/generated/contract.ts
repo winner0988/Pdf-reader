@@ -671,7 +671,7 @@ arrow: boolean, };
  * A change to an open document (ADR 0013), applied in its worker. Pages are 0-based and are
  * those of the document as it is before the edit.
  */
-export type Edit = { "kind": "rotatePages", pages: Array<number>, by: Rotation, } | { "kind": "deletePages", pages: Array<number>, } | { "kind": "movePages", pages: Array<number>, before: number, } | { "kind": "insertBlankPage", at: number, like: number, } | { "kind": "insertPages", at: number, source: SourceId, } | { "kind": "addHighlight", markKind: TextMarkKind, marks: Array<HighlightMark>, color: HighlightColor, } | { "kind": "addNote", page: number, at: Point, text: string, } | { "kind": "deleteAnnotation", page: number, annotation: AnnotationId, } | { "kind": "setHighlightColor", page: number, annotation: AnnotationId, color: HighlightColor, } | { "kind": "setNoteText", page: number, annotation: AnnotationId, text: string, } | { "kind": "addInk", page: number, strokes: Array<Array<Point>>, color: InkColor, width: InkWidth, } | { "kind": "addStamp", page: number, rect: Rect, stamp: StampName, } | { "kind": "addImageStamp", page: number, rect: Rect, image: StampImageId, } | { "kind": "addTextBox", page: number, rect: Rect, model: TextBoxModelId, style: TextBoxStyle, callout?: CalloutLine, } | { "kind": "setTextBox", page: number, annotation: AnnotationId, model: TextBoxModelId | null, style: TextBoxStyle, rect?: Rect, } | { "kind": "setTextBoxCallout", page: number, annotation: AnnotationId, callout: CalloutLine | null, } | { "kind": "setAnnotationRect", page: number, annotation: AnnotationId, rect: Rect, } | { "kind": "setPictureAngle", page: number, annotation: AnnotationId, degrees: number, } | { "kind": "addShape", page: number, shape: Shape, color: InkColor, width: InkWidth, } | { "kind": "setLineEnds", page: number, annotation: AnnotationId, from: Point, to: Point, } | { "kind": "setShapeStyle", page: number, annotation: AnnotationId, color: InkColor, width: InkWidth, } | { "kind": "setShapeVertices", page: number, annotation: AnnotationId, vertices: Array<Point>, } | { "kind": "setShapeCloudy", page: number, annotation: AnnotationId, cloudy: boolean, } | { "kind": "setFieldValue", page: number, field: FieldId, value: string, } | { "kind": "flattenForm" } | { "kind": "resetForm" } | { "kind": "addRedaction", page: number, rect: Rect, } | { "kind": "addRedactionGroup", page: number, rects: Array<Rect>, } | { "kind": "applyRedactions" } | { "kind": "addBookmark", parent: BookmarkId | null, index: number, title: string, page: number, } | { "kind": "renameBookmark", id: BookmarkId, title: string, } | { "kind": "deleteBookmark", id: BookmarkId, } | { "kind": "moveBookmark", id: BookmarkId, parent: BookmarkId | null, index: number, } | { "kind": "cropPages", pages: Array<number>, margins: CropMargins, } | { "kind": "addWatermark", pages: Array<number>, watermark: Watermark, image: StampImageId | null, } | { "kind": "replacePages", first: number, count: number, source: SourceId, from: number, to: number, } | { "kind": "addLink", page: number, rect: Rect, target: NewLinkTarget, } | { "kind": "setLinkTarget", link: LinkId, target: NewLinkTarget, } | { "kind": "deleteLink", link: LinkId, } | { "kind": "correctRecognisedText", page: number, word: number, expected: string, text: string, } | { "kind": "editTextLine", page: number, line: number, expected: string, text: string, model: TextBoxModelId | null, };
+export type Edit = { "kind": "rotatePages", pages: Array<number>, by: Rotation, } | { "kind": "deletePages", pages: Array<number>, } | { "kind": "movePages", pages: Array<number>, before: number, } | { "kind": "insertBlankPage", at: number, like: number, } | { "kind": "insertPages", at: number, source: SourceId, } | { "kind": "addHighlight", markKind: TextMarkKind, marks: Array<HighlightMark>, color: HighlightColor, } | { "kind": "addNote", page: number, at: Point, text: string, } | { "kind": "deleteAnnotation", page: number, annotation: AnnotationId, } | { "kind": "setHighlightColor", page: number, annotation: AnnotationId, color: HighlightColor, } | { "kind": "setNoteText", page: number, annotation: AnnotationId, text: string, } | { "kind": "addInk", page: number, strokes: Array<Array<Point>>, color: InkColor, width: InkWidth, } | { "kind": "addStamp", page: number, rect: Rect, stamp: StampName, } | { "kind": "addImageStamp", page: number, rect: Rect, image: StampImageId, } | { "kind": "addTextBox", page: number, rect: Rect, model: TextBoxModelId, style: TextBoxStyle, callout?: CalloutLine, } | { "kind": "setTextBox", page: number, annotation: AnnotationId, model: TextBoxModelId | null, style: TextBoxStyle, rect?: Rect, } | { "kind": "setTextBoxCallout", page: number, annotation: AnnotationId, callout: CalloutLine | null, } | { "kind": "setAnnotationRect", page: number, annotation: AnnotationId, rect: Rect, } | { "kind": "setPictureAngle", page: number, annotation: AnnotationId, degrees: number, } | { "kind": "addShape", page: number, shape: Shape, color: InkColor, width: InkWidth, } | { "kind": "setLineEnds", page: number, annotation: AnnotationId, from: Point, to: Point, } | { "kind": "setShapeStyle", page: number, annotation: AnnotationId, color: InkColor, width: InkWidth, } | { "kind": "setShapeVertices", page: number, annotation: AnnotationId, vertices: Array<Point>, } | { "kind": "setShapeCloudy", page: number, annotation: AnnotationId, cloudy: boolean, } | { "kind": "setFieldValue", page: number, field: FieldId, value: string, } | { "kind": "flattenForm" } | { "kind": "resetForm" } | { "kind": "addRedaction", page: number, rect: Rect, } | { "kind": "addRedactionGroup", page: number, rects: Array<Rect>, } | { "kind": "applyRedactions" } | { "kind": "addBookmark", parent: BookmarkId | null, index: number, title: string, page: number, } | { "kind": "renameBookmark", id: BookmarkId, title: string, } | { "kind": "deleteBookmark", id: BookmarkId, } | { "kind": "moveBookmark", id: BookmarkId, parent: BookmarkId | null, index: number, } | { "kind": "cropPages", pages: Array<number>, margins: CropMargins, } | { "kind": "addWatermark", pages: Array<number>, watermark: Watermark, image: StampImageId | null, } | { "kind": "replacePages", first: number, count: number, source: SourceId, from: number, to: number, } | { "kind": "addLink", page: number, rect: Rect, target: NewLinkTarget, } | { "kind": "setLinkTarget", link: LinkId, target: NewLinkTarget, } | { "kind": "deleteLink", link: LinkId, } | { "kind": "correctRecognisedText", page: number, word: number, expected: string, text: string, } | { "kind": "editTextLine", page: number, line: number, expected: string, text: string, model: TextBoxModelId | null, } | { "kind": "importAnnotations", import: AnnotationImportId, };
 
 /**
  * The kind of text markup annotation (B2-07, B4-04).
@@ -1936,6 +1936,68 @@ export type ExportXfdfArgs = { doc: DocumentId, };
 export type XfdfOutcome = { "kind": "empty", skipped: number, } | { "kind": "cancelled" } | { "kind": "written", count: number, skipped: number, truncated: boolean, };
 
 /**
+ * An opaque id of a prepared XFDF annotation import kept by the main process (B5-10, #447, ADR 0033).
+ */
+export type AnnotationImportId = number;
+
+/**
+ * Arguments for choosing and parsing an XFDF file to import into `doc` (B5-10, #447, ADR 0033).
+ */
+export type ImportXfdfArgs = { doc: DocumentId, };
+
+/**
+ * Counts of annotations skipped during an XFDF import, grouped by reason (B5-10, #447, ADR 0033).
+ */
+export type XfdfSkipCounts = { 
+/**
+ * Annotation element kind, stamp icon, `<imagedata>`, or `hidden`/`noview` flag not supported.
+ */
+unsupportedKind: number, 
+/**
+ * Reply annotation (`inreplyto` attribute present).
+ */
+reply: number, 
+/**
+ * Missing, non-numeric, or out-of-range `page` attribute.
+ */
+pageOutOfRange: number, 
+/**
+ * Invalid coordinates, outside page bounds, too small, or empty note/text box content.
+ */
+invalidGeometry: number, 
+/**
+ * Exceeds per-annotation, per-page, or per-import text box count limit.
+ */
+exceedsLimit: number, 
+/**
+ * FreeText box whose text could not be shaped with any candidate font.
+ */
+fontUnavailable: number, };
+
+/**
+ * Why an XFDF file was rejected as a whole before importing (B5-10, #447, ADR 0033).
+ */
+export type XfdfRefusalReason = "unreadable" | "notRegularFile" | "tooLargeFile" | "unsupportedEncoding" | "docTypeForbidden" | "entityForbidden" | "depthExceeded" | "malformedXml" | "notXfdf" | "tooManyAnnotations" | "tooMuchData" | "tooManyTextBoxes";
+
+/**
+ * Result of `pick_xfdf_import`: the main process picks, reads, parses, and prepares the XFDF file
+ * without exposing any path, raw XML, or annotation payloads to the frontend (B5-10, #447, ADR 0033).
+ */
+export type XfdfImportOutcome = { "kind": "cancelled" } | { "kind": "ready", import: AnnotationImportId, count: number, styleAdjusted: number, skipped: XfdfSkipCounts, 
+/**
+ * Cleaned base name from `<f href>`, if present (never a path).
+ */
+sourceName: string | null, 
+/**
+ * Current document's display name (never a path).
+ */
+documentName: string, 
+/**
+ * Whether `source_name` is present and differs from `document_name` (case-insensitive).
+ */
+nameMismatch: boolean, } | { "kind": "empty", skipped: XfdfSkipCounts, } | { "kind": "refused", reason: XfdfRefusalReason, };
+
+/**
  * The kinds of annotations a summary lists (B3-18).
  */
 export type AnnotationSummaryKind = "highlight" | "underline" | "strikeOut" | "squiggly" | "note" | "textBox" | "callout" | "ink" | "stamp" | "rectangle" | "ellipse" | "line" | "arrow" | "polygon" | "polyLine";
@@ -2566,6 +2628,9 @@ export const LIMITS = {
   minScanDpi: 50,
   maxScanDpi: 2400,
   maxScanThumbnailSidePx: 240,
+  maxXfdfBytes: 16777216,
+  maxXfdfDepth: 32,
+  maxXfdfImportBytes: 3145728,
   protocolVersion: 0,
 } as const;
 

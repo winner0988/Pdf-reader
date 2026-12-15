@@ -38,6 +38,7 @@ function makeOptions(opts: Partial<CommandOptions> = {}): CommandOptions {
     onExport: vi.fn(),
     onExportAnnotations: vi.fn(),
     onExportXfdf: vi.fn(),
+    onImportXfdf: vi.fn(),
     onCompareText: vi.fn(),
     onCompareVisual: vi.fn(),
     onPrivacyExport: vi.fn(),
@@ -114,6 +115,8 @@ describe("CommandPalette", () => {
       expect(names).toContain(strings.menu.redo);
       expect(names).toContain(strings.menu.editPageText);
       expect(names).toContain(strings.menu.export);
+      expect(names).toContain(strings.menu.exportXfdf);
+      expect(names).toContain(strings.menu.importXfdf);
       expect(names).toContain(strings.menu.watermark);
       expect(names).toContain(strings.menu.print);
       expect(names).toContain(strings.menu.compareVisual);
@@ -223,6 +226,7 @@ describe("CommandPalette", () => {
       await user.type(input, "xfdf");
       const xfdfOptions = screen.getAllByRole("option");
       expect(xfdfOptions.some((o) => o.textContent?.includes(strings.menu.exportXfdf))).toBe(true);
+      expect(xfdfOptions.some((o) => o.textContent?.includes(strings.menu.importXfdf))).toBe(true);
     });
 
     it("displays no results when nothing matches", async () => {

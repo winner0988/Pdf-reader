@@ -62,6 +62,7 @@ describe("MoreMenu structure and order", () => {
       onExport: vi.fn(),
       onExportAnnotations: vi.fn(),
       onExportXfdf: vi.fn(),
+      onImportXfdf: vi.fn(),
       onCompareText: vi.fn(),
       onCompareVisual: vi.fn(),
       onPrivacyExport: vi.fn(),
@@ -123,6 +124,7 @@ describe("MoreMenu structure and order", () => {
       { text: "匯出…", role: "menuitem", disabled: false },
       { text: "匯出註解摘要…", role: "menuitem", disabled: false },
       { text: "匯出註解（XFDF）…", role: "menuitem", disabled: false },
+      { text: "匯入註解（XFDF）…", role: "menuitem", disabled: false },
       { text: "與另一個分頁比較文字…", role: "menuitem", disabled: false },
       { text: "與另一個分頁比較畫面…", role: "menuitem", disabled: false },
       { text: "隱私匯出…", role: "menuitem", disabled: false },
@@ -175,6 +177,7 @@ describe("MoreMenu structure and order", () => {
       onExportAnnotations: vi.fn(),
       exportXfdfBlocked: true,
       onExportXfdf: vi.fn(),
+      importXfdfBlocked: true,
       compareTextBlocked: strings.compare.onlyOneTab,
       onCompareText: vi.fn(),
       compareVisualBlocked: strings.compare.onlyOneTab,
@@ -231,6 +234,7 @@ describe("MoreMenu structure and order", () => {
       { text: `匯出…${strings.permissions.notAllowed}`, role: "menuitem", disabled: false }, // onExport provided
       { text: `匯出註解摘要…${strings.permissions.notAllowed}`, role: "menuitem", disabled: false }, // onExportAnnotations provided
       { text: `匯出註解（XFDF）…${strings.permissions.notAllowed}`, role: "menuitem", disabled: false }, // onExportXfdf provided
+      { text: `匯入註解（XFDF）…${strings.permissions.notAllowed}`, role: "menuitem", disabled: true },
       { text: `與另一個分頁比較文字…${strings.compare.onlyOneTab}`, role: "menuitem", disabled: false }, // onCompareText provided
       { text: `與另一個分頁比較畫面…${strings.compare.onlyOneTab}`, role: "menuitem", disabled: false }, // onCompareVisual provided
       { text: `隱私匯出…${strings.privacyExport.encrypted}`, role: "menuitem", disabled: false },

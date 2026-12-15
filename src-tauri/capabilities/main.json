@@ -68,6 +68,7 @@
     "allow-export-pages",
     "allow-export-annotation-summary",
     "allow-export-annotations-xfdf",
+    "allow-pick-xfdf-import",
     "allow-compare-text",
     "allow-export-compare-text",
     "allow-apply-edit",

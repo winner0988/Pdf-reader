@@ -1662,5 +1662,98 @@ describe("theme", () => {
         expect(screen.getByRole("contentinfo")).toHaveTextContent(strings.exportXfdf.empty);
       });
     });
+
+    it("imports annotations from XFDF through the confirmation dialog and reports results", async () => {
+      const pickXfdfImport = vi.fn().mockResolvedValue({
+        kind: "ready",
+        import: 7,
+        count: 3,
+        styleAdjusted: 1,
+        skipped: {
+          unsupportedKind: 1,
+          reply: 0,
+          pageOutOfRange: 0,
+          invalidGeometry: 0,
+          exceedsLimit: 0,
+          fontUnavailable: 0,
+        },
+        sourceName: "other.pdf",
+        documentName: "demo.pdf",
+        nameMismatch: true,
+      });
+      const applyEdit = vi.fn().mockResolvedValue(undefined);
+      const exportApi: ExportApi = {
+        exportPages: vi.fn(),
+        cancel: vi.fn(),
+        pickXfdfImport,
+      };
+      const editingApi = {
+        applyEdit,
+        undo: vi.fn(),
+        redo: vi.fn(),
+        recover: vi.fn(),
+        discardRecovered: vi.fn(),
+      };
+
+      const docState: ShellState = { kind: "open", document: { ...demoDocument, doc: 5 } };
+      const { user } = renderShell(docState, { exportApi, editingApi });
+      await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
+
+      const item = await screen.findByRole("menuitem", { name: strings.menu.importXfdf });
+      await user.click(item);
+
+      expect(pickXfdfImport).toHaveBeenCalledWith({ doc: 5 });
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog).toHaveTextContent(strings.importXfdf.readyCount(3));
+      expect(dialog).toHaveTextContent(strings.importXfdf.nameMismatch("other.pdf", "demo.pdf"));
+
+      await user.click(screen.getByRole("button", { name: strings.importXfdf.confirmAnyway }));
+      expect(applyEdit).toHaveBeenCalledWith(5, { kind: "importAnnotations", import: 7 });
+
+      await waitFor(() => {
+        expect(screen.getByRole("contentinfo")).toHaveTextContent("已匯入 3 個註解。（略過 1 個）（1 個換成最接近的樣式）");
+      });
+    });
+
+    it("disables XFDF import and shows the reason when the author forbids annotations", async () => {
+      const pickXfdfImport = vi.fn();
+      const exportApi: ExportApi = {
+        exportPages: vi.fn(),
+        cancel: vi.fn(),
+        pickXfdfImport,
+      };
+      const editingApi = {
+        applyEdit: vi.fn(),
+        undo: vi.fn(),
+        redo: vi.fn(),
+        recover: vi.fn(),
+        discardRecovered: vi.fn(),
+      };
+
+      const docState: ShellState = {
+        kind: "open",
+        document: {
+          ...demoDocument,
+          doc: 5,
+          permissions: {
+            print: true,
+            printHighQuality: true,
+            copy: true,
+            modify: true,
+            annotate: false,
+            fillForms: true,
+            assemble: true,
+          },
+        },
+      };
+      const { user } = renderShell(docState, { exportApi, editingApi });
+      await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
+
+      const item = await screen.findByRole("menuitem", {
+        name: new RegExp(strings.menu.importXfdf),
+      });
+      expect(item).toHaveAttribute("aria-disabled", "true");
+      expect(item).toHaveTextContent(strings.permissions.notAllowed);
+    });
   });
 });
