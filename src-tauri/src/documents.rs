@@ -10794,7 +10794,10 @@ mod with_worker {
         let mut current = doc;
         let filled = fill(&documents, &mut current, "Plain text", "Regular value");
         assert!(filled.unsaved && filled.can_undo);
-        assert_eq!(field(&documents, current, "Plain text").value, "Regular value");
+        assert_eq!(
+            field(&documents, current, "Plain text").value,
+            "Regular value"
+        );
         assert_eq!(field(&documents, current, "Password").value, "");
         std::fs::remove_file(path).ok();
     }
