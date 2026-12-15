@@ -101,10 +101,10 @@ describe("CommandPalette", () => {
   });
 
   describe("completeness of menu commands", () => {
-    it("contains all 46 commands from the More menu", () => {
+    it("contains all 47 commands from the More menu", () => {
       const { commands } = setup();
       const menuCommands = commands.filter((c) => c.fromMenu);
-      expect(menuCommands).toHaveLength(46);
+      expect(menuCommands).toHaveLength(47);
 
       // Verify key More menu items are present
       const names = menuCommands.map((c) => c.name);
