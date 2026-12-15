@@ -2636,6 +2636,7 @@ dependencies = [
  "mupdf",
  "mupdf-fonts-droid",
  "mupdf-sys",
+ "quick-xml",
  "serde_json",
  "sha2",
  "skrifa 0.50.0",

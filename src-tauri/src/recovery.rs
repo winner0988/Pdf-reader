@@ -17,12 +17,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use ipc_contract::limits::MAX_UNDO_EDITS;
-use ipc_contract::types::{Edit, StampImageId, TextBoxModelId};
+use ipc_contract::limits::{
+    MAX_SOURCE_ANNOTATIONS, MAX_SOURCE_TEXT_BOXES, MAX_UNDO_EDITS, MAX_XFDF_IMPORT_BYTES,
+};
+use ipc_contract::types::{AnnotationImportId, Edit, StampImageId, TextBoxModelId};
 use ipc_contract::validate::{Validate, stamp_png_size};
-use ipc_contract::worker::TextBoxModel;
+use ipc_contract::worker::{PreparedXfdfAnnotation, TextBoxModel};
 use serde::{Deserialize, Serialize};
 
+use crate::imports::MAX_IMPORTS;
 use crate::local_data;
 use crate::pictures::MAX_PICTURES;
 use crate::recent::key;
@@ -60,6 +63,9 @@ struct Stored {
     /// The prepared words those edits name (B2-29).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     text_boxes: Vec<StoredTextBox>,
+    /// The prepared XFDF annotation imports those edits name (B5-10, #447, ADR 0033).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    imports: Vec<StoredImport>,
     /// How many more were made, which are not here: the first that put the pages of another file
     /// into the document, and all after it (B2-06; the journal cannot keep the other file).
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -87,6 +93,30 @@ struct StoredTextBox {
     model: TextBoxModel,
 }
 
+/// A prepared XFDF annotation import in a journal (B5-10, #447, ADR 0033): its number, and the
+/// prepared annotations (any text box's font subset is lowercase hex text in JSON).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StoredImport {
+    id: u32,
+    items: Vec<PreparedXfdfAnnotation>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredImportRef<'a> {
+    id: u32,
+    items: &'a [PreparedXfdfAnnotation],
+}
+
+/// Exact serialized size in bytes of a single prepared XFDF import in the crash-recovery journal
+/// JSON format (including 2x lowercase-hex font subsets for any text boxes, ADR 0033).
+pub fn import_journal_bytes(items: &[PreparedXfdfAnnotation]) -> Option<usize> {
+    serde_json::to_vec(&StoredImportRef { id: 0, items })
+        .ok()
+        .map(|json| json.len())
+}
+
 /// The pictures an edit list names, with their PNG files (B2-08).
 pub type PictureFiles<'a> = &'a [(StampImageId, &'a [u8])];
 
@@ -99,13 +129,19 @@ pub type TextBoxFiles<'a> = &'a [(TextBoxModelId, &'a TextBoxModel)];
 /// The same, read from a journal.
 pub type ReadTextBoxes = Vec<(TextBoxModelId, TextBoxModel)>;
 
-/// What the edits of a journal name besides themselves: the pictures of picture stamps (B2-08) and
-/// the prepared words of text boxes (B2-29). A journal keeps them, and not the picture files and
-/// fonts they were made from.
+/// The prepared XFDF imports an edit list names (B5-10).
+pub type ImportFiles<'a> = &'a [(AnnotationImportId, &'a [PreparedXfdfAnnotation])];
+
+/// The same, read from a journal.
+pub type ReadImports = Vec<(AnnotationImportId, Vec<PreparedXfdfAnnotation>)>;
+
+/// What the edits of a journal name besides themselves: the pictures of picture stamps (B2-08),
+/// the prepared words of text boxes (B2-29), and prepared XFDF imports (B5-10).
 #[derive(Clone, Copy, Default)]
 pub struct Named<'a> {
     pub pictures: PictureFiles<'a>,
     pub text_boxes: TextBoxFiles<'a>,
+    pub imports: ImportFiles<'a>,
 }
 
 /// A journal's file name in the folder: random, so the folder says nothing of the files.
@@ -121,6 +157,8 @@ pub struct Found {
     pub pictures: ReadPictures,
     /// The prepared words the edits name, under the numbers they have in them.
     pub text_boxes: ReadTextBoxes,
+    /// The prepared XFDF imports the edits name, under the numbers they have in them (B5-10).
+    pub imports: ReadImports,
     /// How many edits of the run are not in `edits` (see `Stored::lost`).
     pub lost: u32,
     /// The file is as it was when the edits were made: they can be made on it again.
@@ -231,7 +269,7 @@ impl Journals {
         if self.lock().contains(id) {
             return None;
         }
-        let (stored, pictures, text_boxes) = read(&self.file(id)?, path)?;
+        let (stored, pictures, text_boxes, imports) = read(&self.file(id)?, path)?;
         // Checked by `read`: the nanoseconds never carry into the seconds.
         let then = FileIdentity::from_parts(
             stored.len,
@@ -246,6 +284,7 @@ impl Journals {
             edits: stored.edits,
             pictures,
             text_boxes,
+            imports,
             lost: stored.lost,
             same_file: now.is_some() && now == then,
         })
@@ -323,6 +362,14 @@ fn encode(
                 model: (*model).clone(),
             })
             .collect(),
+        imports: named
+            .imports
+            .iter()
+            .map(|(id, items)| StoredImport {
+                id: id.0,
+                items: (*items).to_vec(),
+            })
+            .collect(),
         lost,
     })
     .ok()
@@ -357,8 +404,8 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Journal `file`, if it is one the app could have written for the file at `path`; with its
-/// pictures and prepared words, decoded.
-fn read(file: &Path, path: &Path) -> Option<(Stored, ReadPictures, ReadTextBoxes)> {
+/// pictures, prepared words, and prepared XFDF imports, decoded.
+fn read(file: &Path, path: &Path) -> Option<(Stored, ReadPictures, ReadTextBoxes, ReadImports)> {
     let json = local_data::read(file, MAX_JOURNAL_BYTES as u64)?;
     let stored: Stored = serde_json::from_slice(&json).ok()?;
     let valid = stored.version == VERSION
@@ -379,7 +426,47 @@ fn read(file: &Path, path: &Path) -> Option<(Stored, ReadPictures, ReadTextBoxes
     }
     let pictures = pictures_of(&stored)?;
     let text_boxes = text_boxes_of(&stored)?;
-    Some((stored, pictures, text_boxes))
+    let imports = imports_of(&stored)?;
+    Some((stored, pictures, text_boxes, imports))
+}
+
+/// The prepared XFDF imports of a journal, if all are valid: bounded count, no duplicate id,
+/// each non-empty and within `MAX_SOURCE_ANNOTATIONS`, `MAX_SOURCE_TEXT_BOXES`, and
+/// `MAX_XFDF_IMPORT_BYTES`, every annotation passes `Validate`, and every `ImportAnnotations`
+/// edit names one that is present (B5-10, #447, ADR 0033).
+fn imports_of(stored: &Stored) -> Option<ReadImports> {
+    if stored.imports.len() > MAX_IMPORTS {
+        return None;
+    }
+    let mut imports = ReadImports::new();
+    for kept in &stored.imports {
+        let id = AnnotationImportId(kept.id);
+        if imports.iter().any(|(seen, _)| *seen == id)
+            || kept.items.is_empty()
+            || kept.items.len() > MAX_SOURCE_ANNOTATIONS as usize
+        {
+            return None;
+        }
+        let mut text_boxes = 0u32;
+        for item in &kept.items {
+            item.validate().ok()?;
+            if matches!(item, PreparedXfdfAnnotation::TextBox { .. }) {
+                text_boxes = text_boxes.saturating_add(1);
+                if text_boxes > MAX_SOURCE_TEXT_BOXES {
+                    return None;
+                }
+            }
+        }
+        if import_journal_bytes(&kept.items)? > MAX_XFDF_IMPORT_BYTES {
+            return None;
+        }
+        imports.push((id, kept.items.clone()));
+    }
+    let named = stored.edits.iter().all(|edit| match edit {
+        Edit::ImportAnnotations { import } => imports.iter().any(|(id, _)| id == import),
+        _ => true,
+    });
+    named.then_some(imports)
 }
 
 /// The prepared words of a journal, if they are all good: each model passes the check every
@@ -532,6 +619,7 @@ mod tests {
                 edits: edits(),
                 pictures: Vec::new(),
                 text_boxes: Vec::new(),
+                imports: Vec::new(),
                 lost: 0,
                 same_file: true
             }
@@ -1433,5 +1521,93 @@ mod tests {
             zh_len - base_len,
         );
         assert!(en_len > base_len && zh_len > base_len);
+    }
+
+    #[test]
+    fn xfdf_imports_are_kept_in_journal_with_hex_subsets_and_enforced_by_size_cap() {
+        let folder = Folder::new();
+        let journals = folder.journals();
+        let id = journals.create().unwrap();
+
+        let make_box = |subset_len: usize| {
+            let mut subset = vec![0u8; subset_len.max(12)];
+            subset[..4].copy_from_slice(&[0, 1, 0, 0]);
+            PreparedXfdfAnnotation::TextBox {
+                page: 0,
+                rect: ipc_contract::types::Rect {
+                    x0: 72.0,
+                    y0: 72.0,
+                    x1: 272.0,
+                    y1: 132.0,
+                },
+                model: TextBoxModel {
+                    text: "Hi".to_owned(),
+                    font: "Arial".to_owned(),
+                    face: 0,
+                    view_only: false,
+                    base: "ABCDEF+Arial".to_owned(),
+                    ascent: 905,
+                    descent: -212,
+                    cap_height: 716,
+                    step: 1_150,
+                    bbox: [-665, -325, 2_000, 1_006],
+                    glyphs: vec![
+                        ModelGlyph {
+                            ch: 'H',
+                            cid: 1,
+                            advance: 722,
+                        },
+                        ModelGlyph {
+                            ch: 'i',
+                            cid: 2,
+                            advance: 278,
+                        },
+                    ],
+                    subset,
+                },
+                style: ipc_contract::types::TextBoxStyle {
+                    size: 12.0,
+                    color: ipc_contract::types::Rgb { r: 0, g: 0, b: 0 },
+                    align: ipc_contract::types::TextAlign::Left,
+                },
+            }
+        };
+
+        let items = vec![
+            PreparedXfdfAnnotation::Note {
+                page: 0,
+                at: ipc_contract::types::Point { x: 50.0, y: 60.0 },
+                text: "Imported note".to_owned(),
+            },
+            make_box(64),
+        ];
+        let import_id = AnnotationImportId(4);
+        let edits = vec![Edit::ImportAnnotations { import: import_id }];
+        let measured = import_journal_bytes(&items).unwrap();
+        assert!(measured < MAX_XFDF_IMPORT_BYTES);
+
+        journals
+            .write(
+                &id,
+                &file(),
+                identity(1_000),
+                &edits,
+                Named {
+                    imports: &[(import_id, &items)],
+                    ..Named::default()
+                },
+                0,
+            )
+            .unwrap();
+
+        journals.release(&id);
+        let found = folder.journals().find(&file(), identity(1_000)).unwrap();
+        assert_eq!(found.edits, edits);
+        assert_eq!(found.imports, vec![(import_id, items)]);
+
+        // A single import whose text box subsets push serialized JSON past MAX_XFDF_IMPORT_BYTES (3 MiB)
+        let huge_boxes: Vec<PreparedXfdfAnnotation> = (0..10).map(|_| make_box(200_000)).collect();
+        // 10 * 200_000 * 2 (hex) = ~4 MiB > MAX_XFDF_IMPORT_BYTES
+        assert!(import_journal_bytes(&huge_boxes).unwrap() > MAX_XFDF_IMPORT_BYTES);
     }
 }

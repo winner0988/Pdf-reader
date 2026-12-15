@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pick-xfdf-import"
+description = "Enables the pick_xfdf_import command without any pre-configured scope."
+commands.allow = ["pick_xfdf_import"]
+
+[[permission]]
+identifier = "deny-pick-xfdf-import"
+description = "Denies the pick_xfdf_import command without any pre-configured scope."
+commands.deny = ["pick_xfdf_import"]

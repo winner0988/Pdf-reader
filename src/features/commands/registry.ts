@@ -370,6 +370,24 @@ export function createCommands(opts: CommandOptions): Command[] {
       run: () => opts.onExportXfdf?.(),
     },
     {
+      id: "importXfdf",
+      name: menu.importXfdf,
+      aliases: [...aliases.importXfdf],
+      shortcutBadge: opts.importXfdfBlocked ? strings.permissions.notAllowed : undefined,
+      fromMenu: true,
+      menuSection: "actions",
+      menuKind: "item",
+      visibleInMenu: true,
+      menuDisabled: !opts.onImportXfdf,
+      enabled: hasDoc && Boolean(opts.onImportXfdf && !opts.importXfdfBlocked),
+      disabledReason: !hasDoc
+        ? strings.commands.noDocument
+        : opts.importXfdfBlocked
+          ? strings.permissions.notAllowed
+          : undefined,
+      run: () => opts.onImportXfdf?.(),
+    },
+    {
       id: "compareText",
       name: menu.compareText,
       aliases: [...aliases.compareText],
