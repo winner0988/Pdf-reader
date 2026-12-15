@@ -91,6 +91,8 @@ enum Kind {
     OpenSources,
     /// Where to save a PDF made of files (B3-03), suggesting `file_name`.
     SaveCreatedPdf { file_name: String },
+    /// Where to save a PDF scanned from a WIA scanner (B7-07, #689), suggesting `file_name`.
+    SaveScannedPdf { file_name: String },
     /// Where to save an attachment from a document (B3-20, ADR 0025), suggesting `file_name`.
     SaveAttachment {
         file_name: String,
@@ -338,6 +340,17 @@ pub async fn save_created_pdf_file(
         .and_then(|mut paths| paths.pop()))
 }
 
+/// Asks where to save a PDF made from a WIA scanner (B7-07, #689), suggesting `file_name`.
+/// The dialog itself asks before replacing an existing file.
+pub async fn save_scanned_pdf_file(
+    window: &WebviewWindow,
+    file_name: String,
+) -> Result<Option<PathBuf>, IpcError> {
+    Ok(run(window, Kind::SaveScannedPdf { file_name })
+        .await?
+        .and_then(|mut paths| paths.pop()))
+}
+
 /// Asks where to save an attachment from a document (B3-20, ADR 0025), suggesting `file_name` and
 /// optional `extension`. The dialog asks before replacing an existing file.
 pub async fn save_attachment_file(
@@ -451,6 +464,7 @@ fn options(kind: &Kind, defaults: FILEOPENDIALOGOPTIONS) -> FILEOPENDIALOGOPTION
         | Kind::PageMarks { .. }
         | Kind::SplitPdf { .. }
         | Kind::SaveCreatedPdf { .. }
+        | Kind::SaveScannedPdf { .. }
         | Kind::SaveMergedPdf { .. }
         | Kind::SaveAttachment { .. }
         | Kind::SignedCopy { .. } => common | FOS_OVERWRITEPROMPT,
@@ -524,6 +538,7 @@ fn new_dialog(kind: &Kind) -> windows::core::Result<IFileDialog> {
             | Kind::PageMarks { .. }
             | Kind::SplitPdf { .. }
             | Kind::SaveCreatedPdf { .. }
+            | Kind::SaveScannedPdf { .. }
             | Kind::SaveMergedPdf { .. }
             | Kind::SaveAttachment { .. }
             | Kind::SignedCopy { .. } => {
@@ -664,6 +679,10 @@ fn configure(dialog: &IFileDialog, kind: &Kind, strings: &Strings) -> windows::c
             strings.create_pdf_dialog_title,
             one(strings.pdf_filter_name, "*.pdf"),
         ),
+        Kind::SaveScannedPdf { .. } => (
+            strings.scan_save_dialog_title,
+            one(strings.pdf_filter_name, "*.pdf"),
+        ),
         Kind::SaveAttachment { extension, .. } => {
             // Its own type first, so that the name keeps its extension.
             let mut filters = Vec::new();
@@ -750,6 +769,7 @@ fn configure(dialog: &IFileDialog, kind: &Kind, strings: &Strings) -> windows::c
         | Kind::PageMarks { file_name }
         | Kind::SplitPdf { file_name }
         | Kind::SaveCreatedPdf { file_name }
+        | Kind::SaveScannedPdf { file_name }
         | Kind::SaveMergedPdf { file_name }
         | Kind::SignedCopy { file_name } = kind
         {

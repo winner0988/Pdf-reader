@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-scan-rotate-page"
+description = "Enables the scan_rotate_page command without any pre-configured scope."
+commands.allow = ["scan_rotate_page"]
+
+[[permission]]
+identifier = "deny-scan-rotate-page"
+description = "Denies the scan_rotate_page command without any pre-configured scope."
+commands.deny = ["scan_rotate_page"]

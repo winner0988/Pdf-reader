@@ -1475,6 +1475,78 @@
       "expected": "Refused before any pixel is decoded (B2-08).",
       "bytes": 116,
       "sha256": "f1fbbac806c7b65896e408e1ba92f2932060572cf11f27b82c1e870b70fd21d5"
+    },
+    {
+      "path": "images/scan-a4-300dpi-exif.jpg",
+      "category": "images",
+      "purpose": "A 2480 x 3504 (A4 at 300 dpi) JPEG with JFIF 300 dpi and camera EXIF ('Canon', 'Canon EOS 5D Mark IV', '2023:07:04 12:34:56', GPS) (#689).",
+      "expected": "Becomes an A4 PDF page (~595 x 841 pt) with no EXIF and no /Info dictionary.",
+      "bytes": 102239,
+      "sha256": "07031677f7fcdc7e9d11cd517ae93b22e1a7eaa9e7529a24e6d44c9c7f8ab8a5"
+    },
+    {
+      "path": "images/scan-a4-600dpi-exif.jpg",
+      "category": "images",
+      "purpose": "A 4960 x 7016 (A4 at 600 dpi, ~34.8 MP) JPEG with JFIF 600 dpi and camera EXIF (#689).",
+      "expected": "Becomes an A4 PDF page (~595 x 842 pt) within MAX_PIXELS (not blocked by MAX_RASTER_PIXELS) with no EXIF.",
+      "bytes": 408209,
+      "sha256": "79502bed16d1485de478603bdfadc7b29b236107dd305817f5c32d4a81162438"
+    },
+    {
+      "path": "images/scan-a4-300dpi.tif",
+      "category": "images",
+      "purpose": "A 2480 x 3508 (A4 at 300 dpi) PackBits-compressed RGB TIFF with private tags ('Canon', 'Jane Q. Private-Author') (#689).",
+      "expected": "Becomes an A4 PDF page (~595 x 842 pt), Flate-compressed, with no TIFF metadata or /Info.",
+      "bytes": 414272,
+      "sha256": "ec4bbc583204d8ec1770e503e7076414b84bed1a7fde2b6cbd70632544fd71c8"
+    },
+    {
+      "path": "images/scan-a4-600dpi.tif",
+      "category": "images",
+      "purpose": "A 4961 x 7016 (A4 at 600 dpi, ~34.8 MP) PackBits-compressed 1-bpp TIFF with private tags (#689).",
+      "expected": "Becomes an A4 PDF page (~595 x 842 pt) without tripping MAX_RASTER_PIXELS, with no TIFF metadata.",
+      "bytes": 70482,
+      "sha256": "1437370114e30adc9891615459bc5d794d7f65db4c0a64793ad64e42c7c82073"
+    },
+    {
+      "path": "images/scan-1bpp-300dpi.bmp",
+      "category": "images",
+      "purpose": "A 600 x 850 1-bpp monochrome Windows BMP at 300 dpi (#689).",
+      "expected": "Becomes a 144 x 204 pt PDF page with no /Info dictionary.",
+      "bytes": 64662,
+      "sha256": "d4ea7b2825d35e481df2418a0d8eafa368fd4492e0cd31aefc3475d1c428d88d"
+    },
+    {
+      "path": "images/scan-8bpp-300dpi.bmp",
+      "category": "images",
+      "purpose": "A 400 x 600 8-bpp grayscale Windows BMP at 300 dpi (#689).",
+      "expected": "Becomes a 96 x 144 pt PDF page with no /Info dictionary.",
+      "bytes": 241078,
+      "sha256": "7758460ec4e02e2fa454ee5d1d2af0de9ee8819a0a7ccf8daa8ed2b1d10d9378"
+    },
+    {
+      "path": "images/scan-24bpp-300dpi.bmp",
+      "category": "images",
+      "purpose": "A 200 x 600 24-bpp color Windows BMP at 300 dpi (#689).",
+      "expected": "Becomes a 48 x 144 pt PDF page with no /Info dictionary.",
+      "bytes": 360054,
+      "sha256": "75d293a92739feea5718b0ada8a29327bb6286f725a4c5bb1f79f734e1ad48b7"
+    },
+    {
+      "path": "images/scan-1bpp-600dpi.bmp",
+      "category": "images",
+      "purpose": "A 1200 x 1700 1-bpp monochrome Windows BMP at 600 dpi (#689).",
+      "expected": "Becomes a 144 x 204 pt PDF page with no /Info dictionary.",
+      "bytes": 258462,
+      "sha256": "3c9d30a3da5252110985c3512dbdd5d4dc9dab583fc22d35eb4ce6d0dcbd1197"
+    },
+    {
+      "path": "images/scan-corrupt.jpg",
+      "category": "images",
+      "purpose": "A truncated malformed JPEG header (#689).",
+      "expected": "Rejected with an error while the scan worker stays alive for subsequent pages.",
+      "bytes": 26,
+      "sha256": "2c3fefa17d13a5c77e7b17554e921f7e17a353ab1b553d0f36c82c17c32635ad"
     }
   ],
   "sources": [

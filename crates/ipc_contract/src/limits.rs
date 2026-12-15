@@ -533,6 +533,46 @@ pub const ACCESSIBILITY_CHECK_COUNT: u32 = 10;
 /// the failing count is still counted up to the traversal limit.
 pub const MAX_ACCESSIBILITY_PAGES: u32 = 100;
 
+/// Largest raw scanned image accepted for one page (B7-07, #689, ADR 0031, owner 2026-12-14
+/// decision): enforced on actual bytes written to the in-memory `IStream` (`STG_E_MEDIUMFULL`)
+/// and on the worker IPC frame. Fits comfortably inside `MAX_FRAME_BYTES` (80 MiB).
+pub const MAX_SCAN_PAGE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Most unreleased raw scanned image bytes held in the main process at once (B7-07, #689,
+/// ADR 0031, owner 2026-12-14 decision). Each page is freed as soon as the scan worker turns it
+/// into a compressed single-page PDF.
+pub const MAX_SCAN_BUFFER_BYTES: usize = 256 * 1024 * 1024;
+
+/// Most scanned pages kept in one scan session (B7-07, #689, ADR 0031): same as
+/// `MAX_CREATE_SOURCES`.
+pub const MAX_SCAN_PAGES: usize = MAX_CREATE_SOURCES;
+
+/// Maximum seconds allowed for a scanner to deliver one page before cancelling (B7-07, #689,
+/// ADR 0031, owner 2026-12-14 decision).
+pub const SCAN_PAGE_TIMEOUT_SECS: u64 = 300;
+
+/// Most WIA scanner devices listed in one `scan_list_devices` call (B7-07, #689).
+pub const MAX_SCAN_DEVICES: usize = 64;
+
+/// Longest opaque WIA device id string accepted in `ScanStartArgs` (UTF-8 bytes, B7-07, #689).
+pub const MAX_SCAN_DEVICE_ID_BYTES: usize = 512;
+
+/// Longest cleaned display name or manufacturer of a scanner device (UTF-8 bytes, B7-07, #689).
+pub const MAX_SCAN_DEVICE_NAME_BYTES: usize = 256;
+
+/// Most distinct DPI choices reported per scanner source (B7-07, #689).
+pub const MAX_SCAN_RESOLUTIONS: usize = 32;
+
+/// Lowest and highest scan resolution in DPI accepted by the app and worker (B7-07, #689).
+pub const MIN_SCAN_DPI: u32 = 50;
+pub const MAX_SCAN_DPI: u32 = 2_400;
+
+/// Longest side of a worker-rendered scanned page thumbnail in pixels (B7-07, #689, ADR 0031).
+pub const MAX_SCAN_THUMBNAIL_SIDE_PX: u32 = 240;
+
+/// Largest PNG thumbnail a scan worker may return for one scanned page (B7-07, #689).
+pub const MAX_SCAN_THUMBNAIL_PNG_BYTES: usize = 1024 * 1024;
+
 /// Largest XFDF file read for importing annotations (B5-10, #447, ADR 0033), in bytes.
 /// Checked on the open file handle in the main process, read capped at `MAX_XFDF_BYTES + 1`,
 /// and checked again by the worker.

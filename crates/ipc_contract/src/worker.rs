@@ -1790,6 +1790,33 @@ pub enum WorkerRequest {
         doc: DocumentId,
         index: u32,
     },
+    /// Decodes one untrusted scanned image (JPEG, TIFF, BMP, or PNG) in a dedicated scan worker,
+    /// strips metadata (cleaning JPEG segments via `jpeg::clean`; decoding other formats to pixels
+    /// and Flate-compressing), sizes the page from DPI, builds a compressed single-page PDF and a
+    /// PNG thumbnail (<= `MAX_SCAN_THUMBNAIL_SIDE_PX`) (B7-07, #689, ADR 0031).
+    /// Answered by `ScanPageAdded`.
+    ScanAddPage {
+        request: RequestId,
+        bytes: Vec<u8>,
+        /// Optional `(x_dpi, y_dpi)` reported by the scanner driver; `None` uses the image header.
+        dpi: Option<(u32, u32)>,
+    },
+    /// Appends one clean single-page PDF produced by `ScanAddPage` into this scan worker's
+    /// in-progress output document, applying `rotation` (B7-07, #689, ADR 0031). When `first` is
+    /// true, starts a fresh output document. Answered by `ScanPageAppended`.
+    ScanAppendPage {
+        request: RequestId,
+        first: bool,
+        pdf_bytes: Vec<u8>,
+        rotation: Rotation,
+    },
+    /// Writes the assembled scan output document to `file` (write-only handle) without `/Info` or
+    /// metadata, and drops the in-progress document (B7-07, #689, ADR 0031).
+    /// Answered by `ScanPdfWritten`.
+    ScanWritePdf {
+        request: RequestId,
+        file: FileHandle,
+    },
     /// Parses untrusted XFDF bytes against `doc`'s current page geometries without modifying the
     /// document (B5-10, #447, ADR 0033). Answered by `XfdfParsed`.
     ParseXfdf {
@@ -2090,6 +2117,28 @@ pub enum WorkerResponse {
     Layers {
         request: RequestId,
         layers: LayersResult,
+    },
+    /// The answer to `ScanAddPage` (B7-07, #689, ADR 0031): clean compressed single-page PDF
+    /// bytes, page size in points, and worker-rendered PNG thumbnail.
+    ScanPageAdded {
+        request: RequestId,
+        pdf_bytes: Vec<u8>,
+        width_pt: f32,
+        height_pt: f32,
+        thumbnail_png: Vec<u8>,
+        thumbnail_width: u32,
+        thumbnail_height: u32,
+    },
+    /// `ScanAppendPage` is done: the in-progress scan document now has `pages` pages (B7-07).
+    ScanPageAppended {
+        request: RequestId,
+        pages: u32,
+    },
+    /// `ScanWritePdf` is done: the scanned PDF is `bytes` long and has `pages` pages (B7-07).
+    ScanPdfWritten {
+        request: RequestId,
+        bytes: u64,
+        pages: u32,
     },
     /// The answer to `ParseXfdf` (B5-10, #447, ADR 0033).
     XfdfParsed {

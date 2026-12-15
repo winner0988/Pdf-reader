@@ -2950,6 +2950,257 @@ pub struct ToggleLayerArgs {
     pub index: u32,
 }
 
+/// Opaque handle for one scanned page in the active scan session (B7-07, #689, ADR 0031).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+pub struct ScanPageId(pub u32);
+
+/// Scanner paper source (B7-07, #689, ADR 0031).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ScanSource {
+    Flatbed,
+    Feeder,
+    Duplex,
+}
+
+/// Scanner color mode (B7-07, #689, ADR 0031).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ScanColorMode {
+    Color,
+    Grayscale,
+    Bw,
+}
+
+/// Scanner page size (B7-07, #689, ADR 0031).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ScanPaperSize {
+    A4,
+    Letter,
+    Legal,
+    Max,
+}
+
+impl ScanPaperSize {
+    /// Physical page size in inches `(width, height)`. `Max` falls back to A4 when the scanner
+    /// does not report bed/feeder bounds.
+    pub fn inches(self, max_milli_in: Option<(u32, u32)>) -> (f64, f64) {
+        match self {
+            Self::A4 => (210.0 / 25.4, 297.0 / 25.4),
+            Self::Letter => (8.5, 11.0),
+            Self::Legal => (8.5, 14.0),
+            Self::Max => match max_milli_in {
+                Some((w, h)) if w > 0 && h > 0 => (f64::from(w) / 1000.0, f64::from(h) / 1000.0),
+                _ => (210.0 / 25.4, 297.0 / 25.4),
+            },
+        }
+    }
+}
+
+/// Whether a scanner communicates locally or over the local network through Windows' WIA service
+/// (B7-07, #689, ADR 0031, POC #758).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ScanTransport {
+    /// Local device (e.g. USB).
+    Local,
+    /// Network scanner (WSD or network server): Windows' scan service handles the LAN connection.
+    Network,
+    /// eSCL device: WIA 2.0 properties do not distinguish IPP-USB from LAN eSCL.
+    MayBeNetwork,
+}
+
+/// Capabilities reported for one source (flatbed, feeder, or duplex) of a WIA scanner (B7-07).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanSourceCaps {
+    pub source: ScanSource,
+    /// Supported resolutions in DPI, sorted ascending.
+    pub resolutions: Vec<u32>,
+    /// Supported color modes.
+    pub color_modes: Vec<ScanColorMode>,
+    /// True when the source supports a compressed raster transfer format (JPEG); false when only
+    /// uncompressed raster formats (BMP/TIFF) are available.
+    pub supports_compressed: bool,
+    /// Maximum horizontal scan extent in thousandths of an inch, if reported by the driver.
+    pub max_width_milli_in: Option<u32>,
+    /// Maximum vertical scan extent in thousandths of an inch, if reported by the driver.
+    pub max_height_milli_in: Option<u32>,
+}
+
+/// One WIA scanner reported by `scan_list_devices` (B7-07, #689, ADR 0031).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanDevice {
+    /// Opaque WIA device identifier (never a filesystem URI or location).
+    pub id: String,
+    /// Cleaned display name of the scanner.
+    pub name: String,
+    /// Cleaned manufacturer string, or empty if unknown.
+    pub manufacturer: String,
+    pub transport: ScanTransport,
+    pub sources: Vec<ScanSourceCaps>,
+    /// True while a previously cancelled or timed-out hardware transfer on this device is still
+    /// draining in the background.
+    pub busy: bool,
+}
+
+/// Categorised failure reported by the scanner subsystem (B7-07, #689, ADR 0031).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ScanErrorKind {
+    NoDevices,
+    ServiceUnavailable,
+    DeviceOffline,
+    DeviceBusy,
+    PaperEmpty,
+    PaperJam,
+    CoverOpen,
+    CommunicationError,
+    PageTooLarge,
+    BufferFull,
+    TooManyPages,
+    Timeout,
+    Cancelled,
+    DecodeFailed,
+    UnsupportedSettings,
+    DeviceError,
+}
+
+/// Outcome of `scan_list_devices` (B7-07, #689).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanListResult {
+    pub devices: Vec<ScanDevice>,
+    pub error: Option<ScanErrorKind>,
+}
+
+/// Arguments of `scan_start` (B7-07, #689, ADR 0031). Any unknown field is rejected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScanStartArgs {
+    pub device_id: String,
+    pub source: ScanSource,
+    pub color_mode: ScanColorMode,
+    pub dpi: u32,
+    pub paper_size: ScanPaperSize,
+}
+
+/// Summary and worker-rendered PNG thumbnail of one scanned page (B7-07, #689, ADR 0031).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanPageInfo {
+    pub id: ScanPageId,
+    pub width_pt: f32,
+    pub height_pt: f32,
+    pub rotation: Rotation,
+    pub thumbnail_width: u32,
+    pub thumbnail_height: u32,
+    /// PNG thumbnail bytes produced by the sandboxed scan worker.
+    pub thumbnail_png: Vec<u8>,
+}
+
+/// Arguments of `scan_remove_page` (B7-07, #689).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScanPageRemoveArgs {
+    pub page: ScanPageId,
+}
+
+/// Arguments of `scan_rotate_page` (B7-07, #689).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScanPageRotateArgs {
+    pub page: ScanPageId,
+    /// Clockwise turn to add to the page's current rotation.
+    pub by: Rotation,
+}
+
+/// Arguments of `scan_move_page` (B7-07, #689).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScanPageMoveArgs {
+    pub page: ScanPageId,
+    /// 0-based destination index in the current list of scanned pages.
+    pub to_index: u32,
+}
+
+/// Progress and page events streamed over `scan_start`'s channel (B7-07, #689, ADR 0031).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ScanEvent {
+    #[serde(rename_all = "camelCase")]
+    Progress {
+        page_number: u32,
+        percent: u8,
+    },
+    #[serde(rename_all = "camelCase")]
+    PageAdded {
+        page: ScanPageInfo,
+    },
+    #[serde(rename_all = "camelCase")]
+    PageFailed {
+        page_number: u32,
+        reason: ScanErrorKind,
+    },
+    #[serde(rename_all = "camelCase")]
+    Finished {
+        added: u32,
+    },
+    #[serde(rename_all = "camelCase")]
+    Failed {
+        reason: ScanErrorKind,
+    },
+    Cancelled,
+}
+
+/// Result of `scan_create_pdf` (B7-07, #689, ADR 0031).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanCreateResult {
+    pub pages: u32,
+}
+
+/// Returns whether a scan combination `(dpi, color_mode, paper_size)` fits within
+/// `MAX_SCAN_PAGE_BYTES` (64 MiB) and the 64-megapixel decode limit (B7-07, #689, POC #758).
+///
+/// For devices that only transfer uncompressed raster formats (BMP/TIFF), combinations whose
+/// uncompressed bitmap size exceeds 64 MiB (such as 600 dpi color A4 at ~99.6 MiB) are rejected.
+/// Actual bytes written to the `IStream` are always hard-capped at `MAX_SCAN_PAGE_BYTES` as well.
+pub fn scan_combination_fits_limit(
+    dpi: u32,
+    color_mode: ScanColorMode,
+    paper_size: ScanPaperSize,
+    supports_compressed: bool,
+    max_milli_in: Option<(u32, u32)>,
+) -> bool {
+    use crate::limits::{MAX_SCAN_DPI, MAX_SCAN_PAGE_BYTES, MIN_SCAN_DPI};
+    if !(MIN_SCAN_DPI..=MAX_SCAN_DPI).contains(&dpi) {
+        return false;
+    }
+    let (w_in, h_in) = paper_size.inches(max_milli_in);
+    let width_px = (w_in * f64::from(dpi)).ceil() as u64;
+    let height_px = (h_in * f64::from(dpi)).ceil() as u64;
+    if width_px == 0 || height_px == 0 || width_px > 65_535 || height_px > 65_535 {
+        return false;
+    }
+    if width_px.saturating_mul(height_px) > 64_000_000 {
+        return false;
+    }
+    if supports_compressed {
+        return true;
+    }
+    let bpp: u64 = match color_mode {
+        ScanColorMode::Color => 24,
+        // Conservative 8 bpp for B&W because eSCL drivers silently output 8-bpp palette BMP.
+        ScanColorMode::Grayscale | ScanColorMode::Bw => 8,
+    };
+    let stride = width_px.saturating_mul(bpp).saturating_add(31) / 32 * 4;
+    let bmp_bytes = stride.saturating_mul(height_px).saturating_add(1078);
+    bmp_bytes <= MAX_SCAN_PAGE_BYTES as u64
+}
+
 /// Changes to a file that an earlier run of the app made but neither saved nor discarded: it
 /// ended first (B2-13, ADR 0013). They are kept in the app's local data folder until the user
 /// answers.

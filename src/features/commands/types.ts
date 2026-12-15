@@ -15,6 +15,7 @@ export type CommandId =
   | "save"
   | "saveAs"
   | "createPdf"
+  | "scanCreatePdf"
   | "mergePdfs"
   | "ocr"
   | "searchableCopy"

@@ -38,6 +38,8 @@ import { SearchableCopyDialog } from "@/features/ocr/SearchableCopyDialog";
 import { useOcrView } from "@/features/ocr/useOcrView";
 import type { CreateApi } from "@/features/create/api";
 import { CreatePdfDialog } from "@/features/create/CreatePdfDialog";
+import type { ScanApi } from "@/features/scan/api";
+import { ScanDialog } from "@/features/scan/ScanDialog";
 import type { MergeApi } from "@/features/merge/api";
 import { MergePdfsDialog } from "@/features/merge/MergePdfsDialog";
 import { fitsClipboard, type SensitiveApi } from "@/features/sensitive/api";
@@ -214,6 +216,8 @@ type ReaderShellProps = {
   /** Does one thing to many files (B3-04); without it (demo data, tests) nothing can be. */
   /** Makes a PDF of files (B3-03); without it (demo data, tests) nothing can be. */
   createApi?: CreateApi;
+  /** Creates a PDF from a WIA scanner (B7-07, #689); without it (demo data, tests) not offered. */
+  scanApi?: ScanApi;
   /** Merges multiple PDFs into a new file with bookmarks (B5-03, #440); without it, not offered. */
   mergeApi?: MergeApi;
   /** Optional app-level callback when sensitive-mark verification fails after a merge. */
@@ -327,6 +331,7 @@ export function ReaderShell({
   otherTabs,
   savingApi,
   createApi,
+  scanApi,
   mergeApi,
   onMergeSensitiveFailed,
   sensitiveApi,
@@ -422,6 +427,7 @@ export function ReaderShell({
     | "compress"
     | "searchableCopy"
     | "create"
+    | "scan"
     | "merge"
     | "sensitive"
     | "sign"
@@ -2175,6 +2181,7 @@ export function ReaderShell({
     onSave: savable && document_?.unsaved ? save : undefined,
     onSaveAs: savable ? saveAs : undefined,
     onCreatePdf: createApi ? () => setDialog("create") : undefined,
+    onScanCreatePdf: scanApi ? () => setDialog("scan") : undefined,
     onMergePdfs: mergeApi ? () => setDialog("merge") : undefined,
     onUndo: undoable ? () => undo() : undefined,
     onRedo: redoable ? redo : undefined,
@@ -2639,6 +2646,7 @@ export function ReaderShell({
                 <EmptyState
                   onOpen={onOpen}
                   onCreate={createApi ? () => setDialog("create") : undefined}
+                  onScan={scanApi ? () => setDialog("scan") : undefined}
                   onMerge={mergeApi ? () => setDialog("merge") : undefined}
                   onSearchAll={textIndexOn ? textIndex?.openSearchAll : undefined}
                   recent={recentApi}
@@ -3024,6 +3032,14 @@ export function ReaderShell({
           open={dialog === "create"}
           onOpenChange={(open) => setDialog(open ? "create" : null)}
           api={createApi}
+          onFinished={showHint}
+        />
+      )}
+      {scanApi && (
+        <ScanDialog
+          open={dialog === "scan"}
+          onOpenChange={(open) => setDialog(open ? "scan" : null)}
+          api={scanApi}
           onFinished={showHint}
         />
       )}

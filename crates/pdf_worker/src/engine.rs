@@ -95,6 +95,7 @@ mod recognised_text;
 mod redaction;
 mod redaction_alt_text;
 mod sanitize;
+mod scan_page;
 mod searchable_copy;
 
 pub use create::{Created, PdfBuilder};
@@ -102,6 +103,7 @@ pub use identifier::write_identifier;
 pub use ocr::OcrKnown;
 pub use outline::{MergedOutlineEntry, SourceOutlineInput, build_merged_outline};
 pub use recognised_text::is_app_glyphless_font;
+pub use scan_page::{PreparedScanPage, ScanPdfAssembler, build_scan_page};
 pub use searchable_copy::SearchableCopy;
 
 pub mod links;
