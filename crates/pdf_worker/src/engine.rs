@@ -4696,6 +4696,25 @@ endstream"
     }
 
     #[test]
+    fn saved_pdf_contains_no_password_field_value_after_fill_attempt() {
+        let mut doc = PdfDocument::from_bytes(&password_form_pdf(None)).expect("open");
+        let secret = doc
+            .page_fields(0)
+            .expect("fields")
+            .into_iter()
+            .find(|field| field.label.as_deref() == Some("Password"))
+            .expect("password field");
+        assert!(secret.password);
+        let result = doc.set_field_value(0, secret.id, "Pass123");
+        let saved_bytes = saved_uncompressed(&doc);
+        assert!(
+            !contains(&saved_bytes, b"Pass123"),
+            "saved uncompressed PDF must not contain the password field value"
+        );
+        assert!(matches!(result, Err(EngineError::InvalidEdit(_))));
+    }
+
+    #[test]
     fn existing_password_field_value_in_file_is_not_deleted_or_modified() {
         let mut doc =
             PdfDocument::from_bytes(&password_form_pdf(Some("ExistingSecret"))).expect("open");
