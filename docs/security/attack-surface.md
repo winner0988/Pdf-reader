@@ -121,7 +121,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `get_file_recording`、`set_file_recording` | 這份文件的檔案要不要記在清單上 | 文件代號；不記錄的檔案只存雜湊，要用隨機值，取不到就拒絕 | 寫 `recent.json` | `recent.spec.ts`；`recent.rs` |
 | `clear_recent_exclusions` | 忘記哪些檔案不要記錄 | 沒有參數 | 寫 `recent.json` | `recent.rs` |
 | `get_settings` | 讀設定 | 沒有參數 | 讀 `settings.json` | `settings.spec.ts`；`settings.rs` |
-| `set_settings` | 取代設定 | `Settings`：不接受未知的欄位；OCR 語言必須是語言代碼（`is_language_name`） | 寫 `settings.json`；關掉「記錄最近的檔案」時，清空清單、復原日誌與文字索引 | `settings.spec.ts`；`settings.rs` |
+| `set_settings` | 取代設定 | `Settings`：不接受未知的欄位；OCR 語言必須是語言代碼（`is_language_name`）；`authorName` 單行、≤ `MAX_AUTHOR_NAME_CHARS`（64 字元）、不含控制與隱藏格式字元（ADR 0035） | 寫 `settings.json`；關掉「記錄最近的檔案」時，清空清單、復原日誌與文字索引 | `settings.spec.ts`；`settings.rs` |
 
 ### 1.6 機敏文件（5 個）
 
@@ -137,7 +137,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 命令 | 做什麼 | 主行程的檢查與上限 | 對話框、寫入、行程 | 測試 |
 |---|---|---|---|---|
-| `apply_edit` | 一個有型別的編輯，在文件的 worker 套用（ADR 0013） | `EditArgs`：每種編輯各自的檢查（`Edit::validate`，§2.4）；作者禁止註解或修改時拒絕；undo ≤ `MAX_UNDO_EDITS`（1000）；拒絕前端帶入 `EditTextLine.ocrLines`；對僅有記憶體 OCR 的掃描頁套用 `EditTextLine` 時，主行程先送 `GetOcrPageText` 驗證並填入 `ocr_lines`（ADR 0037），若復原日誌超過 4 MiB 先以 `LimitExceeded` 拒絕且不動文件 | `Edit`、`GetOcrPageText`；寫復原日誌（§6） | `annotations.spec.ts`、`pages.spec.ts`、`forms.spec.ts`、`redaction.spec.ts`、`outline-edit.spec.ts`、`edit-page-text.spec.ts` 等；`documents.rs`（`an_author_who_forbids_annotations_is_obeyed`、`frontend_supplied_ocr_lines_is_refused_by_apply_edit`、`a_memory_ocr_scanned_page_is_edited_journalled_undone_redone_and_recovered` 等） |
+| `apply_edit` | 一個有型別的編輯，在文件的 worker 套用（ADR 0013） | `EditArgs`：每種編輯各自的檢查（`Edit::validate`，§2.4）；作者禁止註解或修改時拒絕；undo ≤ `MAX_UNDO_EDITS`（1000）；拒絕前端帶入 `EditTextLine.ocrLines` 與任何註解編輯的 `author`（`author` 僅由主行程從 `Settings.authorName` 填入並記入復原日誌，`SetNoteText` 修改回覆時檢查無作者或符合目前顯示名稱，ADR 0035）；對僅有記憶體 OCR 的掃描頁套用 `EditTextLine` 時，主行程先送 `GetOcrPageText` 驗證並填入 `ocr_lines`（ADR 0037），若復原日誌超過 4 MiB 先以 `LimitExceeded` 拒絕且不動文件 | `Edit`、`GetOcrPageText`；寫復原日誌（§6） | `annotations.spec.ts`、`pages.spec.ts`、`forms.spec.ts`、`redaction.spec.ts`、`outline-edit.spec.ts`、`edit-page-text.spec.ts` 等；`documents.rs`（`an_author_who_forbids_annotations_is_obeyed`、`frontend_supplied_ocr_lines_is_refused_by_apply_edit`、`annotation_replies_author_permissions_edit_restriction_journal_and_hidden_render` 等） |
 | `undo_edit` | 復原上一個編輯：worker 從保留的位元組重新開啟，再做一次其餘的編輯 | `UndoArgs`：以密碼開啟的文件要再給密碼，過 `check_password` | `Revert` | `saving.spec.ts` 等；worker `saving.rs` |
 | `redo_edit` | 重做上一個復原的編輯 | 文件代號 | `Edit` | 同上 |
 | `get_editable_lines` | 「編輯文字」列出一頁的行（字、位置、字級、顏色、字型特徵、右邊的空間、是否為掃描行，以及是否為僅記憶體 OCR 頁）與不能改的原因（B7-13 #750、B7-14 #751、ADR 0037） | `check_page_index`；作者禁止修改、文件已簽章，或掃描頁等待 OCR／辨識失敗／辨識逾時時整頁回答不能改；worker 的回答過 `EditableLinesPage::validate`（≤ `MAX_EDITABLE_LINES_PER_PAGE` 行、每行 ≤ `MAX_EDITABLE_LINE_BYTES`、座標在 `MAX_PAGE_SIDE_PT` 內） | `GetEditableLines` | `EditText.test.tsx`、`edit-page-text.spec.ts`；`documents.rs`；worker `edit_text_line.rs`、`edit_scanned_text.rs` |
@@ -305,7 +305,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `GetOcrPageText` | 僅由主行程在套用 `EditTextLine` 前查詢該頁是否為「無自有文字且有記憶體 OCR」並取回辨識文字（`recognised: true`、≤ `MAX_OCR_EDIT_LINES` 行、≤ `MAX_PAGE_TEXT_CHARS` 字元），只讀不改（ADR 0037） | `engine/edit_text.rs` | worker `edit_scanned_text.rs`；`documents.rs` | `worker_messages` |
 | `GetTextBox` | 文字方塊註解 | `engine/text_box.rs` | worker `text_box_worker.rs` | `read_document`（前兩頁，#426） |
 | `ExportDocx` | 頁面的文字與圖片，寫成 .docx | `engine/docx.rs` | worker `docx.rs` | `open_document` |
-| `Edit` | 41 種編輯（§2.5） | `engine.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs` | `edit_document`（41 種） |
+| `Edit` | 42 種編輯（§2.5） | `engine.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs`、`replies.rs` | `edit_document`（42 種） |
 | `Revert` | 從保留的位元組重新開啟，再做一次編輯 | `engine.rs` | worker `saving.rs`、`merge.rs` | `edit_document` |
 | `Rebase` | 把剛存的檔案當成 undo 的起點；只保留位元組，不解析 | `serve.rs` | worker `saving.rs` | 不需要 |
 | `Save` | 寫出整份文件；已簽章的文件以增量更新 | `engine.rs` | worker `saving.rs`、`save_poc.rs` | `text_box_font`、`edit_document` |
@@ -333,9 +333,9 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `Cancel` | 主行程目前不送；worker 收到也不處理 | `serve.rs` | — | `worker_messages` |
 | `Shutdown` | 主行程目前不送（直接結束 worker）；worker 收到就結束 | `serve.rs` | `crates/ipc_contract/src/frame.rs` | `worker_messages` |
 
-### 2.5 編輯（`WorkerEdit`，41 種）
+### 2.5 編輯（`WorkerEdit`，42 種）
 
-前端送的是 `Edit`，主行程檢查後轉成 `WorkerEdit`。插入的頁面來源與文字方塊的字型子集是主行程留著的，前端不能直接給位元組。結構不正確的頁碼標籤樹在改動頁面之前由 worker 拒絕（有上限）。
+前端送的是 `Edit`，主行程檢查後轉成 `WorkerEdit`。插入的頁面來源與文字方塊的字型子集是主行程留著的，前端不能直接給位元組；註解作者（`author`）僅由主行程依設定填入，前端不得提供。結構不正確的頁碼標籤樹在改動頁面之前由 worker 拒絕（有上限）。
 
 | 編輯 | 主行程的檢查（`Edit::validate`） |
 |---|---|
@@ -344,7 +344,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `InsertBlankPage`、`InsertPages` | 位置 ≤ `MAX_PAGE_COUNT`；`InsertPages` 的來源是 `PrepareSource` 做好的副本 |
 | `ReplacePages` | 位置與數量 ≤ `MAX_PAGE_COUNT`，`from` ≤ `to`；來源是 `PrepareSource` 做好的副本；主行程檢查頁數上限 |
 | `AddHighlight`、`SetHighlightColor` | 頁碼（`check_annotated_page`）；頁數 ≤ `MAX_HIGHLIGHT_PAGES`；四邊形不得為空、總數 ≤ `MAX_ANNOTATION_QUADS`；顏色是固定的選項 |
-| `AddNote`、`SetNoteText` | 頁碼；位置；文字過 `check_note_text` |
+| `AddNote`、`AddReply`、`SetNoteText` | 頁碼；位置或目標編號（`in_reply_to != 0`，worker 檢查目標存在且非遮蔽／審閱狀態、深度 < `MAX_REPLY_DEPTH` 64）；文字過 `check_note_text`；`SetNoteText` 修改回覆限無作者或符合目前顯示名稱（ADR 0035） |
 | `DeleteAnnotation`、`SetAnnotationRect`、`SetPictureAngle` | 頁碼；矩形（`check_annotation_rect`）；角度（`check_angle`） |
 | `SetFieldValue`、`ResetForm`、`FlattenForm` | 頁碼；值過 `check_field_value`；`ResetForm` 讀取的 `/DV` 同樣先經共同檢查 |
 | `AddRedaction`、`AddRedactionGroup`、`ApplyRedactions` | 頁碼；矩形；一組 ≤ `MAX_REDACTION_GROUP_RECTS` |
