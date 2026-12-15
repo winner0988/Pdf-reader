@@ -180,8 +180,9 @@ fn axes(quad: &Quad) -> Option<(Vec2, Vec2)> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FontFacts {
     /// The name MuPDF gave the font: the `BaseFont` of the PDF's font (a Type 0's descendant), or
-    /// a Type 3's `/Name`, cut to 31 bytes.
-    raw: String,
+    /// a Type 3's `/Name`, cut to 31 bytes. Bytes, as the file has them: a name in a legacy
+    /// encoding (Big5, GBK) or one cut inside a character is not UTF-8 (#858).
+    raw: Vec<u8>,
     traits: EditableLineFont,
 }
 
@@ -201,8 +202,9 @@ fn without_subset_tag(name: &str) -> &str {
 }
 
 fn font_facts(font: &Font) -> FontFacts {
-    let raw = font.name().to_owned();
-    let name = without_subset_tag(&raw);
+    let raw = font.name_bytes().to_vec();
+    let text = String::from_utf8_lossy(&raw);
+    let name = without_subset_tag(&text);
     // MuPDF says serif when a font does not say (OS/2 `sFamilyClass` 0, POC #725): a name that
     // says it decides first.
     let serif = if has_any(
@@ -336,7 +338,7 @@ fn page_chars(text: &TextPage) -> PageChars {
                 let Some(c) = ch.char() else { continue };
                 let facts = ch.font().map_or_else(
                     || FontFacts {
-                        raw: String::new(),
+                        raw: Vec::new(),
                         traits: EditableLineFont {
                             name: String::new(),
                             bold: false,
@@ -554,7 +556,7 @@ fn line_of(chars: Vec<PageChar>, vertical: bool, page: &PageChars) -> Option<Sca
     let glyphs: Vec<PageChar> = chars.into_iter().filter(|c| !c.synthetic()).collect();
     let refusal = if vertical {
         Some(EditableLineRefusal::Vertical)
-    } else if page.fonts[head.font].raw.starts_with("Type3 (") {
+    } else if page.fonts[head.font].raw.starts_with(b"Type3 (") {
         Some(EditableLineRefusal::Type3Font)
     } else if glyphs.iter().any(|c| {
         c.c == '\u{FFFD}'
@@ -1751,7 +1753,7 @@ fn scan_lines(page: &mut PdfPage) -> Result<PageLines, EngineError> {
     if !guessed.is_empty() {
         let named: HashSet<&[u8]> = fonts.iter().map(|(_, _, name)| name.as_slice()).collect();
         for line in &mut lines {
-            let raw = chars.fonts[line.font].raw.as_bytes();
+            let raw = chars.fonts[line.font].raw.as_slice();
             if line.refusal.is_none() && (guessed.contains(raw) || !named.contains(raw)) {
                 line.refusal = Some(EditableLineRefusal::UnknownCharacters);
             }
@@ -1998,13 +2000,13 @@ fn guesses_characters(font: &PdfObject) -> Result<bool, EngineError> {
 }
 
 /// The font object of the page that MuPDF calls `raw`, when exactly one is.
-fn font_object(page_object: &PdfObject, raw: &str) -> Result<Option<PdfObject>, EngineError> {
+fn font_object(page_object: &PdfObject, raw: &[u8]) -> Result<Option<PdfObject>, EngineError> {
     if raw.is_empty() {
         return Ok(None);
     }
     let mut matches = page_fonts(page_object)?
         .into_iter()
-        .filter(|(_, _, name)| name.as_slice() == raw.as_bytes());
+        .filter(|(_, _, name)| name.as_slice() == raw);
     let first = matches.next();
     Ok(match (first, matches.next()) {
         (Some((font, _, _)), None) => Some(font),
@@ -2708,7 +2710,7 @@ struct Target {
     line: ScannedLine,
     /// The font of the line as MuPDF loaded it.
     font: Option<Font>,
-    font_raw: String,
+    font_raw: Vec<u8>,
     /// The glyphs to take out: indices into a walk with or without forms, and what each is.
     instance_forms: bool,
     glyphs: Vec<(usize, ContentGlyph)>,
@@ -2935,9 +2937,9 @@ impl PdfDocument {
                 let raw = &scanned.chars.fonts[line.font].raw;
                 if listed.refusal.is_none()
                     && !listed.scanned
-                    && fonts.iter().any(|(font, _, name)| {
-                        name.as_slice() == raw.as_bytes() && is_name(font, "Subtype", b"Type3")
-                    })
+                    && fonts
+                        .iter()
+                        .any(|(font, _, name)| name == raw && is_name(font, "Subtype", b"Type3"))
                 {
                     listed.refusal = Some(EditableLineRefusal::Type3Font);
                 }
@@ -3011,7 +3013,7 @@ impl PdfDocument {
             return Ok(Target {
                 line,
                 font: None,
-                font_raw: String::new(),
+                font_raw: Vec::new(),
                 instance_forms: false,
                 glyphs,
                 starts: Vec::new(),
@@ -3022,7 +3024,7 @@ impl PdfDocument {
         let font_raw = scanned.chars.fonts[line.font].raw.clone();
         let fonts = page_fonts(&page_object)?;
         if fonts.iter().any(|(font, _, name)| {
-            name.as_slice() == font_raw.as_bytes() && is_name(font, "Subtype", b"Type3")
+            name.as_slice() == font_raw.as_slice() && is_name(font, "Subtype", b"Type3")
         }) {
             return Err(EngineError::InvalidEdit("the line is set in a Type 3 font"));
         }
@@ -3788,6 +3790,73 @@ mod tests {
         assert_eq!(without_subset_tag("ABCDEF+Calibri"), "Calibri");
         assert_eq!(without_subset_tag("Calibri"), "Calibri");
         assert_eq!(without_subset_tag("ABCDEf+Calibri"), "ABCDEf+Calibri");
+    }
+
+    /// A one-page PDF that shows "Hello" in a simple font that is not embedded, with this
+    /// `/BaseFont` (a PDF name: `#xx` escapes allowed).
+    fn pdf_with_base_font(base_font: &str) -> Vec<u8> {
+        let content = "BT /F1 12 Tf 72 700 Td (Hello) Tj ET";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_owned(),
+            format!("<< /Type /Font /Subtype /Type1 /BaseFont /{base_font} >>"),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        ];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (at, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", at + 1).as_bytes());
+        }
+        let xref = pdf.len();
+        let size = objects.len() + 1;
+        pdf.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                .as_bytes(),
+        );
+        pdf
+    }
+
+    #[test]
+    fn a_font_name_that_is_not_utf8_still_lists_the_line() {
+        // #858: MuPDF names a font by the bytes of its `/BaseFont`, at most 31 of them. A name in
+        // a legacy encoding (Big5 細明體) or one cut inside a character (eleven 3-byte
+        // characters) is not UTF-8, and reading it as text panicked the worker.
+        let mut cut = String::new();
+        for byte in "一二三四五六七八九十百".bytes() {
+            cut.push_str(&format!("#{byte:02X}"));
+        }
+        for base_font in ["#B2#D3#A9#FA#C5#E9".to_owned(), cut] {
+            let bytes = pdf_with_base_font(&base_font);
+            // The name MuPDF gives the font is really not UTF-8.
+            let check = mupdf::Document::from_bytes(&bytes, "application/pdf").unwrap();
+            let text = check
+                .load_page(0)
+                .unwrap()
+                .to_text_page(mupdf::TextPageFlags::empty())
+                .unwrap();
+            let block = text.blocks().next().unwrap();
+            let line = block.lines().next().unwrap();
+            let font = line.chars().next().unwrap().font().unwrap();
+            assert!(
+                std::str::from_utf8(font.name_bytes()).is_err(),
+                "{base_font}"
+            );
+            assert!(font.name().ends_with('\u{FFFD}'), "{base_font}");
+
+            let doc = PdfDocument::from_bytes(&bytes).expect("open");
+            let EditableLinesPage::Usable { lines, .. } = doc.editable_lines(0).unwrap() else {
+                panic!("the page of {base_font} is not usable");
+            };
+            assert_eq!(lines.len(), 1, "{base_font}");
+            assert_eq!(lines[0].text, "Hello", "{base_font}");
+            assert_eq!(lines[0].refusal, None, "{base_font}");
+        }
     }
 
     #[test]
