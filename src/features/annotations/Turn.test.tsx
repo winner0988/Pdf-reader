@@ -31,6 +31,7 @@ function picture(angle: number): PageAnnotation {
     shapeCloudy: false,
     shapeColor: null,
     shapeWidth: null,
+    replies: [],
   };
 }
 
@@ -46,6 +47,7 @@ const standard: PageAnnotation = {
   shapeCloudy: false,
   shapeColor: null,
   shapeWidth: null,
+  replies: [],
 };
 
 async function setup(onPage: PageAnnotation[], permissions: DocumentPermissions = ALL_PERMISSIONS) {

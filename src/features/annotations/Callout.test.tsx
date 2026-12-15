@@ -51,6 +51,7 @@ describe("Callout annotations (B7-10)", () => {
       shapeWidth: null,
       vertices: null,
       shapeCloudy: false,
+      replies: [],
     };
 
     const { rerender } = render(
