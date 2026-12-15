@@ -314,6 +314,53 @@ describe("filling in a form (B2-09)", () => {
     // Home chose the first option; the page did not go to its first page.
     expect(screen.getByRole("contentinfo")).toHaveTextContent(strings.statusBar.pageStatus(1, 12, strings.toolbar.fitWidth));
   });
+
+  it("keeps a password field's value local, explains it is not saved, and never calls setFieldValue (#864)", async () => {
+    const { editing, saving, user, box, show } = await setup({ live: true, document: { session: 1 } });
+    const secret = box("Secret");
+    expect(secret).toHaveAttribute("type", "password");
+    expect(secret).toHaveAttribute("title", t.passwordNotSaved);
+
+    await user.click(secret);
+    expect(await screen.findByText(t.passwordNotSaved)).toBeInTheDocument();
+
+    await user.type(secret, "Pass123");
+    expect(secret).toHaveValue("Pass123");
+    await user.keyboard("{Enter}");
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+    expect(secret).toHaveValue("Pass123");
+
+    // Saving while only a password field was typed does not send setFieldValue or mark the document dirty.
+    await user.click(secret);
+    await user.keyboard("{Control>}s{/Control}");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+    expect(saving.save).not.toHaveBeenCalled();
+
+    // Editing another field updates `doc` in the same session while keeping the tab-local password value intact.
+    await user.type(box("Your name"), "!{Enter}");
+    await waitFor(() => expect(editing.applyEdit).toHaveBeenCalledTimes(1));
+    expect(editing.applyEdit).toHaveBeenCalledWith(5, {
+      kind: "setFieldValue",
+      page: 0,
+      field: 6,
+      value: "Jane!",
+    });
+    show(6);
+    expect(box("Secret")).toHaveValue("Pass123");
+
+    // Escape discards what was typed during the current focus session without calling setFieldValue.
+    await user.click(box("Secret"));
+    await user.type(box("Secret"), "extra{Escape}");
+    expect(box("Secret")).toHaveValue("Pass123");
+    expect(editing.applyEdit).toHaveBeenCalledTimes(1);
+
+    // Opening a different document clears the previous document's tab-local password values.
+    show(7, { session: 2 });
+    expect(box("Secret")).toHaveValue("");
+  });
 });
 
 describe("flattening the form (B2-09)", () => {
@@ -561,5 +608,38 @@ describe("resetting the form (B8-02)", () => {
     await user.click(option);
     const dialog = await screen.findByRole("dialog", { name: t.resetDialog.title });
     expect(dialog).toBeInTheDocument();
+  });
+
+  it("also clears password field inputs when resetting the form (#864)", async () => {
+    const { editing, user, box } = await setup({ live: true });
+    const secret = box("Secret");
+    await user.type(secret, "Pass123{Enter}");
+    expect(secret).toHaveValue("Pass123");
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+
+    await user.click(await openMenu(user));
+    const dialog = await screen.findByRole("dialog", { name: t.resetDialog.title });
+    await user.click(within(dialog).getByRole("button", { name: t.resetDialog.confirm }));
+    await waitFor(() => expect(editing.applyEdit).toHaveBeenCalledWith(5, { kind: "resetForm" }));
+    expect(await screen.findByText(t.resetDone)).toBeInTheDocument();
+    expect(box("Secret")).toHaveValue("");
+  });
+
+  it("clears a password-only form locally without sending a document edit (#864)", async () => {
+    const { formsApi, editing, user, box, show } = await setup({ live: true });
+    formsApi.getPageFields.mockImplementation((_doc, page) =>
+      Promise.resolve(page === 0 ? [field(27, "Secret", { password: true, value: "Existing" })] : []),
+    );
+    show(6);
+    await waitFor(() => expect(formsApi.getPageFields).toHaveBeenCalledWith(6, 0));
+    await waitFor(() => expect(box("Secret")).toHaveValue("Existing"));
+
+    await user.click(await openMenu(user));
+    const dialog = await screen.findByRole("dialog", { name: t.resetDialog.title });
+    expect(dialog).toHaveTextContent(t.resetDialog.description(1));
+    await user.click(within(dialog).getByRole("button", { name: t.resetDialog.confirm }));
+    expect(await screen.findByText(t.resetDone)).toBeInTheDocument();
+    expect(box("Secret")).toHaveValue("");
+    expect(editing.applyEdit).not.toHaveBeenCalled();
   });
 });

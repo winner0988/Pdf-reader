@@ -360,6 +360,7 @@ export const strings = {
   /** Filling in forms (B2-09). */
   forms: {
     scriptNotRun: "這個欄位有腳本（自動計算、格式化或檢查），本程式不會執行它。",
+    passwordNotSaved: "密碼欄位的值不會存進檔案。",
     notAllowed: "文件作者不允許填寫表單",
     readOnly: "這個欄位是唯讀的",
     failed: "無法填寫這個欄位，請再試一次。",
