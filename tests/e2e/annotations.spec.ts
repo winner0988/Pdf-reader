@@ -717,9 +717,11 @@ test("annotation replies display from corpus, add/save/reopen in thread, cascade
     await expect(reopened.getByRole("contentinfo")).toContainText(t.deletedWithReplies(1));
 
     // Ctrl+Z brings BOTH parent note and its reply back in one undo step.
+    // The thread was expanded before deleting, so it remains expanded on restore.
     await reopened.keyboard.press("Control+z");
     await expect(reopenedNotes).toHaveCount(1);
-    await expect(sidebarList.getByRole("button", { name: t.replies.expand(1) })).toBeVisible();
+    await expect(sidebarList.getByRole("button", { name: t.replies.collapse(1) })).toBeVisible();
+    await expect(sidebarList.getByTestId("annotation-reply-item")).toContainText("E2E reply text");
   } finally {
     rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
