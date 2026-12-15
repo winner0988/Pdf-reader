@@ -673,13 +673,12 @@ impl Documents {
             } = &recorded_edit
             {
                 let page_index = *page;
-                let response = request(document, |request, doc| {
-                    WorkerRequest::GetPageAnnotations {
+                let response =
+                    request(document, |request, doc| WorkerRequest::GetPageAnnotations {
                         request,
                         doc,
                         page_index,
-                    }
-                })?;
+                    })?;
                 let WorkerResponse::PageAnnotations {
                     page_index: answered,
                     annotations,
@@ -14303,6 +14302,249 @@ mod with_worker {
                 !after_undo.entries[2].visible,
                 "undo reopens the file and resets layer visibility to file defaults"
             );
+        }
+
+        #[test]
+        fn annotation_replies_author_permissions_edit_restriction_journal_and_hidden_render() {
+            let data = DataFolder::new("replies-445");
+            let path = write_pdf("b508-replies", &letter_pdf(1));
+            let settings_store = crate::settings::SettingsStore::load(None);
+            let earlier = data.documents();
+            earlier.set_settings(settings_store.clone());
+
+            let mut doc = open_in(&earlier, &path).doc;
+
+            // 1. Caller cannot supply `author` directly in any Edit (ADR 0035).
+            let err = earlier
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: Edit::AddNote {
+                        page: 0,
+                        at: ipc_contract::types::Point { x: 72.0, y: 120.0 },
+                        text: "Forged".to_owned(),
+                        author: Some("Mallory".to_owned()),
+                    },
+                })
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidArgument);
+
+            // 2. With empty display name, newly added note has no author; capture baseline render.
+            edited_pages(
+                &earlier,
+                &mut doc,
+                Edit::AddNote {
+                    page: 0,
+                    at: ipc_contract::types::Point { x: 72.0, y: 120.0 },
+                    text: "Parent note".to_owned(),
+                    author: None,
+                },
+            );
+            let annots = earlier.page_annotations(doc, 0).unwrap();
+            assert_eq!(annots.len(), 1);
+            assert_eq!(annots[0].author, None);
+            let parent_id = annots[0].id;
+            let baseline_render = earlier
+                .render(&args(doc, 0, 1.0, Rotation::None))
+                .expect("baseline render");
+
+            // Caller cannot supply `author` in AddReply either.
+            let forged_reply = earlier
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: Edit::AddReply {
+                        page: 0,
+                        in_reply_to: parent_id,
+                        text: "Forged reply".to_owned(),
+                        author: Some("Mallory".to_owned()),
+                    },
+                })
+                .unwrap_err();
+            assert_eq!(forged_reply.code, ErrorCode::InvalidArgument);
+
+            // 3. Add an anonymous reply (authorName = ""), then set authorName = "Alice" and add Alice's reply.
+            edited_pages(
+                &earlier,
+                &mut doc,
+                Edit::AddReply {
+                    page: 0,
+                    in_reply_to: parent_id,
+                    text: "Anonymous reply".to_owned(),
+                    author: None,
+                },
+            );
+            let alice_settings = ipc_contract::types::Settings {
+                author_name: "Alice".to_owned(),
+                ..Default::default()
+            };
+            settings_store.set(alice_settings).unwrap();
+
+            edited_pages(
+                &earlier,
+                &mut doc,
+                Edit::AddReply {
+                    page: 0,
+                    in_reply_to: parent_id,
+                    text: "Alice reply".to_owned(),
+                    author: None,
+                },
+            );
+
+            // Both replies must be hidden on render (pixel-identical to baseline).
+            assert_eq!(
+                earlier
+                    .render(&args(doc, 0, 1.0, Rotation::None))
+                    .expect("render with replies"),
+                baseline_render
+            );
+
+            // Under Alice, both the anonymous reply and Alice's reply are editable.
+            let with_replies = earlier.page_annotations(doc, 0).unwrap();
+            assert_eq!(with_replies[0].replies.len(), 2);
+            assert_eq!(with_replies[0].replies[0].author, None);
+            assert!(with_replies[0].replies[0].editable);
+            assert_eq!(with_replies[0].replies[1].author.as_deref(), Some("Alice"));
+            assert!(with_replies[0].replies[1].editable);
+            let anon_reply_id = with_replies[0].replies[0].id;
+            let alice_reply_id = with_replies[0].replies[1].id;
+
+            // Editing Alice's reply succeeds while display name is "Alice".
+            edited_pages(
+                &earlier,
+                &mut doc,
+                Edit::SetNoteText {
+                    page: 0,
+                    annotation: alice_reply_id,
+                    text: "Alice reply edited".to_owned(),
+                },
+            );
+
+            // 4. Switch display name to "Bob": Alice's reply becomes non-editable and SetNoteText is refused;
+            // anonymous reply remains editable (ADR 0035 Option 4A).
+            let bob_settings = ipc_contract::types::Settings {
+                author_name: "Bob".to_owned(),
+                ..Default::default()
+            };
+            settings_store.set(bob_settings).unwrap();
+
+            let as_bob = earlier.page_annotations(doc, 0).unwrap();
+            assert!(as_bob[0].replies[0].editable);
+            assert!(!as_bob[0].replies[1].editable);
+            let summary_as_bob = earlier.annotation_summary(doc).unwrap();
+            assert!(summary_as_bob.items[0].replies[0].editable);
+            assert!(!summary_as_bob.items[0].replies[1].editable);
+
+            let denied = earlier
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: Edit::SetNoteText {
+                        page: 0,
+                        annotation: alice_reply_id,
+                        text: "Bob hijack".to_owned(),
+                    },
+                })
+                .unwrap_err();
+            assert_eq!(denied.code, ErrorCode::InvalidArgument);
+
+            edited_pages(
+                &earlier,
+                &mut doc,
+                Edit::SetNoteText {
+                    page: 0,
+                    annotation: anon_reply_id,
+                    text: "Anon edited by Bob".to_owned(),
+                },
+            );
+
+            // 5. Deleting parent removes the entire thread in one edit; undo brings parent + replies back
+            // with their originally recorded authors (still "Alice", not "Bob"!) and still hidden on render.
+            edited_pages(
+                &earlier,
+                &mut doc,
+                Edit::DeleteAnnotation {
+                    page: 0,
+                    annotation: parent_id,
+                },
+            );
+            assert!(earlier.page_annotations(doc, 0).unwrap().is_empty());
+
+            doc = opened_info(earlier.undo(doc, None).unwrap()).doc;
+            let after_undo = earlier.page_annotations(doc, 0).unwrap();
+            assert_eq!(after_undo.len(), 1);
+            assert_eq!(after_undo[0].replies.len(), 2);
+            assert_eq!(after_undo[0].replies[1].author.as_deref(), Some("Alice"));
+            assert_eq!(
+                earlier
+                    .render(&args(doc, 0, 1.0, Rotation::None))
+                    .expect("render after undo"),
+                baseline_render
+            );
+
+            // Redo removes them again; undo brings them back.
+            doc = opened_info(earlier.redo(doc).unwrap()).doc;
+            assert!(earlier.page_annotations(doc, 0).unwrap().is_empty());
+            doc = opened_info(earlier.undo(doc, None).unwrap()).doc;
+            assert_eq!(
+                earlier.page_annotations(doc, 0).unwrap()[0].replies.len(),
+                2
+            );
+
+            // 6. Worker crash/restart replays edits with recorded author "Alice" and keeps replies hidden.
+            earlier
+                .with_document(doc, |document| {
+                    document.lost = true;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(
+                earlier.page_annotations(doc, 0).unwrap()[0].replies[1]
+                    .author
+                    .as_deref(),
+                Some("Alice")
+            );
+            assert_eq!(
+                earlier
+                    .render(&args(doc, 0, 1.0, Rotation::None))
+                    .expect("render after worker restart"),
+                baseline_render
+            );
+            drop(earlier);
+
+            // 7. Crash recovery journal replays with recorded author "Alice" even under a new session with empty name!
+            let later = data.documents();
+            later.set_settings(crate::settings::SettingsStore::load(None));
+            let reopened = open_in(&later, &path);
+            assert_eq!(reopened.recovery, Recovery::Available);
+            let recovered = opened_info(later.recover(reopened.doc).unwrap());
+            let rec_annots = later.page_annotations(recovered.doc, 0).unwrap();
+            assert_eq!(rec_annots.len(), 1);
+            assert_eq!(rec_annots[0].replies.len(), 2);
+            assert_eq!(rec_annots[0].replies[1].author.as_deref(), Some("Alice"));
+            assert!(!rec_annots[0].replies[1].editable); // empty current name cannot edit Alice's reply
+            assert_eq!(
+                later
+                    .render(&args(recovered.doc, 0, 1.0, Rotation::None))
+                    .expect("render after crash recovery"),
+                baseline_render
+            );
+
+            // 8. Author forbids annotating (/P bit 6 = 0): AddReply is refused.
+            let restricted_path = corpus("benign/encrypted-rc4-40.pdf");
+            let (_, restricted) = unlocked(&later, &restricted_path);
+            assert!(!restricted.permissions.annotate);
+            let forbidden = later
+                .apply_edit(&EditArgs {
+                    doc: restricted.doc,
+                    edit: Edit::AddReply {
+                        page: 0,
+                        in_reply_to: ipc_contract::types::AnnotationId(1),
+                        text: "Not allowed".to_owned(),
+                        author: None,
+                    },
+                })
+                .unwrap_err();
+            assert_eq!(forbidden.code, ErrorCode::InvalidArgument);
+
+            std::fs::remove_file(path).ok();
         }
     }
 }

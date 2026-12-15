@@ -620,7 +620,7 @@ fn cascade_deletion_middle_reply_cross_page_unlink_redaction_and_delete_page() {
     let p0 = raw.load_pdf_page(0).expect("p0");
     let cross_dict = p0
         .annotations()
-        .find(|a| a.contents().ok().flatten().as_deref() == Some("Cross-page IRT note"))
+        .find(|a| a.contents().ok().flatten() == Some("Cross-page IRT note"))
         .expect("cross-page note")
         .object();
     assert!(
@@ -728,7 +728,7 @@ fn negative_controls_catch_unexpected_author_and_missing_cascade_or_unlink() {
     let mut p0 = raw.load_pdf_page(0).expect("p0");
     let parent_raw = p0
         .annotations()
-        .find(|a| a.contents().ok().flatten().as_deref() == Some("Parent discussion note"))
+        .find(|a| a.contents().ok().flatten() == Some("Parent discussion note"))
         .expect("parent raw");
     p0.delete_annotation(parent_raw).expect("raw delete parent");
     let mut p1 = raw.load_pdf_page(1).expect("p1");
@@ -751,7 +751,7 @@ fn negative_controls_catch_unexpected_author_and_missing_cascade_or_unlink() {
         .load_pdf_page(0)
         .unwrap()
         .annotations()
-        .find(|a| a.contents().ok().flatten().as_deref() == Some("Cross-page IRT note"))
+        .find(|a| a.contents().ok().flatten() == Some("Cross-page IRT note"))
         .expect("cross raw")
         .object();
     assert_eq!(

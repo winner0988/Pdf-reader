@@ -354,4 +354,52 @@ mod tests {
 
         let _ = fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn author_name_is_trimmed_validated_and_defaults_empty_when_invalid_on_disk() {
+        let dir = folder("author-name");
+        let file = dir.join(FILE_NAME);
+        let store = SettingsStore::load(Some(file.clone()));
+
+        // Whitespace-only is normalized to empty; surrounding whitespace is trimmed.
+        let s = Settings {
+            author_name: "   ".to_owned(),
+            ..Default::default()
+        };
+        store.set(s).unwrap();
+        assert_eq!(store.get().author_name, "");
+
+        let s2 = Settings {
+            author_name: "  王小明  ".to_owned(),
+            ..Default::default()
+        };
+        store.set(s2).unwrap();
+        assert_eq!(store.get().author_name, "王小明");
+        assert_eq!(
+            SettingsStore::load(Some(file.clone())).get().author_name,
+            "王小明"
+        );
+
+        // Invalid author names on disk (over 64 chars, control char, invisible bidi char) fall back to "".
+        let too_long = "a".repeat(65);
+        for bad in [
+            too_long,
+            "Alice\nBob".to_owned(),
+            "Alice\u{202E}Bob".to_owned(),
+        ] {
+            let json = serde_json::json!({
+                "version": 1,
+                "theme": "system",
+                "recordRecentFiles": true,
+                "authorName": bad,
+            });
+            fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+            assert_eq!(
+                SettingsStore::load(Some(file.clone())).get().author_name,
+                ""
+            );
+        }
+
+        let _ = fs::remove_dir_all(dir);
+    }
 }
