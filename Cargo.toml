@@ -43,11 +43,13 @@ strip = true
 # redaction lets a redaction also remove /ActualText, /Alt and /E from the inline property lists
 # of BDC and DP (PdfRedactOptions::remove_marked_content_alt_text), and
 # PdfPage::inline_marked_content_alt_text reads them without changing anything (#803, ADR 0038).
+# Font::name no longer panics on a name that is not UTF-8 (Big5 or GBK /BaseFont, or cut at 31
+# bytes inside a character): it replaces such bytes, and Font::name_bytes gives the bytes (#858).
 # OpenJPEG (#539) and Little CMS (#562) fixes are already present in MuPDF 1.28.6.
 # See docs/architecture/mupdf-binding.md. fuzz/Cargo.toml has the same patch and
 # deny.toml allows this one repository. Remove the patches when releases on crates.io
 # of mupdf and mupdf-sys bundle a MuPDF that includes Tesseract 5.5.4 and
 # FreeType 2.15.0 or later.
 [patch.crates-io]
-mupdf = { git = "https://github.com/winner0988/mupdf-rs", rev = "1b803e42afb4b2818fac2bbbc46b0bfbf8790a93" }
-mupdf-sys = { git = "https://github.com/winner0988/mupdf-rs", rev = "1b803e42afb4b2818fac2bbbc46b0bfbf8790a93" }
+mupdf = { git = "https://github.com/winner0988/mupdf-rs", rev = "3add151ab69942749e794e46358a02f8d34a2f45" }
+mupdf-sys = { git = "https://github.com/winner0988/mupdf-rs", rev = "3add151ab69942749e794e46358a02f8d34a2f45" }

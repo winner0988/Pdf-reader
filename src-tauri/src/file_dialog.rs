@@ -49,6 +49,8 @@ enum Kind {
     SaveAnnotationSummary { file_name: String, markdown: bool },
     /// Where to save exported annotations as XFDF (#446), suggesting `file_name`.
     SaveXfdf { file_name: String },
+    /// One XFDF file whose annotations are imported into the document (#447).
+    OpenXfdf,
     /// Where to save exported text comparison (B3-24, E9), suggesting `file_name`.
     SaveCompareText { file_name: String, markdown: bool },
     /// Where to save a document as another file (B2-02), suggesting `file_name`.
@@ -146,6 +148,13 @@ pub async fn save_xfdf_file(
     file_name: String,
 ) -> Result<Option<PathBuf>, IpcError> {
     Ok(run(window, Kind::SaveXfdf { file_name })
+        .await?
+        .and_then(|mut paths| paths.pop()))
+}
+
+/// Asks for one XFDF file to import annotations from (#447). `None` if the user cancelled.
+pub async fn pick_xfdf_file(window: &WebviewWindow) -> Result<Option<PathBuf>, IpcError> {
+    Ok(run(window, Kind::OpenXfdf)
         .await?
         .and_then(|mut paths| paths.pop()))
 }
@@ -449,6 +458,7 @@ fn options(kind: &Kind, defaults: FILEOPENDIALOGOPTIONS) -> FILEOPENDIALOGOPTION
         Kind::OpenLanguageData
         | Kind::OpenFont
         | Kind::OpenPagesSource
+        | Kind::OpenXfdf
         | Kind::OpenImage
         | Kind::OpenWatermarkImage
         | Kind::OpenCertificate => common,
@@ -523,6 +533,7 @@ fn new_dialog(kind: &Kind) -> windows::core::Result<IFileDialog> {
             Kind::OpenPdfs
             | Kind::OpenBatchFiles
             | Kind::OpenPagesSource
+            | Kind::OpenXfdf
             | Kind::OpenMergeSources
             | Kind::PickFolder { .. }
             | Kind::OpenLanguageData
@@ -590,6 +601,10 @@ fn configure(dialog: &IFileDialog, kind: &Kind, strings: &Strings) -> windows::c
         }
         Kind::SaveXfdf { .. } => (
             strings.export_xfdf_dialog_title,
+            one(strings.xfdf_filter_name, "*.xfdf"),
+        ),
+        Kind::OpenXfdf => (
+            strings.import_xfdf_dialog_title,
             one(strings.xfdf_filter_name, "*.xfdf"),
         ),
         Kind::SaveCompareText { markdown, .. } => {

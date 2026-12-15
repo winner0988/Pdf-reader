@@ -66,6 +66,7 @@ fn main() {
         "export_pages",
         "export_annotation_summary",
         "export_annotations_xfdf",
+        "pick_xfdf_import",
         "compare_text",
         "export_compare_text",
         "apply_edit",
