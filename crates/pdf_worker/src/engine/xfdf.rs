@@ -16,7 +16,7 @@ use ipc_contract::limits::{
     MAX_ANNOTATION_SUMMARY_TOTAL_BYTES, MAX_ANNOTATIONS_PER_PAGE, MAX_INK_POINTS, MAX_INK_STROKES,
     MAX_PAGE_SIDE_PT, MAX_SHAPE_VERTICES,
 };
-use ipc_contract::text::clean_note_text;
+use ipc_contract::text::{clean_note_text, is_valid_xfdf_font_family};
 use ipc_contract::types::{Point, TextAlign};
 use ipc_contract::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedLineEnding,
@@ -848,16 +848,18 @@ fn read_text_box_style(annotation: &PdfAnnotation) -> Option<ExportedTextStyle> 
         .object()
         .get_dict(super::text_box::pdf::KEY)
         .ok()??;
-    let (_, _, style) = super::text_box::pdf::read_source_text_box_info(&entry).ok()?;
+    let (_, font, style) = super::text_box::pdf::read_source_text_box_info(&entry).ok()?;
     let justification = match style.align {
         TextAlign::Left => 0,
         TextAlign::Center => 1,
         TextAlign::Right => 2,
     };
+    let font_family = is_valid_xfdf_font_family(&font).then_some(font);
     Some(ExportedTextStyle {
         size: style.size,
         color: [style.color.r, style.color.g, style.color.b],
         justification,
+        font_family,
     })
 }
 
@@ -1190,10 +1192,11 @@ mod tests {
             .find(|i| i.kind == ExportedAnnotationKind::TextBox)
             .expect("text box");
         assert_eq!(tb.contents.as_deref(), Some("Text Box Content"));
-        let style = tb.text_style.expect("text style");
+        let style = tb.text_style.as_ref().expect("text style");
         assert_eq!(style.size, 14.0);
         assert_eq!(style.color, [10, 20, 30]);
         assert_eq!(style.justification, 1); // Center
+        assert_eq!(style.font_family.as_deref(), Some("Droid Sans Fallback"));
     }
 
     #[test]

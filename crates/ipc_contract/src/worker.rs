@@ -10,18 +10,18 @@ use zeroize::Zeroize;
 
 use crate::PROTOCOL_VERSION;
 use crate::types::{
-    AccessibilityReport, AnnotationId, AnnotationSummary, AttachmentId, AttachmentSource,
-    BatesMark, BookmarkId, CalloutLine, CreateKind, CropMargins, DocumentFonts, DocumentId,
-    DocumentPermissions, Edit, ErrorCode, FieldId, FindPersonalDataQuery, FontRefusal, FormField,
-    HeaderFooterMarks, HighlightColor, HighlightMark, ImageQuality, InkColor, InkWidth,
+    AccessibilityReport, AnnotationId, AnnotationImportId, AnnotationSummary, AttachmentId,
+    AttachmentSource, BatesMark, BookmarkId, CalloutLine, CreateKind, CropMargins, DocumentFonts,
+    DocumentId, DocumentPermissions, Edit, ErrorCode, FieldId, FindPersonalDataQuery, FontRefusal,
+    FormField, HeaderFooterMarks, HighlightColor, HighlightMark, ImageQuality, InkColor, InkWidth,
     LayersResult, LinkId, MergeSourceId, NewLinkTarget, OutlineResult, PageAnnotation, PageCorner,
     PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksError, PageNumberFormat,
-    PageNumberMark, PageSize, PageText, Password, PdfDate, PersonalDataMatches, Point,
+    PageNumberMark, PageSize, PageText, Password, PdfDate, PersonalDataMatches, Point, Quad,
     RasterRegion, Rect, RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb, Rotation,
     SanitizeOptions, SanitizeReport, SearchHit, SearchableSkippedPage, SecurityReport, Shape,
     SignatureReport, SourceId, StampImageId, StampName, TextBoxInfo, TextBoxModelId, TextBoxStyle,
     TextLine, TextMarkKind, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
-    format_bates_value, resolve_marked_pages,
+    XfdfRefusalReason, XfdfSkipCounts, format_bates_value, resolve_marked_pages,
 };
 
 /// An attachment of a document as reported by the worker (B3-20, ADR 0025).
@@ -79,12 +79,16 @@ pub enum ExportedLineEnding {
     ClosedArrow,
 }
 
-/// Font and style details for text box XFDF export (B5-09).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// Font and style details for text box XFDF export (B5-09, updated in B5-10 / ADR 0033 with `font_family`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExportedTextStyle {
     pub size: f32,
     pub color: [u8; 3],
     pub justification: u8,
+    /// Font family name from the text box (only written to `<defaultstyle>` `font-family` when
+    /// valid per ADR 0033; never written to `<defaultappearance>`).
+    #[serde(default)]
+    pub font_family: Option<String>,
 }
 
 /// An annotation exported from a document for XFDF (B5-09).
@@ -126,6 +130,135 @@ pub struct ExportedAnnotations {
     pub items: Vec<ExportedAnnotation>,
     pub skipped: u32,
     pub truncated: bool,
+}
+
+/// One annotation parsed from an untrusted XFDF file in the sandboxed worker (B5-10, #447, ADR 0033).
+/// Coordinates are already converted to the app's page space. Text boxes do not yet have a font
+/// subset model; the main process prepares those before applying the import.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ParsedXfdfAnnotation {
+    Highlight {
+        mark_kind: TextMarkKind,
+        page: u32,
+        quads: Vec<Quad>,
+        color: HighlightColor,
+    },
+    Note {
+        page: u32,
+        at: Point,
+        text: String,
+    },
+    Ink {
+        page: u32,
+        strokes: Vec<Vec<Point>>,
+        color: InkColor,
+        width: InkWidth,
+    },
+    Stamp {
+        page: u32,
+        rect: Rect,
+        stamp: StampName,
+    },
+    Shape {
+        page: u32,
+        shape: Shape,
+        color: InkColor,
+        width: InkWidth,
+    },
+    TextBox {
+        page: u32,
+        rect: Rect,
+        text: String,
+        font_family: Option<String>,
+        style: TextBoxStyle,
+        /// Whether this text box's style was adjusted during parsing (so the main process can
+        /// decrement `style_adjusted` if font preparation later skips this text box).
+        style_adjusted: bool,
+    },
+}
+
+impl ParsedXfdfAnnotation {
+    pub fn page(&self) -> u32 {
+        match self {
+            Self::Highlight { page, .. }
+            | Self::Note { page, .. }
+            | Self::Ink { page, .. }
+            | Self::Stamp { page, .. }
+            | Self::Shape { page, .. }
+            | Self::TextBox { page, .. } => *page,
+        }
+    }
+}
+
+/// Pure parsed XFDF payload returned by the worker (B5-10, #447, ADR 0033).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParsedXfdf {
+    pub items: Vec<ParsedXfdfAnnotation>,
+    pub style_adjusted: u32,
+    pub skipped: XfdfSkipCounts,
+    /// Cleaned base name from `<f href>`, if present (never a path).
+    pub source_name: Option<String>,
+}
+
+/// Outcome of `WorkerRequest::ParseXfdf` (B5-10, #447, ADR 0033).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ParsedXfdfOutcome {
+    Parsed(ParsedXfdf),
+    Refused(XfdfRefusalReason),
+}
+
+/// One prepared annotation ready to be stored in the crash-recovery journal and applied by the
+/// worker as part of `WorkerEdit::ImportAnnotations` (B5-10, #447, ADR 0033).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum PreparedXfdfAnnotation {
+    Highlight {
+        mark_kind: TextMarkKind,
+        page: u32,
+        quads: Vec<Quad>,
+        color: HighlightColor,
+    },
+    Note {
+        page: u32,
+        at: Point,
+        text: String,
+    },
+    Ink {
+        page: u32,
+        strokes: Vec<Vec<Point>>,
+        color: InkColor,
+        width: InkWidth,
+    },
+    Stamp {
+        page: u32,
+        rect: Rect,
+        stamp: StampName,
+    },
+    Shape {
+        page: u32,
+        shape: Shape,
+        color: InkColor,
+        width: InkWidth,
+    },
+    TextBox {
+        page: u32,
+        rect: Rect,
+        model: TextBoxModel,
+        style: TextBoxStyle,
+    },
+}
+
+impl PreparedXfdfAnnotation {
+    pub fn page(&self) -> u32 {
+        match self {
+            Self::Highlight { page, .. }
+            | Self::Note { page, .. }
+            | Self::Ink { page, .. }
+            | Self::Stamp { page, .. }
+            | Self::Shape { page, .. }
+            | Self::TextBox { page, .. } => *page,
+        }
+    }
 }
 
 /// A file handle that the main process duplicated into the worker process: read-only for
@@ -841,6 +974,10 @@ pub enum WorkerEdit {
         #[serde(default)]
         ocr_lines: Option<Vec<TextLine>>,
     },
+    /// As [`Edit::ImportAnnotations`], with all prepared annotations (including text box font
+    /// subsets) carried to the worker to rebuild with the app's own creation functions (B5-10,
+    /// #447, ADR 0033).
+    ImportAnnotations { items: Vec<PreparedXfdfAnnotation> },
 }
 
 /// What the worker says of a line of page text and new words for it (B7-13, #750, ADR 0036):
@@ -860,7 +997,7 @@ pub struct EditableLineCheck {
 }
 
 /// An edit names something its document does not have: a file whose pages it takes (B2-06), the
-/// picture of a stamp (B2-08) or the words of a text box (B2-28).
+/// picture of a stamp (B2-08), the words of a text box (B2-28), or a prepared XFDF import (B5-10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnknownFile {
     /// The file whose pages the edit takes.
@@ -869,18 +1006,22 @@ pub enum UnknownFile {
     Picture,
     /// The words of the text box, prepared.
     TextBox,
+    /// The prepared XFDF annotation import.
+    Import,
 }
 
 impl WorkerEdit {
     /// `edit` as the worker is asked to make it. An edit that takes the pages of a file names it;
     /// `source` gives the clean copy of that file (B2-06). A picture stamp names its picture;
     /// `picture` gives the PNG file of it (B2-08). A text box names its prepared words; `text_box`
-    /// gives the model of them (B2-28). The worker is sent them with the edit.
+    /// gives the model of them (B2-28). An XFDF import names its prepared annotations; `import`
+    /// gives them (B5-10). The worker is sent them with the edit.
     pub fn of(
         edit: &Edit,
         source: impl Fn(SourceId) -> Option<(Vec<u8>, Vec<InsertedTextBox>)>,
         picture: impl Fn(StampImageId) -> Option<Vec<u8>>,
         text_box: impl Fn(TextBoxModelId) -> Option<TextBoxModel>,
+        import: impl Fn(AnnotationImportId) -> Option<Vec<PreparedXfdfAnnotation>>,
     ) -> Result<Self, UnknownFile> {
         Ok(match edit {
             Edit::RotatePages { pages, by } => WorkerEdit::RotatePages {
@@ -1214,6 +1355,9 @@ impl WorkerEdit {
                     None => None,
                 },
                 ocr_lines: ocr_lines.clone(),
+            },
+            Edit::ImportAnnotations { import: id } => WorkerEdit::ImportAnnotations {
+                items: import(*id).ok_or(UnknownFile::Import)?,
             },
         })
     }
@@ -1713,6 +1857,13 @@ pub enum WorkerRequest {
         doc: DocumentId,
         index: u32,
     },
+    /// Parses untrusted XFDF bytes against `doc`'s current page geometries without modifying the
+    /// document (B5-10, #447, ADR 0033). Answered by `XfdfParsed`.
+    ParseXfdf {
+        request: RequestId,
+        doc: DocumentId,
+        bytes: Vec<u8>,
+    },
     Shutdown,
 }
 
@@ -2007,6 +2158,11 @@ pub enum WorkerResponse {
         request: RequestId,
         layers: LayersResult,
     },
+    /// The answer to `ParseXfdf` (B5-10, #447, ADR 0033).
+    XfdfParsed {
+        request: RequestId,
+        outcome: ParsedXfdfOutcome,
+    },
     Error {
         request: Option<RequestId>,
         error: WorkerError,
@@ -2280,7 +2436,7 @@ mod tests {
             author: None,
         };
         let model = |id: TextBoxModelId| (id == TextBoxModelId(4)).then(sample_model);
-        let made = WorkerEdit::of(&edit, |_| None, |_| None, model).unwrap();
+        let made = WorkerEdit::of(&edit, |_| None, |_| None, model, |_| None).unwrap();
         let WorkerEdit::PlaceTextBox {
             page,
             model: sent,
@@ -2299,7 +2455,7 @@ mod tests {
         assert_eq!(postcard::from_bytes::<WorkerEdit>(&bytes).unwrap(), made);
         // Words that the document does not have are no edit.
         assert_eq!(
-            WorkerEdit::of(&edit, |_| None, |_| None, |_| None),
+            WorkerEdit::of(&edit, |_| None, |_| None, |_| None, |_| None),
             Err(UnknownFile::TextBox)
         );
     }
@@ -2321,7 +2477,8 @@ mod tests {
         };
         let models = |id: TextBoxModelId| (id == TextBoxModelId(4)).then(sample_model);
         // Without new words, none are looked for: the box keeps the words it has.
-        let kept = WorkerEdit::of(&edit(None, None), |_| None, |_| None, |_| None).unwrap();
+        let kept =
+            WorkerEdit::of(&edit(None, None), |_| None, |_| None, |_| None, |_| None).unwrap();
         assert!(matches!(
             kept,
             WorkerEdit::SetTextBox {
@@ -2336,7 +2493,14 @@ mod tests {
             x1: 240.0,
             y1: 90.0,
         };
-        let new = WorkerEdit::of(&edit(Some(4), Some(grown)), |_| None, |_| None, models).unwrap();
+        let new = WorkerEdit::of(
+            &edit(Some(4), Some(grown)),
+            |_| None,
+            |_| None,
+            models,
+            |_| None,
+        )
+        .unwrap();
         let WorkerEdit::SetTextBox {
             model: Some(ref words),
             rect,
@@ -2348,7 +2512,7 @@ mod tests {
         assert_eq!(*words, sample_model());
         assert_eq!(rect, Some(grown));
         assert_eq!(
-            WorkerEdit::of(&edit(Some(9), None), |_| None, |_| None, models),
+            WorkerEdit::of(&edit(Some(9), None), |_| None, |_| None, models, |_| None),
             Err(UnknownFile::TextBox)
         );
         for edit in [&kept, &new] {
@@ -2396,7 +2560,7 @@ mod tests {
         };
         let source_fn =
             |id: SourceId| (id == SourceId(5)).then(|| (vec![1, 2, 3, 4], vec![tb.clone()]));
-        let made = WorkerEdit::of(&edit, source_fn, |_| None, |_| None).unwrap();
+        let made = WorkerEdit::of(&edit, source_fn, |_| None, |_| None, |_| None).unwrap();
         assert_eq!(
             made,
             WorkerEdit::InsertPages {
@@ -2409,7 +2573,7 @@ mod tests {
         assert_eq!(postcard::from_bytes::<WorkerEdit>(&bytes).unwrap(), made);
 
         assert_eq!(
-            WorkerEdit::of(&edit, |_| None, |_| None, |_| None),
+            WorkerEdit::of(&edit, |_| None, |_| None, |_| None, |_| None),
             Err(UnknownFile::Source)
         );
     }
@@ -2445,7 +2609,7 @@ mod tests {
         };
         let source_fn =
             |id: SourceId| (id == SourceId(5)).then(|| (vec![1, 2, 3, 4], vec![tb.clone()]));
-        let made = WorkerEdit::of(&edit, source_fn, |_| None, |_| None).unwrap();
+        let made = WorkerEdit::of(&edit, source_fn, |_| None, |_| None, |_| None).unwrap();
         assert_eq!(
             made,
             WorkerEdit::ReplacePages {
@@ -2461,7 +2625,7 @@ mod tests {
         assert_eq!(postcard::from_bytes::<WorkerEdit>(&bytes).unwrap(), made);
 
         assert_eq!(
-            WorkerEdit::of(&edit, |_| None, |_| None, |_| None),
+            WorkerEdit::of(&edit, |_| None, |_| None, |_| None, |_| None),
             Err(UnknownFile::Source)
         );
     }
@@ -2501,7 +2665,14 @@ mod tests {
             assert_eq!(postcard::from_bytes::<WorkerEdit>(&bytes).unwrap(), edit);
         }
         assert_eq!(
-            WorkerEdit::of(&Edit::ApplyRedactions, |_| None, |_| None, |_| None).unwrap(),
+            WorkerEdit::of(
+                &Edit::ApplyRedactions,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None
+            )
+            .unwrap(),
             WorkerEdit::ApplyRedactions
         );
     }
@@ -2565,7 +2736,8 @@ mod tests {
             ),
         ];
         for (frontend_edit, worker_edit) in edits {
-            let made = WorkerEdit::of(&frontend_edit, |_| None, |_| None, |_| None).unwrap();
+            let made =
+                WorkerEdit::of(&frontend_edit, |_| None, |_| None, |_| None, |_| None).unwrap();
             assert_eq!(made, worker_edit);
             let bytes = postcard::to_allocvec(&made).unwrap();
             assert_eq!(postcard::from_bytes::<WorkerEdit>(&bytes).unwrap(), made);
@@ -3051,7 +3223,8 @@ mod tests {
             },
             target: NewLinkTarget::Page { page: 3 },
         };
-        let worker_edit = WorkerEdit::of(&app_edit, |_| None, |_| None, |_| None).unwrap();
+        let worker_edit =
+            WorkerEdit::of(&app_edit, |_| None, |_| None, |_| None, |_| None).unwrap();
         assert_eq!(worker_edit, edits[0]);
     }
 
@@ -3078,7 +3251,7 @@ mod tests {
             watermark: watermark.clone(),
             image: None,
         };
-        let worker_edit = WorkerEdit::of(&edit, |_| None, |_| None, |_| None).unwrap();
+        let worker_edit = WorkerEdit::of(&edit, |_| None, |_| None, |_| None, |_| None).unwrap();
         let bytes = postcard::to_allocvec(&worker_edit).unwrap();
         let back = postcard::from_bytes::<WorkerEdit>(&bytes).unwrap();
         assert_eq!(back, worker_edit);
@@ -3097,7 +3270,7 @@ mod tests {
             image: Some(StampImageId(99)),
         };
         assert_eq!(
-            WorkerEdit::of(&pic_edit, |_| None, |_| None, |_| None),
+            WorkerEdit::of(&pic_edit, |_| None, |_| None, |_| None, |_| None),
             Err(UnknownFile::Picture)
         );
 
@@ -3112,6 +3285,7 @@ mod tests {
                     None
                 }
             },
+            |_| None,
             |_| None,
         )
         .unwrap();
@@ -3157,6 +3331,7 @@ mod tests {
                         size: 14.0,
                         color: [0, 0, 0],
                         justification: 0,
+                        font_family: Some("Microsoft JhengHei".to_owned()),
                     }),
                     vertices: Vec::new(),
                     cloudy: false,

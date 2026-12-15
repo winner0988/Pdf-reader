@@ -994,7 +994,8 @@ fn response_request(response: &WorkerResponse) -> Option<RequestId> {
         | WorkerResponse::MergeSourceRemoved { request, .. }
         | WorkerResponse::MergeAppended { request, .. }
         | WorkerResponse::MergeWritten { request, .. }
-        | WorkerResponse::Layers { request, .. } => Some(*request),
+        | WorkerResponse::Layers { request, .. }
+        | WorkerResponse::XfdfParsed { request, .. } => Some(*request),
         WorkerResponse::Error { request, .. } => *request,
     }
 }
@@ -1131,6 +1132,9 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         }
         WorkerRequest::GetLayers { .. } | WorkerRequest::ToggleLayer { .. } => {
             matches!(response, WorkerResponse::Layers { .. })
+        }
+        WorkerRequest::ParseXfdf { .. } => {
+            matches!(response, WorkerResponse::XfdfParsed { .. })
         }
         WorkerRequest::Cancel { .. } | WorkerRequest::Close { .. } | WorkerRequest::Shutdown => {
             false

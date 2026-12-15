@@ -12,7 +12,8 @@ use crate::limits::*;
 use crate::ocr::is_language_name;
 use crate::text::{
     classify_uri, is_clean_copy_text, is_clean_display_text, is_clean_page_label,
-    is_forbidden_label_char, is_invisible_format, is_note_text, is_web_address,
+    is_forbidden_label_char, is_invisible_format, is_note_text, is_valid_xfdf_font_family,
+    is_web_address,
 };
 use crate::types::{
     AccessibilityCheckItem, AccessibilityReport, AccessibilityStatus, AddSignatureImageArgs,
@@ -37,9 +38,10 @@ use crate::types::{
 };
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedTextStyle,
-    InsertedTextBox, InspectedFont, OcrOutcome, OpenedDocument, PreparedTextBoxModel, Raster,
-    SourceTextBox, TextBoxModel, WorkerAttachment, WorkerDocumentProperties, WorkerError,
-    WorkerErrorCode, WorkerPageMarks, WorkerPageNumberFormat, WorkerResponse,
+    InsertedTextBox, InspectedFont, OcrOutcome, OpenedDocument, ParsedXfdf, ParsedXfdfAnnotation,
+    ParsedXfdfOutcome, PreparedTextBoxModel, PreparedXfdfAnnotation, Raster, SourceTextBox,
+    TextBoxModel, WorkerAttachment, WorkerDocumentProperties, WorkerError, WorkerErrorCode,
+    WorkerPageMarks, WorkerPageNumberFormat, WorkerResponse,
 };
 
 /// Maximum length of the worker version string in `Hello`.
@@ -1060,6 +1062,7 @@ impl Validate for WorkerResponse {
                 }
                 Ok(())
             }
+            WorkerResponse::XfdfParsed { outcome, .. } => outcome.validate(),
             WorkerResponse::Error { error, .. } => error.validate(),
         }
     }
@@ -2201,7 +2204,261 @@ impl Validate for ExportedTextStyle {
                 what: "exported text style justification",
             });
         }
+        if let Some(ref family) = self.font_family
+            && family.len() > MAX_FONT_NAME_BYTES
+        {
+            return Err(ValidationError::TooLong {
+                what: "exported text style font family",
+                len: family.len(),
+                max: MAX_FONT_NAME_BYTES,
+            });
+        }
         Ok(())
+    }
+}
+
+impl Validate for ParsedXfdfAnnotation {
+    fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            ParsedXfdfAnnotation::Highlight { page, quads, .. } => {
+                check_annotated_page(*page)?;
+                if quads.is_empty() {
+                    return Err(ValidationError::Invalid {
+                        what: "imported highlight quads",
+                        reason: "empty",
+                    });
+                }
+                check_count(
+                    "imported highlight quads",
+                    quads.len(),
+                    MAX_ANNOTATION_QUADS,
+                )?;
+                quads.iter().try_for_each(Quad::validate)
+            }
+            ParsedXfdfAnnotation::Note { page, at, text } => {
+                check_annotated_page(*page)?;
+                at.validate()?;
+                check_note_text(text)
+            }
+            ParsedXfdfAnnotation::Ink { page, strokes, .. } => {
+                check_annotated_page(*page)?;
+                if strokes.is_empty() {
+                    return Err(ValidationError::Invalid {
+                        what: "imported ink strokes",
+                        reason: "empty",
+                    });
+                }
+                check_count("imported ink strokes", strokes.len(), MAX_INK_STROKES)?;
+                let mut total_points: usize = 0;
+                for stroke in strokes {
+                    if stroke.is_empty() {
+                        return Err(ValidationError::Invalid {
+                            what: "imported ink stroke",
+                            reason: "empty",
+                        });
+                    }
+                    total_points = total_points.saturating_add(stroke.len());
+                    if total_points > MAX_INK_POINTS as usize {
+                        return Err(ValidationError::TooLong {
+                            what: "imported ink points",
+                            len: total_points,
+                            max: MAX_INK_POINTS as usize,
+                        });
+                    }
+                    stroke.iter().try_for_each(Point::validate)?;
+                }
+                Ok(())
+            }
+            ParsedXfdfAnnotation::Stamp { page, rect, .. } => {
+                check_annotated_page(*page)?;
+                check_annotation_rect(rect)
+            }
+            ParsedXfdfAnnotation::Shape { page, shape, .. } => {
+                check_annotated_page(*page)?;
+                if !matches!(
+                    shape,
+                    Shape::Rectangle { cloudy: false, .. }
+                        | Shape::Ellipse { .. }
+                        | Shape::Line { .. }
+                ) {
+                    return Err(ValidationError::Invalid {
+                        what: "imported shape",
+                        reason: "unsupported shape variant for XFDF import",
+                    });
+                }
+                shape.validate()
+            }
+            ParsedXfdfAnnotation::TextBox {
+                page,
+                rect,
+                text,
+                font_family,
+                style,
+                ..
+            } => {
+                check_annotated_page(*page)?;
+                check_annotation_rect(rect)?;
+                check_text_box_text(text)?;
+                if let Some(family) = font_family
+                    && !is_valid_xfdf_font_family(family)
+                {
+                    return Err(ValidationError::Invalid {
+                        what: "imported text box font family",
+                        reason: "invalid font family name",
+                    });
+                }
+                style.validate()
+            }
+        }
+    }
+}
+
+impl Validate for ParsedXfdf {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_count(
+            "parsed XFDF annotations",
+            self.items.len(),
+            MAX_SOURCE_ANNOTATIONS,
+        )?;
+        if usize::try_from(self.style_adjusted).is_ok_and(|n| n > self.items.len()) {
+            return Err(ValidationError::OutOfRange {
+                what: "style adjusted count",
+            });
+        }
+        let total_skipped = u64::from(self.skipped.unsupported_kind)
+            + u64::from(self.skipped.reply)
+            + u64::from(self.skipped.page_out_of_range)
+            + u64::from(self.skipped.invalid_geometry)
+            + u64::from(self.skipped.exceeds_limit)
+            + u64::from(self.skipped.font_unavailable);
+        if total_skipped + self.items.len() as u64 > u64::from(MAX_SOURCE_ANNOTATIONS) {
+            return Err(ValidationError::OutOfRange {
+                what: "parsed XFDF total annotation count",
+            });
+        }
+        if let Some(ref name) = self.source_name {
+            if name.is_empty() {
+                return Err(ValidationError::Invalid {
+                    what: "XFDF source name",
+                    reason: "empty",
+                });
+            }
+            check_text("XFDF source name", name, MAX_DISPLAY_NAME_BYTES)?;
+            if !is_clean_display_text(name) || name.contains(['/', '\\']) {
+                return Err(ValidationError::Invalid {
+                    what: "XFDF source name",
+                    reason: "not a clean base file name",
+                });
+            }
+        }
+        let mut text_boxes = 0u32;
+        for item in &self.items {
+            item.validate()?;
+            if matches!(item, ParsedXfdfAnnotation::TextBox { .. }) {
+                text_boxes = text_boxes.saturating_add(1);
+                if text_boxes > MAX_SOURCE_TEXT_BOXES {
+                    return Err(ValidationError::OutOfRange {
+                        what: "parsed XFDF text boxes",
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Validate for ParsedXfdfOutcome {
+    fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            ParsedXfdfOutcome::Parsed(parsed) => parsed.validate(),
+            ParsedXfdfOutcome::Refused(_) => Ok(()),
+        }
+    }
+}
+
+impl Validate for PreparedXfdfAnnotation {
+    fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            PreparedXfdfAnnotation::Highlight { page, quads, .. } => {
+                check_annotated_page(*page)?;
+                if quads.is_empty() {
+                    return Err(ValidationError::Invalid {
+                        what: "prepared highlight quads",
+                        reason: "empty",
+                    });
+                }
+                check_count(
+                    "prepared highlight quads",
+                    quads.len(),
+                    MAX_ANNOTATION_QUADS,
+                )?;
+                quads.iter().try_for_each(Quad::validate)
+            }
+            PreparedXfdfAnnotation::Note { page, at, text } => {
+                check_annotated_page(*page)?;
+                at.validate()?;
+                check_note_text(text)
+            }
+            PreparedXfdfAnnotation::Ink { page, strokes, .. } => {
+                check_annotated_page(*page)?;
+                if strokes.is_empty() {
+                    return Err(ValidationError::Invalid {
+                        what: "prepared ink strokes",
+                        reason: "empty",
+                    });
+                }
+                check_count("prepared ink strokes", strokes.len(), MAX_INK_STROKES)?;
+                let mut total_points: usize = 0;
+                for stroke in strokes {
+                    if stroke.is_empty() {
+                        return Err(ValidationError::Invalid {
+                            what: "prepared ink stroke",
+                            reason: "empty",
+                        });
+                    }
+                    total_points = total_points.saturating_add(stroke.len());
+                    if total_points > MAX_INK_POINTS as usize {
+                        return Err(ValidationError::TooLong {
+                            what: "prepared ink points",
+                            len: total_points,
+                            max: MAX_INK_POINTS as usize,
+                        });
+                    }
+                    stroke.iter().try_for_each(Point::validate)?;
+                }
+                Ok(())
+            }
+            PreparedXfdfAnnotation::Stamp { page, rect, .. } => {
+                check_annotated_page(*page)?;
+                check_annotation_rect(rect)
+            }
+            PreparedXfdfAnnotation::Shape { page, shape, .. } => {
+                check_annotated_page(*page)?;
+                if !matches!(
+                    shape,
+                    Shape::Rectangle { cloudy: false, .. }
+                        | Shape::Ellipse { .. }
+                        | Shape::Line { .. }
+                ) {
+                    return Err(ValidationError::Invalid {
+                        what: "prepared shape",
+                        reason: "unsupported shape variant for XFDF import",
+                    });
+                }
+                shape.validate()
+            }
+            PreparedXfdfAnnotation::TextBox {
+                page,
+                rect,
+                model,
+                style,
+            } => {
+                check_annotated_page(*page)?;
+                check_annotation_rect(rect)?;
+                model.validate()?;
+                style.validate()
+            }
+        }
     }
 }
 
@@ -2803,6 +3060,7 @@ impl Validate for Edit {
                 }
                 Ok(())
             }
+            Edit::ImportAnnotations { import: _ } => Ok(()),
         }
     }
 }
@@ -8352,6 +8610,7 @@ mod tests {
                 size: 12.0,
                 color: [0, 0, 0],
                 justification: 0,
+                font_family: None,
             }),
             vertices: Vec::new(),
             cloudy: false,
@@ -8469,13 +8728,13 @@ mod tests {
         item = valid_item();
         let mut style = item.text_style.unwrap();
         style.size = 0.0;
-        item.text_style = Some(style);
+        item.text_style = Some(style.clone());
         assert!(wrap(vec![item.clone()]).validate().is_err());
         style.size = -5.0;
-        item.text_style = Some(style);
+        item.text_style = Some(style.clone());
         assert!(wrap(vec![item.clone()]).validate().is_err());
         style.size = f32::NAN;
-        item.text_style = Some(style);
+        item.text_style = Some(style.clone());
         assert!(wrap(vec![item.clone()]).validate().is_err());
         style.size = 12.0;
         style.justification = 3;

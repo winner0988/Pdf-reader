@@ -120,6 +120,10 @@ export type ToolbarProps = {
   onExportXfdf?: () => void;
   /** The document's author forbids copying, which covers XFDF export (MVP-19). */
   exportXfdfBlocked?: boolean;
+  /** Imports annotations from an XFDF file (#447, ADR 0033); without it the menu item is disabled. */
+  onImportXfdf?: () => void;
+  /** The document's author forbids annotating, which covers XFDF import (MVP-19). */
+  importXfdfBlocked?: boolean;
   /** Compares text with another open tab (B3-24, E9); without it the menu item is disabled. */
   onCompareText?: () => void;
   /** Why comparing text is blocked (e.g. only one tab open or copying forbidden). */
@@ -874,6 +878,7 @@ function MoreMenu(props: ToolbarProps) {
         {renderItem("export")}
         {renderItem("exportAnnotations")}
         {renderItem("exportXfdf")}
+        {renderItem("importXfdf")}
         {renderItem("compareText")}
         {renderItem("compareVisual")}
         {renderItem("privacyExport")}

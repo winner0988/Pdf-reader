@@ -249,6 +249,21 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
                 },
             }),
+            WorkerRequest::ParseXfdf {
+                request,
+                doc,
+                bytes,
+            } => Some(match documents.get(&doc) {
+                None => error(
+                    request,
+                    WorkerErrorCode::UnknownDocument,
+                    "unknown document",
+                ),
+                Some(document) => match document.parse_xfdf(&bytes) {
+                    Ok(outcome) => WorkerResponse::XfdfParsed { request, outcome },
+                    Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                },
+            }),
             WorkerRequest::GetTextBox {
                 request,
                 doc,
@@ -1277,6 +1292,9 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
                 model.as_ref(),
                 ocr_lines.as_deref(),
             )?;
+        }
+        WorkerEdit::ImportAnnotations { items } => {
+            document.import_annotations(items)?;
         }
     }
     document.clear_text_cache();

@@ -38,7 +38,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 3. 寫到使用者的檔案時，先寫同一個資料夾裡新建的暫存檔，寫完（存檔還要再檢查）才改名取代。批次只寫新的檔名，不取代任何檔案（§6）。
 4. 只有 `src-tauri/src/update_check.rs` 會連網，而且只在使用者按「檢查更新」時（ADR 0009，§5）。
 
-## 1. 前端能呼叫的命令（119 個）
+## 1. 前端能呼叫的命令（120 個）
 
 - **數目一致**：`generate_handler!`、`src-tauri/build.rs` 的 `AppManifest::commands`、`src-tauri/capabilities/main.json` 的 `allow-*` 都是同樣的 108 個（整理時以 diff 確認）。CI 的 `scripts/ci/check-security-config.mjs` 檢查前兩者一致，也檢查 capability 只用它允許清單裡的權限。每個權限的用途寫在那份允許清單裡，下表不再重複。
 - **自由文字**：沒有命令接受路徑或 URI。會帶自由文字的只有這些參數：密碼、剪貼簿的文字、搜尋字串、個資的關鍵字、註解與文字方塊的文字、表單欄位的值、書籤標題、浮水印與頁面標記的文字、簽章的理由、朗讀的純文字與語音代號、設定、OCR 語言代碼。
@@ -148,7 +148,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `close_window` | 使用者回答未存的變更之後，關閉視窗 | `discard` 是 false 而且還有未存的變更時，拒絕並請頁面詢問使用者 | 批次還在跑時只隱藏視窗（通知區圖示留著）；否則丟掉未存的變更，關閉視窗 | `saving.spec.ts`、`batch.spec.ts` |
 | `pick_stamp_image` | 選一張圖片做自訂圖章（B2-08）或浮水印（B6-06） | 先開對話框，之後才檢查文件（§9） | 開啟對話框（`*.png;*.jpg;*.jpeg`）；文件的 worker 讀它，只留像素（`PrepareStampImage`） | `ink-stamps.spec.ts`、`document-watermark.spec.ts`；worker `stamp_image.rs`、`watermark.rs` |
 
-### 1.8 匯出、比較與副本（12 個）
+### 1.8 匯出、比較與副本（13 個）
 
 寫出副本的命令都先由主行程問使用者存到哪裡，選到文件自己的檔案就說明並再問一次，然後由文件的 worker 以只能寫的代號寫到暫存檔，主行程再改名。原本的文件不變。
 
@@ -157,6 +157,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `export_pages` | 匯出頁面：純文字、Word、PNG、JPEG、PDF（拆分） | `ExportArgs`：頁面不得為空、不重複、≤ 1000（PDF ≤ 100,000）；dpi 只能是 72、150、300；每 N 頁一個檔時 N > 0、≤ 1000 個檔；作者禁止複製時拒絕；加密文件不能拆成 PDF | 純文字、Word、PDF：另存對話框，擋文件自己的檔案（#423）。圖片、每 N 頁一個檔：選資料夾，已有的檔案要確認取代。`RenderPng`、`RenderJpeg`、`ExportDocx`、`SavePages` | `export.spec.ts`（含純文字不能取代原檔）、`split.spec.ts`；`export.rs` 9 個；worker `docx.rs` |
 | `export_annotation_summary` | 註解摘要寫成純文字或 Markdown | 作者禁止複製時拒絕 | 另存對話框，擋文件自己的檔案；`AnnotationSummary` | `annotation-summary.spec.ts`；`export.rs` |
 | `export_annotations_xfdf` | 註解匯出成 ISO 19444-1 XFDF 檔（B5-09） | 作者禁止複製時拒絕 | 另存對話框，擋文件自己的檔案；`AnnotationExport`；不含路徑、作者、時間、ID | `annotation-summary.spec.ts`；`xfdf.rs` |
+| `pick_xfdf_import` | 選取並解析 XFDF 檔案，準備將註解匯入目前文件（B5-10、#447、ADR 0033） | 作者禁止註解時拒絕；開啟後於 handle 上檢查為一般檔案且 ≤ `MAX_XFDF_BYTES`（16 MiB），最多讀上限加 1 位元組；worker 解析結果經 `Validate` 檢查；若有文字方塊則批次準備字型並以復原日誌 JSON 格式（含十六進位字型子集）檢查總大小 ≤ `MAX_XFDF_IMPORT_BYTES`（3 MiB）；前端只拿到不透明編號、計數、略過原因種類與檔名，沒有路徑或 XML | 開啟對話框（僅 `*.xfdf`）；`ParseXfdf`、`PrepareTextBoxes`；主行程保管準備好的資料，確認後以 `apply_edit` 套用 `ImportAnnotations` | `annotation-summary.spec.ts`；`ImportXfdfDialog.test.tsx`；`documents.rs`、`imports.rs`、`recovery.rs`；worker `xfdf_import.rs`；fuzz `xfdf_import` |
 | `compare_text` | 比較兩份開著的文件的文字 | `CompareTextArgs`：不能和自己比；任一份的作者禁止複製時拒絕；期限 ≤ `MAX_COMPARE_DEADLINE_MILLIS`（10 秒） | 讀兩份文件的頁面文字 | `compare.spec.ts`；`src-tauri/src/compare/` |
 | `export_compare_text` | 比較結果寫成純文字或 Markdown | `ExportCompareTextArgs`：同上 | 另存對話框，兩份文件自己的檔案都擋 | `compare.spec.ts` |
 | `privacy_export` | 不含中繼資料的副本（B2-03） | 加密文件拒絕 | 另存對話框；`PrivacyCopy`（識別碼由主行程隨機產生） | `privacy-export.spec.ts` |
@@ -270,10 +271,11 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | MuPDF 1.28.7（`mupdf` =0.8.0、`mupdf-sys` =0.8.0，兩者皆來自 fork git，關閉 Markdown 讀取器並保留 Tesseract 修正，見 [mupdf-binding.md](../architecture/mupdf-binding.md)） | PDF（含內嵌的字型與圖片）、PNG、JPEG、EPUB、HTML、SVG、XPS、docx、xlsx、pptx、純文字 | C 程式庫；`owner_password.rs` 直接呼叫 C 函式 | `open_document`、`create_pdf`、`compress_images`、`exif_clean`、`stamp_image`；缺的見 #426、#427 |
 | Tesseract、Leptonica（MuPDF 內建的 Artifex 版本） | `.traineddata`、掃描頁的像素 | C++、C；呼叫集中在 `ocr.rs` | `ocr`（#431） |
 | skrifa 0.49、subsetter 0.2.6 | 文字方塊與匯入用的字型 | 純 Rust，沒有 `unsafe` | `text_box_font`（含 `InspectFont`，#428） |
+| quick-xml =0.42.0（`default-features = false`） | 匯入註解的 XFDF XML 檔（B5-10、#447、ADR 0033） | 純 Rust，解析模組 `#![forbid(unsafe_code)]`，不遞迴，拒絕 DOCTYPE 與自訂實體 | `xfdf_import` |
 | Windows CryptoAPI（`crypt.rs`） | 簽章的 CMS 與憑證；憑證鏈只用本機的快取 | Windows | 沒有：Linux 的 fuzz 跑不到（#426 只 fuzz 讀簽章欄位） |
 | jpeg-encoder 0.7.1 | 只編碼 worker 自己渲染的像素，不解析輸入 | 純 Rust（不開 `simd`） | 不需要 |
 
-### 2.4 worker 的請求（62 個）
+### 2.4 worker 的請求（63 個）
 
 除了另外註明的，請求都送到那個分頁自己的 worker（ADR 0012）。用新的 worker 的有：驗證剛簽好的副本、批次的每個檔案、`CreatePdf`、`InspectFont`、批次的浮水印圖片，以及多份合併專用 worker（`MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite`）。
 
@@ -295,6 +297,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `SearchPage` | 頁面文字 | `search.rs` | worker `search_cache.rs` | `open_document`（前兩頁） |
 | `AnnotationSummary` | 每一頁的註解，與註解蓋住的文字 | `engine.rs` | `engine.rs` 的單元測試；`annotation-summary.spec.ts` | `read_document`（#426） |
 | `AnnotationExport` | 每一頁的註解與幾何資料，匯出 XFDF（B5-09） | `engine/xfdf.rs` | worker `engine::xfdf`；`annotation-summary.spec.ts` | `read_document`（#426） |
+| `ParseXfdf` | 以 `#![forbid(unsafe_code)]` 非遞迴解析 XFDF 位元組（≤ 16 MiB、僅 UTF-8、拒絕 DOCTYPE 與未宣告實體、層數 ≤ 32、≤ 10,000 筆、日誌投影 ≤ 3 MiB），依頁面轉換為頁面座標並對應樣式；只讀不改文件（B5-10、#447、ADR 0033） | `engine/xfdf_import.rs` | worker `xfdf_import.rs`；`documents.rs`；`annotation-summary.spec.ts` | `xfdf_import`、`worker_messages` |
 | `GetAttachments` | 附件清單 | `engine/attachments.rs`（沒有單元測試） | worker `attachments.rs` | `read_document`（#426） |
 | `WriteAttachment` | 解碼附件（≤ 512 MiB），寫到只能寫的代號 | `engine/attachments.rs` | worker `attachments.rs` | `read_document`（至多前 2 個，上限 1 MiB，#426） |
 | `GetDocumentProperties` | 基本中繼資料、加密方式、簽章數量與附件數量 | `engine/properties.rs` | worker `properties.rs` | `read_document` |
@@ -305,7 +308,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `GetOcrPageText` | 僅由主行程在套用 `EditTextLine` 前查詢該頁是否為「無自有文字且有記憶體 OCR」並取回辨識文字（`recognised: true`、≤ `MAX_OCR_EDIT_LINES` 行、≤ `MAX_PAGE_TEXT_CHARS` 字元），只讀不改（ADR 0037） | `engine/edit_text.rs` | worker `edit_scanned_text.rs`；`documents.rs` | `worker_messages` |
 | `GetTextBox` | 文字方塊註解 | `engine/text_box.rs` | worker `text_box_worker.rs` | `read_document`（前兩頁，#426） |
 | `ExportDocx` | 頁面的文字與圖片，寫成 .docx | `engine/docx.rs` | worker `docx.rs` | `open_document` |
-| `Edit` | 42 種編輯（§2.5） | `engine.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs`、`replies.rs` | `edit_document`（42 種） |
+| `Edit` | 43 種編輯（§2.5） | `engine.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs`、`replies.rs`、`xfdf_import.rs` | `edit_document`（42 種） |
 | `Revert` | 從保留的位元組重新開啟，再做一次編輯 | `engine.rs` | worker `saving.rs`、`merge.rs` | `edit_document` |
 | `Rebase` | 把剛存的檔案當成 undo 的起點；只保留位元組，不解析 | `serve.rs` | worker `saving.rs` | 不需要 |
 | `Save` | 寫出整份文件；已簽章的文件以增量更新 | `engine.rs` | worker `saving.rs`、`save_poc.rs` | `text_box_font`、`edit_document` |
@@ -333,7 +336,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `Cancel` | 主行程目前不送；worker 收到也不處理 | `serve.rs` | — | `worker_messages` |
 | `Shutdown` | 主行程目前不送（直接結束 worker）；worker 收到就結束 | `serve.rs` | `crates/ipc_contract/src/frame.rs` | `worker_messages` |
 
-### 2.5 編輯（`WorkerEdit`，42 種）
+### 2.5 編輯（`WorkerEdit`，43 種）
 
 前端送的是 `Edit`，主行程檢查後轉成 `WorkerEdit`。插入的頁面來源與文字方塊的字型子集是主行程留著的，前端不能直接給位元組；註解作者（`author`）僅由主行程依設定填入，前端不得提供。結構不正確的頁碼標籤樹在改動頁面之前由 worker 拒絕（有上限）。
 
@@ -357,6 +360,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `AddLink`、`SetLinkTarget`、`DeleteLink` | 頁碼；矩形邊長 ≥ `MIN_LINK_SIDE_PT`（4.0 pt）；網址只允許 http、https、mailto 且 ≤ `MAX_TEXT_BYTES`（4096 位元組）、不含控制字元與空白字元（`NewLinkTarget::validate`） |
 | `CorrectRecognisedText` | 頁碼；詞索引；原文字與新文字不得空白、≤ `MAX_RECOGNISED_WORD_BYTES`（4096 位元組）、不含控制字元與隱藏格式字元（`check_recognised_word_text`） |
 | `EditTextLine` | 頁碼（`check_annotated_page`）；行號；原文字與新文字不得空白、≤ `MAX_EDITABLE_LINE_BYTES`（4096 位元組）、不含控制字元與隱藏格式字元（`check_editable_line_text`）；作者禁止修改時拒絕；字是 `PrepareTextBox` 做好、這份文件留著的模型，或沒有模型（用原字型；掃描行必須有模型）；`ocr_lines` 禁止前端傳入（`InvalidArgument`），僅由主行程以 `GetOcrPageText` 填入並經 `check_ocr_edit_lines` 檢查（非空、≤ `MAX_OCR_EDIT_LINES` 5000 行、總字數 ≤ `MAX_PAGE_TEXT_CHARS`、每行有效座標）且隨編輯留存於歷史與復原日誌（ADR 0037）。掃描行在像素與尺寸上限（≤ `MAX_PIXELS`、`MAX_SIDE`）內解碼並重新編碼為新的間接圖片物件，不原地覆寫共用物件；帶 `ocr_lines` 時另將同頁其餘水平辨識行以共用 `GlyphLessFont` 寫為 `3 Tr` 隱形文字層（不重寫已改行，重播不依賴 worker 記憶體 OCR）並清除該頁記憶體 OCR 快取。worker 移除時每個字形都要是列出的那一個、數量相符，寫完再讀回；改動後的檢查失敗回報內部錯誤，主行程重新開啟文件（docs/architecture/edit-page-text.md） |
+| `ImportAnnotations` | 前端僅送主行程保管的 `AnnotationImportId`（確認當時文件編輯計數未變動，作者禁止註解時拒絕）；主行程換成已驗證且準備好字型子集的 `PreparedXfdfAnnotation` 清單（≤ `MAX_SOURCE_ANNOTATIONS`、≤ `MAX_SOURCE_TEXT_BOXES` 個文字方塊、整次日誌大小含字型子集 ≤ `MAX_XFDF_IMPORT_BYTES` 3 MiB 且合入復原日誌 ≤ 4 MiB），由 worker 以應用程式自有的註解建立函式重建外觀，不帶作者、時間、主旨、外觀串流或動作（B5-10、#447、ADR 0033） |
 
 測試：`documents.rs` 的編輯測試（`annotations_are_added_changed_removed_and_undone_like_any_edit`、`drawings_and_stamps_are_added_moved_removed_and_undone_like_any_annotation` 等）、`ipc_contract` 的驗證測試、worker 的整合測試與上面列的 E2E。fuzz：`edit_document`。
 

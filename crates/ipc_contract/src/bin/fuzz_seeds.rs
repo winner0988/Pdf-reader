@@ -22,14 +22,15 @@ use ipc_contract::types::{
     Rotation, SanitizeOptions, SanitizeReport, SearchHit, SecurityFinding, SecurityReport, Shape,
     SignatureInfo, SignatureReport, SignatureStatus, StampName, TextAlign, TextBoxInfo,
     TextBoxStyle, TextLine, TextMarkKind, UnverifiableReason, Watermark, WatermarkContent,
-    WatermarkPages, WatermarkPlace,
+    WatermarkPages, WatermarkPlace, XfdfRefusalReason, XfdfSkipCounts,
 };
 use ipc_contract::worker::{
     CreateSource, EditableLineCheck, FileHandle, FontData, InsertedTextBox, ModelGlyph,
     NewSignature, OcrFinished, OcrOutcome, OcrPageState, OpenedDocument, PageNumberParts,
-    PasswordKey, PreparedTextBoxModel, Raster, SigningTime, SourceTextBox, TextBoxModel,
-    VisibleSignature, WorkerAttachment, WorkerDocumentProperties, WorkerEdit, WorkerError,
-    WorkerErrorCode, WorkerPageMarks, WorkerRequest, WorkerResponse, WorkerWatermark,
+    ParsedXfdf, ParsedXfdfAnnotation, ParsedXfdfOutcome, PasswordKey, PreparedTextBoxModel,
+    PreparedXfdfAnnotation, Raster, SigningTime, SourceTextBox, TextBoxModel, VisibleSignature,
+    WorkerAttachment, WorkerDocumentProperties, WorkerEdit, WorkerError, WorkerErrorCode,
+    WorkerPageMarks, WorkerRequest, WorkerResponse, WorkerWatermark,
 };
 
 /// The words of a text box, as a worker would prepare them (a small one).
@@ -108,6 +109,59 @@ fn write_language_data_seeds(dir: &std::path::Path) -> Result<(), Box<dyn std::e
     Ok(())
 }
 
+fn write_xfdf_import_seeds(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let seeds: &[(&str, &str)] = &[
+        (
+            "all-11-kinds.xfdf",
+            r##"<?xml version="1.0" encoding="UTF-8"?>
+<xfdf xmlns="http://ns.adobe.com/xfdf/" xml:space="preserve">
+<annots>
+<highlight page="0" rect="72,700,200,720" color="#FFEB00" coords="72,720,200,720,72,700,200,700"/>
+<underline page="0" rect="72,680,200,695" color="#73BFFF" coords="72,695,200,695,72,680,200,680"/>
+<strikeout page="0" rect="72,660,200,675" color="#8CE659" coords="72,675,200,675,72,660,200,660"/>
+<squiggly page="0" rect="72,640,200,655" color="#FF8CBF" coords="72,655,200,655,72,640,200,640"/>
+<text page="0" rect="50,600,70,620"><contents>Note text</contents></text>
+<ink page="0" rect="100,500,200,550" color="#D91A1A" width="2.5"><inklist><gesture>100,500;150,530;200,550</gesture></inklist></ink>
+<stamp page="0" rect="100,400,250,440" icon="Approved"/>
+<freetext page="0" rect="100,300,300,360" justification="centered"><defaultappearance>/Helvetica 14 Tf 0 0 0 rg</defaultappearance><defaultstyle>font-family: "Arial"; font-size: 14pt; color: #112233</defaultstyle><contents>Box text</contents></freetext>
+<square page="0" rect="100,200,200,260" color="#000000" width="1"/>
+<circle page="0" rect="220,200,320,260" color="#1A9933" width="5"/>
+<line page="0" rect="100,100,220,140" start="100,100" end="220,140" head="None" tail="OpenArrow" color="#1A4DD9" width="2.5"/>
+</annots>
+<f href="single-page.pdf"/>
+</xfdf>
+"##,
+        ),
+        (
+            "richtext-and-skips.xfdf",
+            r##"<?xml version="1.0" encoding="UTF-8"?>
+<xfdf xmlns="http://ns.adobe.com/xfdf/">
+<annots>
+<text page="0" rect="50,500,70,520"><contents-richtext><body xmlns="http://www.w3.org/1999/xhtml"><p>Line 1</p><p>Line 2<br/>Line 3</p></body></contents-richtext></text>
+<text page="0" rect="50,450,70,470" inreplyto="parent"><contents>Reply</contents></text>
+<polygon page="0" rect="10,10,50,50"><vertices>10,10;50,10;30,50</vertices></polygon>
+<stamp page="0" rect="100,100,200,140" icon="Sold"/>
+<text page="99" rect="10,10,30,30"><contents>Out of range</contents></text>
+</annots>
+</xfdf>
+"##,
+        ),
+        (
+            "doctype-rejected.xfdf",
+            r#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE xfdf [<!ENTITY a "x">]><xfdf><annots/></xfdf>"#,
+        ),
+    ];
+    for (name, content) in seeds {
+        std::fs::write(dir.join(name), content.as_bytes())?;
+    }
+    println!(
+        "wrote {} xfdf_import seeds to {}",
+        seeds.len(),
+        dir.display()
+    );
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = PathBuf::from(
         std::env::args()
@@ -126,6 +180,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if target == "language_data" {
         return write_language_data_seeds(&dir);
+    }
+    if target == "xfdf_import" {
+        return write_xfdf_import_seeds(&dir);
     }
     let (request, doc) = (RequestId(7), DocumentId(1));
     let page = PageSize {
@@ -1067,6 +1124,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             bytes: 2 * u64::from(ipc_contract::limits::SIGNATURE_RESERVE_BYTES) + 1_002,
             contents_start: 500,
             contents_end: 500 + 2 * u64::from(ipc_contract::limits::SIGNATURE_RESERVE_BYTES) + 2,
+        },
+        WorkerResponse::XfdfParsed {
+            request,
+            outcome: ParsedXfdfOutcome::Parsed(ParsedXfdf {
+                items: vec![
+                    ParsedXfdfAnnotation::Note {
+                        page: 0,
+                        at: point(72.0, 100.0),
+                        text: "Imported note".to_owned(),
+                    },
+                    ParsedXfdfAnnotation::TextBox {
+                        page: 0,
+                        rect: Rect {
+                            x0: 72.0,
+                            y0: 120.0,
+                            x1: 240.0,
+                            y1: 180.0,
+                        },
+                        text: "Imported box".to_owned(),
+                        font_family: Some("Arial".to_owned()),
+                        style: TextBoxStyle {
+                            size: 12.0,
+                            color: Rgb { r: 0, g: 0, b: 0 },
+                            align: TextAlign::Left,
+                        },
+                        style_adjusted: false,
+                    },
+                ],
+                style_adjusted: 0,
+                skipped: XfdfSkipCounts {
+                    unsupported_kind: 1,
+                    ..XfdfSkipCounts::default()
+                },
+                source_name: Some("sample.pdf".to_owned()),
+            }),
+        },
+        WorkerResponse::XfdfParsed {
+            request,
+            outcome: ParsedXfdfOutcome::Refused(XfdfRefusalReason::DocTypeForbidden),
         },
     ];
     let requests = [
@@ -2102,6 +2198,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                     edges: vec![0.0, 12.0, 20.0],
                 }]),
+            },
+        },
+        WorkerRequest::ParseXfdf {
+            request,
+            doc,
+            bytes: b"<xfdf><annots/></xfdf>".to_vec(),
+        },
+        WorkerRequest::Edit {
+            request,
+            doc,
+            edit: WorkerEdit::ImportAnnotations {
+                items: vec![
+                    PreparedXfdfAnnotation::Note {
+                        page: 0,
+                        at: point(72.0, 100.0),
+                        text: "Imported note".to_owned(),
+                    },
+                    PreparedXfdfAnnotation::TextBox {
+                        page: 0,
+                        rect: Rect {
+                            x0: 72.0,
+                            y0: 120.0,
+                            x1: 240.0,
+                            y1: 180.0,
+                        },
+                        model: text_box_model(),
+                        style: TextBoxStyle {
+                            size: 12.0,
+                            color: Rgb { r: 0, g: 0, b: 0 },
+                            align: TextAlign::Left,
+                        },
+                    },
+                ],
             },
         },
         WorkerRequest::Shutdown,

@@ -1,6 +1,6 @@
 # 註解：螢光筆與文字標記、文字附註、手繪線條、印章、幾何圖形與清單側欄（B2-07、B2-08、B4-04、B4-05、B4-06）
 
-工作卡 [#96](https://github.com/winner0988/Pdf-reader/issues/96)（螢光筆與附註）、[#97](https://github.com/winner0988/Pdf-reader/issues/97)（手繪線條與印章）、[#412](https://github.com/winner0988/Pdf-reader/issues/412)（底線、刪除線與波浪線）、[#413](https://github.com/winner0988/Pdf-reader/issues/413)（矩形、橢圓、直線與箭頭）、[#414](https://github.com/winner0988/Pdf-reader/issues/414)（註解清單側欄）；規格 §6「註解標記：螢光筆」。編輯的共通做法（指令、復原、存檔、崩潰復原）見 [ADR 0013](../adr/0013-editing-and-saving.md)、[page-management.md](page-management.md)、[saving.md](saving.md) 與 [crash-recovery.md](crash-recovery.md)。
+工作卡 [#96](https://github.com/winner0988/Pdf-reader/issues/96)（螢光筆與附註）、[#97](https://github.com/winner0988/Pdf-reader/issues/97)（手繪線條與印章）、[#412](https://github.com/winner0988/Pdf-reader/issues/412)（底線、刪除線與波浪線）、[#413](https://github.com/winner0988/Pdf-reader/issues/413)（矩形、橢圓、直線與箭頭）、[#414](https://github.com/winner0988/Pdf-reader/issues/414)（註解清單側欄）；規格 §6「註解標記：螢光筆」。編輯的共通做法（指令、復原、存檔、崩潰復原）見 [ADR 0013](../adr/0013-editing-and-saving.md)、[page-management.md](page-management.md)、[saving.md](saving.md) 與 [crash-recovery.md](crash-recovery.md)；XFDF 匯出與匯入見 [xfdf-export.md](xfdf-export.md) 與 [xfdf-import.md](xfdf-import.md)。
 
 worker 與主行程的做法在前面各節；畫面（選取文字後的「螢光筆」、「底線」、「刪除線」、「波浪線」、放置附註、繪製圖形、選取與變更既有的註解）見「畫面」。
 
