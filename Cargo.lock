@@ -2612,6 +2612,7 @@ dependencies = [
  "getrandom 0.4.3",
  "ipc_contract",
  "rfd",
+ "sandbox",
  "serde",
  "serde_json",
  "sha2",
