@@ -10737,6 +10737,69 @@ mod with_worker {
     }
 
     #[test]
+    fn a_password_field_edit_is_refused_and_leaves_the_document_unmodified() {
+        fn build_minimal_pdf(objects: &[&str]) -> Vec<u8> {
+            let mut pdf = b"%PDF-1.4\n".to_vec();
+            let mut offsets = vec![0usize];
+            for (index, body) in objects.iter().enumerate() {
+                offsets.push(pdf.len());
+                pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", index + 1).as_bytes());
+            }
+            let xref = pdf.len();
+            pdf.extend_from_slice(
+                format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+            );
+            for offset in &offsets[1..] {
+                pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+            }
+            pdf.extend_from_slice(
+                format!(
+                    "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                    objects.len() + 1
+                )
+                .as_bytes(),
+            );
+            pdf
+        }
+
+        let pdf = build_minimal_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /NeedAppearances true /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 8192 /T (secret) /TU (Password) /Rect [72 650 300 674] /F 4 /P 3 0 R >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (plain) /TU (Plain text) /Rect [72 600 300 624] /F 4 /P 3 0 R >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        ]);
+        let (documents, info, path) = open_bytes("issue-864-password", &pdf);
+        let doc = info.doc;
+        let secret = field(&documents, doc, "Password");
+        assert!(secret.password);
+        let err = documents
+            .apply_edit(&EditArgs {
+                doc,
+                edit: Edit::SetFieldValue {
+                    page: 0,
+                    field: secret.id,
+                    value: "Pass123".to_owned(),
+                },
+            })
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        // The refusal leaves the document unmodified and clean.
+        let after = opened_info(documents.snapshot().remove(0));
+        assert!(!after.unsaved && !after.can_undo);
+        assert_eq!(field(&documents, doc, "Password").value, "");
+
+        // Regular text fields on the same page still work.
+        let mut current = doc;
+        let filled = fill(&documents, &mut current, "Plain text", "Regular value");
+        assert!(filled.unsaved && filled.can_undo);
+        assert_eq!(field(&documents, current, "Plain text").value, "Regular value");
+        assert_eq!(field(&documents, current, "Password").value, "");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
     fn an_author_who_forbids_filling_in_forms_is_obeyed() {
         // RC4, revision 2, /P without bit 6, which covers annotating and filling in forms.
         let documents = Documents::new(worker());

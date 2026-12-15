@@ -4562,6 +4562,200 @@ endstream"
         assert!(signed.reset_form().is_ok());
     }
 
+    /// Builds a 1-page PDF with a password text field (`/Ff` bit 14 = 8192), a password field
+    /// inheriting `/Ff` from `/Parent`, and a regular text field, optionally giving the first
+    /// password field an existing `/V` (as written by another program) and `/DV`.
+    fn password_form_pdf(existing_password_value: Option<&str>) -> Vec<u8> {
+        let existing_v = existing_password_value
+            .map(|value| format!(" /V ({value}) /DV (DefaultSecret)"))
+            .unwrap_or_default();
+        let secret_obj = format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 8192 /T (secret) /TU (Password) /Rect [72 650 300 674] /F 4 /P 3 0 R{existing_v} >>"
+        );
+        build_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 7 0 R] /NeedAppearances true /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R 8 0 R] >>",
+            &secret_obj,
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (plain) /TU (Plain text) /Rect [72 600 300 624] /F 4 /P 3 0 R >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            "<< /FT /Tx /Ff 8192 /T (inherited_secret) /TU (Inherited password) /Kids [8 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [72 550 300 574] /F 4 /P 3 0 R >>",
+        ])
+    }
+
+    fn saved_uncompressed(doc: &PdfDocument) -> Vec<u8> {
+        let mut options = PdfWriteOptions::default();
+        options.set_compress(false);
+        options.set_garbage(true);
+        let mut out = Vec::new();
+        doc.doc
+            .write_to_with_options(&mut out, options)
+            .expect("save uncompressed");
+        out
+    }
+
+    /// Strips the `/ID [...]` entry from the last trailer dictionary when present so two saves of
+    /// the same document can be compared byte-for-byte.
+    fn strip_trailer_id(pdf: &[u8]) -> Vec<u8> {
+        let Some(trailer_pos) = pdf
+            .windows(b"trailer".len())
+            .rposition(|window| window == b"trailer")
+        else {
+            return pdf.to_vec();
+        };
+        let after = &pdf[trailer_pos..];
+        let Some(id_rel) = after
+            .windows(b"/ID".len())
+            .position(|window| window == b"/ID")
+        else {
+            return pdf.to_vec();
+        };
+        let id_start = trailer_pos + id_rel;
+        let close_rel = pdf[id_start..]
+            .iter()
+            .position(|&byte| byte == b']')
+            .expect("closing ] of /ID");
+        let id_end = id_start + close_rel + 1;
+        let mut out = Vec::with_capacity(pdf.len() - (id_end - id_start));
+        out.extend_from_slice(&pdf[..id_start]);
+        out.extend_from_slice(&pdf[id_end..]);
+        out
+    }
+
+    #[test]
+    fn password_field_value_is_never_written_to_the_saved_file() {
+        let mut doc = PdfDocument::from_bytes(&password_form_pdf(None)).expect("open");
+        let fields = doc.page_fields(0).expect("fields");
+        let secret = fields
+            .iter()
+            .find(|field| field.label.as_deref() == Some("Password"))
+            .expect("password field");
+        let inherited = fields
+            .iter()
+            .find(|field| field.label.as_deref() == Some("Inherited password"))
+            .expect("inherited password field");
+        let plain = fields
+            .iter()
+            .find(|field| field.label.as_deref() == Some("Plain text"))
+            .expect("plain field");
+        assert!(secret.password);
+        assert!(inherited.password);
+        assert!(!plain.password);
+
+        let before_bytes = strip_trailer_id(&saved_uncompressed(&doc));
+
+        // Direct and inherited password fields must both be refused with InvalidEdit.
+        assert!(matches!(
+            doc.set_field_value(0, secret.id, "Pass123"),
+            Err(EngineError::InvalidEdit(_))
+        ));
+        assert!(matches!(
+            doc.set_field_value(0, inherited.id, "Pass456"),
+            Err(EngineError::InvalidEdit(_))
+        ));
+
+        // Refused edits leave the saved document unchanged (ignoring trailer /ID).
+        let after_refusal_bytes = strip_trailer_id(&saved_uncompressed(&doc));
+        assert_eq!(before_bytes, after_refusal_bytes);
+
+        // Regular text fields continue to work as before.
+        doc.set_field_value(0, plain.id, "Regular value")
+            .expect("regular text field");
+        let saved_bytes = saved_uncompressed(&doc);
+        assert!(!contains(&saved_bytes, b"Pass123"));
+        assert!(!contains(&saved_bytes, b"Pass456"));
+        assert!(contains(&saved_bytes, b"Regular value"));
+
+        let reopened = PdfDocument::from_bytes(&saved_bytes).expect("reopen");
+        let reopened_fields = reopened.page_fields(0).expect("fields");
+        assert_eq!(
+            reopened_fields
+                .iter()
+                .find(|field| field.id == secret.id)
+                .unwrap()
+                .value,
+            ""
+        );
+        assert_eq!(
+            reopened_fields
+                .iter()
+                .find(|field| field.id == inherited.id)
+                .unwrap()
+                .value,
+            ""
+        );
+        assert_eq!(
+            reopened_fields
+                .iter()
+                .find(|field| field.id == plain.id)
+                .unwrap()
+                .value,
+            "Regular value"
+        );
+    }
+
+    #[test]
+    fn existing_password_field_value_in_file_is_not_deleted_or_modified() {
+        let mut doc =
+            PdfDocument::from_bytes(&password_form_pdf(Some("ExistingSecret"))).expect("open");
+        let fields = doc.page_fields(0).expect("fields");
+        let secret = fields
+            .iter()
+            .find(|field| field.label.as_deref() == Some("Password"))
+            .expect("password field");
+        let plain = fields
+            .iter()
+            .find(|field| field.label.as_deref() == Some("Plain text"))
+            .expect("plain field");
+        assert!(secret.password);
+        assert_eq!(secret.value, "ExistingSecret");
+
+        // set_field_value refuses and keeps the pre-existing value intact.
+        assert!(matches!(
+            doc.set_field_value(0, secret.id, "NewSecret"),
+            Err(EngineError::InvalidEdit(_))
+        ));
+        // Filling a regular field and resetting the form clears the regular field without deleting
+        // or modifying the pre-existing value (or writing /DV) of the password field.
+        doc.set_field_value(0, plain.id, "Temporary").expect("fill");
+        doc.reset_form().expect("reset form");
+
+        let saved_bytes = saved_uncompressed(&doc);
+        assert!(!contains(&saved_bytes, b"NewSecret"));
+        let reopened = PdfDocument::from_bytes(&saved_bytes).expect("reopen");
+        let reopened_fields = reopened.page_fields(0).expect("fields");
+        assert_eq!(
+            reopened_fields
+                .iter()
+                .find(|field| field.id == secret.id)
+                .unwrap()
+                .value,
+            "ExistingSecret"
+        );
+        // Appearance was not regenerated with `/DV (DefaultSecret)` either.
+        let secret_dict = every_dictionary(&reopened.doc)
+            .into_iter()
+            .find(|dict| {
+                dict.get_dict("T")
+                    .ok()
+                    .flatten()
+                    .and_then(|t| t.as_string().ok())
+                    .as_deref()
+                    == Some("secret")
+            })
+            .expect("secret widget");
+        assert!(secret_dict.get_dict("AP").unwrap().is_none());
+        assert_eq!(
+            reopened_fields
+                .iter()
+                .find(|field| field.id == plain.id)
+                .unwrap()
+                .value,
+            ""
+        );
+    }
+
     /// A form XObject drawing a `color` rectangle over its whole 100 x 100 box.
     fn solid_form(color: &str) -> String {
         let content = format!("{color} rg 0 0 100 100 re f");
