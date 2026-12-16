@@ -128,7 +128,7 @@ pdf_worker（engine/edit_text.rs）
 - **僅有記憶體 OCR 的掃描頁（ADR 0037）**：
   - 頁面本身沒有任何內容文字（不計註解與文字方塊）且記憶體已有 OCR 辨識結果時，`GetEditableLines` 直接列出辨識行（`id` 為行索引、`scanned: true`、`memoryOcr: true`，套用同一套直書、傾斜、版面、格式與像素上限檢查，且行數受 `MAX_OCR_EDIT_LINES = 5_000` 限制）。若該頁正在等待或進行 OCR、辨識失敗或逾時，則分別回傳 `OcrWaiting`、`OcrFailed` 或 `OcrTimedOut`；開啟「編輯文字」期間 OCR 完成時，`PageEditableLines` 會隨 `textVersion` 自動重新載入。
   - `apply_edit` 拒絕任何由前端傳入的 `ocrLines`（`InvalidArgument`）。收到 `Edit::EditTextLine` 時，主行程先向 worker 發送 `WorkerRequest::GetOcrPageText`；若該頁無自有文字且記憶體有 OCR 文字，worker 回傳 `PageText`（`recognised: true`），主行程驗證（`PageText::validate` 與 `check_ocr_edit_lines`）後把 `ocr_lines` 填入要套用與記錄的 `Edit::EditTextLine`，先做 `Journals::check`（超過 `MAX_JOURNAL_BYTES = 4 MiB` 立即回報 `LimitExceeded` 且不動文件），再交給 worker 執行並記入編輯歷史與當機復原日誌（ADR 0037 明示的 ADR 0015 例外）。
-  - Worker 套用帶有 `ocr_lines` 的 `EditTextLine` 時，**完全以 `ocr_lines` 為準、不讀取 `self.ocr`**（確保 `Revert`、worker 重啟與當機還原時即使尚未重新 OCR 仍能確定性重播）：確認頁面仍無自有文字且圖片與目標行相符後，依同一套像素覆蓋流程產生新圖片 XObject，再透過 `searchable_copy::build_page_text_stream` 與共用 `GlyphLessFont`（`resolve_glyphless_font`／`ensure_page_font_resource`，跨多頁編輯共用同一字型物件）把**除了被改這一行以外**的水平辨識行寫成 `3 Tr` 隱形文字層（直排略過，與「另存為可搜尋的 PDF」一致），接著寫入可見的新字、以 `append_page_content_isolated` 附加、讀回驗證，最後呼叫 `ocr_forget_page` 清除該頁記憶體 OCR 快取。
+  - Worker 套用帶有 `ocr_lines` 的 `EditTextLine` 時，**完全以 `ocr_lines` 為準、不讀取 `self.ocr`**（確保 `Revert`、worker 重啟與當機還原時即使尚未重新 OCR 仍能確定性重播）：確認頁面仍無自有文字且圖片與目標行相符後，依同一套像素覆蓋流程產生新圖片 XObject，再透過 `searchable_copy::build_page_text_stream` 與共用 `GlyphLessFont`（`resolve_glyphless_font`／`ensure_page_font_resource`，跨多頁編輯共用同一字型物件）把**除了被改這一行以外**的可寫入方向（左到右橫書與上到下直書，±45° 內）辨識行寫成 `3 Tr` 隱形文字層（其他方向略過，與「另存為可搜尋的 PDF」一致），接著寫入可見的新字、以 `append_page_content_isolated` 附加、讀回驗證，最後呼叫 `ocr_forget_page` 清除該頁記憶體 OCR 快取。
   - 編輯後，該頁不再被當作僅記憶體 OCR 頁（狀態列不再顯示「此頁文字由 OCR 辨識」）；若 `Ctrl+Z` 復原，該頁回復原狀（不保留寫入的 `3 Tr` 與新字），由自動 OCR 或手動 OCR 依常規處理。
   - 典型頁面（40 行，英文約 2,480 字元／中文約 1,600 字元）在復原日誌裡增加約 19–22 KiB（不到 4 MiB 上限的 0.6%）。
 - **字型與畫面**：`CheckEditableLine` 對掃描行（含僅記憶體 OCR 頁）一律回傳 `original: false` 與空白字型特徵，由主行程依後備清單挑本機字型做成子集；前端一律顯示「已替代：<字型名稱>」並開放字型選單，另附上「底色有花紋或線條時，可能留下痕跡。」。若 `memoryOcr` 為真，頁面工具列說明區與編輯器提示另顯示「這一頁辨識出的其他文字也會一起存進檔案（看不見，用於搜尋與複製）。」。
@@ -146,7 +146,7 @@ pdf_worker（engine/edit_text.rs）
 - 只做橫書，直書列為不能改。非掃描頁只能改 `0 Tr` 的字；`1`–`7 Tr` 每一種都偵測得到並拒絕（worker 測試逐一涵蓋），所以 `4`–`6 Tr` 不是已知限制。
 - 掃描頁以箱外環狀中位數當底色填平舊字，若底色有花紋、格線或漸層，改過的地方可能留下色塊痕跡。
 - 掃描頁目前只支援單圖、無 Form、軸對齊／90° 倍數旋轉、8 位元灰階／RGB JPEG 或 Flate 及 1 位元灰階無壓縮／Flate，且不支援傾斜的掃描行。
-- 僅有記憶體 OCR 的掃描頁在編輯一行時，將該頁其餘辨識文字寫成 `3 Tr` 隱形文字層會略過直排文字行（與「另存為可搜尋的 PDF」相同）。
+- 僅有記憶體 OCR 的掃描頁在編輯一行時，將該頁其餘辨識文字寫成 `3 Tr` 隱形文字層只寫入左到右橫書與上到下直書（±45° 內），其他方向略過（與「另存為可搜尋的 PDF」相同）。
 - 編輯器是與頁面對齊的方框，旋轉或傾斜的行也是在水平的方框裡打字，但寫回頁面時會保留原來的方向。
 - **檢查 Form 裡的一行會留下未引用的副本**：例如按 Enter 準備新字時，會以 `instance_forms: true` 走訪，產生沒有任何物件引用的 Form 副本。完整重寫存檔時這些副本會被丟掉，但交叉參考表會把它們的編號列為 free；其他物件逐位元組相同（`listing_lines_changes_nothing_in_the_document`）。只列行不會產生副本。
 - 第 3 步的移除數量檢查與第 5 步的讀回檢查是防禦用的：沒有故障注入，測試觸發不到。讀回檢查在開發時抓到過深層複製造成的錯誤（新字讀回 `U+FFFD`）。
