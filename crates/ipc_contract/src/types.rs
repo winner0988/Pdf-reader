@@ -1142,6 +1142,35 @@ pub enum Edit {
     /// applying it is one undoable edit persisted in the crash recovery journal.
     #[serde(rename_all = "camelCase")]
     ImportAnnotations { import: AnnotationImportId },
+    /// Creates a new form field widget on `page` over `rect` with `properties` (B7-05, #687,
+    /// ADR 0030). For `NewFieldKind::Radio`, `properties.radio_group` may name an existing radio
+    /// group to add a button to.
+    #[serde(rename_all = "camelCase")]
+    AddField {
+        page: u32,
+        field_kind: NewFieldKind,
+        rect: Rect,
+        properties: NewFieldProperties,
+    },
+    /// Updates selected properties of form field widget `field` (B7-05, #687, ADR 0030).
+    /// Field-level properties update the field and all its widgets; widget-level properties
+    /// update only `field`. Unspecified properties are left untouched.
+    #[serde(rename_all = "camelCase")]
+    UpdateField {
+        field: FieldId,
+        properties: FieldPropertiesPatch,
+    },
+    /// Moves or resizes form field widget `field` to `rect` on its page (B7-05, #687, ADR 0030).
+    #[serde(rename_all = "camelCase")]
+    MoveField { field: FieldId, rect: Rect },
+    /// Deletes form field widget `field`; deletes the underlying field and removes it from
+    /// `/AcroForm /Fields` and `/CO` only when the last widget is removed (B7-05, #687, ADR 0030).
+    #[serde(rename_all = "camelCase")]
+    DeleteField { field: FieldId },
+    /// Sets the Tab order of form field widgets on `page` by reordering them within `/Annots`
+    /// while leaving non-widget annotations in place (B7-05, #687, ADR 0030).
+    #[serde(rename_all = "camelCase")]
+    SetTabOrder { page: u32, fields: Vec<FieldId> },
 }
 
 impl Edit {
@@ -1647,6 +1676,339 @@ pub enum FieldKind {
     Radio,
     Combo,
     List,
+}
+
+/// Kind of form field that [`Edit::AddField`] can create (B7-05, #687, ADR 0030).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum NewFieldKind {
+    Text,
+    Checkbox,
+    Radio,
+    Combo,
+    List,
+    Signature,
+}
+
+/// Standard PDF Base-14 font written into a form field's `/DA` (B7-05, #687, ADR 0030).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldFont {
+    #[default]
+    Helvetica,
+    Times,
+    Courier,
+}
+
+/// Border style (`/BS /S`) of a form field widget (B7-05, #687, ADR 0030).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldBorderStyle {
+    #[default]
+    Solid,
+    Dashed,
+    Beveled,
+    Inset,
+    Underline,
+}
+
+/// Border or background color update for a form field widget (B7-05, #687, ADR 0030).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldColor {
+    Transparent,
+    Rgb(Rgb),
+}
+
+/// `/MaxLen` update for a text form field (B7-05, #687, ADR 0030).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldMaxLen {
+    Unlimited,
+    Limit(u32),
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_field_border_width() -> f32 {
+    1.0
+}
+
+fn default_field_font_size() -> f32 {
+    12.0
+}
+
+fn default_field_text_color() -> Rgb {
+    Rgb { r: 0, g: 0, b: 0 }
+}
+
+fn default_field_align() -> TextAlign {
+    TextAlign::Left
+}
+
+/// Properties for creating a new form field with [`Edit::AddField`] (B7-05, #687, ADR 0030).
+///
+/// Carried in both JSON (`Edit`) and postcard (`WorkerEdit`), so no field uses
+/// `skip_serializing_if` (postcard is positional).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct NewFieldProperties {
+    /// Partial field name (`/T`). `None` picks the lowest unused default (`Text1`, `Check1`,
+    /// `Radio1`, `Choice1`, `List1`, `Signature1`). Must be `None` when `radio_group` is `Some`.
+    #[serde(default)]
+    #[ts(optional)]
+    pub name: Option<String>,
+    /// Tooltip / accessible name (`/TU`).
+    #[serde(default)]
+    #[ts(optional)]
+    pub tooltip: Option<String>,
+    /// Whether the field is read-only (`/Ff` bit 1).
+    #[serde(default)]
+    pub read_only: bool,
+    /// Whether the field is required (`/Ff` bit 2).
+    #[serde(default)]
+    pub required: bool,
+    /// Whether the widget prints (`/F` Print bit; defaults to `true`).
+    #[serde(default = "default_true")]
+    pub print: bool,
+    /// Whether the widget is hidden (`/F` Hidden bit; defaults to `false`).
+    #[serde(default)]
+    pub hidden: bool,
+    /// Border color (`/MK /BC`); `None` means no border color.
+    #[serde(default)]
+    #[ts(optional)]
+    pub border_color: Option<Rgb>,
+    /// Background fill color (`/MK /BG`); `None` means transparent.
+    #[serde(default)]
+    #[ts(optional)]
+    pub background_color: Option<Rgb>,
+    /// Border thickness in points (`/BS /W`, `0.0..=MAX_FIELD_BORDER_WIDTH_PT`). Defaults to `1.0`.
+    #[serde(default = "default_field_border_width")]
+    pub border_width: f32,
+    /// Border style (`/BS /S`). Defaults to `Solid`.
+    #[serde(default)]
+    pub border_style: FieldBorderStyle,
+    /// Standard PDF font in `/DA`. Ignored for signature fields (which never use fonts).
+    #[serde(default)]
+    pub font: FieldFont,
+    /// Font size in points (`0.0` = auto, or `MIN_FIELD_FONT_SIZE_PT..=MAX_FIELD_FONT_SIZE_PT`).
+    /// Defaults to `12.0`. Ignored for signature fields.
+    #[serde(default = "default_field_font_size")]
+    pub font_size: f32,
+    /// Text color in `/DA`. Defaults to black. Ignored for signature fields.
+    #[serde(default = "default_field_text_color")]
+    pub text_color: Rgb,
+    /// Default & initial value (`/V` and `/DV`) for text, combo, and list fields.
+    #[serde(default)]
+    #[ts(optional)]
+    pub default_value: Option<String>,
+    /// Multi-line text field (`/Ff` Multiline; text only).
+    #[serde(default)]
+    pub multiline: bool,
+    /// Maximum character count (`/MaxLen`, `1..=MAX_FIELD_MAX_LEN`; text only).
+    #[serde(default)]
+    #[ts(optional)]
+    pub max_len: Option<u32>,
+    /// Fixed-width character cells (`/Ff` Comb; text only, requires `max_len` and `!multiline`).
+    #[serde(default)]
+    pub comb: bool,
+    /// Horizontal text alignment (`/Q`; text only).
+    #[serde(default = "default_field_align")]
+    pub align: TextAlign,
+    /// Prevent scrolling beyond box (`/Ff` DoNotScroll; text only).
+    #[serde(default)]
+    pub do_not_scroll: bool,
+    /// Disable spell-check (`/Ff` DoNotSpellCheck; text only).
+    #[serde(default)]
+    pub do_not_spell_check: bool,
+    /// Export value / on-state name (checkbox and radio only). Defaults to `"Yes"` for
+    /// checkboxes and the lowest unused `"ChoiceN"` in the group for radio buttons.
+    #[serde(default)]
+    #[ts(optional)]
+    pub export_value: Option<String>,
+    /// Whether the checkbox or radio button is checked/selected by default.
+    #[serde(default)]
+    pub checked: bool,
+    /// Existing radio group to join (radio only; parent `FieldId` or any widget in the group).
+    #[serde(default)]
+    #[ts(optional)]
+    pub radio_group: Option<FieldId>,
+    /// Choices (`/Opt`) for combo and list fields.
+    #[serde(default)]
+    pub options: Vec<FieldOption>,
+    /// Whether a combo box allows typing custom text (`/Ff` Edit; combo only).
+    #[serde(default)]
+    pub editable: bool,
+}
+
+impl Default for NewFieldProperties {
+    fn default() -> Self {
+        Self {
+            name: None,
+            tooltip: None,
+            read_only: false,
+            required: false,
+            print: true,
+            hidden: false,
+            border_color: None,
+            background_color: None,
+            border_width: default_field_border_width(),
+            border_style: FieldBorderStyle::Solid,
+            font: FieldFont::Helvetica,
+            font_size: default_field_font_size(),
+            text_color: default_field_text_color(),
+            default_value: None,
+            multiline: false,
+            max_len: None,
+            comb: false,
+            align: default_field_align(),
+            do_not_scroll: false,
+            do_not_spell_check: false,
+            export_value: None,
+            checked: false,
+            radio_group: None,
+            options: Vec::new(),
+            editable: false,
+        }
+    }
+}
+
+/// Partial property update for [`Edit::UpdateField`] (B7-05, #687, ADR 0030).
+/// Only fields set to `Some` are changed; `None` leaves the existing PDF value untouched.
+///
+/// Carried in both JSON (`Edit`) and postcard (`WorkerEdit`), so no field uses
+/// `skip_serializing_if` (postcard is positional).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldPropertiesPatch {
+    /// New partial field name (`/T`, field-level).
+    #[serde(default)]
+    #[ts(optional)]
+    pub name: Option<String>,
+    /// New tooltip (`/TU`, field-level); empty string removes `/TU`.
+    #[serde(default)]
+    #[ts(optional)]
+    pub tooltip: Option<String>,
+    /// Read-only flag (`/Ff` bit 1, field-level).
+    #[serde(default)]
+    #[ts(optional)]
+    pub read_only: Option<bool>,
+    /// Required flag (`/Ff` bit 2, field-level).
+    #[serde(default)]
+    #[ts(optional)]
+    pub required: Option<bool>,
+    /// Print flag (`/F` Print bit, widget-level).
+    #[serde(default)]
+    #[ts(optional)]
+    pub print: Option<bool>,
+    /// Hidden flag (`/F` Hidden bit, widget-level).
+    #[serde(default)]
+    #[ts(optional)]
+    pub hidden: Option<bool>,
+    /// Border color (`/MK /BC`, widget-level).
+    #[serde(default)]
+    #[ts(optional)]
+    pub border_color: Option<FieldColor>,
+    /// Background fill color (`/MK /BG`, widget-level).
+    #[serde(default)]
+    #[ts(optional)]
+    pub background_color: Option<FieldColor>,
+    /// Border thickness in points (`/BS /W`, widget-level).
+    #[serde(default)]
+    #[ts(optional)]
+    pub border_width: Option<f32>,
+    /// Border style (`/BS /S`, widget-level).
+    #[serde(default)]
+    #[ts(optional)]
+    pub border_style: Option<FieldBorderStyle>,
+    /// Standard PDF font in `/DA` (widget-level).
+    #[serde(default)]
+    #[ts(optional)]
+    pub font: Option<FieldFont>,
+    /// Font size in `/DA` (widget-level; `0.0` = auto).
+    #[serde(default)]
+    #[ts(optional)]
+    pub font_size: Option<f32>,
+    /// Text color in `/DA` (widget-level).
+    #[serde(default)]
+    #[ts(optional)]
+    pub text_color: Option<Rgb>,
+    /// Default & current value (`/V` and `/DV`, field-level; text, combo, list).
+    #[serde(default)]
+    #[ts(optional)]
+    pub default_value: Option<String>,
+    /// Multi-line flag (`/Ff` Multiline, field-level; text only).
+    #[serde(default)]
+    #[ts(optional)]
+    pub multiline: Option<bool>,
+    /// Maximum character count (`/MaxLen`, field-level; text only).
+    #[serde(default)]
+    #[ts(optional)]
+    pub max_len: Option<FieldMaxLen>,
+    /// Comb flag (`/Ff` Comb, field-level; text only).
+    #[serde(default)]
+    #[ts(optional)]
+    pub comb: Option<bool>,
+    /// Horizontal text alignment (`/Q`, field-level; text only).
+    #[serde(default)]
+    #[ts(optional)]
+    pub align: Option<TextAlign>,
+    /// Do-not-scroll flag (`/Ff` DoNotScroll, field-level; text only).
+    #[serde(default)]
+    #[ts(optional)]
+    pub do_not_scroll: Option<bool>,
+    /// Do-not-spell-check flag (`/Ff` DoNotSpellCheck, field-level; text only).
+    #[serde(default)]
+    #[ts(optional)]
+    pub do_not_spell_check: Option<bool>,
+    /// Export value / on-state name (widget-level; checkbox and radio only).
+    #[serde(default)]
+    #[ts(optional)]
+    pub export_value: Option<String>,
+    /// Default checked/selected state (field-level; checkbox and radio only).
+    #[serde(default)]
+    #[ts(optional)]
+    pub checked: Option<bool>,
+    /// Choices (`/Opt`, field-level; combo and list only).
+    #[serde(default)]
+    #[ts(optional)]
+    pub options: Option<Vec<FieldOption>>,
+    /// Editable combo box flag (`/Ff` Edit, field-level; combo only).
+    #[serde(default)]
+    #[ts(optional)]
+    pub editable: Option<bool>,
+}
+
+impl FieldPropertiesPatch {
+    /// Whether no property in this patch is set.
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.tooltip.is_none()
+            && self.read_only.is_none()
+            && self.required.is_none()
+            && self.print.is_none()
+            && self.hidden.is_none()
+            && self.border_color.is_none()
+            && self.background_color.is_none()
+            && self.border_width.is_none()
+            && self.border_style.is_none()
+            && self.font.is_none()
+            && self.font_size.is_none()
+            && self.text_color.is_none()
+            && self.default_value.is_none()
+            && self.multiline.is_none()
+            && self.max_len.is_none()
+            && self.comb.is_none()
+            && self.align.is_none()
+            && self.do_not_scroll.is_none()
+            && self.do_not_spell_check.is_none()
+            && self.export_value.is_none()
+            && self.checked.is_none()
+            && self.options.is_none()
+            && self.editable.is_none()
+    }
 }
 
 /// One choice of a combo box or list box (B2-09): what is stored and what is shown.
