@@ -283,12 +283,13 @@ describe("moving and resizing a drawing or a stamp (B2-08)", () => {
   it("moves with the pointer, as far as it went", async () => {
     const { editing } = await setup();
     await choose(t.kind.ink);
+    // jsdom (31.1 and later) treats only the mouse, pointer 1, as active: setPointerCapture throws for any other id.
     // 30 by 15 CSS pixels at 100% are 22.5 by 11.25 points.
-    fireEvent.pointerDown(body(8), { pointerId: 2, button: 0, clientX: 200, clientY: 300 });
-    fireEvent.pointerMove(body(8), { pointerId: 2, clientX: 230, clientY: 315 });
+    fireEvent.pointerDown(body(8), { pointerId: 1, button: 0, clientX: 200, clientY: 300 });
+    fireEvent.pointerMove(body(8), { pointerId: 1, clientX: 230, clientY: 315 });
     expect(document.querySelector("[data-move-preview]")).not.toBeNull();
     expect(editing.applyEdit).not.toHaveBeenCalled();
-    fireEvent.pointerUp(body(8), { pointerId: 2, clientX: 230, clientY: 315 });
+    fireEvent.pointerUp(body(8), { pointerId: 1, clientX: 230, clientY: 315 });
     const edit = lastEdit(editing);
     expect(edit).toMatchObject({ kind: "setAnnotationRect", page: 0, annotation: 8 });
     if (edit.kind !== "setAnnotationRect") throw new Error("a rectangle");
@@ -301,8 +302,8 @@ describe("moving and resizing a drawing or a stamp (B2-08)", () => {
   it("is not sent when it did not move", async () => {
     const { editing } = await setup();
     await choose(t.kind.ink);
-    fireEvent.pointerDown(body(8), { pointerId: 2, button: 0, clientX: 200, clientY: 300 });
-    fireEvent.pointerUp(body(8), { pointerId: 2, clientX: 200, clientY: 300 });
+    fireEvent.pointerDown(body(8), { pointerId: 1, button: 0, clientX: 200, clientY: 300 });
+    fireEvent.pointerUp(body(8), { pointerId: 1, clientX: 200, clientY: 300 });
     expect(editing.applyEdit).not.toHaveBeenCalled();
   });
 
@@ -313,9 +314,9 @@ describe("moving and resizing a drawing or a stamp (B2-08)", () => {
       ["e", "n", "ne", "nw", "s", "se", "sw", "w"],
     );
     const east = body(8).querySelector("[data-handle=e]")!;
-    fireEvent.pointerDown(east, { pointerId: 2, button: 0, clientX: 400, clientY: 300 });
-    fireEvent.pointerMove(body(8), { pointerId: 2, clientX: 460, clientY: 340 });
-    fireEvent.pointerUp(body(8), { pointerId: 2, clientX: 460, clientY: 340 });
+    fireEvent.pointerDown(east, { pointerId: 1, button: 0, clientX: 400, clientY: 300 });
+    fireEvent.pointerMove(body(8), { pointerId: 1, clientX: 460, clientY: 340 });
+    fireEvent.pointerUp(body(8), { pointerId: 1, clientX: 460, clientY: 340 });
     const edit = lastEdit(editing);
     if (edit.kind !== "setAnnotationRect") throw new Error("a rectangle");
     // 60 CSS pixels wider (45 points), as high as it was.
@@ -331,9 +332,9 @@ describe("moving and resizing a drawing or a stamp (B2-08)", () => {
       ["ne", "nw", "se", "sw"],
     );
     const corner = body(9).querySelector("[data-handle=se]")!;
-    fireEvent.pointerDown(corner, { pointerId: 2, button: 0, clientX: 600, clientY: 540 });
-    fireEvent.pointerMove(body(9), { pointerId: 2, clientX: 700, clientY: 545 });
-    fireEvent.pointerUp(body(9), { pointerId: 2, clientX: 700, clientY: 545 });
+    fireEvent.pointerDown(corner, { pointerId: 1, button: 0, clientX: 600, clientY: 540 });
+    fireEvent.pointerMove(body(9), { pointerId: 1, clientX: 700, clientY: 545 });
+    fireEvent.pointerUp(body(9), { pointerId: 1, clientX: 700, clientY: 545 });
     const edit = lastEdit(editing);
     if (edit.kind !== "setAnnotationRect") throw new Error("a rectangle");
     const width = edit.rect.x1 - edit.rect.x0;

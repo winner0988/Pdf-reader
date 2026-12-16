@@ -506,9 +506,9 @@ describe("editing and formatting an existing text box (#719, B2-30)", () => {
 
     // Drag the right width handle while typing and append text: commits as ONE setTextBox edit with rect.
     const handle = document.querySelector<HTMLElement>('[data-inline-resize="e"]')!;
-    fireEvent.pointerDown(handle, { pointerId: 3, button: 0, clientX: 300, clientY: 200 });
-    fireEvent.pointerMove(handle, { pointerId: 3, clientX: 420, clientY: 200 });
-    fireEvent.pointerUp(handle, { pointerId: 3, clientX: 420, clientY: 200 });
+    fireEvent.pointerDown(handle, { pointerId: 1, button: 0, clientX: 300, clientY: 200 });
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 420, clientY: 200 });
+    fireEvent.pointerUp(handle, { pointerId: 1, clientX: 420, clientY: 200 });
 
     await user.type(textarea, "!");
     await user.keyboard("{Escape}");
