@@ -73,6 +73,7 @@ function makeOptions(opts: Partial<CommandOptions> = {}): CommandOptions {
     sensitive: { marked: false, onClick: vi.fn() },
     recording: { recorded: true, onChange: vi.fn() },
     onInsertFrom: vi.fn(),
+    onInsertFromScanner: vi.fn(),
     insertFromBlocked: false,
     ...opts,
   };
@@ -148,15 +149,24 @@ describe("CommandPalette", () => {
       expect(onOpenChange).toHaveBeenCalledWith(false);
     });
 
-    it("contains all 26 shortcut/viewer commands and 2 palette-only commands", () => {
+    it("contains all 26 shortcut/viewer commands and 3 palette-only commands", () => {
       const { commands } = setup();
       const shortcutCommands = commands.filter(
-        (c) => !c.fromMenu && c.id !== "insertFileAfterCurrent" && c.id !== "replaceCurrentPage",
+        (c) =>
+          !c.fromMenu &&
+          c.id !== "insertFileAfterCurrent" &&
+          c.id !== "insertScanAfterCurrent" &&
+          c.id !== "replaceCurrentPage",
       );
       expect(shortcutCommands).toHaveLength(26);
 
-      const paletteCommands = commands.filter((c) => c.id === "insertFileAfterCurrent" || c.id === "replaceCurrentPage");
-      expect(paletteCommands).toHaveLength(2);
+      const paletteCommands = commands.filter(
+        (c) =>
+          c.id === "insertFileAfterCurrent" ||
+          c.id === "insertScanAfterCurrent" ||
+          c.id === "replaceCurrentPage",
+      );
+      expect(paletteCommands).toHaveLength(3);
 
       const names = shortcutCommands.map((c) => c.name);
       expect(names).toContain(strings.shortcuts.descriptions.zoomIn);
@@ -376,6 +386,35 @@ describe("CommandPalette", () => {
 
       expect(onInsertFrom).toHaveBeenCalledWith(4);
       expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+  });
+
+  describe("insertScanAfterCurrent command", () => {
+    it("executes onInsertFromScanner with currentPage when enabled and disables when blocked", async () => {
+      const onInsertFromScanner = vi.fn();
+      const { user, unmount } = setup({
+        document: { pageCount: 10, currentPage: 3, zoom: 100 },
+        insertFromBlocked: false,
+        onInsertFromScanner,
+      });
+
+      const input = screen.getByRole("combobox");
+      await user.type(input, strings.commands.insertScanAfterCurrent);
+      const option = screen
+        .getAllByRole("option")
+        .find((o) => o.textContent?.includes(strings.commands.insertScanAfterCurrent));
+      expect(option).toBeDefined();
+      await user.click(option!);
+      expect(onInsertFromScanner).toHaveBeenCalledWith(3);
+      unmount();
+
+      const blockedCb = vi.fn();
+      setup({ insertFromBlocked: true, onInsertFromScanner: blockedCb });
+      const blockedOption = screen
+        .getAllByRole("option")
+        .find((o) => o.textContent?.includes(strings.commands.insertScanAfterCurrent));
+      expect(blockedOption).toHaveAttribute("aria-disabled", "true");
+      expect(blockedOption).toHaveTextContent(strings.permissions.notAllowed);
     });
   });
 

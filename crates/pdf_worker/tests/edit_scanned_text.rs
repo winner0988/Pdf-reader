@@ -2271,3 +2271,96 @@ fn memory_ocr_edit_reuses_glyphless_font_from_inherited_pages_resources() {
         "the inherited GlyphLessFont must be reused without writing a second copy"
     );
 }
+
+#[test]
+fn memory_ocr_page_edit_writes_other_vertical_ocr_lines_to_text_layer() {
+    let scan_guard = common::temp_pdf("scanned-ocr-adr0037-vertical", &scanned_text_flate_pdf());
+    let mut host = new_host();
+    let doc = open(&mut host, &scan_guard);
+
+    load_eng_ocr(&mut host);
+    recognise_page(&mut host, doc, 0, 60_000);
+
+    let ocr = ocr_page_text(&mut host, doc, 0).expect("GetOcrPageText returns OCR lines");
+    let listed = match lines_page(&mut host, doc, 0) {
+        EditableLinesPage::Usable { lines, memory_ocr } => {
+            assert!(memory_ocr, "expected memory_ocr = true");
+            lines
+        }
+        other => panic!("expected Usable memory-OCR lines, got {other:?}"),
+    };
+    let privacy = listed
+        .iter()
+        .find(|l| l.text.contains("PRIVACY"))
+        .expect("PRIVACY line")
+        .clone();
+
+    let vert_text = "直書檔案備註";
+    let vert_count = vert_text.chars().count();
+    let vert_line = ipc_contract::types::TextLine {
+        text: vert_text.to_owned(),
+        quad: ipc_contract::types::Quad {
+            ul: ipc_contract::types::Point { x: 520.0, y: 120.0 },
+            ur: ipc_contract::types::Point { x: 520.0, y: 228.0 },
+            ll: ipc_contract::types::Point { x: 502.0, y: 120.0 },
+            lr: ipc_contract::types::Point { x: 502.0, y: 228.0 },
+        },
+        edges: (0..=vert_count).map(|i| i as f32 * 18.0).collect(),
+    };
+    let mut ocr_lines = ocr.lines;
+    ocr_lines.push(vert_line);
+
+    let model = prepared(&mut host, "PRIVACY NOTICE");
+    edit_with_ocr(
+        &mut host,
+        doc,
+        0,
+        &privacy,
+        "PRIVACY NOTICE",
+        Some(model),
+        Some(ocr_lines),
+    )
+    .expect("edit memory-OCR line with vertical sibling");
+
+    // In the same session: edited line, horizontal sibling, and vertical sibling are all searchable.
+    assert_eq!(search(&mut host, doc, 0, "PRIVACY NOTICE").len(), 1);
+    assert_eq!(search(&mut host, doc, 0, "SECRET PAPER").len(), 1);
+    assert_eq!(search(&mut host, doc, 0, vert_text).len(), 1);
+    assert_eq!(search(&mut host, doc, 0, "檔案備註").len(), 1);
+    assert!(ocr_page_text(&mut host, doc, 0).is_none());
+
+    // Save (runs qpdf --check) and reopen in a fresh host without OCR.
+    let saved_guard = saved(&mut host, doc, "scanned-ocr-adr0037-vertical-saved");
+    let mut fresh = new_host();
+    let reopened = open(&mut fresh, &saved_guard);
+    assert_eq!(search(&mut fresh, reopened, 0, "PRIVACY NOTICE").len(), 1);
+    assert_eq!(search(&mut fresh, reopened, 0, "SECRET PAPER").len(), 1);
+    assert_eq!(search(&mut fresh, reopened, 0, vert_text).len(), 1);
+    assert_eq!(search(&mut fresh, reopened, 0, "檔案備註").len(), 1);
+
+    let extracted = match fresh
+        .request(|request| WorkerRequest::GetPageText {
+            request,
+            doc: reopened,
+            page_index: 0,
+        })
+        .expect("GetPageText")
+    {
+        WorkerResponse::PageText { text, .. } => text,
+        other => panic!("unexpected PageText: {other:?}"),
+    };
+    assert!(!extracted.recognised);
+    let extracted_vert = extracted
+        .lines
+        .iter()
+        .find(|l| l.text == vert_text)
+        .expect("extracted vertical line after ADR 0037 edit");
+    let dy = extracted_vert.quad.ur.y - extracted_vert.quad.ul.y;
+    let dx = extracted_vert.quad.ur.x - extracted_vert.quad.ul.x;
+    assert!(
+        dy > dx.abs(),
+        "expected downward vertical quad: {:?}",
+        extracted_vert.quad
+    );
+    assert!(extracted_vert.edges.windows(2).all(|w| w[1] > w[0]));
+}

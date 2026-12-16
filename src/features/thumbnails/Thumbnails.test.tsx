@@ -154,11 +154,13 @@ describe("page management in the thumbnails (B2-05)", () => {
     count = 10,
     savePages,
     insertFrom,
+    insertFromScanner,
   }: {
     allowed?: boolean;
     count?: number;
     savePages?: SavePages;
     insertFrom?: PageEditing["insertFrom"];
+    insertFromScanner?: PageEditing["insertFromScanner"];
   } = {}) {
     const apply = vi.fn<PageEditing["apply"]>(() => Promise.resolve());
     const onJumpToPage = vi.fn();
@@ -170,7 +172,7 @@ describe("page management in the thumbnails (B2-05)", () => {
           doc={3}
           currentPage={1}
           onJumpToPage={onJumpToPage}
-          editing={{ allowed, apply, insertFrom }}
+          editing={{ allowed, apply, insertFrom, insertFromScanner }}
           savePages={savePages}
           requestDelayMs={0}
         />
@@ -258,6 +260,38 @@ describe("page management in the thumbnails (B2-05)", () => {
     fireEvent.contextMenu(without.thumb(2));
     await screen.findByRole("menuitem", { name: new RegExp(`^${strings.pages.rotateCw}`) });
     expect(screen.queryByRole("menuitem", { name: new RegExp(strings.pages.insertFileBefore) })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: new RegExp(strings.pages.insertFromScanner) })).toBeNull();
+  });
+
+  it("inserts pages from a scanner after the selected page, selects them, and respects author permissions (B7-07)", async () => {
+    const insertFromScanner = vi.fn<NonNullable<PageEditing["insertFromScanner"]>>(() => Promise.resolve(2));
+    const { user, selected, menu, thumb } = setup({ insertFromScanner });
+    // Single selected page: inserts after page 3 (0-based index 3).
+    await user.click(await menu(3, strings.pages.insertFromScanner));
+    expect(insertFromScanner).toHaveBeenLastCalledWith(3);
+    await waitFor(() => expect(selected()).toEqual([4, 5].map((n) => strings.canvas.page(n))));
+
+    // Multi-selection: inserts after the last selected page (pages 2 and 5 -> index 5).
+    await user.click(thumb(2));
+    await user.keyboard("{Control>}");
+    await user.click(thumb(5));
+    await user.keyboard("{/Control}");
+    await user.click(await menu(5, strings.pages.insertFromScanner));
+    expect(insertFromScanner).toHaveBeenLastCalledWith(5);
+
+    // Cancelled scan (resolves null): no alert shown.
+    insertFromScanner.mockResolvedValueOnce(null);
+    await user.click(await menu(2, strings.pages.insertFromScanner));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("disables inserting from a scanner when the author forbids assembling or modifying pages (B7-07)", async () => {
+    const insertFromScanner = vi.fn<NonNullable<PageEditing["insertFromScanner"]>>(() => Promise.resolve(1));
+    const { user, menu } = setup({ allowed: false, insertFromScanner });
+    const item = await menu(2, strings.pages.insertFromScanner);
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    await user.click(item);
+    expect(insertFromScanner).not.toHaveBeenCalled();
   });
 
   it("saves the selected pages as a file of their own from the context menu, when that is offered (B2-06)", async () => {

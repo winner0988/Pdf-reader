@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 use ipc_contract::attachments::{attachment_extension, clean_attachment_name};
 use ipc_contract::limits::{
-    MAX_CREATE_SOURCES, MAX_DISPLAY_NAME_BYTES, MAX_PAGE_COUNT, MAX_SOURCE_BYTES,
+    MAX_CREATE_SOURCES, MAX_DISPLAY_NAME_BYTES, MAX_PAGE_COUNT, MAX_SCAN_PAGES, MAX_SOURCE_BYTES,
     MAX_STAMP_SOURCE_BYTES, MAX_TABS, MAX_TEXT_BYTES, MAX_UNDO_EDITS, MAX_XFDF_IMPORT_BYTES,
 };
 use ipc_contract::raster::{check_region, encode_raster, fit_scale};
@@ -2666,6 +2666,80 @@ impl Documents {
                 .ok_or_else(|| invalid_argument("no file waits for a password"))
         })?;
         self.prepare_pages_source(doc, &path, Some(password))
+    }
+
+    /// Keeps a clean PDF produced by the dedicated scan worker as a source of `doc`, returning a
+    /// `SourceId` for `Edit::InsertPages` (B7-07, #689, ADR 0031). Enforces author permissions,
+    /// `MAX_SOURCE_BYTES`, `MAX_SOURCES_BYTES` / `MAX_SOURCES`, `MAX_PAGE_COUNT`, and
+    /// `MAX_UNDO_EDITS` before accepting the bytes.
+    pub fn add_scanned_pages_source(
+        &self,
+        doc: DocumentId,
+        bytes: Vec<u8>,
+        pages: u32,
+    ) -> Result<PagesSource, IpcError> {
+        if bytes.is_empty()
+            || !bytes.starts_with(b"%PDF-")
+            || pages == 0
+            || pages as usize > MAX_SCAN_PAGES
+        {
+            return Err(invalid_argument("invalid scanned source PDF"));
+        }
+        if bytes.len() > MAX_SOURCE_BYTES {
+            return Err(IpcError {
+                code: ErrorCode::TooLarge,
+                message: format!("larger than {MAX_SOURCE_BYTES} bytes"),
+            });
+        }
+        self.with_document(doc, |document| {
+            let permissions = document.info.permissions;
+            if !(permissions.assemble || permissions.modify) {
+                return Err(not_allowed());
+            }
+            let current_pages = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+            if current_pages.saturating_add(pages) > MAX_PAGE_COUNT {
+                return Err(IpcError {
+                    code: ErrorCode::LimitExceeded,
+                    message: format!("a document has at most {MAX_PAGE_COUNT} pages"),
+                });
+            }
+            if !document.history.has_room() {
+                return Err(IpcError {
+                    code: ErrorCode::LimitExceeded,
+                    message: "too many unsaved changes: save first".to_owned(),
+                });
+            }
+            let source = document
+                .sources
+                .add(
+                    Source {
+                        bytes,
+                        pages,
+                        security: SecurityReport {
+                            findings: Vec::new(),
+                            scan_complete: true,
+                            remote_addresses: Vec::new(),
+                        },
+                        text_boxes: Vec::new(),
+                    },
+                    document.history.all(),
+                )
+                .map_err(|SourcesFull| IpcError {
+                    code: ErrorCode::LimitExceeded,
+                    message: "too many files in the unsaved changes: save first".to_owned(),
+                })?;
+            Ok(PagesSource {
+                source,
+                pages,
+                has_layers: false,
+            })
+        })
+    }
+
+    #[cfg(test)]
+    pub fn kept_source_bytes(&self, doc: DocumentId) -> Option<usize> {
+        self.with_document(doc, |document| Ok(document.sources.total_bytes()))
+            .ok()
     }
 
     /// The signatures of `doc` as its file has them (B2-14, ADR 0014), verified offline by the
@@ -10857,6 +10931,72 @@ mod with_worker {
         // None of that was an edit.
         let info = opened_info(documents.snapshot().remove(0));
         assert!(!info.unsaved && !info.can_undo);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_password_field_edit_is_refused_and_leaves_the_document_unmodified() {
+        fn build_minimal_pdf(objects: &[&str]) -> Vec<u8> {
+            let mut pdf = b"%PDF-1.4\n".to_vec();
+            let mut offsets = vec![0usize];
+            for (index, body) in objects.iter().enumerate() {
+                offsets.push(pdf.len());
+                pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", index + 1).as_bytes());
+            }
+            let xref = pdf.len();
+            pdf.extend_from_slice(
+                format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+            );
+            for offset in &offsets[1..] {
+                pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+            }
+            pdf.extend_from_slice(
+                format!(
+                    "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                    objects.len() + 1
+                )
+                .as_bytes(),
+            );
+            pdf
+        }
+
+        let pdf = build_minimal_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /NeedAppearances true /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 8192 /T (secret) /TU (Password) /Rect [72 650 300 674] /F 4 /P 3 0 R >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (plain) /TU (Plain text) /Rect [72 600 300 624] /F 4 /P 3 0 R >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        ]);
+        let (documents, info, path) = open_bytes("issue-864-password", &pdf);
+        let doc = info.doc;
+        let secret = field(&documents, doc, "Password");
+        assert!(secret.password);
+        let err = documents
+            .apply_edit(&EditArgs {
+                doc,
+                edit: Edit::SetFieldValue {
+                    page: 0,
+                    field: secret.id,
+                    value: "Pass123".to_owned(),
+                },
+            })
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        // The refusal leaves the document unmodified and clean.
+        let after = opened_info(documents.snapshot().remove(0));
+        assert!(!after.unsaved && !after.can_undo);
+        assert_eq!(field(&documents, doc, "Password").value, "");
+
+        // Regular text fields on the same page still work.
+        let mut current = doc;
+        let filled = fill(&documents, &mut current, "Plain text", "Regular value");
+        assert!(filled.unsaved && filled.can_undo);
+        assert_eq!(
+            field(&documents, current, "Plain text").value,
+            "Regular value"
+        );
+        assert_eq!(field(&documents, current, "Password").value, "");
         std::fs::remove_file(path).ok();
     }
 

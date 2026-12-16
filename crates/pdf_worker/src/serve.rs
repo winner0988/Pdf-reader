@@ -932,6 +932,9 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
             WorkerRequest::ScanWritePdf { request, file } => {
                 Some(scan_write_pdf(&mut scan_target, request, file))
             }
+            WorkerRequest::ScanBuildSource { request } => {
+                Some(scan_build_source(&mut scan_target, request))
+            }
             WorkerRequest::Shutdown => break,
         };
         if let Some(response) = response {
@@ -1849,6 +1852,26 @@ fn scan_write_pdf(
             request,
             bytes: created.bytes,
             pages: created.pages,
+        },
+        Err(engine) => engine_error(request, &engine, WorkerErrorCode::Internal),
+    }
+}
+
+/// Assembles the scanned pages into in-memory PDF bytes (<= `MAX_SOURCE_BYTES`) without `/Info`
+/// or metadata, then drops the in-progress document (B7-07, #689, ADR 0031).
+fn scan_build_source(target: &mut Option<ScanPdfAssembler>, request: RequestId) -> WorkerResponse {
+    let Some(assembler) = target.take() else {
+        return error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "no active scanned PDF assembly",
+        );
+    };
+    match assembler.finish_source() {
+        Ok((bytes, pages)) => WorkerResponse::ScanSourceBuilt {
+            request,
+            bytes,
+            pages,
         },
         Err(engine) => engine_error(request, &engine, WorkerErrorCode::Internal),
     }

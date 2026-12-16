@@ -272,6 +272,7 @@ pub fn run() {
             commands::scan_rotate_page,
             commands::scan_move_page,
             commands::scan_create_pdf,
+            commands::scan_prepare_insert,
             commands::scan_close_session,
         ])
         .on_window_event(commands::on_window_event)

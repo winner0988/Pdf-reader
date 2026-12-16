@@ -171,6 +171,14 @@ type DocumentViewProps = {
   onFieldEdit?: (edit: Edit) => Promise<void>;
   /** The user entered a field that has scripts: they are not run. */
   onFieldScript?: () => void;
+  /** Per-tab values typed into password fields: kept only in the input box, never saved (#864). */
+  passwordFieldValues?: ReadonlyMap<number, string>;
+  /** Whether "Clear form" cleared password field inputs in this tab (#864). */
+  passwordFieldsCleared?: boolean;
+  /** Updates a password field's tab-local input value (#864). */
+  onPasswordFieldChange?: (field: number, value: string) => void;
+  /** The user entered a password field: its value will not be saved to the file (#864). */
+  onFieldPassword?: () => void;
   /** Asks for a note's new text (and its replies). */
   onEditNote?: (page: number, annotation: PageAnnotation) => void;
   /** Opens the reply thread dialog for any annotation (B5-08). */
@@ -341,6 +349,10 @@ export function DocumentView({
   forms,
   onFieldEdit,
   onFieldScript,
+  passwordFieldValues,
+  passwordFieldsCleared,
+  onPasswordFieldChange,
+  onFieldPassword,
   renderVersion = 0,
   requestDelayMs = REQUEST_DELAY_MS,
   ref,
@@ -1075,6 +1087,10 @@ export function DocumentView({
           allowed={onFieldEdit !== undefined}
           onEdit={onFieldEdit ?? (() => Promise.reject(new Error("the fields cannot be changed")))}
           onScript={() => onFieldScript?.()}
+          passwordValues={passwordFieldValues}
+          passwordCleared={passwordFieldsCleared}
+          onPasswordChange={onPasswordFieldChange}
+          onPassword={onFieldPassword}
         />,
       );
     }

@@ -107,7 +107,7 @@ JPEG 放進 PDF 時是**整個檔案原樣**放進去（`/DCTDecode`），相機
 |---|---|
 | 1. 單一文件已經有 | 對每個檔案依序送出與單一文件**相同**的 worker 請求：`OcrPage`（遇到 `NoLanguage` 才讀入語言資料送 `OcrLoad` 再問同一頁）、`OcrPoll`、`OcrStop`（停止或逾時時）與 `SearchableCopy`；`crates/pdf_worker` 沒有為批次新增任何東西 |
 | 2. 只產生副本 | 照下方「規則」：臨時檔、檢查是完整的 PDF、不覆寫的移動、名稱（與單一文件建議的 `<檔名>（可搜尋）.pdf` 相同）與編號；原檔不變 |
-| 3. 不需要逐檔判斷 | 辨識語言在開始前從已安裝語言（`get_ocr_languages`）選一次，預設跟隨設定（`null` 表示照設定／自動選擇），每個檔案使用同一種語言；只辨識沒有文字層的掃描頁，直書行不寫入 |
+| 3. 不需要逐檔判斷 | 辨識語言在開始前從已安裝語言（`get_ocr_languages`）選一次，預設跟隨設定（`null` 表示照設定／自動選擇），每個檔案使用同一種語言；只辨識沒有文字層的掃描頁，寫入左到右的橫書與上到下的直書行（±45° 內），其他方向不寫入 |
 | 4. 簽章 | 有數位簽章的檔案失敗（主行程於開檔後與 worker 的 `SearchableCopy` 皆拒絕，原因 `signed`）；有密碼的檔案照舊略過（`encrypted`） |
 | 5. 上限 | 每頁：`src-tauri/src/ocr.rs` 的 `PAGE_MILLIS`（2 分鐘，在 worker 的 `MAX_OCR_PAGE_MILLIS` 5 分鐘以內），單頁逾時略過與單一文件相同；每個檔案：辨識加上寫出共 `src-tauri/src/batch.rs` 的 `OCR_FILE_TIMEOUT`（60 分鐘），超過時送 `OcrStop`、該檔案失敗（`workerTimeout`）、不留臨時檔，下一個照做；副本大小與其他操作相同的檢查；沒有任何一頁寫入文字層（沒有掃描頁、全部頁失敗或逾時、或 `added_pages == 0`）時不產生副本、不留臨時檔，失敗原因為 `noRecognisedText` |
 | 6. 參數 | `BatchOperation::SearchableCopy` 只有 `language: Option<String>`，沒有路徑；`validate` 檢查 `is_language_name`（不讀磁碟）；主行程在開啟檔案對話框與開始批次前以 `batch::resolve_ocr_language` 檢查是否為已安裝語言（不合則整個批次拒絕，回 `invalidArgument`）；對每個檔案遇到第一個掃描頁時再由主行程讀檔並以 `check_language_data` 重新驗證後才送 `OcrLoad` |

@@ -78,6 +78,7 @@ export type CommandId =
   | "presentationCurrent"
   // Palette-only items:
   | "insertFileAfterCurrent"
+  | "insertScanAfterCurrent"
   | "replaceCurrentPage";
 
 export type MenuSection = "layout" | "appearance" | "history" | "actions" | "default";
@@ -119,6 +120,7 @@ export type CommandOptions = ToolbarProps & {
   onNextTab?: () => void;
   onPreviousTab?: () => void;
   onInsertFrom?: (at: number) => Promise<number | null> | void;
+  onInsertFromScanner?: (at: number) => Promise<number | null> | void;
   onReplacePages?: (first: number, count: number) => Promise<number | null> | void;
   insertFromBlocked?: boolean;
 };
