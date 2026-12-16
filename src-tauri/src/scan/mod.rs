@@ -1404,7 +1404,13 @@ mod tests {
         )));
     }
 
-    fn open_corpus_doc(documents: &Documents, name: &str) -> (ipc_contract::types::TabId, ipc_contract::types::DocumentInfo) {
+    fn open_corpus_doc(
+        documents: &Documents,
+        name: &str,
+    ) -> (
+        ipc_contract::types::TabId,
+        ipc_contract::types::DocumentInfo,
+    ) {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../tests/corpus")
             .join(name);
@@ -1425,7 +1431,9 @@ mod tests {
         (tab, info)
     }
 
-    fn opened_info_from(event: ipc_contract::types::OpenEvent) -> ipc_contract::types::DocumentInfo {
+    fn opened_info_from(
+        event: ipc_contract::types::OpenEvent,
+    ) -> ipc_contract::types::DocumentInfo {
         match event {
             ipc_contract::types::OpenEvent::Opened { info, .. } => info,
             other => panic!("expected Opened event, got {other:?}"),
@@ -1506,7 +1514,10 @@ mod tests {
             .expect("prepare_insert_into");
         assert_eq!(taken.pages, 2);
         assert!(!taken.has_layers);
-        assert!(!mgr.has_session(), "scan session freed immediately on success");
+        assert!(
+            !mgr.has_session(),
+            "scan session freed immediately on success"
+        );
         assert_eq!(mgr.kept_page_count(), 0);
         assert_eq!(mgr.raw_buffer_used(), 0);
         assert!(
@@ -1552,7 +1563,10 @@ mod tests {
         documents.close(tab).expect("close tab");
         assert_eq!(documents.kept_source_bytes(redone.doc), None);
         assert_eq!(
-            documents.check_can_insert_pages(redone.doc).unwrap_err().code,
+            documents
+                .check_can_insert_pages(redone.doc)
+                .unwrap_err()
+                .code,
             ErrorCode::UnknownDocument
         );
     }
@@ -1595,7 +1609,11 @@ mod tests {
             .expect_err("oversized scan source must fail");
         assert_eq!(err.code, ErrorCode::TooLarge);
         assert!(mgr.has_session(), "session must remain after TooLarge");
-        assert_eq!(mgr.kept_page_count(), 2, "scanned pages preserved on refusal");
+        assert_eq!(
+            mgr.kept_page_count(),
+            2,
+            "scanned pages preserved on refusal"
+        );
 
         // User removes one page and retries within limit -> succeeds and frees session.
         mgr.remove_page(ScanPageRemoveArgs { page: ids[1] })

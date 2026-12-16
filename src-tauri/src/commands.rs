@@ -2820,10 +2820,7 @@ pub async fn scan_create_pdf(
 /// kept sources exceed `MAX_SOURCES_BYTES`, returns an error while keeping the scanned pages in
 /// the session so the user can remove some and try again.
 #[tauri::command]
-pub async fn scan_prepare_insert(
-    app: AppHandle,
-    doc: DocumentId,
-) -> Result<PagesSource, IpcError> {
+pub async fn scan_prepare_insert(app: AppHandle, doc: DocumentId) -> Result<PagesSource, IpcError> {
     blocking(move || {
         app.state::<ScanManager>()
             .prepare_insert_into(&app.state::<Documents>(), doc)
