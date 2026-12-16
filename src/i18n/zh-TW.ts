@@ -217,6 +217,7 @@ export const strings = {
     /** The pages of another file (B2-06). */
     insertFileBefore: "在前面插入其他檔案的頁面…",
     insertFileAfter: "在後面插入其他檔案的頁面…",
+    insertFromScanner: "從掃描器插入頁面…",
     replacePages: "取代頁面…",
     replaceOnlyContiguous: "只能取代連續的頁：請選取相連的頁面。",
     sourceNotAllowed: "這個檔案的作者不允許取出它的頁面。",
@@ -1194,6 +1195,9 @@ export const strings = {
   scan: {
     title: "從掃描器建立 PDF",
     description: "透過 Windows WIA 掃描紙本並建立新的 PDF，影像只在記憶體中由隔離程序處理，不會留下暫存檔。",
+    insertTitle: "從掃描器插入頁面",
+    insertDescription:
+      "透過 Windows WIA 掃描紙本並插入目前的文件，影像只在記憶體中由隔離程序處理，不會留下暫存檔。",
     device: "掃描器",
     refresh: "重新整理",
     refreshing: "正在搜尋掃描器…",
@@ -1230,6 +1234,8 @@ export const strings = {
     } as Record<ScanPaperSize, string>,
     limitsNote: (maxPages: number) =>
       `每頁上限 64 MiB、一次最多 ${maxPages} 頁；超過上限的解析度與色彩組合不會列出。`,
+    insertLimitsNote: (maxPages: number) =>
+      `每頁上限 64 MiB、一次最多 ${maxPages} 頁，單次插入上限 64 MiB（未儲存來源合計上限 128 MiB）；超過上限的解析度與色彩組合不會列出。`,
     scan: "掃描",
     scanAnother: "再掃一頁",
     scanMore: "繼續掃描",
@@ -1255,10 +1261,18 @@ export const strings = {
     removedAnnounce: (n: number) => `已刪除第 ${n} 頁。`,
     createPdf: "建立 PDF…",
     creating: "正在建立 PDF…",
+    insert: "插入",
+    inserting: "正在插入頁面…",
     cancel: "取消",
     done: (pages: number) => `已從掃描器建立 ${pages} 頁的 PDF。`,
+    insertedDone: (pages: number) => `已從掃描器插入 ${pages} 頁。`,
     pageFailedMessage: (page: number) => `無法讀取第 ${page} 頁的影像，其餘頁面不受影響。`,
     createFailed: "無法建立 PDF，請再試一次。",
+    insertTooLarge: "掃描的頁面超過單次插入 64 MiB 上限，請先刪除部分頁面，再分幾次插入。",
+    insertSourcesFull:
+      "這份文件尚未儲存的插入來源已達上限（128 MiB）或超過頁數上限，請先刪除部分頁面分幾次插入，或先儲存文件再試。",
+    insertNotAllowed: "這份文件的作者不允許插入或組合頁面。",
+    insertFailed: "無法將掃描的頁面插入文件，請再試一次。",
     errors: {
       noDevices: "找不到掃描器。",
       serviceUnavailable:
@@ -2259,6 +2273,7 @@ export const strings = {
     noHistory: "沒有可移動的歷程",
     noSelection: "需要先選取文字",
     insertFileAfterCurrent: "在目前這一頁後面插入其他檔案的頁面…",
+    insertScanAfterCurrent: "在目前這一頁後面從掃描器插入頁面…",
     replaceCurrentPage: "以其他檔案的頁面取代目前這一頁…",
     aliases: {
       open: ["開啟", "打開", "open"],
@@ -2316,6 +2331,7 @@ export const strings = {
       flatten: ["扁平化表單", "壓平表單", "flatten form"],
       resetForm: ["清除表單", "重設表單", "清空表單", "clear form", "reset form"],
       insertFileAfterCurrent: ["合併", "合併檔案", "插入頁面", "insert pages", "merge"],
+      insertScanAfterCurrent: ["掃描", "掃描器", "從掃描器插入頁面", "插入掃描", "WIA", "scan", "scanner", "insert from scanner"],
       replaceCurrentPage: ["取代", "取代頁面", "替換", "replace pages"],
       export: ["匯出文字", "匯出頁面", "轉存", "export"],
       exportAnnotations: ["匯出註解", "註解清單", "摘要報告", "annotations summary"],

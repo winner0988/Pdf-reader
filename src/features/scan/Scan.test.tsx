@@ -85,6 +85,9 @@ function fakeScanApi(overrides: Partial<ScanApi> = {}) {
     rotatePage: vi.fn<ScanApi["rotatePage"]>((_id, by) => Promise.resolve(by)),
     movePage: vi.fn<ScanApi["movePage"]>(() => Promise.resolve()),
     createPdf: vi.fn<ScanApi["createPdf"]>(() => Promise.resolve({ pages: 1 })),
+    prepareInsert: vi.fn<ScanApi["prepareInsert"]>(() =>
+      Promise.resolve({ source: 1, pages: 1, hasLayers: false }),
+    ),
     closeSession: vi.fn<ScanApi["closeSession"]>(() => Promise.resolve()),
     ...overrides,
   };

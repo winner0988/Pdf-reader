@@ -1064,6 +1064,19 @@ export function ReaderShell({
     return range.to - range.from + 1;
   };
 
+  const [scanInsert, setScanInsert] = useState<{
+    doc: DocumentId;
+    at: number;
+    resolve: (inserted: number | null) => void;
+  } | null>(null);
+
+  const insertFromScanner = (at: number): Promise<number | null> => {
+    if (!scanApi || !editingApi || doc === undefined) return Promise.resolve(null);
+    return new Promise<number | null>((resolve) => {
+      setScanInsert({ doc, at, resolve });
+    });
+  };
+
   const pageEditing: PageEditing | undefined =
     doc !== undefined && editingApi !== undefined
       ? {
@@ -1074,6 +1087,7 @@ export function ReaderShell({
             setNavHistory((prev) => adjustHistoryForEdit(prev, edit, pageCount));
           },
           insertFrom: editingApi.pickPagesSource ? insertFrom : undefined,
+          insertFromScanner: scanApi ? insertFromScanner : undefined,
           replace: editingApi.pickPagesSource ? replacePages : undefined,
         }
       : undefined;
@@ -2336,6 +2350,7 @@ export function ReaderShell({
         ? { recorded, onChange: setRecording }
         : undefined,
     onInsertFrom: editingApi?.pickPagesSource ? insertFrom : undefined,
+    onInsertFromScanner: scanApi && editingApi ? insertFromScanner : undefined,
     insertFromBlocked: !(permissions.assemble || permissions.modify),
     onReplacePages: editingApi?.pickPagesSource ? replacePages : undefined,
     onClose,
@@ -3037,8 +3052,32 @@ export function ReaderShell({
       )}
       {scanApi && (
         <ScanDialog
-          open={dialog === "scan"}
-          onOpenChange={(open) => setDialog(open ? "scan" : null)}
+          open={dialog === "scan" || scanInsert !== null}
+          mode={
+            scanInsert && editingApi
+              ? {
+                  kind: "insert",
+                  doc: scanInsert.doc,
+                  onInsert: async (source) => {
+                    const edit: Edit = { kind: "insertPages", at: scanInsert.at, source: source.source };
+                    await editingApi.applyEdit(scanInsert.doc, edit);
+                    setNavHistory((prev) => adjustHistoryForEdit(prev, edit, pageCount, source.pages));
+                    const { resolve } = scanInsert;
+                    setScanInsert(null);
+                    resolve(source.pages);
+                  },
+                }
+              : { kind: "create" }
+          }
+          onOpenChange={(open) => {
+            if (!open) {
+              setDialog((cur) => (cur === "scan" ? null : cur));
+              setScanInsert((cur) => {
+                cur?.resolve(null);
+                return null;
+              });
+            }
+          }}
           api={scanApi}
           onFinished={showHint}
         />

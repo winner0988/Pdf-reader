@@ -4,6 +4,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 
 import type {
+  DocumentId,
+  PagesSource,
   Rotation,
   ScanCreateResult,
   ScanEvent,
@@ -23,6 +25,7 @@ export type ScanApi = {
   rotatePage(page: ScanPageId, by: Rotation): Promise<Rotation>;
   movePage(page: ScanPageId, toIndex: number): Promise<void>;
   createPdf(): Promise<ScanCreateResult | null>;
+  prepareInsert(doc: DocumentId): Promise<PagesSource>;
   closeSession(): Promise<void>;
 };
 
@@ -39,5 +42,6 @@ export const tauriScanApi: ScanApi = {
   movePage: (page, toIndex) =>
     invoke<void>("scan_move_page", { args: { page, toIndex } satisfies ScanPageMoveArgs }),
   createPdf: () => invoke<ScanCreateResult | null>("scan_create_pdf"),
+  prepareInsert: (doc) => invoke<PagesSource>("scan_prepare_insert", { doc }),
   closeSession: () => invoke<void>("scan_close_session"),
 };
