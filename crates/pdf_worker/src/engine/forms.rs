@@ -371,8 +371,7 @@ impl PdfDocument {
         // Pair each MuPDF glyph token with its Unicode character, moving CJK-inherited ASCII
         // spaces to the field's Latin Base-14 font and measuring every character with the same
         // font metrics MuPDF uses in `next_text_walk`.
-        let mut measured_paragraphs: Vec<Vec<MeasuredGlyph>> =
-            Vec::with_capacity(paragraphs.len());
+        let mut measured_paragraphs: Vec<Vec<MeasuredGlyph>> = Vec::with_capacity(paragraphs.len());
         let mut token_iter = tokens.drain(..);
         for para in paragraphs {
             let mut measured = Vec::new();
@@ -953,14 +952,7 @@ fn text_color_is_light(color: Option<AnnotationColor>) -> bool {
     luminance > 0.7
 }
 
-fn push_listbox_highlight(
-    out: &mut Vec<u8>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    light_text: bool,
-) {
+fn push_listbox_highlight(out: &mut Vec<u8>, x: f32, y: f32, w: f32, h: f32, light_text: bool) {
     out.extend_from_slice(b"q\n");
     if light_text {
         out.extend_from_slice(b"0.2 0.45 0.75 rg\n");
@@ -2137,8 +2129,7 @@ mod tests {
         let mut doc = PdfDocument::from_bytes(&pdf).expect("open");
 
         // Select second item (`v1`, row 1 when `/TI = 0`).
-        doc.set_field_value(0, FieldId(5), "v1")
-            .expect("select v1");
+        doc.set_field_value(0, FieldId(5), "v1").expect("select v1");
         let (stream5, fonts5) = appearance_stream_and_fonts(&doc, 5);
         assert_eq!(
             font_encoding_name(&fonts5, "Ming").as_deref(),
@@ -2149,7 +2140,11 @@ mod tests {
             "listbox options should also use Latin spaces"
         );
         let rects5 = parse_highlight_rects(&stream5);
-        assert_eq!(rects5.len(), 1, "selected listbox item must draw 1 highlight");
+        assert_eq!(
+            rects5.len(),
+            1,
+            "selected listbox item must draw 1 highlight"
+        );
         let (rx, ry, rw, rh) = rects5[0];
         let expected_lh_12 = 12.0 * 1.116;
         // BBox: w=180, h=90, border=1, padding=2, inner_h=86, y_base_0 = 2 + 86 - 13.392 = 74.608
@@ -2270,7 +2265,11 @@ mod tests {
         // Flattening keeps the filled text on the page.
         let mut flat = PdfDocument::from_bytes(&bytes).expect("reopen for flatten");
         flat.flatten_form().expect("flatten");
-        assert!(flat.page_fields(0).expect("fields after flatten").is_empty());
+        assert!(
+            flat.page_fields(0)
+                .expect("fields after flatten")
+                .is_empty()
+        );
         let flat_bytes = save_document_bytes(&flat);
         let flat_reopened = PdfDocument::from_bytes(&flat_bytes).expect("reopen flat");
         let page_text = flat_reopened.page_text(0, 10_000).expect("page text");

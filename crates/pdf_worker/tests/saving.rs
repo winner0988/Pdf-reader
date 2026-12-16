@@ -803,11 +803,7 @@ fn filled_chinese_text_and_listbox_appearance_passes_qpdf_and_flattens() {
         },
     ] {
         let res = host
-            .request(|request| WorkerRequest::Edit {
-                request,
-                doc,
-                edit,
-            })
+            .request(|request| WorkerRequest::Edit { request, doc, edit })
             .expect("edit");
         assert!(matches!(res, WorkerResponse::Edited { .. }));
     }
