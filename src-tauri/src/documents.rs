@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 use ipc_contract::attachments::{attachment_extension, clean_attachment_name};
 use ipc_contract::limits::{
-    MAX_CREATE_SOURCES, MAX_DISPLAY_NAME_BYTES, MAX_PAGE_COUNT, MAX_SOURCE_BYTES,
+    MAX_CREATE_SOURCES, MAX_DISPLAY_NAME_BYTES, MAX_PAGE_COUNT, MAX_SCAN_PAGES, MAX_SOURCE_BYTES,
     MAX_STAMP_SOURCE_BYTES, MAX_TABS, MAX_TEXT_BYTES, MAX_UNDO_EDITS, MAX_XFDF_IMPORT_BYTES,
 };
 use ipc_contract::raster::{check_region, encode_raster, fit_scale};
@@ -2599,6 +2599,74 @@ impl Documents {
                 .ok_or_else(|| invalid_argument("no file waits for a password"))
         })?;
         self.prepare_pages_source(doc, &path, Some(password))
+    }
+
+    /// Keeps a clean PDF produced by the dedicated scan worker as a source of `doc`, returning a
+    /// `SourceId` for `Edit::InsertPages` (B7-07, #689, ADR 0031). Enforces author permissions,
+    /// `MAX_SOURCE_BYTES`, `MAX_SOURCES_BYTES` / `MAX_SOURCES`, `MAX_PAGE_COUNT`, and
+    /// `MAX_UNDO_EDITS` before accepting the bytes.
+    pub fn add_scanned_pages_source(
+        &self,
+        doc: DocumentId,
+        bytes: Vec<u8>,
+        pages: u32,
+    ) -> Result<PagesSource, IpcError> {
+        if bytes.is_empty()
+            || !bytes.starts_with(b"%PDF-")
+            || pages == 0
+            || pages as usize > MAX_SCAN_PAGES
+        {
+            return Err(invalid_argument("invalid scanned source PDF"));
+        }
+        if bytes.len() > MAX_SOURCE_BYTES {
+            return Err(IpcError {
+                code: ErrorCode::TooLarge,
+                message: format!("larger than {MAX_SOURCE_BYTES} bytes"),
+            });
+        }
+        self.with_document(doc, |document| {
+            let permissions = document.info.permissions;
+            if !(permissions.assemble || permissions.modify) {
+                return Err(not_allowed());
+            }
+            let current_pages = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+            if current_pages.saturating_add(pages) > MAX_PAGE_COUNT {
+                return Err(IpcError {
+                    code: ErrorCode::LimitExceeded,
+                    message: format!("a document has at most {MAX_PAGE_COUNT} pages"),
+                });
+            }
+            if !document.history.has_room() {
+                return Err(IpcError {
+                    code: ErrorCode::LimitExceeded,
+                    message: "too many unsaved changes: save first".to_owned(),
+                });
+            }
+            let source = document
+                .sources
+                .add(
+                    Source {
+                        bytes,
+                        pages,
+                        security: SecurityReport {
+                            findings: Vec::new(),
+                            scan_complete: true,
+                            remote_addresses: Vec::new(),
+                        },
+                        text_boxes: Vec::new(),
+                    },
+                    document.history.all(),
+                )
+                .map_err(|SourcesFull| IpcError {
+                    code: ErrorCode::LimitExceeded,
+                    message: "too many files in the unsaved changes: save first".to_owned(),
+                })?;
+            Ok(PagesSource {
+                source,
+                pages,
+                has_layers: false,
+            })
+        })
     }
 
     /// The signatures of `doc` as its file has them (B2-14, ADR 0014), verified offline by the

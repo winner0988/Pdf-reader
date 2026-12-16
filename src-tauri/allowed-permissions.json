@@ -134,6 +134,7 @@
     { "id": "allow-scan-rotate-page", "reason": "B7-07, #689, ADR 0031: rotate one scanned page by id in the active scan session" },
     { "id": "allow-scan-move-page", "reason": "B7-07, #689, ADR 0031: reorder one scanned page by id in the active scan session" },
     { "id": "allow-scan-create-pdf", "reason": "B7-07, #689, ADR 0031: save assembled scanned pages as a new PDF via the main process save dialog and dedicated sandboxed worker, then open in a new tab; paths stay in the main process" },
+    { "id": "allow-scan-prepare-insert", "reason": "B7-07, #689, ADR 0031: assemble scanned pages in the dedicated sandboxed worker and attach the clean PDF as an in-memory source of an open document by document id for Edit::InsertPages; no paths" },
     { "id": "allow-scan-close-session", "reason": "B7-07, #689, ADR 0031: cancel any active scan, discard all scanned pages, and terminate the dedicated scan worker; no arguments" }
   ]
 }

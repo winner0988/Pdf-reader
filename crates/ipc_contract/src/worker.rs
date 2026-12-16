@@ -1817,6 +1817,12 @@ pub enum WorkerRequest {
         request: RequestId,
         file: FileHandle,
     },
+    /// Assembles the scan output document into in-memory PDF bytes (<= `MAX_SOURCE_BYTES`) without
+    /// `/Info` or metadata, and drops the in-progress document (B7-07, #689, ADR 0031).
+    /// Answered by `ScanSourceBuilt`.
+    ScanBuildSource {
+        request: RequestId,
+    },
     /// Parses untrusted XFDF bytes against `doc`'s current page geometries without modifying the
     /// document (B5-10, #447, ADR 0033). Answered by `XfdfParsed`.
     ParseXfdf {
@@ -2138,6 +2144,13 @@ pub enum WorkerResponse {
     ScanPdfWritten {
         request: RequestId,
         bytes: u64,
+        pages: u32,
+    },
+    /// `ScanBuildSource` is done: clean scanned PDF bytes (<= `MAX_SOURCE_BYTES`) ready for
+    /// insertion into an open document (B7-07, #689, ADR 0031).
+    ScanSourceBuilt {
+        request: RequestId,
+        bytes: Vec<u8>,
         pages: u32,
     },
     /// The answer to `ParseXfdf` (B5-10, #447, ADR 0033).

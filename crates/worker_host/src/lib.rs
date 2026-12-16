@@ -824,6 +824,14 @@ impl WorkerHost {
         })
     }
 
+    /// Assembles the scanned PDF into in-memory bytes (<= `MAX_SOURCE_BYTES`) ready for
+    /// insertion into an open document (B7-07, #689, ADR 0031). Returns `ScanSourceBuilt`.
+    pub fn scan_build_source(&mut self) -> Result<WorkerResponse, HostError> {
+        self.request_within(SAVE_TIMEOUT, |request| WorkerRequest::ScanBuildSource {
+            request,
+        })
+    }
+
     /// Sends a request built by `make` (which receives a fresh request id) and returns the
     /// validated response. Worker-reported errors come back as [`HostError::Worker`].
     pub fn request(
@@ -1045,6 +1053,7 @@ fn response_request(response: &WorkerResponse) -> Option<RequestId> {
         | WorkerResponse::ScanPageAdded { request, .. }
         | WorkerResponse::ScanPageAppended { request, .. }
         | WorkerResponse::ScanPdfWritten { request, .. }
+        | WorkerResponse::ScanSourceBuilt { request, .. }
         | WorkerResponse::XfdfParsed { request, .. } => Some(*request),
         WorkerResponse::Error { request, .. } => *request,
     }
@@ -1191,6 +1200,9 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         }
         WorkerRequest::ScanWritePdf { .. } => {
             matches!(response, WorkerResponse::ScanPdfWritten { .. })
+        }
+        WorkerRequest::ScanBuildSource { .. } => {
+            matches!(response, WorkerResponse::ScanSourceBuilt { .. })
         }
         WorkerRequest::ParseXfdf { .. } => {
             matches!(response, WorkerResponse::XfdfParsed { .. })

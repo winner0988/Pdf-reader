@@ -1110,6 +1110,20 @@ impl Validate for WorkerResponse {
                 }
                 Ok(())
             }
+            WorkerResponse::ScanSourceBuilt { bytes, pages, .. } => {
+                if bytes.is_empty() || !bytes.starts_with(b"%PDF-") {
+                    return Err(ValidationError::OutOfRange {
+                        what: "scanned source pdf",
+                    });
+                }
+                check_count("scanned source bytes", bytes.len(), MAX_SOURCE_BYTES as u32)?;
+                if *pages == 0 || *pages as usize > MAX_SCAN_PAGES {
+                    return Err(ValidationError::OutOfRange {
+                        what: "scanned page count",
+                    });
+                }
+                Ok(())
+            }
             WorkerResponse::XfdfParsed { outcome, .. } => outcome.validate(),
             WorkerResponse::Error { error, .. } => error.validate(),
         }

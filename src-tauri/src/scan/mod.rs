@@ -24,17 +24,18 @@ use std::time::{Duration, Instant};
 
 use ipc_contract::limits::{
     MAX_DOCUMENT_BYTES, MAX_SCAN_BUFFER_BYTES, MAX_SCAN_PAGE_BYTES, MAX_SCAN_PAGES,
-    SCAN_PAGE_TIMEOUT_SECS,
+    MAX_SOURCE_BYTES, SCAN_PAGE_TIMEOUT_SECS,
 };
 use ipc_contract::types::{
-    ErrorCode, IpcError, Rotation, ScanCreateResult, ScanDevice, ScanErrorKind, ScanEvent,
-    ScanListResult, ScanPageId, ScanPageInfo, ScanPageMoveArgs, ScanPageRemoveArgs,
-    ScanPageRotateArgs, ScanSource, ScanStartArgs,
+    DocumentId, ErrorCode, IpcError, PagesSource, Rotation, ScanCreateResult, ScanDevice,
+    ScanErrorKind, ScanEvent, ScanListResult, ScanPageId, ScanPageInfo, ScanPageMoveArgs,
+    ScanPageRemoveArgs, ScanPageRotateArgs, ScanSource, ScanStartArgs,
 };
 use ipc_contract::validate::Validate;
-use ipc_contract::worker::WorkerResponse;
+use ipc_contract::worker::{WorkerErrorCode, WorkerResponse};
 use worker_host::{HostConfig, HostError, WorkerHost};
 
+use crate::documents::Documents;
 use crate::saving::{self, Temporary};
 
 /// Shared atomic byte budget tracking unreleased raw scanned image bytes in the main process
@@ -214,6 +215,7 @@ pub struct ScanManager {
     backend: Arc<dyn ScanBackend>,
     worker_path: PathBuf,
     max_page_bytes: usize,
+    max_source_bytes: usize,
     page_timeout: Duration,
     budget: Arc<BufferBudget>,
     session: Mutex<Option<ScanSession>>,
@@ -244,12 +246,19 @@ impl ScanManager {
             backend,
             worker_path,
             max_page_bytes,
+            max_source_bytes: MAX_SOURCE_BYTES,
             page_timeout,
             budget: Arc::new(BufferBudget::new(max_buffer_bytes)),
             session: Mutex::new(None),
             active_scan: Mutex::new(None),
             busy_devices: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_max_source_bytes(mut self, max_source_bytes: usize) -> Self {
+        self.max_source_bytes = max_source_bytes;
+        self
     }
 
     /// Lists available WIA scanners, marking any device whose previous transfer is still draining.
@@ -668,26 +677,7 @@ impl ScanManager {
         }
 
         let mut temporary = Temporary::new(destination)?;
-        for (idx, page) in session.pages.iter().enumerate() {
-            match session
-                .host
-                .scan_append_page(idx == 0, page.pdf_bytes.clone(), page.rotation)
-            {
-                Ok(WorkerResponse::ScanPageAppended { .. }) => {}
-                Ok(_) => {
-                    return Err(IpcError {
-                        code: ErrorCode::ProtocolViolation,
-                        message: "unexpected worker response to ScanAppendPage".to_owned(),
-                    });
-                }
-                Err(error) => {
-                    return Err(IpcError {
-                        code: error.code(),
-                        message: error.to_string(),
-                    });
-                }
-            }
-        }
+        append_all_pages(session)?;
 
         let (bytes, pages) = match session.host.scan_write_pdf(temporary.file()) {
             Ok(WorkerResponse::ScanPdfWritten { bytes, pages, .. }) => (bytes, pages),
@@ -710,6 +700,75 @@ impl ScanManager {
         // Success: drop the session, freeing all kept page bytes and terminating the scan worker.
         *guard = None;
         Ok(ScanCreateResult { pages })
+    }
+
+    /// Assembles all kept scanned pages in their current order and rotations using the dedicated
+    /// scan worker (sharing the same page-assembly path as [`Self::create_pdf`]) and registers the
+    /// resulting clean PDF as a pages source of `doc` for `Edit::InsertPages` (B7-07, #689,
+    /// ADR 0031).
+    ///
+    /// If the assembled PDF exceeds `MAX_SOURCE_BYTES` (64 MiB) or `doc`'s kept sources would
+    /// exceed `MAX_SOURCES_BYTES` (128 MiB) / `MAX_SOURCES`, the error is returned and all scanned
+    /// pages remain in the session so the user can remove some and try again. On success, the scan
+    /// session and its dedicated worker are released immediately.
+    pub fn prepare_insert_into(
+        &self,
+        documents: &Documents,
+        doc: DocumentId,
+    ) -> Result<PagesSource, IpcError> {
+        documents.check_can_insert_pages(doc)?;
+        self.ensure_not_scanning()?;
+
+        let mut guard = self.lock_session();
+        let Some(session) = guard.as_mut() else {
+            return Err(invalid_argument("no active scan session"));
+        };
+        if session.pages.is_empty() {
+            return Err(invalid_argument("no scanned pages"));
+        }
+        let expected_pages = session.pages.len();
+
+        append_all_pages(session)?;
+
+        let (bytes, pages) = match session.host.scan_build_source() {
+            Ok(WorkerResponse::ScanSourceBuilt { bytes, pages, .. }) => (bytes, pages),
+            Ok(_) => {
+                return Err(IpcError {
+                    code: ErrorCode::ProtocolViolation,
+                    message: "unexpected worker response to ScanBuildSource".to_owned(),
+                });
+            }
+            Err(HostError::Worker(err)) if err.code == WorkerErrorCode::LimitExceeded => {
+                return Err(IpcError {
+                    code: ErrorCode::TooLarge,
+                    message: format!("larger than {} bytes", self.max_source_bytes),
+                });
+            }
+            Err(error) => {
+                return Err(IpcError {
+                    code: error.code(),
+                    message: error.to_string(),
+                });
+            }
+        };
+
+        if pages as usize != expected_pages {
+            return Err(IpcError {
+                code: ErrorCode::ProtocolViolation,
+                message: "scanned page count mismatch".to_owned(),
+            });
+        }
+        if bytes.len() > self.max_source_bytes {
+            return Err(IpcError {
+                code: ErrorCode::TooLarge,
+                message: format!("larger than {} bytes", self.max_source_bytes),
+            });
+        }
+
+        let source = documents.add_scanned_pages_source(doc, bytes, pages)?;
+        // Success: drop the session, freeing all kept page bytes and terminating the scan worker.
+        *guard = None;
+        Ok(source)
     }
 
     /// Cancels any active scan, discards every scanned page, and terminates the dedicated worker.
@@ -755,6 +814,30 @@ impl ScanManager {
     fn raw_buffer_used(&self) -> usize {
         self.budget.used()
     }
+}
+
+fn append_all_pages(session: &mut ScanSession) -> Result<(), IpcError> {
+    for (idx, page) in session.pages.iter().enumerate() {
+        match session
+            .host
+            .scan_append_page(idx == 0, page.pdf_bytes.clone(), page.rotation)
+        {
+            Ok(WorkerResponse::ScanPageAppended { .. }) => {}
+            Ok(_) => {
+                return Err(IpcError {
+                    code: ErrorCode::ProtocolViolation,
+                    message: "unexpected worker response to ScanAppendPage".to_owned(),
+                });
+            }
+            Err(error) => {
+                return Err(IpcError {
+                    code: error.code(),
+                    message: error.to_string(),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn invalid_argument(message: &str) -> IpcError {
