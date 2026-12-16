@@ -12,7 +12,7 @@ use ipc_contract::frame::{self, FrameError};
 use ipc_contract::limits::{
     MAX_CREATE_SOURCES, MAX_DOCUMENT_BYTES, MAX_ERROR_MESSAGE_BYTES, MAX_LINKS_PER_PAGE,
     MAX_MERGE_SOURCES, MAX_OCR_PAGE_MILLIS, MAX_OUTLINE_DEPTH, MAX_OUTLINE_ITEMS, MAX_PAGE_COUNT,
-    MAX_PAGE_SIDE_PT, MAX_PAGE_TEXT_CHARS, MAX_SCAN_PAGE_BYTES, MAX_SEARCH_HITS, MAX_SOURCE_BYTES,
+    MAX_PAGE_BLOCKS, MAX_PAGE_SIDE_PT, MAX_PAGE_TEXT_CHARS, MAX_SCAN_PAGE_BYTES, MAX_SEARCH_HITS, MAX_SOURCE_BYTES,
     MAX_SOURCE_TEXT_BOXES, MAX_SOURCES_BYTES, MAX_STAMP_PNG_BYTES, MAX_STAMP_SOURCE_BYTES,
     MAX_TEXT_BYTES, MAX_UNDO_EDITS,
 };
@@ -247,6 +247,30 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     Ok(annotations) => WorkerResponse::AnnotationExport {
                         request,
                         annotations,
+                    },
+                    Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                },
+            }),
+            WorkerRequest::GetPageBlocks {
+                request,
+                doc,
+                page_index,
+            } => Some(match documents.get(&doc) {
+                None => error(
+                    request,
+                    WorkerErrorCode::UnknownDocument,
+                    "unknown document",
+                ),
+                Some(document) => match document.page_blocks(
+                    page_index,
+                    MAX_PAGE_BLOCKS as usize,
+                    MAX_PAGE_TEXT_CHARS as usize,
+                ) {
+                    Ok(found) => WorkerResponse::PageBlocks {
+                        request,
+                        page_index,
+                        blocks: found.blocks,
+                        truncated: found.truncated,
                     },
                     Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
                 },

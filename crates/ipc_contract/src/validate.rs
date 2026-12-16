@@ -38,7 +38,8 @@ use crate::types::{
 };
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedTextStyle,
-    InsertedTextBox, InspectedFont, OcrOutcome, OpenedDocument, ParsedXfdf, ParsedXfdfAnnotation,
+    InsertedTextBox, InspectedFont, OcrOutcome, OpenedDocument, PageBlock, ParsedXfdf,
+    ParsedXfdfAnnotation,
     ParsedXfdfOutcome, PreparedTextBoxModel, PreparedXfdfAnnotation, Raster, SourceTextBox,
     TextBoxModel, WorkerAttachment, WorkerDocumentProperties, WorkerError, WorkerErrorCode,
     WorkerPageMarks, WorkerPageNumberFormat, WorkerResponse,
@@ -444,6 +445,52 @@ impl Validate for PageText {
             check_count("page text characters", chars, MAX_PAGE_TEXT_CHARS)?;
         }
         Ok(())
+    }
+}
+
+impl Validate for PageBlock {
+    fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            PageBlock::Text {
+                bounds,
+                text,
+                lines,
+                size,
+                size_chars,
+                ..
+            } => {
+                bounds.validate()?;
+                if text.is_empty() || text.trim() != text {
+                    return Err(ValidationError::Invalid {
+                        what: "page block text",
+                        reason: "empty or with spaces at an end",
+                    });
+                }
+                if !is_clean_copy_text(text) {
+                    return Err(ValidationError::Invalid {
+                        what: "page block text",
+                        reason: "contains control or invisible formatting characters",
+                    });
+                }
+                // Lines and sizes count only the letters that are not spaces.
+                let letters = text.chars().filter(|c| *c != ' ').count();
+                if *lines == 0 || *lines as usize > letters {
+                    return Err(ValidationError::Invalid {
+                        what: "page block lines",
+                        reason: "none, or more than its letters",
+                    });
+                }
+                check_text_size("page block size", *size)?;
+                if *size_chars == 0 || *size_chars as usize > letters {
+                    return Err(ValidationError::Invalid {
+                        what: "page block size",
+                        reason: "has no letters, or more than the block",
+                    });
+                }
+                Ok(())
+            }
+            PageBlock::Image { bounds } => bounds.validate(),
+        }
     }
 }
 
@@ -1142,6 +1189,18 @@ impl Validate for WorkerResponse {
                 Ok(())
             }
             WorkerResponse::XfdfParsed { outcome, .. } => outcome.validate(),
+            WorkerResponse::PageBlocks { blocks, .. } => {
+                check_count("page blocks", blocks.len(), MAX_PAGE_BLOCKS)?;
+                let mut chars = 0usize;
+                for block in blocks {
+                    block.validate()?;
+                    if let PageBlock::Text { text, .. } = block {
+                        chars += text.chars().count();
+                        check_count("page block characters", chars, MAX_PAGE_TEXT_CHARS)?;
+                    }
+                }
+                Ok(())
+            }
             WorkerResponse::Error { error, .. } => error.validate(),
         }
     }

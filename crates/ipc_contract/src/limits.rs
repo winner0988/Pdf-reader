@@ -109,6 +109,11 @@ pub const MAX_QUADS_PER_HIT: u32 = 64;
 /// has a few thousand; a page with more is cut off and flagged.
 pub const MAX_PAGE_TEXT_CHARS: u32 = 100_000;
 
+/// Most blocks of one page sent for a Markdown export (ADR 0040, #855); their text together is
+/// capped at `MAX_PAGE_TEXT_CHARS`. A page of a book has a few dozen; a page with more is cut off
+/// and flagged.
+pub const MAX_PAGE_BLOCKS: u32 = 2_000;
+
 /// Maximum length of an error message or detail string (UTF-8 bytes).
 pub const MAX_ERROR_MESSAGE_BYTES: u32 = 1_024;
 

@@ -24,6 +24,29 @@ use crate::types::{
     XfdfRefusalReason, XfdfSkipCounts, format_bates_value, resolve_marked_pages,
 };
 
+/// A block of a page, in the order MuPDF reads them, as the Markdown export takes it (ADR 0040,
+/// #855). Its number is where it is in the list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PageBlock {
+    Text {
+        bounds: Rect,
+        /// Its lines joined as the Word export joins them (a space between two lines, but not
+        /// between Chinese letters nor after a hyphen that breaks a word), each character as it is
+        /// copied (`crate::text::copy_text_char`), no spaces at either end; never empty.
+        text: String,
+        /// How many lines of the page it has.
+        lines: u32,
+        /// The size in points that most of its characters have.
+        size: f32,
+        /// How many of its characters have that size.
+        size_chars: u32,
+        /// Whether most of its characters are bold.
+        bold: bool,
+    },
+    /// A picture: only where it is.
+    Image { bounds: Rect },
+}
+
 /// An attachment of a document as reported by the worker (B3-20, ADR 0025).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerAttachment {
@@ -1897,6 +1920,14 @@ pub enum WorkerRequest {
         doc: DocumentId,
         bytes: Vec<u8>,
     },
+    /// The blocks of one page for a Markdown export (ADR 0040, #855): its text and pictures in
+    /// the order MuPDF reads them, as the Word export takes them; at most `MAX_PAGE_BLOCKS`
+    /// blocks and `MAX_PAGE_TEXT_CHARS` characters. Answered by `PageBlocks`.
+    GetPageBlocks {
+        request: RequestId,
+        doc: DocumentId,
+        page_index: u32,
+    },
     Shutdown,
 }
 
@@ -2224,6 +2255,14 @@ pub enum WorkerResponse {
     XfdfParsed {
         request: RequestId,
         outcome: ParsedXfdfOutcome,
+    },
+    /// The answer to `GetPageBlocks` (ADR 0040, #855).
+    PageBlocks {
+        request: RequestId,
+        page_index: u32,
+        blocks: Vec<PageBlock>,
+        /// The page had more blocks or characters than the limits; the rest was left out.
+        truncated: bool,
     },
     Error {
         request: Option<RequestId>,

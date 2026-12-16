@@ -480,7 +480,7 @@ impl PdfDocument {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use mupdf::pdf::{InsertImageOptions, PageImageSource, PdfDocument as MuPdfDocument};
     use mupdf::{Colorspace, Pixmap, Rect};
 
@@ -496,7 +496,7 @@ mod tests {
 
     /// A PDF whose pages are `(width, height, content stream)`, with the four fonts F1 (Helvetica),
     /// F2 (Helvetica-Bold), F3 (Helvetica-Oblique) and F4 (Courier) to use in them.
-    fn pdf_of(pages: &[(u32, u32, &str)]) -> Vec<u8> {
+    pub(in crate::engine) fn pdf_of(pages: &[(u32, u32, &str)]) -> Vec<u8> {
         let kids: Vec<String> = (0..pages.len())
             .map(|k| format!("{} 0 R", 7 + 2 * k))
             .collect();
