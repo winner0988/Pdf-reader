@@ -2814,6 +2814,20 @@ pub async fn scan_create_pdf(
     Ok(Some(created))
 }
 
+/// Assembles all scanned pages via the dedicated sandboxed scan worker and registers the clean PDF
+/// as a pages source of `doc`, returning a `SourceId` for `Edit::InsertPages` (B7-07, #689,
+/// ADR 0031). Never takes file paths. If the assembled PDF exceeds `MAX_SOURCE_BYTES` or `doc`'s
+/// kept sources exceed `MAX_SOURCES_BYTES`, returns an error while keeping the scanned pages in
+/// the session so the user can remove some and try again.
+#[tauri::command]
+pub async fn scan_prepare_insert(app: AppHandle, doc: DocumentId) -> Result<PagesSource, IpcError> {
+    blocking(move || {
+        app.state::<ScanManager>()
+            .prepare_insert_into(&app.state::<Documents>(), doc)
+    })
+    .await
+}
+
 /// Cancels any active scan, discards all scanned pages, and terminates the dedicated scan worker
 /// (B7-07, #689, ADR 0031).
 #[tauri::command]

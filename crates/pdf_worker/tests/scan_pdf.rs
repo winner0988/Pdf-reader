@@ -381,3 +381,65 @@ fn corrupt_and_oversized_images_fail_and_worker_keeps_serving() {
         .expect("worker still alive after empty write error");
     assert!(matches!(resp, WorkerResponse::ScanPageAdded { .. }));
 }
+
+#[test]
+fn scan_build_source_produces_clean_in_memory_pdf_and_rejects_empty_assembly() {
+    let mut worker = host();
+
+    // Calling ScanBuildSource before ScanAppendPage fails cleanly and leaves the worker alive.
+    let err = worker
+        .scan_build_source()
+        .expect_err("building source with 0 pages must fail");
+    assert_eq!(err.code(), ErrorCode::InvalidArgument);
+
+    let first = worker
+        .scan_add_page(read_corpus("images/scan-a4-300dpi-exif.jpg"), None)
+        .expect("scan_add_page 1");
+    let WorkerResponse::ScanPageAdded {
+        pdf_bytes: page1, ..
+    } = first
+    else {
+        panic!("unexpected response: {first:?}");
+    };
+
+    let second = worker
+        .scan_add_page(read_corpus("images/scan-1bpp-300dpi.bmp"), None)
+        .expect("scan_add_page 2");
+    let WorkerResponse::ScanPageAdded {
+        pdf_bytes: page2, ..
+    } = second
+    else {
+        panic!("unexpected response: {second:?}");
+    };
+
+    worker
+        .scan_append_page(true, page1, Rotation::None)
+        .expect("append 1");
+    worker
+        .scan_append_page(false, page2, Rotation::Cw90)
+        .expect("append 2");
+
+    let built = worker.scan_build_source().expect("scan_build_source");
+    let WorkerResponse::ScanSourceBuilt { bytes, pages, .. } = built else {
+        panic!("unexpected response: {built:?}");
+    };
+    assert_eq!(pages, 2);
+    assert!(bytes.starts_with(b"%PDF-"));
+    assert_clean_pdf(&bytes, "in-memory scan source PDF");
+
+    // Write out to verify with qpdf and reopen in the worker.
+    let out_path = temp_path("scan-source.pdf");
+    std::fs::write(&out_path, &bytes).expect("write source bytes");
+    common::check_qpdf(&out_path);
+    let (_doc, opened) = worker.open(&out_path).expect("reopen source pdf");
+    let WorkerResponse::Opened { document, .. } = opened else {
+        panic!("unexpected open response: {opened:?}");
+    };
+    assert_eq!(document.pages.len(), 2);
+    assert_near(document.pages[0].width_pt, 595.2, 1.5, "page 0 width");
+    assert_near(document.pages[0].height_pt, 841.0, 1.5, "page 0 height");
+    // Page 1 (144x204 pt) rotated 90 deg -> 204x144 pt.
+    assert_near(document.pages[1].width_pt, 204.0, 1.5, "page 1 width");
+    assert_near(document.pages[1].height_pt, 144.0, 1.5, "page 1 height");
+    std::fs::remove_file(&out_path).ok();
+}

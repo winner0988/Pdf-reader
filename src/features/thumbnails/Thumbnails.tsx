@@ -76,6 +76,11 @@ export type PageEditing = {
    */
   insertFrom?: (at: number) => Promise<number | null>;
   /**
+   * Scans pages from a WIA scanner and inserts them into the document from page `at` (0-based) on
+   * (B7-07, #689, ADR 0031). Resolves how many pages came in; `null` if canceled.
+   */
+  insertFromScanner?: (at: number) => Promise<number | null>;
+  /**
    * Replaces the contiguous range of `count` pages starting at `first` (0-based) with the chosen
    * pages of another file (B6-05). Resolves how many pages came in; `null` if canceled.
    */
@@ -275,6 +280,23 @@ export function Thumbnails({
       (inserted) => {
         setBusy(false);
         // The pages that came in are the ones selected, as for a blank page.
+        if (inserted) setSelection({ pages: Array.from({ length: inserted }, (_, index) => at + index), anchor: at });
+      },
+      (error: unknown) => {
+        setBusy(false);
+        setMessage(insertFailureMessage(error));
+      },
+    );
+  };
+
+  /** Scans pages from a WIA scanner and inserts them from page `at` on (B7-07, #689). */
+  const takeScannedPages = (at: number) => {
+    if (!editing?.insertFromScanner || !canEdit) return;
+    setBusy(true);
+    setMessage(null);
+    editing.insertFromScanner(at).then(
+      (inserted) => {
+        setBusy(false);
         if (inserted) setSelection({ pages: Array.from({ length: inserted }, (_, index) => at + index), anchor: at });
       },
       (error: unknown) => {
@@ -557,6 +579,14 @@ export function Thumbnails({
                       {t.insertFileAfter}
                     </ContextMenuItem>
                   </>
+                )}
+                {editing.insertFromScanner && (
+                  <ContextMenuItem
+                    disabled={!canEdit || selected.length === 0}
+                    onClick={() => takeScannedPages(selected.at(-1)! + 1)}
+                  >
+                    {t.insertFromScanner}
+                  </ContextMenuItem>
                 )}
                 {editing.replace && (
                   <ContextMenuItem

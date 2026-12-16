@@ -100,4 +100,52 @@ test.describe("create a PDF from a scanner", () => {
     await dialog.getByRole("button", { name: t.cancel }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
   });
+
+  test("opens from the thumbnail panel to insert pages, reports no scanner, supports keyboard navigation, and passes axe", async ({
+    launch,
+  }) => {
+    const page = await launch(corpus("benign/multi-page-10.pdf"));
+    await expect(page.getByRole("img", { name: strings.canvas.page(1) }).first()).toHaveAttribute(
+      "data-state",
+      "ready",
+    );
+
+    // Open the Thumbnails tab in the sidebar, right-click page 1, and choose "Insert pages from scanner…"
+    await page.getByRole("tab", { name: strings.sidebar.thumbnailsTab }).click();
+    const firstThumb = page.getByRole("option", { name: strings.canvas.page(1) });
+    await expect(firstThumb).toBeVisible();
+    await firstThumb.click({ button: "right" });
+    await page
+      .getByRole("menuitem", { name: new RegExp(`^${strings.pages.insertFromScanner}`) })
+      .click();
+
+    const dialog = page.getByRole("dialog", { name: t.insertTitle });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText(t.noDevicesTitle);
+    await expect(dialog).toContainText(t.noDevicesDetail);
+    await expect(dialog.getByRole("button", { name: t.scan })).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: t.insert })).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: t.createPdf })).toHaveCount(0);
+
+    // Keyboard: activate Refresh button and keep focus inside the dialog.
+    const refreshBtn = dialog.getByRole("button", { name: t.refresh });
+    await expect(refreshBtn).toBeEnabled();
+    await refreshBtn.focus();
+    await page.keyboard.press("Enter");
+    await expect(refreshBtn).toBeEnabled();
+    await expect(dialog).toContainText(t.noDevicesTitle);
+
+    // Run axe-core in both light and dark themes.
+    for (const theme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: theme });
+      await expect(page.locator("html"), theme).toHaveClass(
+        theme === "dark" ? /\bdark\b/ : /^(?!.*\bdark\b)/,
+      );
+      expect(await axeProblems(page), theme).toEqual([]);
+    }
+
+    // Keyboard: Escape closes the dialog cleanly.
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
 });

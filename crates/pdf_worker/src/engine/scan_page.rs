@@ -16,8 +16,8 @@ use std::borrow::Cow;
 use std::io::Write;
 
 use ipc_contract::limits::{
-    MAX_SCAN_DPI, MAX_SCAN_PAGE_BYTES, MAX_SCAN_PAGES, MAX_SCAN_THUMBNAIL_PNG_BYTES,
-    MAX_SCAN_THUMBNAIL_SIDE_PX, MIN_SCAN_DPI,
+    MAX_DOCUMENT_BYTES, MAX_SCAN_DPI, MAX_SCAN_PAGE_BYTES, MAX_SCAN_PAGES,
+    MAX_SCAN_THUMBNAIL_PNG_BYTES, MAX_SCAN_THUMBNAIL_SIDE_PX, MAX_SOURCE_BYTES, MIN_SCAN_DPI,
 };
 use ipc_contract::types::Rotation;
 use mupdf::pdf::{
@@ -26,7 +26,7 @@ use mupdf::pdf::{
 };
 use mupdf::{Colorspace, Document, Image, ImageFormat, Matrix, Rect, Size};
 
-use super::{Created, EngineError, write_limited};
+use super::{Created, EngineError, write_at_most, write_limited};
 use crate::jpeg;
 
 /// Same 64-megapixel ceiling as `create.rs` (A4 at 600 dpi is ~34.8 MP, well within 64 MP).
@@ -310,6 +310,18 @@ impl ScanPdfAssembler {
 
     /// Writes the assembled PDF to `out` without `/Info` or `/Producer`.
     pub fn finish(self, out: &mut impl Write) -> Result<Created, EngineError> {
+        self.finish_with_limit(out, MAX_DOCUMENT_BYTES)
+    }
+
+    /// Assembles the scanned pages into in-memory PDF bytes capped at `MAX_SOURCE_BYTES` (64 MiB),
+    /// without `/Info` or `/Producer`, for insertion into an open document (B7-07, #689, ADR 0031).
+    pub fn finish_source(self) -> Result<(Vec<u8>, u32), EngineError> {
+        let mut bytes = Vec::new();
+        let created = self.finish_with_limit(&mut bytes, MAX_SOURCE_BYTES as u64)?;
+        Ok((bytes, created.pages))
+    }
+
+    fn finish_with_limit(self, out: &mut impl Write, limit: u64) -> Result<Created, EngineError> {
         let pdf = self
             .pdf
             .ok_or(EngineError::InvalidEdit("no scanned pages to write"))?;
@@ -319,7 +331,7 @@ impl ScanPdfAssembler {
         options.set_compress(true);
         options.set_compress_images(true);
         options.set_compress_fonts(true);
-        let bytes = write_limited(&pdf, out, options)?;
+        let bytes = write_at_most(&pdf, out, options, limit)?;
         Ok(Created {
             bytes,
             pages: self.pages,

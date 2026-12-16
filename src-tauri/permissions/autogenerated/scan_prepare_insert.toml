@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-scan-prepare-insert"
+description = "Enables the scan_prepare_insert command without any pre-configured scope."
+commands.allow = ["scan_prepare_insert"]
+
+[[permission]]
+identifier = "deny-scan-prepare-insert"
+description = "Denies the scan_prepare_insert command without any pre-configured scope."
+commands.deny = ["scan_prepare_insert"]

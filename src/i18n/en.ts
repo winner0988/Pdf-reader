@@ -214,6 +214,7 @@ export const strings: Strings = {
     insertAfter: "Insert blank page after",
     insertFileBefore: "Insert pages from another file before…",
     insertFileAfter: "Insert pages from another file after…",
+    insertFromScanner: "Insert pages from scanner…",
     replacePages: "Replace pages…",
     replaceOnlyContiguous: "Can only replace contiguous pages: please select adjacent pages.",
     sourceNotAllowed: "The author of this file does not permit extracting its pages.",
@@ -1173,6 +1174,9 @@ export const strings: Strings = {
     title: "Create PDF from Scanner",
     description:
       "Scan paper pages through Windows WIA into a new PDF. Images stay in memory and are decoded only in an isolated process without temporary files.",
+    insertTitle: "Insert Pages from Scanner",
+    insertDescription:
+      "Scan paper pages through Windows WIA and insert them into the open document. Images stay in memory and are decoded only in an isolated process without temporary files.",
     device: "Scanner",
     refresh: "Refresh",
     refreshing: "Searching for scanners…",
@@ -1209,6 +1213,8 @@ export const strings: Strings = {
     } as Record<ScanPaperSize, string>,
     limitsNote: (maxPages: number) =>
       `Up to 64 MiB per page and ${maxPages} pages per session; resolution and color combinations exceeding the limit are hidden.`,
+    insertLimitsNote: (maxPages: number) =>
+      `Up to 64 MiB per page, ${maxPages} pages per session, and 64 MiB per insert (128 MiB total for unsaved inserted sources); resolution and color combinations exceeding the limit are hidden.`,
     scan: "Scan",
     scanAnother: "Scan Another Page",
     scanMore: "Scan More",
@@ -1234,11 +1240,21 @@ export const strings: Strings = {
     removedAnnounce: (n: number) => `Deleted page ${n}.`,
     createPdf: "Create PDF…",
     creating: "Creating PDF…",
+    insert: "Insert",
+    inserting: "Inserting pages…",
     cancel: "Cancel",
     done: (pages: number) => `Created a ${pages}-page PDF from the scanner.`,
+    insertedDone: (pages: number) =>
+      pages === 1 ? "Inserted 1 page from the scanner." : `Inserted ${pages} pages from the scanner.`,
     pageFailedMessage: (page: number) =>
       `Could not read the image for page ${page}; other pages are unaffected.`,
     createFailed: "Could not create PDF. Please try again.",
+    insertTooLarge:
+      "Scanned pages exceed the 64 MiB per-insert limit. Remove some pages and insert in smaller batches.",
+    insertSourcesFull:
+      "Unsaved inserted sources in this document have reached the 128 MiB limit or page limit. Remove some pages to insert in smaller batches, or save the document first.",
+    insertNotAllowed: "The author of this document does not allow inserting or assembling pages.",
+    insertFailed: "Could not insert the scanned pages into the document. Please try again.",
     errors: {
       noDevices: "No scanners found.",
       serviceUnavailable:
@@ -2235,6 +2251,7 @@ export const strings: Strings = {
     noHistory: "No history to navigate",
     noSelection: "Select text first",
     insertFileAfterCurrent: "Insert pages from another file after current page…",
+    insertScanAfterCurrent: "Insert pages from scanner after current page…",
     replaceCurrentPage: "Replace current page with pages from another file…",
     aliases: {
       open: ["open", "open file"],
@@ -2289,6 +2306,7 @@ export const strings: Strings = {
       flatten: ["flatten form", "flatten fields"],
       resetForm: ["clear form", "reset form", "reset fields", "clear fields"],
       insertFileAfterCurrent: ["insert pages", "merge", "append file"],
+      insertScanAfterCurrent: ["scan", "scanner", "insert from scanner", "insert scanned pages", "wia"],
       replaceCurrentPage: ["replace pages", "replace page"],
       export: ["export", "export text", "export pages"],
       exportAnnotations: ["export annotations", "annotation summary", "summary report"],

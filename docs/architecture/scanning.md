@@ -1,12 +1,13 @@
-# 從掃描器建立 PDF（B7-07）
+# 從掃描器建立 PDF 與插入頁面（B7-07）
 
-工作卡 [#689](https://github.com/winner0988/Pdf-reader/issues/689)；規格見 [ADR 0031](../adr/0031-scanning.md)（已接受）；實機驗證記錄見 [#688](https://github.com/winner0988/Pdf-reader/issues/688) 與 POC PR #758。本階段實作「從掃描器建立 PDF」；「從掃描器插入頁面」為下一個 PR。
+工作卡 [#689](https://github.com/winner0988/Pdf-reader/issues/689)；規格見 [ADR 0031](../adr/0031-scanning.md)（已接受）；實機驗證記錄見 [#688](https://github.com/winner0988/Pdf-reader/issues/688) 與 POC PR #758。包含「從掃描器建立 PDF」（PR #861）與「從掃描器插入頁面」兩個入口。
 
 ## 範圍
 
 - 透過 Windows 內建的 **WIA 2.0**（`IWiaDevMgr2`、`IWiaItem2`、`IWiaTransfer`）與本機或系統已安裝的掃描器溝通，不下載或打包第三方掃描元件，也不使用 TWAIN。
 - 掃描器驅動程式提供的影像位元組視為**不可信輸入**，一律送往**這次掃描專用的沙盒 `pdf_worker`** 解碼、清除中繼資料、產生縮圖與組裝 PDF；前端與主行程皆不解碼影像像素。
-- 掃描完成後由主行程顯示 Windows 另存對話框（路徑不傳給前端，ADR 0008），透過寫入暫存檔後改名的方式產出新 PDF，並於新分頁開啟。
+- **建立 PDF**：掃描完成後由主行程顯示 Windows 另存對話框（路徑不傳給前端，ADR 0008），透過寫入暫存檔後改名的方式產出新 PDF，並於新分頁開啟。
+- **插入目前的文件**：從縮圖面板右鍵選單「從掃描器插入頁面…」（或命令面板）開啟同一個 `ScanDialog`（完成按鈕改為「插入」），由專用沙盒 worker 組裝出乾淨的記憶體 PDF 作為目前文件的來源檔（`SourceId`），再透過既有的 `Edit::InsertPages` 插入選取頁之後（詳見 [page-management.md](page-management.md)）。
 - **不做**：預覽掃描、自動裁切、歪斜校正、數位相機／手機、雲端掃描、TWAIN、按掃描器硬體按鈕啟動 app。
 
 ## 流程
@@ -37,17 +38,38 @@ sequenceDiagram
     F->>M: scan_rotate_page / scan_move_page / scan_remove_page
   end
 
-  F->>M: scan_create_pdf()
-  M->>F: （Windows 另存對話框，建議「掃描.pdf」／「Scan.pdf」）
-  loop 依序送入保留的頁面
-    M->>W: ScanAppendPage { first, pdf_bytes, rotation }
+  alt 建立 PDF
+    F->>M: scan_create_pdf()
+    M->>F: （Windows 另存對話框，建議「掃描.pdf」／「Scan.pdf」）
+    loop 依序送入保留的頁面
+      M->>W: ScanAppendPage { first, pdf_bytes, rotation }
+    end
+    M->>W: ScanWritePdf { 只能寫入的暫存檔 handle }
+    W-->>M: ScanPdfWritten { bytes, pages }
+    M->>M: 驗證回應、改名取代目的檔、釋放工作階段與專用 worker
+    M->>M: 以新分頁開啟新 PDF
+    M-->>F: ScanCreateResult { pages }
+  else 插入目前的文件
+    F->>M: scan_prepare_insert(doc)
+    M->>M: 檢查作者權限、頁數與復原歷程上限
+    loop 依序送入保留的頁面
+      M->>W: ScanAppendPage { first, pdf_bytes, rotation }
+    end
+    M->>W: ScanBuildSource {}
+    W-->>M: ScanSourceBuilt { bytes ≤ 64 MiB, pages }
+    M->>M: 存入文件 Sources（合計 ≤ 128 MiB、≤ 16 份），成功後立即釋放掃描工作階段與專用 worker
+    M-->>F: PagesSource { source, pages, hasLayers: false }
+    F->>M: apply_edit(doc, Edit::InsertPages { at, source })
   end
-  M->>W: ScanWritePdf { 只能寫入的暫存檔 handle }
-  W-->>M: ScanPdfWritten { bytes, pages }
-  M->>M: 驗證回應、改名取代目的檔、釋放工作階段與專用 worker
-  M->>M: 以新分頁開啟新 PDF
-  M-->>F: ScanCreateResult { pages }
 ```
+
+### 插入頁面的來源保管、復原與當機復原
+
+- **共用的組裝程式**：建立 PDF 與插入頁面在主行程共用 `append_all_pages`，在專用沙盒 worker 共用 `ScanPdfAssembler::finish_with_limit`（不複製組裝邏輯、同樣移除 `/Info` 與中繼資料）。插入模式透過 `ScanBuildSource` 直接回傳記憶體位元組，全程不寫暫存檔。
+- **來源檔上限**：插入的乾淨 PDF 視同一般來源檔交給該文件的 `Sources` 保管，受 `MAX_SOURCE_BYTES`（單次 **64 MiB**）、`MAX_SOURCES_BYTES`（同一份文件未儲存來源合計 **128 MiB**）與 `MAX_SOURCES`（最多 **16 份**）限制。若超過上限，`scan_prepare_insert` 拒絕並說明（建議刪除部分頁面分批插入，或先儲存文件），且**保留對話框裡已經掃好的頁面**，讓使用者刪掉幾頁即可重試。
+- **生命週期**：`scan_prepare_insert` 成功交出 `SourceId` 後，主行程立即釋放這次掃描的工作階段與專用 worker；交給文件的來源 PDF 會在存檔（`Sources::clear`）或關閉分頁時釋放。對話框取消則呼叫 `scan_close_session` 丟棄所有掃描影像。
+- **復原與當機復原**：與插入其他檔案的頁面完全相同（見 [page-management.md](page-management.md) 與 [crash-recovery.md](crash-recovery.md)）——插入是一次可 `Ctrl+Z`／`Ctrl+Y` 復原與重做的 `Edit::InsertPages`；崩潰復原日誌（上限 4 MiB）放不下來源 PDF，故日誌停在 `InsertPages` 之前，當機後無法還原該次插入，日誌亦不記錄影像內容。
+- **權限與簽章**：與插入其他檔案的頁面一致，需要作者允許組合或修改（`/P` bit 11 或 bit 4）；已簽章的文件可插入頁面，存檔時依既有規則以增量更新寫出。
 
 ## 上限與逾時
 
@@ -62,6 +84,7 @@ sequenceDiagram
 | 影像像素上限 | `MAX_PIXELS` / `MAX_SIDE` | **6,400 萬畫素** / 65,535 px | worker `scan_page.rs`（A4 600 dpi 約 3,480 萬畫素，**不誤用** 1,678 萬的 `MAX_RASTER_PIXELS`） |
 | 縮圖大小 | `MAX_SCAN_THUMBNAIL_SIDE_PX` / `MAX_SCAN_THUMBNAIL_PNG_BYTES` | 240 px / 1 MiB | worker 渲染並由主行程 `validate` 檢查 |
 | 裝置／解析度上限 | `MAX_SCAN_DEVICES` / `MAX_SCAN_RESOLUTIONS` | 64 台 / 32 組（50–2400 dpi） | 主行程枚舉與參數驗證 |
+| 插入來源上限 | `MAX_SOURCE_BYTES` / `MAX_SOURCES_BYTES` / `MAX_SOURCES` | **64 MiB** / **128 MiB** / 16 份 | worker `ScanBuildSource` 與主行程 `Documents::add_scanned_pages_source`／`Sources::add`；超限時保留掃描頁面以便刪頁分批插入 |
 
 前端對話框同時依裝置能力過濾解析度：若裝置僅支援未壓縮格式（`supportsCompressed == false`，只有 BMP），會自動隱藏超過 64 MiB 的組合（例如 A4 600 dpi 彩色約 99.6 MiB），但 300 dpi 彩色與 600 dpi 灰階／黑白仍可選。
 
@@ -113,4 +136,5 @@ sequenceDiagram
 
 ## 與 OCR 的關係
 
-「從掃描器建立 PDF」產出純影像 PDF 並於新分頁開啟；使用者開啟後即可照既有流程執行掃描頁文字辨識（OCR）與「另存為可搜尋的 PDF」（見 [ocr.md](ocr.md)）。
+- 「從掃描器建立 PDF」產出純影像 PDF 並於新分頁開啟；使用者開啟後即可照既有流程執行掃描頁文字辨識（OCR）與「另存為可搜尋的 PDF」（見 [ocr.md](ocr.md)）。
+- 「從掃描器插入頁面」同樣產出純影像掃描頁、**不寫文字層**；插入完成後文件換新 `DocumentId`，既有 OCR 排程器（`src-tauri/src/ocr.rs`）會依 `ocr_auto` 設定（ADR 0015）自動檢查並於記憶體中辨識新插入的掃描頁，與插入其他檔案的掃描頁走同一條路。若要將辨識文字寫進檔案，可再使用「另存為可搜尋的 PDF」。
