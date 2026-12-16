@@ -1403,4 +1403,329 @@ mod tests {
             }
         )));
     }
+
+    fn open_corpus_doc(documents: &Documents, name: &str) -> (ipc_contract::types::TabId, ipc_contract::types::DocumentInfo) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/corpus")
+            .join(name);
+        let events = Mutex::new(Vec::new());
+        let tabs = documents.add(&[path], &|ev| events.lock().unwrap().push(ev));
+        assert_eq!(tabs.len(), 1);
+        let tab = tabs[0];
+        documents.load(tab, &|ev| events.lock().unwrap().push(ev));
+        let info = events
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|ev| match ev {
+                ipc_contract::types::OpenEvent::Opened { info, .. } => Some(info.clone()),
+                _ => None,
+            })
+            .expect("document opened");
+        (tab, info)
+    }
+
+    fn opened_info_from(event: ipc_contract::types::OpenEvent) -> ipc_contract::types::DocumentInfo {
+        match event {
+            ipc_contract::types::OpenEvent::Opened { info, .. } => info,
+            other => panic!("expected Opened event, got {other:?}"),
+        }
+    }
+
+    fn fake_pages_backend(pages: Vec<Vec<u8>>) -> Arc<FakeBackend> {
+        Arc::new(FakeBackend {
+            devices: Ok(vec![sample_device("dev-1")]),
+            on_scan: Box::new(move |_args, _max, budget, sink, _cancel, done| {
+                let pages = pages.clone();
+                std::thread::spawn(move || {
+                    for (idx, bytes) in pages.into_iter().enumerate() {
+                        let _ = sink.send(BackendScanMessage::Progress {
+                            page_number: (idx + 1) as u32,
+                            percent: 50,
+                        });
+                        let res = budget.try_reserve(bytes.len()).expect("budget");
+                        let _ = sink.send(BackendScanMessage::Page(RawScannedPage::new(
+                            bytes,
+                            Some((300, 300)),
+                            res,
+                        )));
+                    }
+                    let _ = sink.send(BackendScanMessage::Finished);
+                    done();
+                });
+                Ok(())
+            }),
+        })
+    }
+
+    #[test]
+    fn prepare_insert_inserts_at_position_supports_undo_redo_and_releases_on_close() {
+        let documents = Documents::new(worker());
+        let (tab, opened) = open_corpus_doc(&documents, "benign/mixed-page-sizes.pdf");
+        let original_pages = opened.pages.clone();
+        assert_eq!(original_pages.len(), 4);
+
+        let jpeg = corpus("images/scan-a4-300dpi-exif.jpg");
+        let bmp = corpus("images/scan-1bpp-300dpi.bmp");
+        let mgr = ScanManager::with_backend(
+            fake_pages_backend(vec![jpeg, bmp]),
+            worker(),
+            MAX_SCAN_PAGE_BYTES,
+            MAX_SCAN_BUFFER_BYTES,
+            Duration::from_secs(30),
+        );
+
+        let events = Mutex::new(Vec::new());
+        mgr.start_scan(start_args("dev-1", ScanSource::Feeder), &|e| {
+            events.lock().unwrap().push(e);
+        })
+        .expect("scan");
+        assert_eq!(mgr.kept_page_count(), 2);
+        assert_eq!(mgr.raw_buffer_used(), 0);
+
+        let added_ids: Vec<ScanPageId> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                ScanEvent::PageAdded { page } => Some(page.id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(added_ids.len(), 2);
+
+        // Rotate the 2nd scanned page clockwise so we can verify orientation after insertion.
+        mgr.rotate_page(ScanPageRotateArgs {
+            page: added_ids[1],
+            by: Rotation::Cw90,
+        })
+        .expect("rotate 2nd scanned page");
+
+        let taken = mgr
+            .prepare_insert_into(&documents, opened.doc)
+            .expect("prepare_insert_into");
+        assert_eq!(taken.pages, 2);
+        assert!(!taken.has_layers);
+        assert!(!mgr.has_session(), "scan session freed immediately on success");
+        assert_eq!(mgr.kept_page_count(), 0);
+        assert_eq!(mgr.raw_buffer_used(), 0);
+        assert!(
+            documents.kept_source_bytes(opened.doc).unwrap_or(0) > 0,
+            "source bytes kept by open document"
+        );
+
+        // Insert after page 1 (0-based index 1).
+        let after_insert = opened_info_from(
+            documents
+                .apply_edit(&ipc_contract::types::EditArgs {
+                    doc: opened.doc,
+                    edit: ipc_contract::types::Edit::InsertPages {
+                        at: 1,
+                        source: taken.source,
+                    },
+                })
+                .expect("apply InsertPages"),
+        );
+        assert_eq!(after_insert.pages.len(), original_pages.len() + 2);
+        assert_eq!(after_insert.pages[0], original_pages[0]);
+        assert_eq!(after_insert.pages[3], original_pages[1]);
+        assert_eq!(after_insert.pages[4], original_pages[2]);
+        assert_eq!(after_insert.pages[5], original_pages[3]);
+        // Inserted page 1 is A4 portrait (~595 x 841 pt); page 2 is 144x204 rotated 90 deg -> ~204 x 144 pt.
+        assert!((after_insert.pages[1].width_pt - 595.2).abs() < 2.0);
+        assert!((after_insert.pages[1].height_pt - 841.0).abs() < 2.0);
+        assert!((after_insert.pages[2].width_pt - 204.0).abs() < 2.0);
+        assert!((after_insert.pages[2].height_pt - 144.0).abs() < 2.0);
+
+        // Undo reverts back to the original 4 pages.
+        let undone = opened_info_from(documents.undo(after_insert.doc, None).expect("undo"));
+        assert_eq!(undone.pages, original_pages);
+        assert!(!undone.unsaved);
+
+        // Redo restores the 2 inserted scanned pages at index 1.
+        let redone = opened_info_from(documents.redo(undone.doc).expect("redo"));
+        assert_eq!(redone.pages, after_insert.pages);
+        assert!(redone.unsaved);
+
+        // Closing the document releases the kept scanned source bytes.
+        assert!(documents.kept_source_bytes(redone.doc).unwrap_or(0) > 0);
+        documents.close(tab).expect("close tab");
+        assert_eq!(documents.kept_source_bytes(redone.doc), None);
+        assert_eq!(
+            documents.check_can_insert_pages(redone.doc).unwrap_err().code,
+            ErrorCode::UnknownDocument
+        );
+    }
+
+    #[test]
+    fn prepare_insert_enforces_source_limits_keeps_pages_on_refusal_and_discards_on_cancel() {
+        let documents = Documents::new(worker());
+        let (tab, opened) = open_corpus_doc(&documents, "benign/single-page.pdf");
+        let jpeg = corpus("images/stamp-exif.jpg");
+
+        // 1. Source exceeds MAX_SOURCE_BYTES (simulated via with_max_source_bytes): refused with
+        //    TooLarge while keeping all scanned pages in the session so the user can trim and retry.
+        let mut mgr = ScanManager::with_backend(
+            fake_pages_backend(vec![jpeg.clone(), jpeg.clone()]),
+            worker(),
+            MAX_SCAN_PAGE_BYTES,
+            MAX_SCAN_BUFFER_BYTES,
+            Duration::from_secs(30),
+        )
+        .with_max_source_bytes(64);
+
+        let events = Mutex::new(Vec::new());
+        mgr.start_scan(start_args("dev-1", ScanSource::Feeder), &|e| {
+            events.lock().unwrap().push(e);
+        })
+        .expect("scan");
+        let ids: Vec<ScanPageId> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                ScanEvent::PageAdded { page } => Some(page.id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 2);
+
+        let err = mgr
+            .prepare_insert_into(&documents, opened.doc)
+            .expect_err("oversized scan source must fail");
+        assert_eq!(err.code, ErrorCode::TooLarge);
+        assert!(mgr.has_session(), "session must remain after TooLarge");
+        assert_eq!(mgr.kept_page_count(), 2, "scanned pages preserved on refusal");
+
+        // User removes one page and retries within limit -> succeeds and frees session.
+        mgr.remove_page(ScanPageRemoveArgs { page: ids[1] })
+            .expect("remove page");
+        assert_eq!(mgr.kept_page_count(), 1);
+        mgr.max_source_bytes = MAX_SOURCE_BYTES;
+        let taken = mgr
+            .prepare_insert_into(&documents, opened.doc)
+            .expect("retry succeeds within limit");
+        assert_eq!(taken.pages, 1);
+        assert!(!mgr.has_session());
+
+        // 2. Document sources full (MAX_SOURCES reached): refused with LimitExceeded while keeping
+        //    the scanned page intact in the session.
+        let mut current_doc = opened.doc;
+        let first_edit = opened_info_from(
+            documents
+                .apply_edit(&ipc_contract::types::EditArgs {
+                    doc: current_doc,
+                    edit: ipc_contract::types::Edit::InsertPages {
+                        at: 1,
+                        source: taken.source,
+                    },
+                })
+                .expect("apply 1st insert"),
+        );
+        current_doc = first_edit.doc;
+
+        for _ in 1..crate::sources::MAX_SOURCES {
+            let single = ScanManager::with_backend(
+                fake_pages_backend(vec![jpeg.clone()]),
+                worker(),
+                MAX_SCAN_PAGE_BYTES,
+                MAX_SCAN_BUFFER_BYTES,
+                Duration::from_secs(30),
+            );
+            single
+                .start_scan(start_args("dev-1", ScanSource::Flatbed), &|_| {})
+                .expect("scan");
+            let src = single
+                .prepare_insert_into(&documents, current_doc)
+                .expect("source within cap");
+            let next = opened_info_from(
+                documents
+                    .apply_edit(&ipc_contract::types::EditArgs {
+                        doc: current_doc,
+                        edit: ipc_contract::types::Edit::InsertPages {
+                            at: 1,
+                            source: src.source,
+                        },
+                    })
+                    .expect("apply insert"),
+            );
+            current_doc = next.doc;
+        }
+
+        let mgr_full = ScanManager::with_backend(
+            fake_pages_backend(vec![jpeg.clone()]),
+            worker(),
+            MAX_SCAN_PAGE_BYTES,
+            MAX_SCAN_BUFFER_BYTES,
+            Duration::from_secs(30),
+        );
+        mgr_full
+            .start_scan(start_args("dev-1", ScanSource::Flatbed), &|_| {})
+            .expect("scan");
+        assert_eq!(mgr_full.kept_page_count(), 1);
+        let full_err = mgr_full
+            .prepare_insert_into(&documents, current_doc)
+            .expect_err("17th source must fail with LimitExceeded");
+        assert_eq!(full_err.code, ErrorCode::LimitExceeded);
+        assert!(mgr_full.has_session());
+        assert_eq!(mgr_full.kept_page_count(), 1, "scanned page still kept");
+
+        // 3. Cancel discards all scanned pages and terminates session.
+        mgr_full.close_session();
+        assert!(!mgr_full.has_session());
+        assert_eq!(mgr_full.kept_page_count(), 0);
+        assert_eq!(mgr_full.raw_buffer_used(), 0);
+        assert_eq!(
+            mgr_full
+                .prepare_insert_into(&documents, current_doc)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidArgument
+        );
+
+        // 4. Author forbids assembling/modifying pages -> refused while keeping scanned pages.
+        let rc4_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/corpus/benign/encrypted-rc4-40.pdf");
+        let rc4_tabs = documents.add(&[rc4_path], &|_| {});
+        let restricted_tab = rc4_tabs[0];
+        documents.load(restricted_tab, &|_| {});
+        let rc4_events = Mutex::new(Vec::new());
+        documents
+            .unlock(
+                restricted_tab,
+                ipc_contract::types::Password::new("user".to_owned()),
+                false,
+                &|ev| rc4_events.lock().unwrap().push(ev),
+            )
+            .expect("unlock rc4");
+        let restricted = rc4_events
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|ev| match ev {
+                ipc_contract::types::OpenEvent::Opened { info, .. } => Some(info.clone()),
+                _ => None,
+            })
+            .expect("restricted opened");
+        assert!(!restricted.permissions.modify && !restricted.permissions.assemble);
+        let mgr_restricted = ScanManager::with_backend(
+            fake_pages_backend(vec![jpeg]),
+            worker(),
+            MAX_SCAN_PAGE_BYTES,
+            MAX_SCAN_BUFFER_BYTES,
+            Duration::from_secs(30),
+        );
+        mgr_restricted
+            .start_scan(start_args("dev-1", ScanSource::Flatbed), &|_| {})
+            .expect("scan");
+        let perm_err = mgr_restricted
+            .prepare_insert_into(&documents, restricted.doc)
+            .expect_err("restricted doc must refuse insert");
+        assert_eq!(perm_err.code, ErrorCode::InvalidArgument);
+        assert_eq!(mgr_restricted.kept_page_count(), 1);
+        mgr_restricted.close_session();
+
+        documents.close(restricted_tab).expect("close restricted");
+        documents.close(tab).expect("close tab");
+    }
 }

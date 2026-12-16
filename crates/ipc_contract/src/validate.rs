@@ -9935,4 +9935,33 @@ mod tests {
         dup_id.items[9].id = AccessibilityCheckId::Tagged;
         assert!(dup_id.validate().is_err());
     }
+
+    #[test]
+    fn scan_source_built_response_validates_pdf_header_size_and_pages() {
+        let make = |bytes: Vec<u8>, pages: u32| WorkerResponse::ScanSourceBuilt {
+            request: RequestId(1),
+            bytes,
+            pages,
+        };
+        assert!(make(b"%PDF-1.7\n".to_vec(), 1).validate().is_ok());
+        assert!(
+            make(b"%PDF-1.7\n".to_vec(), MAX_SCAN_PAGES as u32)
+                .validate()
+                .is_ok()
+        );
+        // Empty or non-PDF bytes are rejected.
+        assert!(make(Vec::new(), 1).validate().is_err());
+        assert!(make(b"not a pdf".to_vec(), 1).validate().is_err());
+        // Zero or > MAX_SCAN_PAGES rejected.
+        assert!(make(b"%PDF-1.7\n".to_vec(), 0).validate().is_err());
+        assert!(
+            make(b"%PDF-1.7\n".to_vec(), MAX_SCAN_PAGES as u32 + 1)
+                .validate()
+                .is_err()
+        );
+        // Oversized (> MAX_SOURCE_BYTES) rejected.
+        let mut big = vec![b' '; MAX_SOURCE_BYTES + 1];
+        big[..5].copy_from_slice(b"%PDF-");
+        assert!(make(big, 1).validate().is_err());
+    }
 }

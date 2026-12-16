@@ -389,6 +389,35 @@ describe("CommandPalette", () => {
     });
   });
 
+  describe("insertScanAfterCurrent command", () => {
+    it("executes onInsertFromScanner with currentPage when enabled and disables when blocked", async () => {
+      const onInsertFromScanner = vi.fn();
+      const { user, unmount } = setup({
+        document: { pageCount: 10, currentPage: 3, zoom: 100 },
+        insertFromBlocked: false,
+        onInsertFromScanner,
+      });
+
+      const input = screen.getByRole("combobox");
+      await user.type(input, strings.commands.insertScanAfterCurrent);
+      const option = screen
+        .getAllByRole("option")
+        .find((o) => o.textContent?.includes(strings.commands.insertScanAfterCurrent));
+      expect(option).toBeDefined();
+      await user.click(option!);
+      expect(onInsertFromScanner).toHaveBeenCalledWith(3);
+      unmount();
+
+      const blockedCb = vi.fn();
+      setup({ insertFromBlocked: true, onInsertFromScanner: blockedCb });
+      const blockedOption = screen
+        .getAllByRole("option")
+        .find((o) => o.textContent?.includes(strings.commands.insertScanAfterCurrent));
+      expect(blockedOption).toHaveAttribute("aria-disabled", "true");
+      expect(blockedOption).toHaveTextContent(strings.permissions.notAllowed);
+    });
+  });
+
   describe("insertFileAfterCurrent hint on failure (#584)", () => {
     it("calls onHint with sourceNotAllowed when onInsertFrom rejects", async () => {
       const onInsertFrom = vi.fn().mockRejectedValue({ code: "notAllowed", message: "x" });

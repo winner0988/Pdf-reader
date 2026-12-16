@@ -2669,6 +2669,12 @@ impl Documents {
         })
     }
 
+    #[cfg(test)]
+    pub fn kept_source_bytes(&self, doc: DocumentId) -> Option<usize> {
+        self.with_document(doc, |document| Ok(document.sources.total_bytes()))
+            .ok()
+    }
+
     /// The signatures of `doc` as its file has them (B2-14, ADR 0014), verified offline by the
     /// document's worker: whether each holds, whether the file changed after it, and who signed.
     /// Nothing is fetched, and nothing in the file is run.

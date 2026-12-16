@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -14,6 +14,7 @@ import { ScanDialog } from "@/features/scan/ScanDialog";
 import { demoDocument } from "@/features/shell/demo";
 import type { ShellState } from "@/features/shell/model";
 import { ReaderShell } from "@/features/shell/ReaderShell";
+import type { EditingApi } from "@/features/thumbnails/api";
 import { strings } from "@/i18n";
 import type {
   Rotation,
@@ -382,5 +383,94 @@ describe("ScanDialog", () => {
     await user.click(within(dialog).getByRole("button", { name: t.cancel }));
     expect(api.closeSession).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("inserts scanned pages from the thumbnail menu with an Insert button, keeps pages on limit refusal, and passes axe", async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const user = userEvent.setup();
+    let nextPageId = 1;
+    const scanApi = fakeScanApi({
+      startScan: vi.fn<ScanApi["startScan"]>(async (_args, onEvent) => {
+        const id = nextPageId++;
+        onEvent({ kind: "pageAdded", page: makePage(id) });
+        onEvent({ kind: "finished", added: 1 });
+      }),
+      prepareInsert: vi
+        .fn<ScanApi["prepareInsert"]>()
+        .mockRejectedValueOnce({ code: "tooLarge", message: "too large" })
+        .mockRejectedValueOnce({ code: "limitExceeded", message: "sources full" })
+        .mockResolvedValueOnce({ source: 42, pages: 1, hasLayers: false }),
+    });
+    const editingApi: EditingApi = {
+      applyEdit: vi.fn<EditingApi["applyEdit"]>(() => Promise.resolve()),
+      undo: vi.fn<EditingApi["undo"]>(() => Promise.resolve()),
+      redo: vi.fn<EditingApi["redo"]>(() => Promise.resolve()),
+      recover: vi.fn<EditingApi["recover"]>(() => Promise.resolve()),
+      discardRecovered: vi.fn<EditingApi["discardRecovered"]>(() => Promise.resolve()),
+      pickPagesSource: vi.fn(),
+      unlockPagesSource: vi.fn(),
+    };
+
+    render(
+      <ReaderShell
+        state={openShell}
+        onOpen={vi.fn()}
+        loadingDelayMs={0}
+        scanApi={scanApi}
+        editingApi={editingApi}
+      />,
+    );
+
+    // Open Thumbnails tab, right-click page 2, choose "Insert pages from scanner…"
+    await user.click(screen.getByRole("tab", { name: strings.sidebar.thumbnailsTab }));
+    fireEvent.contextMenu(await screen.findByRole("option", { name: strings.canvas.page(2) }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: new RegExp(`^${strings.pages.insertFromScanner}`) }),
+    );
+
+    const dialog = await screen.findByRole("dialog", { name: t.insertTitle });
+    // Insert mode uses "Insert", NOT "Create PDF…".
+    expect(within(dialog).getByRole("button", { name: t.insert })).toBeDisabled();
+    expect(within(dialog).queryByRole("button", { name: t.createPdf })).toBeNull();
+
+    const scanBtn = within(dialog).getByRole("button", { name: t.scan });
+    await waitFor(() => expect(scanBtn).toBeEnabled());
+
+    // Scan 2 pages.
+    await user.click(scanBtn);
+    await within(dialog).findByRole("list", { name: t.pagesListLabel });
+    await user.click(within(dialog).getByRole("button", { name: t.scanAnother }));
+    expect(within(dialog).getAllByRole("listitem")).toHaveLength(2);
+
+    // Axe accessibility check in insert mode with scanned pages.
+    await expectAccessible(document.body);
+
+    // 1st attempt: tooLarge (> 64 MiB) -> dialog stays open, scanned pages preserved, explains batching.
+    await user.click(within(dialog).getByRole("button", { name: t.insert }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(t.insertTooLarge);
+    expect(within(dialog).getAllByRole("listitem")).toHaveLength(2);
+    expect(editingApi.applyEdit).not.toHaveBeenCalled();
+
+    // 2nd attempt: limitExceeded (> 128 MiB sources) -> dialog stays open, scanned pages preserved.
+    await user.click(within(dialog).getByRole("button", { name: t.insert }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(t.insertSourcesFull);
+    expect(within(dialog).getAllByRole("listitem")).toHaveLength(2);
+
+    // Remove one page via keyboard Delete and retry Insert -> succeeds at index 2 (after page 2).
+    const items = within(dialog).getAllByRole("listitem");
+    items[1]!.focus();
+    await user.keyboard("{Delete}");
+    await waitFor(() => expect(within(dialog).getAllByRole("listitem")).toHaveLength(1));
+
+    await user.click(within(dialog).getByRole("button", { name: t.insert }));
+    await waitFor(() => expect(scanApi.prepareInsert).toHaveBeenLastCalledWith(5));
+    await waitFor(() =>
+      expect(editingApi.applyEdit).toHaveBeenCalledWith(5, {
+        kind: "insertPages",
+        at: 2,
+        source: 42,
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: t.insertTitle })).toBeNull());
   });
 });
