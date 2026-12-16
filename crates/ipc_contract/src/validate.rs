@@ -1062,6 +1062,71 @@ impl Validate for WorkerResponse {
                 }
                 Ok(())
             }
+            WorkerResponse::ScanPageAdded {
+                pdf_bytes,
+                width_pt,
+                height_pt,
+                thumbnail_png,
+                thumbnail_width,
+                thumbnail_height,
+                ..
+            } => {
+                if pdf_bytes.is_empty() || pdf_bytes.len() > MAX_SCAN_PAGE_BYTES {
+                    return Err(ValidationError::OutOfRange {
+                        what: "scanned page pdf size",
+                    });
+                }
+                if !pdf_bytes.starts_with(b"%PDF-") {
+                    return Err(ValidationError::Invalid {
+                        what: "scanned page pdf",
+                        reason: "missing PDF header",
+                    });
+                }
+                PageSize {
+                    width_pt: *width_pt,
+                    height_pt: *height_pt,
+                }
+                .validate()?;
+                if thumbnail_png.is_empty() || thumbnail_png.len() > MAX_SCAN_THUMBNAIL_PNG_BYTES {
+                    return Err(ValidationError::OutOfRange {
+                        what: "scanned page thumbnail size",
+                    });
+                }
+                let (png_w, png_h) = stamp_png_size(thumbnail_png)?;
+                if png_w == 0
+                    || png_h == 0
+                    || png_w > MAX_SCAN_THUMBNAIL_SIDE_PX
+                    || png_h > MAX_SCAN_THUMBNAIL_SIDE_PX
+                    || png_w != *thumbnail_width
+                    || png_h != *thumbnail_height
+                {
+                    return Err(ValidationError::OutOfRange {
+                        what: "scanned page thumbnail dimensions",
+                    });
+                }
+                Ok(())
+            }
+            WorkerResponse::ScanPageAppended { pages, .. } => {
+                if *pages == 0 || *pages as usize > MAX_SCAN_PAGES {
+                    return Err(ValidationError::OutOfRange {
+                        what: "scanned page count",
+                    });
+                }
+                Ok(())
+            }
+            WorkerResponse::ScanPdfWritten { bytes, pages, .. } => {
+                if *bytes == 0 || *bytes > MAX_DOCUMENT_BYTES {
+                    return Err(ValidationError::OutOfRange {
+                        what: "scanned file size",
+                    });
+                }
+                if *pages == 0 || *pages as usize > MAX_SCAN_PAGES {
+                    return Err(ValidationError::OutOfRange {
+                        what: "scanned page count",
+                    });
+                }
+                Ok(())
+            }
             WorkerResponse::XfdfParsed { outcome, .. } => outcome.validate(),
             WorkerResponse::Error { error, .. } => error.validate(),
         }
@@ -1079,6 +1144,48 @@ impl Validate for crate::types::MergeUnlockArgs {
 
 impl Validate for crate::types::MergeRemoveArgs {
     fn validate(&self) -> Result<(), ValidationError> {
+        Ok(())
+    }
+}
+
+impl Validate for crate::types::ScanStartArgs {
+    fn validate(&self) -> Result<(), ValidationError> {
+        if self.device_id.is_empty()
+            || self.device_id.len() > MAX_SCAN_DEVICE_ID_BYTES
+            || self.device_id.contains('\0')
+            || self.device_id.chars().any(char::is_control)
+        {
+            return Err(ValidationError::Invalid {
+                what: "scanner device id",
+                reason: "must be non-empty and contain no control characters",
+            });
+        }
+        if !(MIN_SCAN_DPI..=MAX_SCAN_DPI).contains(&self.dpi) {
+            return Err(ValidationError::OutOfRange { what: "scan dpi" });
+        }
+        Ok(())
+    }
+}
+
+impl Validate for crate::types::ScanPageRemoveArgs {
+    fn validate(&self) -> Result<(), ValidationError> {
+        Ok(())
+    }
+}
+
+impl Validate for crate::types::ScanPageRotateArgs {
+    fn validate(&self) -> Result<(), ValidationError> {
+        Ok(())
+    }
+}
+
+impl Validate for crate::types::ScanPageMoveArgs {
+    fn validate(&self) -> Result<(), ValidationError> {
+        if self.to_index as usize >= MAX_SCAN_PAGES {
+            return Err(ValidationError::OutOfRange {
+                what: "scanned page destination index",
+            });
+        }
         Ok(())
     }
 }

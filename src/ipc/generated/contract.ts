@@ -2436,6 +2436,137 @@ export type ToggleLayerArgs = { doc: DocumentId,
  */
 index: number, };
 
+/**
+ * Opaque handle for one scanned page in the active scan session (B7-07, #689, ADR 0031).
+ */
+export type ScanPageId = number;
+
+/**
+ * Scanner paper source (B7-07, #689, ADR 0031).
+ */
+export type ScanSource = "flatbed" | "feeder" | "duplex";
+
+/**
+ * Scanner color mode (B7-07, #689, ADR 0031).
+ */
+export type ScanColorMode = "color" | "grayscale" | "bw";
+
+/**
+ * Scanner page size (B7-07, #689, ADR 0031).
+ */
+export type ScanPaperSize = "a4" | "letter" | "legal" | "max";
+
+/**
+ * Whether a scanner communicates locally or over the local network through Windows' WIA service
+ * (B7-07, #689, ADR 0031, POC #758).
+ */
+export type ScanTransport = "local" | "network" | "mayBeNetwork";
+
+/**
+ * Capabilities reported for one source (flatbed, feeder, or duplex) of a WIA scanner (B7-07).
+ */
+export type ScanSourceCaps = { source: ScanSource, 
+/**
+ * Supported resolutions in DPI, sorted ascending.
+ */
+resolutions: Array<number>, 
+/**
+ * Supported color modes.
+ */
+colorModes: Array<ScanColorMode>, 
+/**
+ * True when the source supports a compressed raster transfer format (JPEG); false when only
+ * uncompressed raster formats (BMP/TIFF) are available.
+ */
+supportsCompressed: boolean, 
+/**
+ * Maximum horizontal scan extent in thousandths of an inch, if reported by the driver.
+ */
+maxWidthMilliIn: number | null, 
+/**
+ * Maximum vertical scan extent in thousandths of an inch, if reported by the driver.
+ */
+maxHeightMilliIn: number | null, };
+
+/**
+ * One WIA scanner reported by `scan_list_devices` (B7-07, #689, ADR 0031).
+ */
+export type ScanDevice = { 
+/**
+ * Opaque WIA device identifier (never a filesystem URI or location).
+ */
+id: string, 
+/**
+ * Cleaned display name of the scanner.
+ */
+name: string, 
+/**
+ * Cleaned manufacturer string, or empty if unknown.
+ */
+manufacturer: string, transport: ScanTransport, sources: Array<ScanSourceCaps>, 
+/**
+ * True while a previously cancelled or timed-out hardware transfer on this device is still
+ * draining in the background.
+ */
+busy: boolean, };
+
+/**
+ * Categorised failure reported by the scanner subsystem (B7-07, #689, ADR 0031).
+ */
+export type ScanErrorKind = "noDevices" | "serviceUnavailable" | "deviceOffline" | "deviceBusy" | "paperEmpty" | "paperJam" | "coverOpen" | "communicationError" | "pageTooLarge" | "bufferFull" | "tooManyPages" | "timeout" | "cancelled" | "decodeFailed" | "unsupportedSettings" | "deviceError";
+
+/**
+ * Outcome of `scan_list_devices` (B7-07, #689).
+ */
+export type ScanListResult = { devices: Array<ScanDevice>, error: ScanErrorKind | null, };
+
+/**
+ * Arguments of `scan_start` (B7-07, #689, ADR 0031). Any unknown field is rejected.
+ */
+export type ScanStartArgs = { deviceId: string, source: ScanSource, colorMode: ScanColorMode, dpi: number, paperSize: ScanPaperSize, };
+
+/**
+ * Summary and worker-rendered PNG thumbnail of one scanned page (B7-07, #689, ADR 0031).
+ */
+export type ScanPageInfo = { id: ScanPageId, widthPt: number, heightPt: number, rotation: Rotation, thumbnailWidth: number, thumbnailHeight: number, 
+/**
+ * PNG thumbnail bytes produced by the sandboxed scan worker.
+ */
+thumbnailPng: Array<number>, };
+
+/**
+ * Arguments of `scan_remove_page` (B7-07, #689).
+ */
+export type ScanPageRemoveArgs = { page: ScanPageId, };
+
+/**
+ * Arguments of `scan_rotate_page` (B7-07, #689).
+ */
+export type ScanPageRotateArgs = { page: ScanPageId, 
+/**
+ * Clockwise turn to add to the page's current rotation.
+ */
+by: Rotation, };
+
+/**
+ * Arguments of `scan_move_page` (B7-07, #689).
+ */
+export type ScanPageMoveArgs = { page: ScanPageId, 
+/**
+ * 0-based destination index in the current list of scanned pages.
+ */
+toIndex: number, };
+
+/**
+ * Progress and page events streamed over `scan_start`'s channel (B7-07, #689, ADR 0031).
+ */
+export type ScanEvent = { "kind": "progress", pageNumber: number, percent: number, } | { "kind": "pageAdded", page: ScanPageInfo, } | { "kind": "pageFailed", pageNumber: number, reason: ScanErrorKind, } | { "kind": "finished", added: number, } | { "kind": "failed", reason: ScanErrorKind, } | { "kind": "cancelled" };
+
+/**
+ * Result of `scan_create_pdf` (B7-07, #689, ADR 0031).
+ */
+export type ScanCreateResult = { pages: number, };
+
 /** Limits enforced by the main process (crates/ipc_contract/src/limits.rs). */
 export const LIMITS = {
   maxPageCount: 100000,
@@ -2543,6 +2674,14 @@ export const LIMITS = {
   maxLayerOcgInspect: 10000,
   accessibilityCheckCount: 10,
   maxAccessibilityPages: 100,
+  maxScanPageBytes: 67108864,
+  maxScanBufferBytes: 268435456,
+  maxScanPages: 200,
+  scanPageTimeoutSecs: 300,
+  maxScanDevices: 64,
+  minScanDpi: 50,
+  maxScanDpi: 2400,
+  maxScanThumbnailSidePx: 240,
   maxXfdfBytes: 16777216,
   maxXfdfDepth: 32,
   maxXfdfImportBytes: 3145728,

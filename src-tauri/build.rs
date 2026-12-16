@@ -122,6 +122,14 @@ fn main() {
         "pause_speech",
         "resume_speech",
         "stop_speech",
+        "scan_list_devices",
+        "scan_start",
+        "scan_cancel",
+        "scan_remove_page",
+        "scan_rotate_page",
+        "scan_move_page",
+        "scan_create_pdf",
+        "scan_close_session",
     ]);
     // Two more icons in the exe. Their ids are above the app icon's (32512), so the app icon
     // stays the exe's first: the one Explorer, the shortcuts and the installer show.

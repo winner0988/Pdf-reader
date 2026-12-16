@@ -2902,6 +2902,178 @@ def stamp_png_huge() -> bytes:
     ])
 
 
+def fast_scan_jpeg_with_exif(width: int, height: int, dpi: int) -> bytes:
+    """A compact deterministic baseline JPEG at `dpi` (with JFIF density and camera EXIF)
+    for scanner worker tests (#689). Uses a 1-bit DC=0 Huffman table so A4 300/600 dpi stays
+    under 420 KB while decoding to the full pixel dimensions."""
+    assert width % 8 == 0 and height % 8 == 0
+    out = bytearray(b"\xff\xd8")
+    # JFIF APP0 carrying exact DPI (units = 1 -> dots per inch)
+    out += jpeg_segment(0xE0, b"JFIF\x00\x01\x01\x01" + struct.pack(">HH", dpi, dpi) + b"\x00\x00")
+    # Camera EXIF metadata that the scan worker must strip
+    out += exif_app1()
+    # Quantization table 0 (all 1s)
+    out += jpeg_segment(0xDB, bytes([0]) + bytes([1] * 64))
+    # SOF0 baseline 8-bit 3-component 4:4:4
+    components = b"".join(bytes((number, 0x11, 0)) for number in (1, 2, 3))
+    out += jpeg_segment(0xC0, struct.pack(">BHHB", 8, height, width, 3) + components)
+    # DC Huffman table 0: 1-bit code '0' -> size 0; 5-bit codes 10000..11011 -> sizes 1..12
+    dc_counts = [1, 0, 0, 0, 12] + [0] * 11
+    dc_syms = [0] + list(range(1, 13))
+    out += jpeg_segment(0xC4, bytes([0x00] + dc_counts + dc_syms))
+    # AC Huffman table 0: 1-bit code '0' -> EOB (0x00)
+    out += jpeg_segment(0xC4, bytes([0x10, 1] + [0] * 15 + [0]))
+    # SOS
+    out += jpeg_segment(0xDA, bytes([3, 1, 0x00, 2, 0x00, 3, 0x00, 0, 63, 0]))
+    # First block sets light off-white (Y=240 -> level = 8*(240-128) = 896, Cb=128 -> 0, Cr=128 -> 0).
+    # Every following block has DC diff = 0 (bit '0') and AC = EOB (bit '0') for all 3 components = 6 zero bits!
+    # 896 = 0b1110000000 (size 10 -> 5-bit code for index 10 = 10000 + 9 = 11001, followed by 1110000000).
+    blocks = (width // 8) * (height // 8)
+    first_block = "11001" + "1110000000" + "0" + "00" + "00"  # Y (size 10 + 10 bits + EOB), Cb (0+EOB), Cr (0+EOB)
+    zero_bits = (blocks - 1) * 6
+    # Emit first_block + zero_bits + 1-bit padding to byte boundary.
+    # Since zero_bits are all 0s, assemble directly in bytes without huge strings.
+    prefix_len = len(first_block)
+    total_bits = prefix_len + zero_bits
+    pad_bits = (-total_bits) % 8
+    # Build prefix bytes plus any leading zeros into a small bit string, then bulk-append zero bytes.
+    tail_in_first = (8 - (prefix_len % 8)) % 8
+    use_from_zeros = min(zero_bits, tail_in_first)
+    rem_zeros = zero_bits - use_from_zeros
+    head_bits = first_block + ("0" * use_from_zeros)
+    if rem_zeros == 0 and pad_bits:
+        head_bits += "1" * pad_bits
+    scan = bytearray()
+    for i in range(0, len(head_bits), 8):
+        b = int(head_bits[i:i + 8], 2)
+        scan.append(b)
+        if b == 0xFF:
+            scan.append(0x00)
+    full_zero_bytes = rem_zeros // 8
+    leftover_zeros = rem_zeros % 8
+    if full_zero_bytes:
+        scan.extend(b"\x00" * full_zero_bytes)
+    if leftover_zeros:
+        last_byte = int(("0" * leftover_zeros) + ("1" * pad_bits), 2)
+        scan.append(last_byte)
+        if last_byte == 0xFF:
+            scan.append(0x00)
+    out += scan + b"\xff\xd9"
+    return bytes(out)
+
+
+def packbits_repeat_row(byte_val: int, count: int) -> bytes:
+    """Encodes a row of `count` identical bytes with TIFF PackBits (pure Python, identical across OSes)."""
+    out = bytearray()
+    rem = count
+    while rem >= 2:
+        run = min(rem, 128)
+        out.append((257 - run) & 0xFF)
+        out.append(byte_val)
+        rem -= run
+    if rem == 1:
+        out.append(0)
+        out.append(byte_val)
+    return bytes(out)
+
+
+def scan_tiff_packbits(width: int, height: int, dpi: int, monochrome: bool = False) -> bytes:
+    """A big-endian TIFF at `dpi` using deterministic pure-Python PackBits compression (tag 259 = 32773)
+    with private metadata tags (Make, Model, Software, DateTime, Artist) that the scan worker must strip (#689)."""
+    if monochrome:
+        row_bytes = (width + 7) // 8
+        strip_data = packbits_repeat_row(0xFF, row_bytes) * height
+        bps_entry = (0x0102, 3, 1, struct.pack(">H", 1))
+        photometric = 1  # BlackIsZero
+        spp = 1
+    else:
+        row_bytes = width * 3
+        strip_data = packbits_repeat_row(0xEC, row_bytes) * height
+        bps_entry = (0x0102, 3, 3, struct.pack(">HHH", 8, 8, 8))
+        photometric = 2  # RGB
+        spp = 3
+
+    make = PRIVATE_MAKE.encode() + b"\x00"
+    model = PRIVATE_MODEL.encode() + b"\x00"
+    software = b"ScanDriver 1.0\x00"
+    taken = PRIVATE_TIME.encode() + b"\x00"
+    artist = PRIVATE_AUTHOR_NAME.encode() + b"\x00"
+
+    def build(strip_offset: int) -> tuple[bytes, bytes]:
+        entries = [
+            (0x0100, 4, 1, struct.pack(">I", width)),               # ImageWidth
+            (0x0101, 4, 1, struct.pack(">I", height)),              # ImageLength
+            bps_entry,                                              # BitsPerSample
+            (0x0103, 3, 1, struct.pack(">H", 32773)),               # Compression = PackBits
+            (0x0106, 3, 1, struct.pack(">H", photometric)),         # PhotometricInterpretation
+            (0x010F, 2, len(make), make),                           # Make (private)
+            (0x0110, 2, len(model), model),                         # Model (private)
+            (0x0111, 4, 1, struct.pack(">I", strip_offset)),        # StripOffsets
+            (0x0115, 3, 1, struct.pack(">H", spp)),                 # SamplesPerPixel
+            (0x0116, 4, 1, struct.pack(">I", height)),              # RowsPerStrip
+            (0x0117, 4, 1, struct.pack(">I", len(strip_data))),     # StripByteCounts
+            (0x011A, 5, 1, rationals((dpi, 1))),                    # XResolution
+            (0x011B, 5, 1, rationals((dpi, 1))),                    # YResolution
+            (0x0128, 3, 1, struct.pack(">H", 2)),                   # ResolutionUnit = inch
+            (0x0131, 2, len(software), software),                   # Software (private)
+            (0x0132, 2, len(taken), taken),                         # DateTime (private)
+            (0x013B, 2, len(artist), artist),                       # Artist (private)
+        ]
+        return tiff_ifd(entries, 8)
+
+    ifd0, data0 = build(0)
+    strip_offset = 8 + len(ifd0) + len(data0)
+    ifd0, data0 = build(strip_offset)
+    return b"MM\x00*" + struct.pack(">I", 8) + ifd0 + data0 + strip_data
+
+
+def scan_bmp(width: int, height: int, bpp: int, dpi: int) -> bytes:
+    """A deterministic uncompressed Windows BMP (1, 8, or 24 bpp) carrying `dpi` in pixels/meter (#689)."""
+    assert bpp in (1, 8, 24)
+    ppm = round(dpi / 0.0254)
+    stride = ((width * bpp + 31) // 32) * 4
+    if bpp == 1:
+        palette = bytes([0, 0, 0, 0, 255, 255, 255, 0])
+        # Alternating black/white band at top for non-trivial content
+        white_row = bytes([0xFF] * ((width + 7) // 8)).ljust(stride, b"\x00")
+        stripe_row = bytes([0xAA] * ((width + 7) // 8)).ljust(stride, b"\x00")
+        pixels = (white_row * (height - 8)) + (stripe_row * 8)
+    elif bpp == 8:
+        palette = b"".join(bytes([i, i, i, 0]) for i in range(256))
+        light_row = (bytes([230]) * width).ljust(stride, b"\x00")
+        stripe_row = (bytes([80]) * width).ljust(stride, b"\x00")
+        pixels = (light_row * (height - 8)) + (stripe_row * 8)
+    else:
+        palette = b""
+        light_row = (bytes([245, 240, 235]) * width).ljust(stride, b"\x00")
+        stripe_row = (bytes([60, 120, 200]) * width).ljust(stride, b"\x00")
+        pixels = (light_row * (height - 8)) + (stripe_row * 8)
+
+    pixel_offset = 14 + 40 + len(palette)
+    file_size = pixel_offset + len(pixels)
+    file_header = struct.pack("<2sIHHI", b"BM", file_size, 0, 0, pixel_offset)
+    info_header = struct.pack(
+        "<IIIHHIIIIII",
+        40,
+        width,
+        height,
+        1,
+        bpp,
+        0,
+        len(pixels),
+        ppm,
+        ppm,
+        len(palette) // 4,
+        0,
+    )
+    return file_header + info_header + palette + pixels
+
+
+def scan_corrupt_jpeg() -> bytes:
+    """A truncated JPEG header used to verify the scan worker rejects malformed images and stays alive (#689)."""
+    return b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x01\x01,\x01,\x00\x00\xff\xc0\x00\x04\x08\x00"
+
+
 # --------------------------------------------------------------------------- a photograph (B3-04)
 # A JPEG goes into a PDF as the file it is, and so does what a camera and the programs after it
 # wrote into it. The batch's copy without EXIF must keep the picture and lose all of that.
@@ -4023,6 +4195,35 @@ IMAGE_SAMPLES = [
     ("images/stamp-huge-dimensions.png", stamp_png_huge,
      "A PNG that says it is 60000 x 60000 pixels, in 116 bytes.",
      "Refused before any pixel is decoded (B2-08)."),
+    ("images/scan-a4-300dpi-exif.jpg", lambda: fast_scan_jpeg_with_exif(2480, 3504, 300),
+     f"A 2480 x 3504 (A4 at 300 dpi) JPEG with JFIF 300 dpi and camera EXIF ('{PRIVATE_MAKE}', "
+     f"'{PRIVATE_MODEL}', '{PRIVATE_TIME}', GPS) (#689).",
+     "Becomes an A4 PDF page (~595 x 841 pt) with no EXIF and no /Info dictionary."),
+    ("images/scan-a4-600dpi-exif.jpg", lambda: fast_scan_jpeg_with_exif(4960, 7016, 600),
+     f"A 4960 x 7016 (A4 at 600 dpi, ~34.8 MP) JPEG with JFIF 600 dpi and camera EXIF (#689).",
+     "Becomes an A4 PDF page (~595 x 842 pt) within MAX_PIXELS (not blocked by MAX_RASTER_PIXELS) with no EXIF."),
+    ("images/scan-a4-300dpi.tif", lambda: scan_tiff_packbits(2480, 3508, 300),
+     f"A 2480 x 3508 (A4 at 300 dpi) PackBits-compressed RGB TIFF with private tags ('{PRIVATE_MAKE}', "
+     f"'{PRIVATE_AUTHOR_NAME}') (#689).",
+     "Becomes an A4 PDF page (~595 x 842 pt), Flate-compressed, with no TIFF metadata or /Info."),
+    ("images/scan-a4-600dpi.tif", lambda: scan_tiff_packbits(4961, 7016, 600, monochrome=True),
+     "A 4961 x 7016 (A4 at 600 dpi, ~34.8 MP) PackBits-compressed 1-bpp TIFF with private tags (#689).",
+     "Becomes an A4 PDF page (~595 x 842 pt) without tripping MAX_RASTER_PIXELS, with no TIFF metadata."),
+    ("images/scan-1bpp-300dpi.bmp", lambda: scan_bmp(600, 850, 1, 300),
+     "A 600 x 850 1-bpp monochrome Windows BMP at 300 dpi (#689).",
+     "Becomes a 144 x 204 pt PDF page with no /Info dictionary."),
+    ("images/scan-8bpp-300dpi.bmp", lambda: scan_bmp(400, 600, 8, 300),
+     "A 400 x 600 8-bpp grayscale Windows BMP at 300 dpi (#689).",
+     "Becomes a 96 x 144 pt PDF page with no /Info dictionary."),
+    ("images/scan-24bpp-300dpi.bmp", lambda: scan_bmp(200, 600, 24, 300),
+     "A 200 x 600 24-bpp color Windows BMP at 300 dpi (#689).",
+     "Becomes a 48 x 144 pt PDF page with no /Info dictionary."),
+    ("images/scan-1bpp-600dpi.bmp", lambda: scan_bmp(1200, 1700, 1, 600),
+     "A 1200 x 1700 1-bpp monochrome Windows BMP at 600 dpi (#689).",
+     "Becomes a 144 x 204 pt PDF page with no /Info dictionary."),
+    ("images/scan-corrupt.jpg", scan_corrupt_jpeg,
+     "A truncated malformed JPEG header (#689).",
+     "Rejected with an error while the scan worker stays alive for subsequent pages."),
 ]
 
 

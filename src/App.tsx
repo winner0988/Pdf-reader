@@ -6,6 +6,7 @@ import { tauriCompareApi, type CompareApi } from "@/features/compare/api";
 import type { CompareTabOption } from "@/features/compare/CompareDialog";
 import { tauriCreateApi, type CreateApi } from "@/features/create/api";
 import { ExplorerCreateNotice } from "@/features/create/ExplorerCreateNotice";
+import { tauriScanApi, type ScanApi } from "@/features/scan/api";
 import { tauriMergeApi, type MergeApi } from "@/features/merge/api";
 import { tauriExportApi, type ExportApi } from "@/features/export/api";
 import { tauriOpenApi, type OpenApi } from "@/features/open/api";
@@ -70,6 +71,7 @@ type AppProps = {
   savingApi?: SavingApi;
   batchApi?: BatchApi;
   createApi?: CreateApi;
+  scanApi?: ScanApi;
   mergeApi?: MergeApi;
   sensitiveApi?: SensitiveApi;
   signingApi?: SigningApi;
@@ -103,6 +105,7 @@ export default function App({
   savingApi = tauriSavingApi,
   batchApi = tauriBatchApi,
   createApi = tauriCreateApi,
+  scanApi = tauriScanApi,
   mergeApi = tauriMergeApi,
   sensitiveApi = tauriSensitiveApi,
   signingApi = tauriSigningApi,
@@ -227,6 +230,7 @@ export default function App({
                 ocrApi={demo ? undefined : ocrApi}
                 passwordsApi={demo ? undefined : api}
                 createApi={demo ? undefined : createApi}
+                scanApi={demo ? undefined : scanApi}
                 mergeApi={demo ? undefined : mergeApi}
                 onMergeSensitiveFailed={setMergeSensitiveError}
                 sensitiveApi={demo ? undefined : sensitiveApi}
@@ -258,6 +262,7 @@ export default function App({
                   otherTabs={openTabs.filter((t) => t.tab !== tab.tab)}
                   savingApi={savingApi}
                   createApi={createApi}
+                  scanApi={scanApi}
                   mergeApi={mergeApi}
                   onMergeSensitiveFailed={setMergeSensitiveError}
                   sensitiveApi={sensitiveApi}
@@ -363,6 +368,7 @@ type TabPaneProps = {
   otherTabs?: CompareTabOption[];
   savingApi: SavingApi;
   createApi: CreateApi;
+  scanApi: ScanApi;
   mergeApi: MergeApi;
   onMergeSensitiveFailed?: (message: string) => void;
   sensitiveApi: SensitiveApi;

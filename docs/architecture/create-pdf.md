@@ -1,6 +1,6 @@
 # 從檔案建立 PDF（B3-03）
 
-工作卡 [#234](https://github.com/winner0988/Pdf-reader/issues/234)；規格 §7「格式匯入／建立 PDF」。畫面見 [screen-map.md](../ux/screen-map.md)「從檔案建立 PDF（B3-03）」。
+工作卡 [#234](https://github.com/winner0988/Pdf-reader/issues/234)；規格 §7「格式匯入／建立 PDF」。畫面見 [screen-map.md](../ux/screen-map.md)「從檔案建立 PDF（B3-03）」。從掃描器建立 PDF 見 [scanning.md](scanning.md)（B7-07，#689）。
 
 ## 範圍
 

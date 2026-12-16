@@ -212,6 +212,18 @@ export function createCommands(opts: CommandOptions): Command[] {
       run: () => opts.onCreatePdf?.(),
     },
     {
+      id: "scanCreatePdf",
+      name: menu.scanCreatePdf,
+      aliases: [...aliases.scanCreatePdf],
+      fromMenu: true,
+      menuSection: "actions",
+      menuKind: "item",
+      visibleInMenu: true,
+      menuDisabled: !opts.onScanCreatePdf,
+      enabled: Boolean(opts.onScanCreatePdf),
+      run: () => opts.onScanCreatePdf?.(),
+    },
+    {
       id: "mergePdfs",
       name: menu.mergePdfs,
       aliases: [...aliases.mergePdfs],

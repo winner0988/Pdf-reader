@@ -104,6 +104,8 @@ export type ToolbarProps = {
   onSaveAs?: () => void;
   /** Makes a PDF of files (B3-03); without it (demo data, tests) the menu item is disabled. */
   onCreatePdf?: () => void;
+  /** Creates a PDF from a WIA scanner (B7-07, #689); without it (demo data, tests) the menu item is disabled. */
+  onScanCreatePdf?: () => void;
   onMergePdfs?: () => void;
   /** Undoes the last edit, or makes the last undone one again (B2-05); without them the items are disabled. */
   onUndo?: () => void;
@@ -868,6 +870,7 @@ function MoreMenu(props: ToolbarProps) {
         {renderItem("save")}
         {renderItem("saveAs")}
         {renderItem("createPdf")}
+        {renderItem("scanCreatePdf")}
         {renderItem("mergePdfs")}
         {props.ocr && renderItem("ocr")}
         {renderItem("searchableCopy")}
