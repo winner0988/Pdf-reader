@@ -129,6 +129,7 @@ fn main() {
         "scan_rotate_page",
         "scan_move_page",
         "scan_create_pdf",
+        "scan_prepare_insert",
         "scan_close_session",
     ]);
     // Two more icons in the exe. Their ids are above the app icon's (32512), so the app icon

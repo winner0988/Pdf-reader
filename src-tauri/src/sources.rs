@@ -100,6 +100,11 @@ impl Sources {
         self.kept.clear();
     }
 
+    #[cfg(test)]
+    pub fn total_bytes(&self) -> usize {
+        self.kept.iter().map(|(_, s)| s.bytes.len()).sum()
+    }
+
     /// What the files that `applied` (the edits the document has) took pages from had that is
     /// active, added to `base` (what the document's own file has): what the banner says. Their
     /// web addresses come after the document's own, in the order of the edits, so an address

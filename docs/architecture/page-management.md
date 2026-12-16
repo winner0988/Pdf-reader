@@ -14,6 +14,7 @@
 | `deletePages { pages }` | 刪除這些頁面 | 頁碼存在；至少留一頁 | 少 `pages` 的數量 |
 | `movePages { pages, before }` | 把這些頁面一起移到第 `before` 頁之前（`before` 等於頁數時移到最後）；它們保持在文件中的先後順序，其他頁面的順序也不變 | 頁碼存在；`before` 不超過頁數 | 不變 |
 | `insertBlankPage { at, like }` | 在索引 `at` 插入空白頁（`at` 等於頁數時插在最後），大小與第 `like` 頁顯示的大小相同，不旋轉 | `at` 不超過頁數；第 `like` 頁存在；頁數未達上限 | 加 1 |
+| `insertPages { at, source }` | 在索引 `at` 插入來源檔案的頁面（B2-06 插入其他檔案的頁面，或 B7-07 從掃描器插入頁面，見 [scanning.md](scanning.md)） | `at` 不超過頁數；來源存在；頁數未達上限 | 加來源頁數 |
 | `cropPages { pages, margins }` | 裁切頁面，設定 `/CropBox`（B6-04，#589） | 頁碼存在；邊距有效（四邊 ≥ 0，裁切後長寬 ≥ 36 點，且非四邊皆 0）；文件允許修改（`/P` bit 4） | 不變 |
 | `replacePages { first, count, source, from, to }` | 把從第 `first` 頁開始的 `count` 頁，換成來源檔案第 `from` 到第 `to` 頁（B6-05，#590） | `first + count ≤ 頁數`；`count ≥ 1`；`from ≤ to`；兩道上限未達 | 減 `count` 加 (`to - from + 1`) |
 

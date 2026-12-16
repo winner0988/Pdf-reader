@@ -29,9 +29,12 @@ import {
   pngBytesToDataUrl,
   rotationDegrees,
 } from "@/features/scan/model";
+import { errorCodeOf } from "@/features/viewer/renderer";
 import { strings } from "@/i18n";
 import {
   LIMITS,
+  type DocumentId,
+  type PagesSource,
   type Rotation,
   type ScanColorMode,
   type ScanDevice,
@@ -52,19 +55,39 @@ type ScannedPageItem = {
   thumbnailUrl: string;
 };
 
+export type ScanDialogMode =
+  | { kind: "create" }
+  | {
+      kind: "insert";
+      doc: DocumentId;
+      /** Applies `Edit::InsertPages` once the scan worker attaches the clean source PDF to `doc`. */
+      onInsert: (source: PagesSource) => Promise<void>;
+    };
+
 export type ScanDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   api: ScanApi;
-  /** Called once the scanned PDF has been saved and opened in a new tab. */
+  /** Create a new PDF (default) or insert scanned pages into an open document. */
+  mode?: ScanDialogMode;
+  /** Called once the scanned PDF has been saved/opened or inserted. */
   onFinished: (message: string) => void;
 };
 
 const PAPER_SIZES: readonly ScanPaperSize[] = ["a4", "letter", "legal", "max"];
+const CREATE_MODE: ScanDialogMode = { kind: "create" };
 
-export function ScanDialog({ open, onOpenChange, api, onFinished }: ScanDialogProps) {
+function scanInsertErrorMessage(error: unknown): string {
+  const code = errorCodeOf(error);
+  if (code === "tooLarge") return t.insertTooLarge;
+  if (code === "limitExceeded") return t.insertSourcesFull;
+  if (code === "notAllowed") return t.insertNotAllowed;
+  return t.insertFailed;
+}
+
+export function ScanDialog({ open, onOpenChange, api, mode = CREATE_MODE, onFinished }: ScanDialogProps) {
   if (!open) return null;
-  return <ScanDialogBody onOpenChange={onOpenChange} api={api} onFinished={onFinished} />;
+  return <ScanDialogBody onOpenChange={onOpenChange} api={api} mode={mode} onFinished={onFinished} />;
 }
 
 function formatDeviceLabel(device: ScanDevice): string {
@@ -75,7 +98,13 @@ function formatDeviceLabel(device: ScanDevice): string {
   return tags.length > 0 ? `${device.name} (${tags.join(", ")})` : device.name;
 }
 
-function ScanDialogBody({ onOpenChange, api, onFinished }: Omit<ScanDialogProps, "open">) {
+function ScanDialogBody({
+  onOpenChange,
+  api,
+  mode,
+  onFinished,
+}: Omit<ScanDialogProps, "open"> & { mode: ScanDialogMode }) {
+  const isInsert = mode.kind === "insert";
   const [devices, setDevices] = useState<ScanDevice[]>([]);
   const [loadingDevices, setLoadingDevices] = useState(true);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>("");
@@ -353,10 +382,32 @@ function ScanDialogBody({ onOpenChange, api, onFinished }: Omit<ScanDialogProps,
     }
   };
 
-  const handleCreatePdf = () => {
+  const handleCommit = () => {
     if (!canCreate) return;
     setCreating(true);
     setErrorText(null);
+    if (mode.kind === "insert") {
+      api.prepareInsert(mode.doc).then(
+        async (source) => {
+          try {
+            await mode.onInsert(source);
+            sessionClosedRef.current = true;
+            setCreating(false);
+            onOpenChange(false);
+            onFinished(t.insertedDone(source.pages));
+          } catch (error) {
+            sessionClosedRef.current = true;
+            setCreating(false);
+            setErrorText(scanInsertErrorMessage(error));
+          }
+        },
+        (error) => {
+          setCreating(false);
+          setErrorText(scanInsertErrorMessage(error));
+        },
+      );
+      return;
+    }
     api.createPdf().then(
       (result) => {
         setCreating(false);
@@ -407,8 +458,8 @@ function ScanDialogBody({ onOpenChange, api, onFinished }: Omit<ScanDialogProps,
     >
       <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{t.title}</DialogTitle>
-          <DialogDescription>{t.description}</DialogDescription>
+          <DialogTitle>{isInsert ? t.insertTitle : t.title}</DialogTitle>
+          <DialogDescription>{isInsert ? t.insertDescription : t.description}</DialogDescription>
         </DialogHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 text-sm">
@@ -565,14 +616,14 @@ function ScanDialogBody({ onOpenChange, api, onFinished }: Omit<ScanDialogProps,
               )}
             </div>
             <span className="text-xs text-muted-foreground">
-              {t.limitsNote(LIMITS.maxScanPages)}
+              {isInsert ? t.insertLimitsNote(LIMITS.maxScanPages) : t.limitsNote(LIMITS.maxScanPages)}
             </span>
           </div>
 
           {/* Progress & error announcements */}
           {(progressText || creating) && (
             <p role="status" aria-live="polite" className="text-sm font-medium">
-              {creating ? t.creating : progressText}
+              {creating ? (isInsert ? t.inserting : t.creating) : progressText}
             </p>
           )}
           {errorText && (
@@ -694,8 +745,8 @@ function ScanDialogBody({ onOpenChange, api, onFinished }: Omit<ScanDialogProps,
           <Button type="button" variant="outline" disabled={creating} onClick={handleClose}>
             {t.cancel}
           </Button>
-          <Button type="button" disabled={!canCreate} onClick={handleCreatePdf}>
-            {t.createPdf}
+          <Button type="button" disabled={!canCreate} onClick={handleCommit}>
+            {isInsert ? t.insert : t.createPdf}
           </Button>
         </DialogFooter>
       </DialogContent>

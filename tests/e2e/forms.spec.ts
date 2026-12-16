@@ -2,7 +2,7 @@
 // the document saved as a copy; the copy opens again with the values. A field with scripts says
 // that they do not run. Flattening turns the fields into page content, which is saved as another
 // file, and the values are still on its page.
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -109,6 +109,76 @@ test("a field with scripts can be filled in, and says that its scripts do not ru
   // Its scripts would have shown an alert; nothing ran.
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(amount).toHaveValue("12.5");
+});
+
+/** Builds a minimal 1-page PDF with a password text field (`/Ff` bit 14 = 8192) and a regular text field. */
+function buildPasswordFormPdf(): Buffer {
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /NeedAppearances true /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R] >>",
+    "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 8192 /T (secret) /TU (Password) /Rect [72 650 300 674] /F 4 /P 3 0 R >>",
+    "<< /Type /Annot /Subtype /Widget /FT /Tx /T (plain) /TU (Plain text) /Rect [72 600 300 624] /F 4 /P 3 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+  ];
+  const chunks: Buffer[] = [Buffer.from("%PDF-1.4\n", "latin1")];
+  let offset = chunks[0]!.length;
+  const offsets: number[] = [];
+  for (let i = 0; i < objects.length; i++) {
+    offsets.push(offset);
+    const chunk = Buffer.from(`${i + 1} 0 obj\n${objects[i]}\nendobj\n`, "latin1");
+    chunks.push(chunk);
+    offset += chunk.length;
+  }
+  const xrefOffset = offset;
+  const xrefLines = [`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`];
+  for (const objOffset of offsets) {
+    xrefLines.push(`${String(objOffset).padStart(10, "0")} 00000 n \n`);
+  }
+  xrefLines.push(`trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+  chunks.push(Buffer.from(xrefLines.join(""), "latin1"));
+  return Buffer.concat(chunks);
+}
+
+test("a password field's value is not written into the saved file (#864)", async ({ launch }) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-password-field-"));
+  try {
+    const file = path.join(folder, "password-form.pdf");
+    writeFileSync(file, buildPasswordFormPdf());
+    const page = await launch(file);
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+
+    const secret = box(page, "Password");
+    const plain = box(page, "Plain text");
+    await expect(secret).toHaveAttribute("type", "password");
+    await expect(secret).toHaveAttribute("title", t.passwordNotSaved);
+
+    await secret.click();
+    await expect(page.getByRole("contentinfo")).toContainText(t.passwordNotSaved);
+    await secret.fill("Pass123");
+    await secret.press("Enter");
+    await expect(secret).toHaveValue("Pass123");
+    await expect(unsaved(page, "password-form\\.pdf")).toHaveCount(0);
+
+    // Fill a regular field so saving writes a new copy.
+    await plain.fill("Public Note");
+    await plain.press("Enter");
+    await expect(unsaved(page, "password-form\\.pdf")).toBeVisible();
+
+    const copy = path.join(folder, "saved.pdf");
+    await page.keyboard.press("Control+Shift+S");
+    await answerFileDialog(page, { path: copy });
+    await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
+    expect(readFileSync(copy).includes(Buffer.from("Pass123"))).toBe(false);
+    await quit(page);
+
+    const reopened = await launch(copy);
+    await expect(firstPage(reopened)).toHaveAttribute("data-state", "ready");
+    await expect(box(reopened, "Plain text")).toHaveValue("Public Note");
+    await expect(box(reopened, "Password")).toHaveValue("");
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
 });
 
 test("flattening turns the fields into page content, saved as another file (B2-09)", async ({ launch }) => {

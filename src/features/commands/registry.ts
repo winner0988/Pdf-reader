@@ -1025,6 +1025,26 @@ export function createCommands(opts: CommandOptions): Command[] {
       },
     },
     {
+      id: "insertScanAfterCurrent",
+      name: strings.commands.insertScanAfterCurrent,
+      aliases: [...aliases.insertScanAfterCurrent],
+      fromMenu: false,
+      visibleInMenu: false,
+      enabled: hasDoc && Boolean(opts.onInsertFromScanner && !opts.insertFromBlocked),
+      disabledReason: !hasDoc
+        ? strings.commands.noDocument
+        : opts.insertFromBlocked
+          ? strings.permissions.notAllowed
+          : undefined,
+      run: () => {
+        if (opts.document && opts.onInsertFromScanner) {
+          void Promise.resolve(opts.onInsertFromScanner(opts.document.currentPage)).catch((error: unknown) => {
+            opts.onHint?.(insertFailureMessage(error));
+          });
+        }
+      },
+    },
+    {
       id: "replaceCurrentPage",
       name: strings.commands.replaceCurrentPage,
       aliases: [...aliases.replaceCurrentPage],

@@ -131,6 +131,7 @@
     "allow-scan-rotate-page",
     "allow-scan-move-page",
     "allow-scan-create-pdf",
+    "allow-scan-prepare-insert",
     "allow-scan-close-session"
   ]
 }

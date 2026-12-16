@@ -41,6 +41,14 @@ type PageFieldsProps = {
   onEdit: (edit: Edit) => Promise<void>;
   /** The user entered a field that has scripts: they are not run. */
   onScript: () => void;
+  /** Per-tab values typed into password fields: never sent to the worker or saved (#864). */
+  passwordValues?: ReadonlyMap<number, string>;
+  /** Whether "Clear form" cleared password field inputs in this tab (#864). */
+  passwordCleared?: boolean;
+  /** Updates a password field's tab-local input value (#864). */
+  onPasswordChange?: (field: number, value: string) => void;
+  /** The user entered a password field: its value will not be saved to the file (#864). */
+  onPassword?: () => void;
 };
 
 export function PageFields({
@@ -55,6 +63,10 @@ export function PageFields({
   allowed,
   onEdit,
   onScript,
+  passwordValues,
+  passwordCleared = false,
+  onPasswordChange,
+  onPassword,
 }: PageFieldsProps) {
   // The fields of the last document that answered: an edit gives the document a new id, and the
   // box the user is in must stay where it is until the new list arrives.
@@ -97,8 +109,14 @@ export function PageFields({
             field={field}
             style={{ left: area.left, top: area.top, width: area.width, height: area.height, fontSize }}
             allowed={allowed}
-            commit={(value) => onEdit({ kind: "setFieldValue", page: index, field: field.id, value })}
+            commit={(value) =>
+              field.password ? Promise.resolve() : onEdit({ kind: "setFieldValue", page: index, field: field.id, value })
+            }
             onScript={onScript}
+            passwordValue={field.password ? passwordValues?.get(field.id) : undefined}
+            passwordCleared={passwordCleared}
+            onPasswordChange={onPasswordChange}
+            onPassword={onPassword}
           />
         );
       })}
@@ -113,6 +131,10 @@ type ControlProps = {
   /** Gives the field `value` in the document; rejects if it could not. */
   commit: (value: string) => Promise<void>;
   onScript: () => void;
+  passwordValue?: string;
+  passwordCleared?: boolean;
+  onPasswordChange?: (field: number, value: string) => void;
+  onPassword?: () => void;
 };
 
 // Opaque: the page is drawn with its form fields (docs/architecture/rendering.md), and a control
@@ -127,7 +149,13 @@ function describe(field: FormField, allowed: boolean) {
   return {
     "aria-label": field.label ?? undefined,
     "aria-required": field.required || undefined,
-    title: !allowed ? t.notAllowed : field.readOnly ? t.readOnly : (field.label ?? undefined),
+    title: !allowed
+      ? t.notAllowed
+      : field.readOnly
+        ? t.readOnly
+        : field.password
+          ? t.passwordNotSaved
+          : (field.label ?? undefined),
     "data-field": field.kind,
     "data-script": field.hasScript || undefined,
   };
@@ -147,10 +175,27 @@ function FieldControl(props: ControlProps) {
 }
 
 /** A text field: sent when the user leaves it, or presses Enter (Ctrl+Enter in several lines). */
-function TextControl({ field, style, allowed, commit, onScript }: ControlProps) {
-  const { shown, edit, clear } = useDraft(field.value);
+function TextControl({
+  field,
+  style,
+  allowed,
+  commit,
+  onScript,
+  passwordValue,
+  passwordCleared = false,
+  onPasswordChange,
+  onPassword,
+}: ControlProps) {
+  const { shown: draftShown, edit, clear } = useDraft(field.value);
+  const [localPassword, setLocalPassword] = useState<string | null>(null);
   // Escape gives the draft up: leaving the box then sends nothing.
   const discarding = useRef(false);
+  const passwordBeforeFocus = useRef("");
+  const shown = field.password
+    ? onPasswordChange
+      ? (passwordValue ?? (passwordCleared ? "" : field.value))
+      : (localPassword ?? (passwordCleared ? "" : field.value))
+    : draftShown;
   const missing = field.required && shown === "";
   const attributes = {
     ...describe(field, allowed),
@@ -163,9 +208,31 @@ function TextControl({ field, style, allowed, commit, onScript }: ControlProps) 
     className: `${BASE} ${missing ? "border-red-500" : "border-sky-500/60"} px-1`,
     style,
   };
-  const onChange = (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => edit(event.target.value);
-  const onFocus = () => field.hasScript && onScript();
+  const onChange = (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    if (field.password) {
+      if (onPasswordChange) onPasswordChange(field.id, event.target.value);
+      else setLocalPassword(event.target.value);
+      return;
+    }
+    edit(event.target.value);
+  };
+  const onFocus = () => {
+    if (field.password) {
+      passwordBeforeFocus.current = shown;
+      if (allowed && !field.readOnly) onPassword?.();
+      return;
+    }
+    if (field.hasScript) onScript();
+  };
   const onBlur = () => {
+    if (field.password) {
+      if (discarding.current) {
+        discarding.current = false;
+        if (onPasswordChange) onPasswordChange(field.id, passwordBeforeFocus.current);
+        else setLocalPassword(passwordBeforeFocus.current);
+      }
+      return;
+    }
     if (discarding.current) {
       discarding.current = false;
       clear();
@@ -177,11 +244,11 @@ function TextControl({ field, style, allowed, commit, onScript }: ControlProps) 
     if (event.key === "Escape") {
       discarding.current = true;
       event.currentTarget.blur();
-    } else if (event.key === "Enter" && (!field.multiline || event.ctrlKey)) {
+    } else if (event.key === "Enter" && (field.password || !field.multiline || event.ctrlKey)) {
       event.currentTarget.blur();
     }
   };
-  return field.multiline ? (
+  return field.multiline && !field.password ? (
     <textarea
       {...attributes}
       className={`${attributes.className} resize-none py-0.5 leading-tight`}
