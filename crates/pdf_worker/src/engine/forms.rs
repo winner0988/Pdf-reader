@@ -6,6 +6,7 @@
 //! so the page can say that they will not run.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 use ipc_contract::limits::{
     MAX_FIELD_OPTIONS, MAX_FIELD_VALUE_BYTES, MAX_FIELDS_PER_PAGE, MAX_TEXT_BYTES,
@@ -13,7 +14,11 @@ use ipc_contract::limits::{
 use ipc_contract::text::{clean_display_text, clean_field_text};
 use ipc_contract::types::{FieldId, FieldKind, FieldOption, FormField, Rect};
 use ipc_contract::validate::check_field_value;
-use mupdf::pdf::{AnnotationFlags, FieldFlags, PdfObject, PdfWidget, WidgetType};
+use mupdf::color::AnnotationColor;
+use mupdf::pdf::{
+    AnnotationFlags, AnnotationTextAlign, FieldFlags, PdfObject, PdfWidget, WidgetType,
+};
+use mupdf::{Buffer, Font, SimpleFontEncoding};
 
 use super::{EngineError, PdfDocument};
 
@@ -193,8 +198,1095 @@ impl PdfDocument {
     fn fill(&mut self, widget: &mut PdfWidget, value: &str) -> Result<(), EngineError> {
         // `true`: no script is told of it. There is none to run, and none would be.
         widget.set_value(&mut self.doc, value, true)?;
-        widget.update()?;
+        let widget_obj = widget.annotation().object();
+        // When neither the field hierarchy nor the document catalog specifies `/Lang`, MuPDF
+        // defaults Han characters to Adobe-Japan1 (`/Mincho`, `UniJIS-UTF16-H`), which drops
+        // Traditional Chinese glyphs in readers such as Chrome. Temporarily set `/Lang` to
+        // `zh-Hant` during appearance synthesis so MuPDF emits Adobe-CNS1 (`/Ming`,
+        // `UniCNS-UTF16-H`), then remove it without touching the document catalog or leaving
+        // PDF 2.0 annotation `/Lang` metadata behind on fields that did not have one (#865).
+        let temp_lang = if has_explicit_language(&self.doc, &widget_obj)? {
+            None
+        } else {
+            let mut target = if widget_obj.get_dict("Lang")?.is_some() {
+                widget_obj.try_clone()?
+            } else {
+                field_head(&widget_obj)?
+            };
+            let previous = target.get_dict("Lang")?;
+            target.dict_put("Lang", PdfObject::new_string("zh-Hant")?)?;
+            Some((target, previous))
+        };
+        let update_result = widget.update();
+        if let Some((mut target, previous)) = temp_lang {
+            let restore = match previous {
+                Some(old) => target.dict_put("Lang", old),
+                None => target.dict_delete("Lang"),
+            };
+            if update_result.is_ok() {
+                restore?;
+            }
+        }
+        update_result?;
+        self.postprocess_appearance(widget, value)?;
         Ok(())
+    }
+
+    /// Post-processes a widget's MuPDF-generated `/AP /N` appearance stream after `widget.update()`
+    /// to:
+    /// 1. move ASCII spaces following CJK characters to the field's Latin Base-14 font with
+    ///    consistent width metrics for sizing, alignment, and line wrapping; and
+    /// 2. draw a selection highlight rectangle behind the selected option of a list box based on
+    ///    `/TI` and font size (#865).
+    fn postprocess_appearance(
+        &mut self,
+        widget: &PdfWidget,
+        value: &str,
+    ) -> Result<(), EngineError> {
+        let widget_type = widget.r#type()?;
+        if !matches!(
+            widget_type,
+            WidgetType::Text | WidgetType::Combobox | WidgetType::Listbox
+        ) {
+            return Ok(());
+        }
+        let annot = widget.annotation();
+        let widget_obj = annot.object();
+        let Some(mut ap_n) = widget_obj
+            .get_dict("AP")?
+            .and_then(|ap| ap.get_dict("N").ok().flatten())
+        else {
+            return Ok(());
+        };
+        if !ap_n.is_stream()? {
+            return Ok(());
+        }
+        let Some((w, h)) = appearance_bbox_size(&ap_n)? else {
+            return Ok(());
+        };
+        let stream_bytes = ap_n.read_stream()?;
+        let Some(split) = split_tx_appearance_stream(&stream_bytes) else {
+            return Ok(());
+        };
+        let Some(mut tokens) = parse_bt_glyphs(split.ops) else {
+            return Ok(());
+        };
+        let has_cjk_space = tokens.iter().any(GlyphToken::is_cjk_space);
+
+        let listbox_options = if widget_type == WidgetType::Listbox {
+            Some(visible_listbox_options(&widget_obj)?)
+        } else {
+            None
+        };
+        let selected_visible_option = listbox_options.as_ref().and_then(|opts| {
+            if value.is_empty() {
+                None
+            } else {
+                opts.iter().position(|(export, _)| export == value)
+            }
+        });
+        if !has_cjk_space && selected_visible_option.is_none() {
+            return Ok(());
+        }
+
+        let flags = widget.field_flags()?;
+        let border = annot.border_width()?.max(0.0);
+        let quadding = match annot.quadding()? {
+            AnnotationTextAlign::Left => 0,
+            AnnotationTextAlign::Center => 1,
+            AnnotationTextAlign::Right => 2,
+        };
+        let da = annot.default_appearance()?;
+        let raw_font = da.as_ref().map(|d| d.font_name.as_str()).unwrap_or("");
+        let (short_font, base14_name) = map_da_font(raw_font);
+        let da_size = da.as_ref().map(|d| d.size).unwrap_or(12.0);
+        if !da_size.is_finite() || da_size < 0.0 {
+            return Ok(());
+        }
+
+        let (layout_mode, displayed_text, option_para_counts) = match widget_type {
+            WidgetType::Listbox => {
+                let opts = listbox_options.as_deref().unwrap_or(&[]);
+                let mut text = String::new();
+                let mut counts = Vec::with_capacity(opts.len());
+                for (_, label) in opts {
+                    let mut with_nl = String::with_capacity(label.len() + 1);
+                    with_nl.push_str(label);
+                    with_nl.push('\n');
+                    counts.push(split_mupdf_paragraphs(&with_nl).len());
+                    text.push_str(&with_nl);
+                }
+                (
+                    TextLayoutMode::Multiline {
+                        padding: border * 2.0,
+                    },
+                    text,
+                    counts,
+                )
+            }
+            WidgetType::Combobox => (
+                TextLayoutMode::SingleLine {
+                    padding: border * 2.0,
+                },
+                value.to_owned(),
+                Vec::new(),
+            ),
+            WidgetType::Text => {
+                let mode = if flags.contains(FieldFlags::MULTILINE) {
+                    TextLayoutMode::Multiline {
+                        padding: border * 2.0,
+                    }
+                } else if flags.contains(FieldFlags::COMB) {
+                    let maxlen = widget_obj
+                        .get_dict_inheritable("MaxLen")?
+                        .and_then(|o| o.as_int().ok())
+                        .unwrap_or(0);
+                    if maxlen > 0 {
+                        TextLayoutMode::Comb {
+                            cells: maxlen as usize,
+                        }
+                    } else {
+                        TextLayoutMode::SingleLine { padding: 0.0 }
+                    }
+                } else {
+                    TextLayoutMode::SingleLine {
+                        padding: border * 2.0,
+                    }
+                };
+                (mode, value.to_owned(), Vec::new())
+            }
+            _ => return Ok(()),
+        };
+
+        let paragraphs = match layout_mode {
+            TextLayoutMode::Multiline { .. } => split_mupdf_paragraphs(&displayed_text),
+            TextLayoutMode::SingleLine { .. } | TextLayoutMode::Comb { .. } => {
+                vec![displayed_text.as_str()]
+            }
+        };
+        let expected_chars: usize = paragraphs.iter().map(|p| p.chars().count()).sum();
+        if tokens.len() != expected_chars {
+            return Ok(());
+        }
+
+        let base14 = Font::new(base14_name)?;
+        let space_width = base14_char_width(&base14, ' ')?;
+        let short_font_bytes = short_font.as_bytes();
+
+        // Pair each MuPDF glyph token with its Unicode character, moving CJK-inherited ASCII
+        // spaces to the field's Latin Base-14 font and measuring every character with the same
+        // font metrics MuPDF uses in `next_text_walk`.
+        let mut measured_paragraphs: Vec<Vec<MeasuredGlyph>> = Vec::with_capacity(paragraphs.len());
+        let mut token_iter = tokens.drain(..);
+        for para in paragraphs {
+            let mut measured = Vec::new();
+            for ch in para.chars() {
+                let Some(token) = token_iter.next() else {
+                    return Ok(());
+                };
+                if token.is_cjk_space() {
+                    if ch != ' ' {
+                        return Ok(());
+                    }
+                    measured.push(MeasuredGlyph {
+                        ch,
+                        token: GlyphToken::SingleByte {
+                            font: short_font_bytes.to_vec(),
+                            byte: b' ',
+                        },
+                        width: space_width,
+                    });
+                } else {
+                    let width = match &token {
+                        GlyphToken::Cjk { .. } => 1.0,
+                        GlyphToken::SingleByte { .. } => base14_char_width(&base14, ch)?,
+                    };
+                    measured.push(MeasuredGlyph { ch, token, width });
+                }
+            }
+            measured_paragraphs.push(measured);
+        }
+
+        let highlight_rect = selected_visible_option.and_then(|sel_opt| {
+            listbox_highlight_rect(
+                &measured_paragraphs,
+                &option_para_counts,
+                sel_opt,
+                da_size,
+                border,
+                w,
+                h,
+            )
+        });
+        if !has_cjk_space && highlight_rect.is_none() {
+            return Ok(());
+        }
+
+        if has_cjk_space {
+            // Ensure `/Resources /Font` defines `short_font` (MuPDF omits it for Chinese-only text).
+            ensure_latin_font_resource(&mut self.doc, &ap_n, short_font, &base14)?;
+        }
+
+        let mut new_stream = Vec::with_capacity(stream_bytes.len() + 128);
+        new_stream.extend_from_slice(split.prefix);
+        if let Some((rx, ry, rw, rh)) = highlight_rect {
+            let light_text = text_color_is_light(da.as_ref().and_then(|d| d.color));
+            push_listbox_highlight(&mut new_stream, rx, ry, rw, rh, light_text);
+        }
+        new_stream.extend_from_slice(b"BT\n");
+        new_stream.extend_from_slice(split.color_line);
+        new_stream.push(b'\n');
+        if has_cjk_space {
+            emit_variable_text(
+                &mut new_stream,
+                &measured_paragraphs,
+                layout_mode,
+                da_size,
+                quadding,
+                w,
+                h,
+            );
+        } else {
+            new_stream.extend_from_slice(split.ops);
+        }
+        new_stream.extend_from_slice(b"ET\nQ\nEMC\n");
+
+        let buffer = Buffer::from_bytes(&new_stream)?;
+        ap_n.write_stream_buffer(&buffer)?;
+        Ok(())
+    }
+}
+
+enum TextLayoutMode {
+    SingleLine { padding: f32 },
+    Multiline { padding: f32 },
+    Comb { cells: usize },
+}
+
+struct TxStreamSplit<'a> {
+    prefix: &'a [u8],
+    color_line: &'a [u8],
+    ops: &'a [u8],
+}
+
+#[derive(Debug)]
+enum GlyphToken {
+    SingleByte { font: Vec<u8>, byte: u8 },
+    Cjk { font: Vec<u8>, code: u16 },
+}
+
+impl GlyphToken {
+    fn font(&self) -> &[u8] {
+        match self {
+            Self::SingleByte { font, .. } | Self::Cjk { font, .. } => font,
+        }
+    }
+
+    fn is_cjk(&self) -> bool {
+        matches!(self, Self::Cjk { .. })
+    }
+
+    fn is_cjk_space(&self) -> bool {
+        matches!(
+            self,
+            Self::Cjk { font, code: 0x0020 } if is_cjk_font_name(font)
+        )
+    }
+}
+
+struct MeasuredGlyph {
+    ch: char,
+    token: GlyphToken,
+    width: f32,
+}
+
+fn is_cjk_font_name(name: &[u8]) -> bool {
+    matches!(name, b"Batang" | b"Mincho" | b"Ming" | b"Song")
+}
+
+/// Maps an unmapped `/DA` font name the same way MuPDF's `pdf_parse_default_appearance` and
+/// `full_font_name` do.
+fn map_da_font(raw: &str) -> (&'static str, &'static str) {
+    match raw {
+        "Cour" => ("Cour", "Courier"),
+        "Helv" => ("Helv", "Helvetica"),
+        "TiRo" => ("TiRo", "Times-Roman"),
+        "Symb" => ("Symb", "Symbol"),
+        "ZaDb" => ("ZaDb", "ZapfDingbats"),
+        _ => ("Helv", "Helvetica"),
+    }
+}
+
+fn base14_char_width(font: &Font, ch: char) -> Result<f32, EngineError> {
+    let glyph = font.encode_character(ch as i32)?;
+    Ok(font.advance_glyph(glyph)?)
+}
+
+fn appearance_bbox_size(ap_n: &PdfObject) -> Result<Option<(f32, f32)>, EngineError> {
+    let Some(bbox) = ap_n.get_dict("BBox")? else {
+        return Ok(None);
+    };
+    if !bbox.is_array()? || bbox.len()? < 4 {
+        return Ok(None);
+    }
+    let (Some(x0), Some(y0), Some(x1), Some(y1)) = (
+        bbox.get_array(0)?.and_then(|v| v.as_float().ok()),
+        bbox.get_array(1)?.and_then(|v| v.as_float().ok()),
+        bbox.get_array(2)?.and_then(|v| v.as_float().ok()),
+        bbox.get_array(3)?.and_then(|v| v.as_float().ok()),
+    ) else {
+        return Ok(None);
+    };
+    let w = (x1 - x0).abs();
+    let h = (y1 - y0).abs();
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return Ok(None);
+    }
+    Ok(Some((w, h)))
+}
+
+/// Splits a MuPDF `pdf_write_tx_widget_appearance` stream (`/Tx BMC\nq\n ... BT\n<color>\n<ops>ET\nQ\nEMC\n`).
+/// Returns `None` if the stream does not match MuPDF's `write_variable_text` structure (for
+/// instance, rich-text HTML output).
+fn split_tx_appearance_stream(stream: &[u8]) -> Option<TxStreamSplit<'_>> {
+    const HEAD: &[u8] = b"/Tx BMC\nq\n";
+    const TAIL: &[u8] = b"ET\nQ\nEMC\n";
+    if !stream.starts_with(HEAD) || !stream.ends_with(TAIL) {
+        return None;
+    }
+    let before_tail = &stream[..stream.len() - TAIL.len()];
+    let bt_needle = b"\nBT\n";
+    let bt_pos = before_tail
+        .windows(bt_needle.len())
+        .rposition(|window| window == bt_needle)?;
+    let prefix = &before_tail[..=bt_pos];
+    let bt_body = &before_tail[bt_pos + bt_needle.len()..];
+    if bt_body.windows(4).any(|w| w == b"\nBT\n" || w == b"\nET\n") {
+        return None;
+    }
+    let nl = bt_body.iter().position(|&b| b == b'\n')?;
+    let color_line = &bt_body[..nl];
+    if !(color_line.ends_with(b" g") || color_line.ends_with(b" rg") || color_line.ends_with(b" k"))
+    {
+        return None;
+    }
+    let ops = &bt_body[nl + 1..];
+    Some(TxStreamSplit {
+        prefix,
+        color_line,
+        ops,
+    })
+}
+
+/// Parses the operator sequence MuPDF's `write_variable_text` emits inside `BT ... ET` (after the
+/// color line): `Td`, `Tf`, `(...) Tj`, `<hex> Tj`, and `[...] TJ`.
+fn parse_bt_glyphs(ops: &[u8]) -> Option<Vec<GlyphToken>> {
+    let mut pos = 0usize;
+    let mut current_font: Option<Vec<u8>> = None;
+    let mut tokens = Vec::new();
+    while pos < ops.len() {
+        skip_ws(ops, &mut pos);
+        if pos >= ops.len() {
+            break;
+        }
+        match ops[pos] {
+            b'/' => {
+                pos += 1;
+                let start = pos;
+                while pos < ops.len() && !ops[pos].is_ascii_whitespace() {
+                    pos += 1;
+                }
+                if pos == start {
+                    return None;
+                }
+                let font = ops[start..pos].to_vec();
+                skip_ws(ops, &mut pos);
+                read_pdf_number(ops, &mut pos)?;
+                skip_ws(ops, &mut pos);
+                expect_operator(ops, &mut pos, b"Tf")?;
+                current_font = Some(font);
+            }
+            b'(' => {
+                let bytes = parse_pdf_literal(ops, &mut pos)?;
+                skip_ws(ops, &mut pos);
+                expect_operator(ops, &mut pos, b"Tj")?;
+                let font = current_font.as_ref()?;
+                for byte in bytes {
+                    tokens.push(GlyphToken::SingleByte {
+                        font: font.clone(),
+                        byte,
+                    });
+                }
+            }
+            b'<' => {
+                let codes = parse_pdf_hex_u16s(ops, &mut pos)?;
+                skip_ws(ops, &mut pos);
+                expect_operator(ops, &mut pos, b"Tj")?;
+                let font = current_font.as_ref()?;
+                for code in codes {
+                    tokens.push(GlyphToken::Cjk {
+                        font: font.clone(),
+                        code,
+                    });
+                }
+            }
+            b'[' => {
+                pos += 1;
+                let font = current_font.as_ref()?;
+                loop {
+                    skip_ws(ops, &mut pos);
+                    if pos >= ops.len() {
+                        return None;
+                    }
+                    match ops[pos] {
+                        b']' => {
+                            pos += 1;
+                            break;
+                        }
+                        b'(' => {
+                            for byte in parse_pdf_literal(ops, &mut pos)? {
+                                tokens.push(GlyphToken::SingleByte {
+                                    font: font.clone(),
+                                    byte,
+                                });
+                            }
+                        }
+                        b'<' => {
+                            for code in parse_pdf_hex_u16s(ops, &mut pos)? {
+                                tokens.push(GlyphToken::Cjk {
+                                    font: font.clone(),
+                                    code,
+                                });
+                            }
+                        }
+                        _ => {
+                            read_pdf_number(ops, &mut pos)?;
+                        }
+                    }
+                }
+                skip_ws(ops, &mut pos);
+                expect_operator(ops, &mut pos, b"TJ")?;
+            }
+            _ => {
+                read_pdf_number(ops, &mut pos)?;
+                skip_ws(ops, &mut pos);
+                read_pdf_number(ops, &mut pos)?;
+                skip_ws(ops, &mut pos);
+                expect_operator(ops, &mut pos, b"Td")?;
+            }
+        }
+    }
+    Some(tokens)
+}
+
+fn skip_ws(bytes: &[u8], pos: &mut usize) {
+    while *pos < bytes.len() && bytes[*pos].is_ascii_whitespace() {
+        *pos += 1;
+    }
+}
+
+fn read_pdf_number(bytes: &[u8], pos: &mut usize) -> Option<()> {
+    let start = *pos;
+    if *pos < bytes.len() && matches!(bytes[*pos], b'+' | b'-') {
+        *pos += 1;
+    }
+    let mut digits = false;
+    while *pos < bytes.len() && bytes[*pos].is_ascii_digit() {
+        digits = true;
+        *pos += 1;
+    }
+    if *pos < bytes.len() && bytes[*pos] == b'.' {
+        *pos += 1;
+        while *pos < bytes.len() && bytes[*pos].is_ascii_digit() {
+            digits = true;
+            *pos += 1;
+        }
+    }
+    // MuPDF formats floats with `%g`, which can emit scientific notation for very small values.
+    if digits && *pos < bytes.len() && matches!(bytes[*pos], b'e' | b'E') {
+        let exp_start = *pos;
+        *pos += 1;
+        if *pos < bytes.len() && matches!(bytes[*pos], b'+' | b'-') {
+            *pos += 1;
+        }
+        let mut exp_digits = false;
+        while *pos < bytes.len() && bytes[*pos].is_ascii_digit() {
+            exp_digits = true;
+            *pos += 1;
+        }
+        if !exp_digits {
+            *pos = exp_start;
+        }
+    }
+    if digits && *pos > start {
+        Some(())
+    } else {
+        None
+    }
+}
+
+fn expect_operator(bytes: &[u8], pos: &mut usize, op: &[u8]) -> Option<()> {
+    if bytes[*pos..].starts_with(op) {
+        let end = *pos + op.len();
+        if end == bytes.len() || bytes[end].is_ascii_whitespace() {
+            *pos = end;
+            return Some(());
+        }
+    }
+    None
+}
+
+fn parse_pdf_literal(bytes: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
+    if bytes.get(*pos) != Some(&b'(') {
+        return None;
+    }
+    *pos += 1;
+    let mut out = Vec::new();
+    let mut depth = 1u32;
+    while *pos < bytes.len() {
+        let b = bytes[*pos];
+        *pos += 1;
+        match b {
+            b'\\' => {
+                if *pos >= bytes.len() {
+                    return None;
+                }
+                let esc = bytes[*pos];
+                *pos += 1;
+                match esc {
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    b'b' => out.push(0x08),
+                    b'f' => out.push(0x0c),
+                    b'(' | b')' | b'\\' => out.push(esc),
+                    b'0'..=b'7' => {
+                        let mut val = (esc - b'0') as u32;
+                        for _ in 0..2 {
+                            if let Some(&next) = bytes.get(*pos)
+                                && matches!(next, b'0'..=b'7')
+                            {
+                                val = val * 8 + (next - b'0') as u32;
+                                *pos += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        out.push((val & 0xff) as u8);
+                    }
+                    b'\r' => {
+                        if bytes.get(*pos) == Some(&b'\n') {
+                            *pos += 1;
+                        }
+                    }
+                    b'\n' => {}
+                    other => out.push(other),
+                }
+            }
+            b'(' => {
+                depth += 1;
+                out.push(b'(');
+            }
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(out);
+                }
+                out.push(b')');
+            }
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+fn parse_pdf_hex_u16s(bytes: &[u8], pos: &mut usize) -> Option<Vec<u16>> {
+    if bytes.get(*pos) != Some(&b'<') {
+        return None;
+    }
+    *pos += 1;
+    let mut nibbles = Vec::new();
+    while *pos < bytes.len() {
+        let b = bytes[*pos];
+        *pos += 1;
+        if b == b'>' {
+            let (chunks, remainder) = nibbles.as_chunks::<4>();
+            if !remainder.is_empty() {
+                return None;
+            }
+            let mut codes = Vec::with_capacity(chunks.len());
+            for chunk in chunks {
+                let code = ((chunk[0] as u16) << 12)
+                    | ((chunk[1] as u16) << 8)
+                    | ((chunk[2] as u16) << 4)
+                    | (chunk[3] as u16);
+                codes.push(code);
+            }
+            return Some(codes);
+        }
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        let digit = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => return None,
+        };
+        nibbles.push(digit);
+    }
+    None
+}
+
+/// Returns the visible `(export_value, display_label)` listbox options starting at `/TI`, matching
+/// MuPDF's `pdf_write_ch_widget_appearance`.
+fn visible_listbox_options(widget: &PdfObject) -> Result<Vec<(String, String)>, EngineError> {
+    let Some(opt) = widget.get_dict("Opt")? else {
+        return Ok(Vec::new());
+    };
+    if !opt.is_array()? {
+        return Ok(Vec::new());
+    }
+    let ti = widget
+        .get_dict("TI")?
+        .and_then(|v| v.as_int().ok())
+        .unwrap_or(0)
+        .max(0) as usize;
+    let len = opt.len()?;
+    let mut out = Vec::new();
+    for idx in ti..len {
+        let Some(item) = opt.get_array(i32::try_from(idx).unwrap_or(i32::MAX))? else {
+            continue;
+        };
+        let (export, label) = if item.is_array()? {
+            let export = item
+                .get_array(0)?
+                .and_then(|v| v.as_string().ok())
+                .unwrap_or_default();
+            let label = item
+                .get_array(1)?
+                .and_then(|v| v.as_string().ok())
+                .unwrap_or_default();
+            (export, label)
+        } else {
+            let text = item.as_string().unwrap_or_default();
+            (text.clone(), text)
+        };
+        out.push((export, label));
+    }
+    Ok(out)
+}
+
+/// Computes the highlight rectangle `(x, y, w, h)` in `/AP /N` coordinates for visible listbox
+/// option `selected_visible_option`, using the same font size, padding, baseline, and line
+/// wrapping as MuPDF's multiline `write_variable_text`.
+fn listbox_highlight_rect(
+    measured_paragraphs: &[Vec<MeasuredGlyph>],
+    option_para_counts: &[usize],
+    selected_visible_option: usize,
+    da_size: f32,
+    border: f32,
+    w: f32,
+    h: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    let padding = border * 2.0;
+    let inner_w = w - padding * 2.0;
+    let inner_h = h - padding * 2.0;
+    let size = if da_size == 0.0 { 12.0 } else { da_size };
+    if size <= 0.0 || !size.is_finite() {
+        return None;
+    }
+    let lineheight = size * 1.116;
+    let mut baseline = size * 1.116;
+    if baseline + 0.2 * size > inner_h {
+        baseline = inner_h - 0.2 * size;
+    }
+
+    let mut para_idx = 0usize;
+    let mut line_idx = 0usize;
+    let mut selected_range = None;
+    for (opt_idx, &para_count) in option_para_counts.iter().enumerate() {
+        let opt_start_line = line_idx;
+        for _ in 0..para_count {
+            let para = measured_paragraphs.get(para_idx)?;
+            line_idx += wrap_paragraph(para, size, inner_w).len();
+            para_idx += 1;
+        }
+        if opt_idx == selected_visible_option {
+            selected_range = Some((opt_start_line, line_idx - opt_start_line));
+            break;
+        }
+    }
+    let (start_line, line_count) = selected_range?;
+    if line_count == 0 {
+        return None;
+    }
+
+    let y_base_0 = padding + inner_h - baseline;
+    let last_line = start_line + line_count - 1;
+    let rect_x = border;
+    let rect_w = w - border * 2.0;
+    let rect_y = y_base_0 - (last_line as f32) * lineheight - 0.2 * size;
+    let rect_h = (line_count as f32) * lineheight;
+    if rect_w > 0.0 && rect_h > 0.0 && rect_y + rect_h > border && rect_y < h - border {
+        Some((rect_x, rect_y, rect_w, rect_h))
+    } else {
+        None
+    }
+}
+
+fn text_color_is_light(color: Option<AnnotationColor>) -> bool {
+    let luminance = match color {
+        Some(AnnotationColor::Gray(g)) => g,
+        Some(AnnotationColor::Rgb { red, green, blue }) => {
+            0.2126 * red + 0.7152 * green + 0.0722 * blue
+        }
+        Some(AnnotationColor::Cmyk {
+            cyan,
+            magenta,
+            yellow,
+            key,
+        }) => {
+            let r = (1.0 - cyan) * (1.0 - key);
+            let g = (1.0 - magenta) * (1.0 - key);
+            let b = (1.0 - yellow) * (1.0 - key);
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        None => 0.0,
+    };
+    luminance > 0.7
+}
+
+fn push_listbox_highlight(out: &mut Vec<u8>, x: f32, y: f32, w: f32, h: f32, light_text: bool) {
+    out.extend_from_slice(b"q\n");
+    if light_text {
+        out.extend_from_slice(b"0.2 0.45 0.75 rg\n");
+    } else {
+        out.extend_from_slice(b"0.72 0.84 0.98 rg\n");
+    }
+    push_pdf_num(out, x);
+    out.push(b' ');
+    push_pdf_num(out, y);
+    out.push(b' ');
+    push_pdf_num(out, w);
+    out.push(b' ');
+    push_pdf_num(out, h);
+    out.extend_from_slice(b" re\nf\nQ\n");
+}
+
+/// Splits `text` into paragraphs matching MuPDF's `write_string_with_quadding` (`while (*a)` +
+/// `\r\n`, `\n`, `\r` handling): a trailing newline closes the last paragraph without starting an
+/// extra empty paragraph.
+fn split_mupdf_paragraphs(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let bytes = text.as_bytes();
+    let mut paragraphs = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' || bytes[i] == b'\n' {
+            paragraphs.push(&text[start..i]);
+            if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < bytes.len() {
+        paragraphs.push(&text[start..]);
+    }
+    paragraphs
+}
+
+fn ensure_latin_font_resource(
+    doc: &mut mupdf::pdf::PdfDocument,
+    ap_n: &PdfObject,
+    short_font: &str,
+    base14: &Font,
+) -> Result<(), EngineError> {
+    let mut res = match ap_n.get_dict("Resources")? {
+        Some(res) if res.is_dict()? => res,
+        _ => {
+            let dict = doc.new_dict()?;
+            let mut ap_clone = ap_n.try_clone()?;
+            ap_clone.dict_put("Resources", dict.try_clone()?)?;
+            dict
+        }
+    };
+    let mut res_font = match res.get_dict("Font")? {
+        Some(fonts) if fonts.is_dict()? => fonts,
+        _ => {
+            let dict = doc.new_dict()?;
+            res.dict_put("Font", dict.try_clone()?)?;
+            dict
+        }
+    };
+    if res_font.get_dict(short_font)?.is_none() {
+        let latin_font = doc.add_simple_font(base14, SimpleFontEncoding::Latin)?;
+        res_font.dict_put(short_font, latin_font)?;
+    }
+    Ok(())
+}
+
+/// Re-emits the layout and text operators inside `BT ... ET` using the exact formulas of MuPDF's
+/// `write_variable_text`, `write_string_with_quadding`, `write_comb_string`, and `write_string`.
+fn emit_variable_text(
+    out: &mut Vec<u8>,
+    paragraphs: &[Vec<MeasuredGlyph>],
+    mode: TextLayoutMode,
+    da_size: f32,
+    quadding: i32,
+    w: f32,
+    h: f32,
+) {
+    match mode {
+        TextLayoutMode::Multiline { padding } => {
+            let inner_w = w - padding * 2.0;
+            let inner_h = h - padding * 2.0;
+            let size = if da_size == 0.0 { 12.0 } else { da_size };
+            let lineheight = size * 1.116;
+            let mut baseline = size * 1.116;
+            if baseline + 0.2 * size > inner_h {
+                baseline = inner_h - 0.2 * size;
+            }
+            push_td(out, padding, padding + inner_h - baseline + lineheight);
+            let mut px = 0.0_f32;
+            for para in paragraphs {
+                for (line, line_w) in wrap_paragraph(para, size, inner_w) {
+                    let x = match quadding {
+                        0 => 0.0,
+                        1 => (inner_w - line_w) / 2.0,
+                        _ => inner_w - line_w,
+                    };
+                    push_td(out, x - px, -lineheight);
+                    emit_runs(out, line, size);
+                    px = x;
+                }
+            }
+        }
+        TextLayoutMode::Comb { cells } => {
+            let chars = paragraphs.first().map(Vec::as_slice).unwrap_or(&[]);
+            let size = if da_size == 0.0 {
+                let ms: f32 = chars.iter().map(|c| c.width).sum();
+                let s = if ms > 0.0 { w / ms } else { 12.0 };
+                s.min(h)
+            } else {
+                da_size
+            };
+            let baseline = size * 0.8;
+            let ty = (h - size) / 2.0;
+            push_td(out, 0.0, h - baseline - ty);
+            let cell_w = (w * 1000.0 / size) / (cells as f32);
+            emit_comb_runs(out, chars, size, cell_w);
+        }
+        TextLayoutMode::SingleLine { padding } => {
+            let chars = paragraphs.first().map(Vec::as_slice).unwrap_or(&[]);
+            let inner_w = w - padding * 2.0;
+            let inner_h = h - padding * 2.0;
+            let ms: f32 = chars.iter().map(|c| c.width).sum();
+            let size = if da_size == 0.0 {
+                let s = if ms > 0.0 { inner_w / ms } else { 12.0 };
+                s.min(inner_h)
+            } else {
+                da_size
+            };
+            let baseline = size * 0.8;
+            let ty = (inner_h - size) / 2.0;
+            let tx = if quadding > 0 {
+                let tw = ms * size;
+                if quadding == 1 {
+                    (inner_w - tw) / 2.0
+                } else {
+                    inner_w - tw
+                }
+            } else {
+                0.0
+            };
+            push_td(out, padding + tx, padding + inner_h - baseline - ty);
+            emit_runs(out, chars, size);
+        }
+    }
+}
+
+/// Breaks a single paragraph into visual lines matching MuPDF's `break_string`.
+fn wrap_paragraph(chars: &[MeasuredGlyph], size: f32, maxw: f32) -> Vec<(&[MeasuredGlyph], f32)> {
+    if chars.is_empty() {
+        return vec![(&[], 0.0)];
+    }
+    let mut lines = Vec::new();
+    let mut rest = chars;
+    while !rest.is_empty() {
+        let mut space_end: Option<(usize, f32)> = None;
+        let mut x = 0.0_f32;
+        let mut split = None;
+        for (idx, item) in rest.iter().enumerate() {
+            if item.ch == ' ' {
+                space_end = Some((idx + 1, x));
+            }
+            x += item.width * size;
+            if let Some((end_idx, space_x)) = space_end
+                && x > maxw
+            {
+                split = Some((end_idx, space_x));
+                break;
+            }
+        }
+        match split {
+            Some((end_idx, space_x)) => {
+                lines.push((&rest[..end_idx], space_x));
+                rest = &rest[end_idx..];
+            }
+            None => {
+                lines.push((rest, x));
+                break;
+            }
+        }
+    }
+    lines
+}
+
+fn emit_runs(out: &mut Vec<u8>, chars: &[MeasuredGlyph], size: f32) {
+    let mut last_font: Option<(&[u8], bool)> = None;
+    for item in chars {
+        let font = item.token.font();
+        let is_cjk = item.token.is_cjk();
+        if last_font != Some((font, is_cjk)) {
+            if let Some((_, prev_cjk)) = last_font {
+                out.push(if prev_cjk { b'>' } else { b')' });
+                out.extend_from_slice(b" Tj\n");
+            }
+            push_tf(out, font, size);
+            out.push(if is_cjk { b'<' } else { b'(' });
+            last_font = Some((font, is_cjk));
+        }
+        match &item.token {
+            GlyphToken::SingleByte { byte, .. } => push_escaped_pdf_byte(out, *byte),
+            GlyphToken::Cjk { code, .. } => {
+                let mut hex = String::with_capacity(4);
+                let _ = write!(hex, "{code:04x}");
+                out.extend_from_slice(hex.as_bytes());
+            }
+        }
+    }
+    if let Some((_, prev_cjk)) = last_font {
+        out.push(if prev_cjk { b'>' } else { b')' });
+        out.extend_from_slice(b" Tj\n");
+    }
+}
+
+fn emit_comb_runs(out: &mut Vec<u8>, chars: &[MeasuredGlyph], size: f32, cell_w: f32) {
+    let mut last_font: Option<(&[u8], bool)> = None;
+    let mut carry = 0.0_f32;
+    for item in chars {
+        let font = item.token.font();
+        let is_cjk = item.token.is_cjk();
+        if last_font != Some((font, is_cjk)) {
+            if last_font.is_some() {
+                out.extend_from_slice(b"] TJ\n");
+            }
+            push_tf(out, font, size);
+            out.push(b'[');
+            last_font = Some((font, is_cjk));
+        }
+        let pad = (cell_w - item.width * 1000.0) / 2.0;
+        push_pdf_num(out, -(carry + pad));
+        carry = pad;
+        match &item.token {
+            GlyphToken::SingleByte { byte, .. } => {
+                out.push(b'(');
+                push_escaped_pdf_byte(out, *byte);
+                out.push(b')');
+            }
+            GlyphToken::Cjk { code, .. } => {
+                let mut hex = String::with_capacity(6);
+                let _ = write!(hex, "<{code:04x}>");
+                out.extend_from_slice(hex.as_bytes());
+            }
+        }
+    }
+    if last_font.is_some() {
+        out.extend_from_slice(b"] TJ\n");
+    }
+}
+
+fn push_escaped_pdf_byte(out: &mut Vec<u8>, byte: u8) {
+    if matches!(byte, b'(' | b')' | b'\\') {
+        out.push(b'\\');
+    }
+    out.push(byte);
+}
+
+fn push_tf(out: &mut Vec<u8>, font: &[u8], size: f32) {
+    out.push(b'/');
+    out.extend_from_slice(font);
+    out.push(b' ');
+    push_pdf_num(out, size);
+    out.extend_from_slice(b" Tf\n");
+}
+
+fn push_td(out: &mut Vec<u8>, x: f32, y: f32) {
+    push_pdf_num(out, x);
+    out.push(b' ');
+    push_pdf_num(out, y);
+    out.extend_from_slice(b" Td\n");
+}
+
+/// Formats a PDF real number without scientific notation (ISO 32000-1 §7.3.3).
+fn push_pdf_num(out: &mut Vec<u8>, value: f32) {
+    let clean = if !value.is_finite() || value.abs() < 0.000_05 {
+        0.0
+    } else {
+        value
+    };
+    let mut s = format!("{clean:.4}");
+    if s.contains('.') {
+        while s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.pop();
+        }
+    }
+    if s == "-0" {
+        out.push(b'0');
+    } else {
+        out.extend_from_slice(s.as_bytes());
+    }
+}
+
+/// Whether `widget` (or any `/Parent` ancestor) or the document catalog has a non-empty `/Lang`
+/// string.
+fn has_explicit_language(
+    doc: &mupdf::pdf::PdfDocument,
+    widget: &PdfObject,
+) -> Result<bool, EngineError> {
+    if let Some(lang) = widget.get_dict_inheritable("Lang")?
+        && is_non_empty_pdf_string(&lang)?
+    {
+        return Ok(true);
+    }
+    if let Ok(catalog) = doc.catalog()
+        && let Some(lang) = catalog.get_dict("Lang")?
+        && is_non_empty_pdf_string(&lang)?
+    {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn is_non_empty_pdf_string(obj: &PdfObject) -> Result<bool, EngineError> {
+    if !obj.is_string()? {
+        return Ok(false);
+    }
+    match obj.as_string() {
+        Ok(text) => Ok(!text.is_empty()),
+        Err(_) => Ok(!obj.as_bytes()?.is_empty()),
     }
 }
 
@@ -610,4 +1702,588 @@ fn set_states(
         PdfObject::new_name(if has_state { name } else { "Off" })?,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::tests::build_pdf;
+
+    /// Builds a single-page PDF containing the given widget dictionary bodies (starting at object
+    /// number 5), with an optional document-level `/Lang` on the catalog.
+    fn build_form_pdf(catalog_lang: Option<&str>, widgets: &[&str]) -> Vec<u8> {
+        let mut objs: Vec<String> = Vec::with_capacity(4 + widgets.len());
+        let lang_entry = catalog_lang
+            .map(|l| format!(" /Lang ({l})"))
+            .unwrap_or_default();
+        objs.push(format!(
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R{lang_entry} >>"
+        ));
+        objs.push("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned());
+        let refs: String = (0..widgets.len())
+            .map(|i| format!("{} 0 R", 5 + i))
+            .collect::<Vec<_>>()
+            .join(" ");
+        objs.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [{refs}] >>"
+        ));
+        objs.push(format!("<< /Fields [{refs}] /DA (/Helv 12 Tf 0 g) >>"));
+        for widget in widgets {
+            objs.push((*widget).to_owned());
+        }
+        let refs_str: Vec<&str> = objs.iter().map(String::as_str).collect();
+        build_pdf(&refs_str)
+    }
+
+    fn pdf_utf16be_hex(text: &str) -> String {
+        let mut out = String::from("<FEFF");
+        for unit in text.encode_utf16() {
+            let _ = write!(out, "{unit:04X}");
+        }
+        out.push('>');
+        out
+    }
+
+    fn appearance_stream_and_fonts(doc: &PdfDocument, field_xref: u32) -> (Vec<u8>, PdfObject) {
+        let obj = doc
+            .doc
+            .xref_object(field_xref as i32)
+            .expect("xref")
+            .expect("widget object");
+        let ap_n = obj
+            .get_dict("AP")
+            .expect("AP")
+            .expect("AP dict")
+            .get_dict("N")
+            .expect("N")
+            .expect("AP/N stream");
+        let stream = ap_n.read_stream().expect("read AP/N stream");
+        let fonts = ap_n
+            .get_dict("Resources")
+            .expect("Resources")
+            .expect("Resources dict")
+            .get_dict("Font")
+            .expect("Font")
+            .expect("Font dict");
+        (stream, fonts)
+    }
+
+    fn font_encoding_name(fonts: &PdfObject, key: &str) -> Option<String> {
+        let font = fonts.get_dict(key).ok().flatten()?;
+        let enc = font.get_dict("Encoding").ok().flatten()?;
+        let name = enc.as_name().ok()?;
+        String::from_utf8(name).ok()
+    }
+
+    fn font_cid_ordering(fonts: &PdfObject, key: &str) -> Option<String> {
+        let font = fonts.get_dict(key).ok().flatten()?;
+        let descendants = font.get_dict("DescendantFonts").ok().flatten()?;
+        let desc = descendants.get_array(0).ok().flatten()?;
+        let info = desc.get_dict("CIDSystemInfo").ok().flatten()?;
+        info.get_dict("Ordering").ok().flatten()?.as_string().ok()
+    }
+
+    /// Strips `/ID [ <...> <...> ]` from PDF bytes so two saves can be compared byte-for-byte.
+    fn strip_trailer_id(bytes: &[u8]) -> Vec<u8> {
+        let needle = b"/ID";
+        let Some(pos) = bytes.windows(needle.len()).rposition(|w| w == needle) else {
+            return bytes.to_vec();
+        };
+        let rest = &bytes[pos + needle.len()..];
+        let Some(open) = rest.iter().position(|&b| b == b'[') else {
+            return bytes.to_vec();
+        };
+        let Some(close_rel) = rest[open..].iter().position(|&b| b == b']') else {
+            return bytes.to_vec();
+        };
+        let end = pos + needle.len() + open + close_rel + 1;
+        let mut out = Vec::with_capacity(bytes.len());
+        out.extend_from_slice(&bytes[..pos]);
+        out.extend_from_slice(&bytes[end..]);
+        out
+    }
+
+    /// Parses all `<x> <y> Td` coordinates from an appearance stream.
+    fn parse_td_coords(stream: &[u8]) -> Vec<(f32, f32)> {
+        let text = String::from_utf8_lossy(stream);
+        let mut coords = Vec::new();
+        for line in text.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() == 3
+                && parts[2] == "Td"
+                && let (Ok(x), Ok(y)) = (parts[0].parse::<f32>(), parts[1].parse::<f32>())
+            {
+                coords.push((x, y));
+            }
+        }
+        coords
+    }
+
+    /// Extracts `(x, y, w, h)` of any `q\n<r> <g> <b> rg\n<x> <y> <w> <h> re\nf\nQ` highlight block
+    /// placed before `BT\n`.
+    fn parse_highlight_rects(stream: &[u8]) -> Vec<(f32, f32, f32, f32)> {
+        let text = String::from_utf8_lossy(stream);
+        let before_bt = text.split("\nBT\n").next().unwrap_or("");
+        let lines: Vec<&str> = before_bt.lines().collect();
+        let mut rects = Vec::new();
+        for window in lines.windows(5) {
+            if window[0] == "q"
+                && window[1].ends_with(" rg")
+                && window[3] == "f"
+                && window[4] == "Q"
+            {
+                let parts: Vec<&str> = window[2].split_whitespace().collect();
+                if parts.len() == 5
+                    && parts[4] == "re"
+                    && let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
+                        parts[0].parse::<f32>(),
+                        parts[1].parse::<f32>(),
+                        parts[2].parse::<f32>(),
+                        parts[3].parse::<f32>(),
+                    )
+                {
+                    rects.push((x, y, w, h));
+                }
+            }
+        }
+        rects
+    }
+
+    fn save_document_bytes(doc: &PdfDocument) -> Vec<u8> {
+        let mut out = Vec::new();
+        doc.doc.write_to(&mut out).expect("write pdf");
+        out
+    }
+
+    #[test]
+    fn default_language_uses_cns1_without_mutating_catalog_or_widget_lang() {
+        let pdf = build_form_pdf(
+            None,
+            &[
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [50 700 260 724] /DA (/Helv 12 Tf 0 g) >>",
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (other) /Rect [50 660 260 684] /DA (/Helv 12 Tf 0 g) >>",
+            ],
+        );
+        let mut doc = PdfDocument::from_bytes(&pdf).expect("open");
+        doc.set_field_value(0, FieldId(5), "閱讀 Reading")
+            .expect("fill chinese + english");
+
+        let (stream, fonts) = appearance_stream_and_fonts(&doc, 5);
+        assert_eq!(
+            font_encoding_name(&fonts, "Ming").as_deref(),
+            Some("UniCNS-UTF16-H"),
+            "missing /Lang must default to Adobe-CNS1 UniCNS-UTF16-H"
+        );
+        assert_eq!(font_cid_ordering(&fonts, "Ming").as_deref(), Some("CNS1"));
+        assert!(
+            fonts.get_dict("Mincho").expect("Mincho").is_none(),
+            "Japan1 /Mincho must not be emitted when defaulting to Traditional Chinese"
+        );
+        assert!(
+            String::from_utf8_lossy(&stream).contains("/Ming 12 Tf"),
+            "appearance stream should select /Ming"
+        );
+
+        // Neither the document catalog nor the widget should retain a newly added `/Lang`.
+        assert!(
+            doc.doc
+                .catalog()
+                .expect("catalog")
+                .get_dict("Lang")
+                .expect("catalog Lang")
+                .is_none(),
+            "catalog /Lang must not be modified"
+        );
+        assert!(
+            doc.doc
+                .xref_object(5)
+                .expect("xref 5")
+                .expect("widget 5")
+                .get_dict("Lang")
+                .expect("widget Lang")
+                .is_none(),
+            "temporary widget /Lang must be removed after synthesis"
+        );
+
+        // Editing a second field on the same page must not re-synthesize field 5 back to Japan1.
+        doc.set_field_value(0, FieldId(6), "Second field")
+            .expect("fill second field");
+        let saved_a = save_document_bytes(&doc);
+        let saved_b = save_document_bytes(&doc);
+        assert_eq!(
+            strip_trailer_id(&saved_a),
+            strip_trailer_id(&saved_b),
+            "repeated saves should be identical apart from trailer /ID"
+        );
+
+        let reopened = PdfDocument::from_bytes(&saved_a).expect("reopen");
+        let (_, reopened_fonts) = appearance_stream_and_fonts(&reopened, 5);
+        assert_eq!(
+            font_encoding_name(&reopened_fonts, "Ming").as_deref(),
+            Some("UniCNS-UTF16-H"),
+            "first field must keep UniCNS-UTF16-H after editing another field and saving"
+        );
+        assert!(reopened_fonts.get_dict("Mincho").expect("Mincho").is_none());
+    }
+
+    #[test]
+    fn explicit_document_and_field_languages_are_respected() {
+        // Document `/Lang (ja)` -> keep Adobe-Japan1.
+        let pdf_ja = build_form_pdf(
+            Some("ja"),
+            &[
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [50 700 260 724] /DA (/Helv 12 Tf 0 g) >>",
+            ],
+        );
+        let mut doc_ja = PdfDocument::from_bytes(&pdf_ja).expect("open ja");
+        doc_ja
+            .set_field_value(0, FieldId(5), "閱讀 Reading")
+            .expect("fill ja");
+        let (_, fonts_ja) = appearance_stream_and_fonts(&doc_ja, 5);
+        assert_eq!(
+            font_encoding_name(&fonts_ja, "Mincho").as_deref(),
+            Some("UniJIS-UTF16-H"),
+            "document /Lang (ja) must stay Adobe-Japan1"
+        );
+        assert_eq!(
+            font_cid_ordering(&fonts_ja, "Mincho").as_deref(),
+            Some("Japan1")
+        );
+        assert!(fonts_ja.get_dict("Ming").expect("Ming").is_none());
+
+        // Field `/Lang (zh-CN)` without document `/Lang` -> keep Adobe-GB1.
+        let pdf_cn = build_form_pdf(
+            None,
+            &[
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Lang (zh-CN) /Rect [50 700 260 724] /DA (/Helv 12 Tf 0 g) >>",
+            ],
+        );
+        let mut doc_cn = PdfDocument::from_bytes(&pdf_cn).expect("open cn");
+        doc_cn
+            .set_field_value(0, FieldId(5), "閱讀 Reading")
+            .expect("fill cn");
+        let (_, fonts_cn) = appearance_stream_and_fonts(&doc_cn, 5);
+        assert_eq!(
+            font_encoding_name(&fonts_cn, "Song").as_deref(),
+            Some("UniGB-UTF16-H"),
+            "field /Lang (zh-CN) must stay Adobe-GB1"
+        );
+        assert!(fonts_cn.get_dict("Ming").expect("Ming").is_none());
+
+        // Field `/Lang (zh-Hant)` overrides document `/Lang (ja)`.
+        let pdf_override = build_form_pdf(
+            Some("ja"),
+            &[
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Lang (zh-Hant) /Rect [50 700 260 724] /DA (/Helv 12 Tf 0 g) >>",
+            ],
+        );
+        let mut doc_override = PdfDocument::from_bytes(&pdf_override).expect("open override");
+        doc_override
+            .set_field_value(0, FieldId(5), "閱讀 Reading")
+            .expect("fill override");
+        let (_, fonts_override) = appearance_stream_and_fonts(&doc_override, 5);
+        assert_eq!(
+            font_encoding_name(&fonts_override, "Ming").as_deref(),
+            Some("UniCNS-UTF16-H"),
+            "field /Lang (zh-Hant) must override document /Lang (ja)"
+        );
+        assert!(fonts_override.get_dict("Mincho").expect("Mincho").is_none());
+    }
+
+    #[test]
+    fn space_after_chinese_uses_latin_font_and_consistent_layout() {
+        let pdf = build_form_pdf(
+            None,
+            &[
+                // 5: left-aligned mixed text
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (mixed) /Rect [50 700 260 724] /DA (/Helv 12 Tf 0 g) /BS << /W 1 >> >>",
+                // 6: Chinese-only with space (MuPDF originally omits /Helv from Resources/Font)
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (cjk_only) /Rect [50 660 260 684] /DA (/Helv 12 Tf 0 g) /BS << /W 1 >> >>",
+                // 7: right-aligned (`Q = 2`)
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (right) /Q 2 /Rect [50 620 260 644] /DA (/Helv 12 Tf 0 g) /BS << /W 1 >> >>",
+                // 8: center-aligned (`Q = 1`)
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (center) /Q 1 /Rect [50 580 260 604] /DA (/Helv 12 Tf 0 g) /BS << /W 1 >> >>",
+                // 9: auto font size (`0 Tf`) fitting width
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (autosize) /Rect [50 520 110 560] /DA (/Helv 0 Tf 0 g) /BS << /W 1 >> >>",
+                // 10: narrow multiline box where 1em space wrongly wraps but Latin space fits on 1 line
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 4096 /T (wrap) /Rect [50 400 100 480] /DA (/Helv 12 Tf 0 g) /BS << /W 1 >> >>",
+            ],
+        );
+        let mut doc = PdfDocument::from_bytes(&pdf).expect("open");
+
+        doc.set_field_value(0, FieldId(5), "王小明 John Doe")
+            .expect("fill mixed");
+        let (stream5, _) = appearance_stream_and_fonts(&doc, 5);
+        let text5 = String::from_utf8_lossy(&stream5);
+        assert!(
+            !text5.contains("0020"),
+            "ASCII space after CJK must not be encoded in CJK hex string: {text5}"
+        );
+        assert!(
+            text5.contains("/Helv 12 Tf\n( John Doe) Tj"),
+            "space before Latin text should be emitted in /Helv: {text5}"
+        );
+
+        doc.set_field_value(0, FieldId(6), "王小明 陳大文")
+            .expect("fill cjk_only");
+        let (stream6, fonts6) = appearance_stream_and_fonts(&doc, 6);
+        let text6 = String::from_utf8_lossy(&stream6);
+        assert!(
+            fonts6.get_dict("Helv").expect("Helv").is_some(),
+            "Chinese-only text with space must add /Helv to /Resources /Font"
+        );
+        assert!(
+            !text6.contains("0020"),
+            "ASCII space between Chinese runs must not use CJK hex: {text6}"
+        );
+        assert!(
+            text6.contains("/Helv 12 Tf\n( ) Tj"),
+            "space between Chinese runs must be drawn with /Helv: {text6}"
+        );
+
+        // Verify right-aligned and center-aligned Td x matches Latin space advance, not 1em.
+        let helv = Font::new("Helvetica").expect("Helvetica");
+        let space_w = base14_char_width(&helv, ' ').expect("space advance");
+        let john_w: f32 = "John"
+            .chars()
+            .map(|c| base14_char_width(&helv, c).expect("advance"))
+            .sum();
+        let expected_tw = (3.0 + space_w + john_w) * 12.0;
+        let inner_w = (260.0 - 50.0) - 4.0; // padding = 2 * border(1) = 2 each side
+
+        doc.set_field_value(0, FieldId(7), "王小明 John")
+            .expect("fill right");
+        let (stream7, _) = appearance_stream_and_fonts(&doc, 7);
+        let td7 = parse_td_coords(&stream7);
+        assert_eq!(td7.len(), 1);
+        let expected_right_x = 2.0 + (inner_w - expected_tw);
+        assert!(
+            (td7[0].0 - expected_right_x).abs() < 0.05,
+            "right-aligned Td x ({}) should match Latin space width ({expected_right_x})",
+            td7[0].0
+        );
+
+        doc.set_field_value(0, FieldId(8), "王小明 John")
+            .expect("fill center");
+        let (stream8, _) = appearance_stream_and_fonts(&doc, 8);
+        let td8 = parse_td_coords(&stream8);
+        assert_eq!(td8.len(), 1);
+        let expected_center_x = 2.0 + (inner_w - expected_tw) / 2.0;
+        assert!(
+            (td8[0].0 - expected_center_x).abs() < 0.05,
+            "center-aligned Td x ({}) should match Latin space width ({expected_center_x})",
+            td8[0].0
+        );
+
+        // Verify auto-size (`0 Tf`) computes font size using Latin space width (`4 + space_w`),
+        // not `5.0`.
+        doc.set_field_value(0, FieldId(9), "中文 中文")
+            .expect("fill autosize");
+        let (stream9, _) = appearance_stream_and_fonts(&doc, 9);
+        let text9 = String::from_utf8_lossy(&stream9);
+        let auto_inner_w = (110.0 - 50.0) - 4.0; // 56pt
+        let expected_size = auto_inner_w / (4.0 + space_w);
+        let tf_size = text9
+            .lines()
+            .find_map(|line| {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() == 3 && parts[0] == "/Ming" && parts[2] == "Tf" {
+                    parts[1].parse::<f32>().ok()
+                } else {
+                    None
+                }
+            })
+            .expect("Tf size in auto-sized stream");
+        assert!(
+            (tf_size - expected_size).abs() < 0.05,
+            "auto font size ({tf_size}) should match Latin space width ({expected_size})"
+        );
+
+        // Verify multiline wrapping uses Latin space width:
+        // Rect width = 50, border = 1 -> inner_w = 46.
+        // "閱讀 ab" with Latin space = (2 + 0.278 + width("ab")) * 12 ≈ 40.7 <= 46 -> 1 visual line.
+        // With buggy 1em space = (2 + 1.0 + width("ab")) * 12 ≈ 49.3 > 46 -> 2 visual lines.
+        doc.set_field_value(0, FieldId(10), "閱讀 ab")
+            .expect("fill wrap");
+        let (stream10, _) = appearance_stream_and_fonts(&doc, 10);
+        let text10 = String::from_utf8_lossy(&stream10);
+        assert!(!text10.contains("0020"));
+        let td10 = parse_td_coords(&stream10);
+        // 1 initial Td + 1 line Td = 2 Td operators total when kept on one line.
+        assert_eq!(
+            td10.len(),
+            2,
+            "\"閱讀 ab\" should fit on 1 wrapped line with Latin space width, got stream:\n{text10}"
+        );
+    }
+
+    #[test]
+    fn listbox_highlights_selected_row_using_ti_and_font_size() {
+        let opt_array = format!(
+            "[ [(v0) {}] [(v1) {}] [(v2) {}] [(v3) {}] ]",
+            pdf_utf16be_hex("第一項 First"),
+            pdf_utf16be_hex("第二項 Second"),
+            pdf_utf16be_hex("第三項 Third"),
+            pdf_utf16be_hex("第四項 Fourth"),
+        );
+        let w5 = format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Ch /T (list_top0) /Opt {opt_array} /Rect [50 600 230 690] /DA (/Helv 12 Tf 0 g) /BS << /W 1 >> >>"
+        );
+        let w6 = format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Ch /T (list_top2) /TI 2 /Opt {opt_array} /Rect [50 480 230 570] /DA (/Helv 12 Tf 0 g) /BS << /W 1 >> >>"
+        );
+        let w7 = format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Ch /T (list_big) /Opt {opt_array} /Rect [50 320 230 440] /DA (/Helv 16 Tf 0 g) /BS << /W 1 >> >>"
+        );
+        let pdf = build_form_pdf(None, &[&w5, &w6, &w7]);
+        let mut doc = PdfDocument::from_bytes(&pdf).expect("open");
+
+        // Select second item (`v1`, row 1 when `/TI = 0`).
+        doc.set_field_value(0, FieldId(5), "v1").expect("select v1");
+        let (stream5, fonts5) = appearance_stream_and_fonts(&doc, 5);
+        assert_eq!(
+            font_encoding_name(&fonts5, "Ming").as_deref(),
+            Some("UniCNS-UTF16-H")
+        );
+        assert!(
+            !String::from_utf8_lossy(&stream5).contains("0020"),
+            "listbox options should also use Latin spaces"
+        );
+        let rects5 = parse_highlight_rects(&stream5);
+        assert_eq!(
+            rects5.len(),
+            1,
+            "selected listbox item must draw 1 highlight"
+        );
+        let (rx, ry, rw, rh) = rects5[0];
+        let expected_lh_12 = 12.0 * 1.116;
+        // BBox: w=180, h=90, border=1, padding=2, inner_h=86, y_base_0 = 2 + 86 - 13.392 = 74.608
+        // row 1 bottom = 74.608 - 13.392 - 2.4 = 58.816
+        let expected_y_row1 = (2.0 + 86.0 - expected_lh_12) - expected_lh_12 - 0.2 * 12.0;
+        assert!((rx - 1.0).abs() < 0.01);
+        assert!((rw - 178.0).abs() < 0.01);
+        assert!((rh - expected_lh_12).abs() < 0.01);
+        assert!(
+            (ry - expected_y_row1).abs() < 0.05,
+            "row 1 highlight y ({ry}) should match {expected_y_row1}"
+        );
+
+        // Clear selection (`""`) -> no highlight rectangle.
+        doc.set_field_value(0, FieldId(5), "")
+            .expect("clear listbox");
+        let (stream5_empty, _) = appearance_stream_and_fonts(&doc, 5);
+        assert!(
+            parse_highlight_rects(&stream5_empty).is_empty(),
+            "cleared listbox must not draw a highlight rectangle"
+        );
+
+        // `/TI = 2`, select `v3` (index 3 -> visible row 1, same y as `v1` with `/TI = 0`).
+        doc.set_field_value(0, FieldId(6), "v3")
+            .expect("select v3 with TI=2");
+        let (stream6, _) = appearance_stream_and_fonts(&doc, 6);
+        let rects6 = parse_highlight_rects(&stream6);
+        assert_eq!(rects6.len(), 1);
+        assert!(
+            (rects6[0].1 - expected_y_row1).abs() < 0.05,
+            "with /TI=2, index 3 should highlight visible row 1 ({expected_y_row1}), got {}",
+            rects6[0].1
+        );
+
+        // `/TI = 2`, select `v0` (index 0 < `/TI = 2`, scrolled off above top) -> no highlight.
+        doc.set_field_value(0, FieldId(6), "v0")
+            .expect("select v0 above TI=2");
+        let (stream6_off, _) = appearance_stream_and_fonts(&doc, 6);
+        assert!(
+            parse_highlight_rects(&stream6_off).is_empty(),
+            "selection scrolled above /TI must not draw a highlight"
+        );
+
+        // Larger font size (`16 Tf`) scales highlight height to `16 * 1.116`.
+        doc.set_field_value(0, FieldId(7), "v0")
+            .expect("select v0 at 16pt");
+        let (stream7, _) = appearance_stream_and_fonts(&doc, 7);
+        let rects7 = parse_highlight_rects(&stream7);
+        assert_eq!(rects7.len(), 1);
+        let expected_lh_16 = 16.0 * 1.116;
+        assert!(
+            (rects7[0].3 - expected_lh_16).abs() < 0.01,
+            "16pt listbox highlight height ({}) should match {expected_lh_16}",
+            rects7[0].3
+        );
+    }
+
+    #[test]
+    fn combo_multiline_and_comb_fields_still_work_and_flatten() {
+        let opt_combo = format!(
+            "[ {} {} ]",
+            pdf_utf16be_hex("選項 A"),
+            pdf_utf16be_hex("選項 B"),
+        );
+        let w5 = format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (combo) /Opt {opt_combo} /Rect [50 700 240 724] /DA (/Helv 12 Tf 0 g) /BS << /W 1 >> >>"
+        );
+        let w6 = "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 4096 /T (multi) /Rect [50 610 240 680] /DA (/Helv 12 Tf 0 g) /BS << /W 1 >> >>";
+        let w7 = "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 16777216 /MaxLen 6 /T (comb) /Rect [50 560 230 584] /DA (/Helv 12 Tf 0 g) /BS << /W 1 >> /MK << /BC [0] >> >>";
+        let pdf = build_form_pdf(None, &[&w5, w6, w7]);
+        let mut doc = PdfDocument::from_bytes(&pdf).expect("open");
+
+        doc.set_field_value(0, FieldId(5), "選項 A")
+            .expect("fill combo");
+        doc.set_field_value(0, FieldId(6), "第一行 One\n第二行 Two")
+            .expect("fill multiline");
+        doc.set_field_value(0, FieldId(7), "甲乙 CD")
+            .expect("fill comb");
+
+        let (stream5, fonts5) = appearance_stream_and_fonts(&doc, 5);
+        assert_eq!(
+            font_encoding_name(&fonts5, "Ming").as_deref(),
+            Some("UniCNS-UTF16-H")
+        );
+        assert!(!String::from_utf8_lossy(&stream5).contains("0020"));
+        assert!(parse_highlight_rects(&stream5).is_empty());
+
+        let (stream6, fonts6) = appearance_stream_and_fonts(&doc, 6);
+        assert_eq!(
+            font_encoding_name(&fonts6, "Ming").as_deref(),
+            Some("UniCNS-UTF16-H")
+        );
+        assert!(!String::from_utf8_lossy(&stream6).contains("0020"));
+        assert_eq!(parse_td_coords(&stream6).len(), 3); // initial Td + 2 lines
+
+        let (stream7, fonts7) = appearance_stream_and_fonts(&doc, 7);
+        let text7 = String::from_utf8_lossy(&stream7);
+        assert_eq!(
+            font_encoding_name(&fonts7, "Ming").as_deref(),
+            Some("UniCNS-UTF16-H")
+        );
+        assert!(!text7.contains("0020"));
+        assert!(text7.contains("] TJ"), "comb field must keep TJ layout");
+        assert!(
+            text7.contains(" l s\n"),
+            "comb field must keep vertical cell divider lines"
+        );
+
+        // Save and reopen: values persist.
+        let bytes = save_document_bytes(&doc);
+        let reopened = PdfDocument::from_bytes(&bytes).expect("reopen");
+        let fields = reopened.page_fields(0).expect("page_fields");
+        assert_eq!(fields.len(), 3);
+        assert_eq!(fields[0].value, "選項 A");
+        assert_eq!(fields[1].value, "第一行 One\n第二行 Two");
+        assert_eq!(fields[2].value, "甲乙 CD");
+
+        // Flattening keeps the filled text on the page.
+        let mut flat = PdfDocument::from_bytes(&bytes).expect("reopen for flatten");
+        flat.flatten_form().expect("flatten");
+        assert!(
+            flat.page_fields(0)
+                .expect("fields after flatten")
+                .is_empty()
+        );
+        let flat_bytes = save_document_bytes(&flat);
+        let flat_reopened = PdfDocument::from_bytes(&flat_bytes).expect("reopen flat");
+        let page_text = flat_reopened.page_text(0, 10_000).expect("page text");
+        let joined: String = page_text.lines.iter().map(|l| l.text.as_str()).collect();
+        assert!(joined.contains("選項") && joined.contains("One") && joined.contains("Two"));
+    }
 }

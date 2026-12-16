@@ -747,3 +747,87 @@ fn reset_form_saves_cleanly_reopens_and_can_be_undone() {
 
     std::fs::remove_file(&path).ok();
 }
+
+#[test]
+fn filled_chinese_text_and_listbox_appearance_passes_qpdf_and_flattens() {
+    let mut host = host();
+    let (doc, _) = opened(&mut host, &corpus("benign/form-fields.pdf"));
+    let fields = match host
+        .request(|request| WorkerRequest::GetPageFields {
+            request,
+            doc,
+            page_index: 0,
+        })
+        .expect("fields")
+    {
+        WorkerResponse::PageFields { fields, .. } => fields,
+        other => panic!("{other:?}"),
+    };
+    let name_id = fields
+        .iter()
+        .find(|f| f.label.as_deref() == Some("Your name"))
+        .expect("Your name")
+        .id;
+    let notes_id = fields
+        .iter()
+        .find(|f| f.label.as_deref() == Some("Notes"))
+        .expect("Notes")
+        .id;
+    let list_field = fields
+        .iter()
+        .find(|f| f.kind == ipc_contract::types::FieldKind::List)
+        .expect("list field");
+    let list_id = list_field.id;
+    let list_option = list_field
+        .options
+        .get(1)
+        .expect("at least 2 list options")
+        .value
+        .clone();
+
+    for edit in [
+        WorkerEdit::SetFieldValue {
+            page: 0,
+            field: name_id,
+            value: "閱讀 Reading".to_owned(),
+        },
+        WorkerEdit::SetFieldValue {
+            page: 0,
+            field: notes_id,
+            value: "王小明 John Doe".to_owned(),
+        },
+        WorkerEdit::SetFieldValue {
+            page: 0,
+            field: list_id,
+            value: list_option.clone(),
+        },
+    ] {
+        let res = host
+            .request(|request| WorkerRequest::Edit { request, doc, edit })
+            .expect("edit");
+        assert!(matches!(res, WorkerResponse::Edited { .. }));
+    }
+
+    let (path, file) = new_file("form-appearance-cjk");
+    let saved = host.save(doc, &file).expect("save");
+    assert!(matches!(saved, WorkerResponse::Saved { .. }));
+    drop(file);
+    common::check_qpdf(&path);
+
+    let flat_res = host
+        .request(|request| WorkerRequest::Edit {
+            request,
+            doc,
+            edit: WorkerEdit::FlattenForm,
+        })
+        .expect("flatten");
+    assert!(matches!(flat_res, WorkerResponse::Edited { .. }));
+    let (flat_path, flat_file) = new_file("form-appearance-cjk-flat");
+    let flat_saved = host.save(doc, &flat_file).expect("save flat");
+    assert!(matches!(flat_saved, WorkerResponse::Saved { .. }));
+    drop(flat_file);
+    common::check_qpdf(&flat_path);
+
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_file(&flat_path).ok();
+}
