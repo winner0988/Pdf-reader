@@ -4999,6 +4999,82 @@ mod tests {
     }
 
     #[test]
+    fn page_blocks_are_checked_one_by_one_and_together() {
+        use crate::worker::PageBlock;
+        let area = Rect {
+            x0: 72.0,
+            y0: 72.0,
+            x1: 300.0,
+            y1: 96.0,
+        };
+        let block = |text: &str, lines: u32, size: f32, size_chars: u32| PageBlock::Text {
+            bounds: area,
+            text: text.to_owned(),
+            lines,
+            size,
+            size_chars,
+            bold: false,
+        };
+        let response = |blocks: Vec<PageBlock>| WorkerResponse::PageBlocks {
+            request: RequestId(1),
+            page_index: 0,
+            blocks,
+            truncated: false,
+        };
+        // Four letters on two lines, three of them 12 points.
+        assert_eq!(block("ab cd", 2, 12.0, 3).validate(), Ok(()));
+        assert_eq!(block("隱私", 1, 12.0, 2).validate(), Ok(()));
+        assert_eq!(PageBlock::Image { bounds: area }.validate(), Ok(()));
+        for bad in [
+            block("", 1, 12.0, 1),
+            block(" ab", 1, 12.0, 1),
+            block("ab ", 1, 12.0, 1),
+            block("a\tb", 1, 12.0, 1),
+            block("a\u{200B}b", 1, 12.0, 1),
+            block("a\u{202E}b", 1, 12.0, 1),
+            block("a\nb", 1, 12.0, 1),
+            block("ab", 0, 12.0, 1),
+            block("ab", 3, 12.0, 1),
+            block("ab", 1, 0.0, 1),
+            block("ab", 1, f32::NAN, 1),
+            block("ab", 1, MAX_PAGE_SIDE_PT + 1.0, 1),
+            block("ab", 1, 12.0, 0),
+            block("a b", 1, 12.0, 3),
+            PageBlock::Text {
+                bounds: Rect {
+                    x0: f32::INFINITY,
+                    ..area
+                },
+                text: "ab".to_owned(),
+                lines: 1,
+                size: 12.0,
+                size_chars: 2,
+                bold: false,
+            },
+            PageBlock::Image {
+                bounds: Rect {
+                    x1: MAX_PAGE_SIDE_PT * 2.0,
+                    ..area
+                },
+            },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+            assert!(response(vec![bad]).validate().is_err());
+        }
+        let most = MAX_PAGE_BLOCKS as usize;
+        let pictures = |count: usize| vec![PageBlock::Image { bounds: area }; count];
+        assert_eq!(response(pictures(most)).validate(), Ok(()));
+        assert!(response(pictures(most + 1)).validate().is_err());
+        // The text of all the blocks together is bounded as a page's text is.
+        let words = "x".repeat(MAX_PAGE_TEXT_CHARS as usize / 2);
+        let half = || block(&words, 1, 12.0, 1);
+        assert_eq!(response(vec![half(), half()]).validate(), Ok(()));
+        assert!(response(vec![half(), half(), block("x", 1, 12.0, 1)])
+            .validate()
+            .is_err());
+    }
+
+    #[test]
     fn ocr_settings_languages_and_progress_are_checked() {
         use crate::types::{DocumentId, OcrLanguage, OcrRun};
         let settings = |language: Option<&str>| Settings {

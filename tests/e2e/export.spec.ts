@@ -95,6 +95,38 @@ the folder holds: ${readdirSync(folder).join(", ")}`).toBe(true);
     expect(report.sections).toBe(1);
   });
 
+  test("Markdown goes to the file chosen: each page's words as text, after a comment saying which page (#855)", async ({
+    launch,
+  }) => {
+    const page = await launch(corpus("benign/mixed-text-zh-en.pdf"));
+    const dialog = await openExport(page);
+    await dialog.getByRole("radio", { name: t.markdown }).check();
+    await expect(dialog).toContainText(t.markdownNote);
+    await dialog.getByRole("button", { name: t.start }).click();
+
+    const file = path.join(folder, "exported.md");
+    const dialogReport = await answerFileDialog(page, { path: file });
+    await expect(page.getByRole("contentinfo")).toContainText(t.done(1));
+    expect(existsSync(file), `${dialogReport}\nthe folder holds: ${readdirSync(folder).join(", ")}`).toBe(true);
+    // Written whole: no temporary file is left behind.
+    expect(readdirSync(folder)).toEqual(["exported.md"]);
+
+    const bytes = readFileSync(file);
+    // UTF-8 without a byte order mark, \n line ends, ending in one.
+    expect([...bytes.subarray(0, 3)]).not.toEqual([0xef, 0xbb, 0xbf]);
+    const text = bytes.toString("utf8");
+    expect(text).not.toContain("\r");
+    expect(text.endsWith("\n") && !text.endsWith("\n\n")).toBe(true);
+    expect(text.startsWith("<!-- 第 1 頁 -->\n\n")).toBe(true);
+    // Each block is a paragraph or a heading of its own, in reading order; "-" needs no escape
+    // inside a line.
+    const blocks = text.trimEnd().split("\n\n").slice(1);
+    expect(blocks.map((block) => block.replace(/^#{1,3} /, ""))).toEqual([
+      "Privacy-first PDF Reader",
+      "隱私優先的 PDF 閱讀器",
+    ]);
+  });
+
   test("page images go to the chosen folder, one PNG per page at the chosen resolution", async ({ launch }) => {
     const page = await launch(corpus("benign/multi-page-10.pdf"));
     const dialog = await openExport(page);
