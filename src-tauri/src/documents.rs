@@ -3990,6 +3990,24 @@ fn pages_after(
         }
         return Ok(page_count);
     }
+    // Creating, modifying, deleting form fields and reordering Tab order (B7-05, #687, ADR 0030)
+    // require both `/P` bit 4 (modify) and bit 6 (annotate); owner password grants all (#88).
+    match edit {
+        Edit::AddField { page, .. } | Edit::SetTabOrder { page, .. } => {
+            if !(permissions.modify && permissions.annotate) {
+                return Err(not_allowed());
+            }
+            check_page_index(*page, page_count).map_err(invalid_argument)?;
+            return Ok(page_count);
+        }
+        Edit::UpdateField { .. } | Edit::MoveField { .. } | Edit::DeleteField { .. } => {
+            if !(permissions.modify && permissions.annotate) {
+                return Err(not_allowed());
+            }
+            return Ok(page_count);
+        }
+        _ => {}
+    }
     // The other edits manage pages: assembling the document, as Acrobat reads the author's
     // permissions (MVP-19).
     if !(permissions.assemble || permissions.modify) {
@@ -4115,7 +4133,12 @@ fn pages_after(
         | Edit::DeleteLink { .. }
         | Edit::CorrectRecognisedText { .. }
         | Edit::EditTextLine { .. }
-        | Edit::ImportAnnotations { .. } => Ok(page_count),
+        | Edit::ImportAnnotations { .. }
+        | Edit::AddField { .. }
+        | Edit::UpdateField { .. }
+        | Edit::MoveField { .. }
+        | Edit::DeleteField { .. }
+        | Edit::SetTabOrder { .. } => Ok(page_count),
     }
 }
 
@@ -4284,11 +4307,16 @@ fn revert_in_worker(
 fn show_history(document: &mut OpenDocument) {
     let history = &document.history;
     // A flattened form is page content: nothing is left to fill in (B2-09).
-    let flattened = history
-        .applied()
-        .iter()
-        .any(|edit| matches!(edit, Edit::FlattenForm));
-    document.info.has_form = document.form_in_file && !flattened;
+    // Adding a form field (B7-05) makes the document have a form (even after flattening).
+    let mut has_form = document.form_in_file;
+    for edit in history.applied() {
+        match edit {
+            Edit::FlattenForm => has_form = false,
+            Edit::AddField { .. } => has_form = true,
+            _ => {}
+        }
+    }
+    document.info.has_form = has_form;
     let has_added_bookmark = history
         .applied()
         .iter()
