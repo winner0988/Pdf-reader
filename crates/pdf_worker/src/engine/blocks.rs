@@ -239,10 +239,7 @@ BT /F1 12 Tf 72 600 Td (hyphen-) Tj 0 -14 Td (ated word) Tj ET",
         let blocks = doc.page_blocks(0, 2_000, 100_000).expect("blocks");
         check(&blocks);
         let texts = texts(&blocks);
-        assert!(
-            texts.contains(&"隱私優先的 PDF 閱讀器"),
-            "{texts:?}"
-        );
+        assert!(texts.contains(&"隱私優先的 PDF 閱讀器"), "{texts:?}");
         assert!(texts.contains(&"Privacy-first PDF Reader"), "{texts:?}");
     }
 
@@ -266,7 +263,12 @@ BT /F1 12 Tf 72 600 Td (hyphen-) Tj 0 -14 Td (ated word) Tj ET",
     #[test]
     fn too_many_blocks_or_characters_are_cut_off_and_flagged() {
         let content: String = (0..12)
-            .map(|k| format!("BT /F1 10 Tf 72 {} Td (Block number {k}) Tj ET\n", 760 - 60 * k))
+            .map(|k| {
+                format!(
+                    "BT /F1 10 Tf 72 {} Td (Block number {k}) Tj ET\n",
+                    760 - 60 * k
+                )
+            })
             .collect();
         let pdf = pdf_of(&[(612, 792, content.as_str())]);
         let doc = PdfDocument::from_bytes(&pdf).expect("open");

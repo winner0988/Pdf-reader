@@ -39,10 +39,9 @@ use crate::types::{
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedTextStyle,
     InsertedTextBox, InspectedFont, OcrOutcome, OpenedDocument, PageBlock, ParsedXfdf,
-    ParsedXfdfAnnotation,
-    ParsedXfdfOutcome, PreparedTextBoxModel, PreparedXfdfAnnotation, Raster, SourceTextBox,
-    TextBoxModel, WorkerAttachment, WorkerDocumentProperties, WorkerError, WorkerErrorCode,
-    WorkerPageMarks, WorkerPageNumberFormat, WorkerResponse,
+    ParsedXfdfAnnotation, ParsedXfdfOutcome, PreparedTextBoxModel, PreparedXfdfAnnotation, Raster,
+    SourceTextBox, TextBoxModel, WorkerAttachment, WorkerDocumentProperties, WorkerError,
+    WorkerErrorCode, WorkerPageMarks, WorkerPageNumberFormat, WorkerResponse,
 };
 
 /// Maximum length of the worker version string in `Hello`.
@@ -5069,9 +5068,11 @@ mod tests {
         let words = "x".repeat(MAX_PAGE_TEXT_CHARS as usize / 2);
         let half = || block(&words, 1, 12.0, 1);
         assert_eq!(response(vec![half(), half()]).validate(), Ok(()));
-        assert!(response(vec![half(), half(), block("x", 1, 12.0, 1)])
-            .validate()
-            .is_err());
+        assert!(
+            response(vec![half(), half(), block("x", 1, 12.0, 1)])
+                .validate()
+                .is_err()
+        );
     }
 
     #[test]

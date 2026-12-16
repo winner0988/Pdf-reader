@@ -110,13 +110,12 @@ fn list_item(text: &str) -> Option<&str> {
     let mut chars = text.chars();
     let first = chars.next()?;
     let rest = chars.as_str();
-    let rest = if BULLETS.contains(&first)
-        || (SPACED_BULLETS.contains(&first) && rest.starts_with(' '))
-    {
-        rest.trim_start_matches(' ')
-    } else {
-        return None;
-    };
+    let rest =
+        if BULLETS.contains(&first) || (SPACED_BULLETS.contains(&first) && rest.starts_with(' ')) {
+            rest.trim_start_matches(' ')
+        } else {
+            return None;
+        };
     (!rest.is_empty()).then_some(rest)
 }
 
@@ -245,7 +244,12 @@ mod tests {
                         current = Some(("p".to_owned(), String::new()));
                     }
                 }
-                Event::Start(Tag::Heading { level, id, classes, attrs }) => {
+                Event::Start(Tag::Heading {
+                    level,
+                    id,
+                    classes,
+                    attrs,
+                }) => {
                     assert!(id.is_none() && classes.is_empty() && attrs.is_empty());
                     let level = match level {
                         HeadingLevel::H1 => "h1",
@@ -346,7 +350,11 @@ mod tests {
         for word in hostile_words() {
             let word = as_sent(&word);
             let paragraph = escape(&word);
-            assert_eq!(blocks(&paragraph), [("p".to_owned(), word.clone())], "{paragraph:?}");
+            assert_eq!(
+                blocks(&paragraph),
+                [("p".to_owned(), word.clone())],
+                "{paragraph:?}"
+            );
             for level in 1..=3 {
                 let heading = format!("{} {}", "#".repeat(level), escape(&word));
                 assert_eq!(
@@ -384,9 +392,17 @@ mod tests {
                 continue;
             }
             let paragraph = escape(&word);
-            assert_eq!(blocks(&paragraph), [("p".to_owned(), word.clone())], "{paragraph:?}");
+            assert_eq!(
+                blocks(&paragraph),
+                [("p".to_owned(), word.clone())],
+                "{paragraph:?}"
+            );
             let heading = format!("## {}", escape(&word));
-            assert_eq!(blocks(&heading), [("h2".to_owned(), word.clone())], "{heading:?}");
+            assert_eq!(
+                blocks(&heading),
+                [("h2".to_owned(), word.clone())],
+                "{heading:?}"
+            );
         }
     }
 
@@ -421,7 +437,10 @@ mod tests {
             },
         ];
         let file = markdown_file(&pages, &EN);
-        assert!(file.ends_with(".)\n") && !file.ends_with("\n\n"), "{file:?}");
+        assert!(
+            file.ends_with(".)\n") && !file.ends_with("\n\n"),
+            "{file:?}"
+        );
         assert!(!file.contains('\r'));
         let found = blocks(&file);
         let expected: Vec<(String, String)> = [
@@ -441,7 +460,10 @@ mod tests {
             ("p", "(Page 2 has no text layer)"),
             ("html", "<!-- Page 3 -->"),
             ("p", "Cut off"),
-            ("p", "(This page has too much text; the rest was not exported.)"),
+            (
+                "p",
+                "(This page has too much text; the rest was not exported.)",
+            ),
         ]
         .iter()
         .map(|(kind, text)| ((*kind).to_owned(), (*text).to_owned()))
@@ -473,7 +495,12 @@ mod tests {
             // Fewer large letters than small ones: the small are the body.
             blocks: vec![
                 text("Big but short", 1, 20.0, false),
-                text("small letters, many more of them than the big ones", 2, 10.0, false),
+                text(
+                    "small letters, many more of them than the big ones",
+                    2,
+                    10.0,
+                    false,
+                ),
             ],
             truncated: false,
         }];

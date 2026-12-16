@@ -26,11 +26,11 @@ use ipc_contract::types::{
 };
 use ipc_contract::worker::{
     CreateSource, EditableLineCheck, FileHandle, FontData, InsertedTextBox, ModelGlyph,
-    NewSignature, OcrFinished, OcrOutcome, OcrPageState, OpenedDocument, PageBlock, PageNumberParts,
-    ParsedXfdf, ParsedXfdfAnnotation, ParsedXfdfOutcome, PasswordKey, PreparedTextBoxModel,
-    PreparedXfdfAnnotation, Raster, SigningTime, SourceTextBox, TextBoxModel, VisibleSignature,
-    WorkerAttachment, WorkerDocumentProperties, WorkerEdit, WorkerError, WorkerErrorCode,
-    WorkerPageMarks, WorkerRequest, WorkerResponse, WorkerWatermark,
+    NewSignature, OcrFinished, OcrOutcome, OcrPageState, OpenedDocument, PageBlock,
+    PageNumberParts, ParsedXfdf, ParsedXfdfAnnotation, ParsedXfdfOutcome, PasswordKey,
+    PreparedTextBoxModel, PreparedXfdfAnnotation, Raster, SigningTime, SourceTextBox, TextBoxModel,
+    VisibleSignature, WorkerAttachment, WorkerDocumentProperties, WorkerEdit, WorkerError,
+    WorkerErrorCode, WorkerPageMarks, WorkerRequest, WorkerResponse, WorkerWatermark,
 };
 
 /// The words of a text box, as a worker would prepare them (a small one).

@@ -1495,7 +1495,10 @@ mod tests {
             ("overwrite_many_prefix", s.overwrite_many_prefix),
             ("overwrite_many_suffix", s.overwrite_many_suffix),
             ("no_text_layer_page", s.no_text_layer_page),
-            ("export_markdown_dialog_title", s.export_markdown_dialog_title),
+            (
+                "export_markdown_dialog_title",
+                s.export_markdown_dialog_title,
+            ),
             ("markdown_picture", s.markdown_picture),
             ("markdown_no_text_open", s.markdown_no_text_open),
             ("markdown_no_text_close", s.markdown_no_text_close),
