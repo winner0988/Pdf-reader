@@ -123,6 +123,38 @@ describe("export (B2-04)", () => {
     await waitFor(() => expect(statusText()).toContain(t.stopped(0)));
   });
 
+  it("exports the pages chosen as Markdown, and says what it keeps (#855)", async () => {
+    const fake = fakeExportApi();
+    const { user } = renderShell(fake.api);
+    const dialog = await openExport(user);
+    expect(within(dialog).queryByText(t.markdownNote)).toBeNull();
+
+    await user.click(within(dialog).getByRole("radio", { name: t.markdown }));
+    expect(within(dialog).getByText(t.markdownNote)).toBeInTheDocument();
+    expect(within(dialog).getByRole("combobox", { name: t.resolution })).toBeDisabled();
+    await user.type(within(dialog).getByRole("textbox", { name: strings.print.pages }), "2-3");
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(fake.api.exportPages).toHaveBeenCalledWith(5, [1, 2], { kind: "markdown" }, expect.any(Function));
+
+    await fake.progress(2, 2);
+    await fake.finish(true);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(statusText()).toContain(t.done(2));
+  });
+
+  it("stopped, a Markdown file has no pages written even after some were read (#855)", async () => {
+    const fake = fakeExportApi();
+    const { user } = renderShell(fake.api);
+    const dialog = await openExport(user);
+    await user.click(within(dialog).getByRole("radio", { name: t.markdown }));
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    // Pages read are not pages written: the file is made whole at the end, or not at all.
+    await fake.progress(1, demoDocument.pages.length);
+    await user.click(within(dialog).getByRole("button", { name: t.stop }));
+    await fake.fail({ code: "cancelled", message: "cancelled" });
+    await waitFor(() => expect(statusText()).toContain(t.stopped(0)));
+  });
+
   it("exports pages as JPG at the resolution the images share (#111)", async () => {
     const fake = fakeExportApi();
     const { user } = renderShell(fake.api);

@@ -1315,6 +1315,9 @@ export const strings: Strings = {
     docx: "Word document (.docx, text and images, flow layout)",
     docxNote:
       "Exports page text (preserving font, size, bold, italic, and color) and images in reading order as sections per page; columns, tables, and exact coordinates are not preserved. To preserve exact layout, save as PDF.",
+    markdown: "Markdown (.md, headings, paragraphs and lists)",
+    markdownNote:
+      "Writes each page's text in reading order as headings, paragraphs and bulleted lists, and each picture as a \"(Picture)\" line; tables, columns and layout are not kept. Symbols in the document stay plain text and never become links, pictures or web code. A page without a text layer (a scanned page, say) gets a line saying so.",
     png: "Page images (PNG, one file per page)",
     jpg: "Page images (JPG, smaller files, one per page)",
     pdf: "PDF document (save selected pages as a new file)",
