@@ -14,6 +14,7 @@ use ipc_contract::limits::{
 use ipc_contract::text::{clean_display_text, clean_field_text};
 use ipc_contract::types::{FieldId, FieldKind, FieldOption, FormField, Rect};
 use ipc_contract::validate::check_field_value;
+use mupdf::color::AnnotationColor;
 use mupdf::pdf::{
     AnnotationFlags, AnnotationTextAlign, FieldFlags, PdfObject, PdfWidget, WidgetType,
 };
@@ -227,8 +228,11 @@ impl PdfDocument {
     }
 
     /// Post-processes a widget's MuPDF-generated `/AP /N` appearance stream after `widget.update()`
-    /// so ASCII spaces following CJK characters use the field's Latin Base-14 font and matching
-    /// advance width for sizing, alignment, and line wrapping (#865).
+    /// to:
+    /// 1. move ASCII spaces following CJK characters to the field's Latin Base-14 font with
+    ///    consistent width metrics for sizing, alignment, and line wrapping; and
+    /// 2. draw a selection highlight rectangle behind the selected option of a list box based on
+    ///    `/TI` and font size (#865).
     fn postprocess_appearance(
         &mut self,
         widget: &PdfWidget,
@@ -263,7 +267,20 @@ impl PdfDocument {
             return Ok(());
         };
         let has_cjk_space = tokens.iter().any(GlyphToken::is_cjk_space);
-        if !has_cjk_space {
+
+        let listbox_options = if widget_type == WidgetType::Listbox {
+            Some(visible_listbox_options(&widget_obj)?)
+        } else {
+            None
+        };
+        let selected_visible_option = listbox_options.as_ref().and_then(|opts| {
+            if value.is_empty() {
+                None
+            } else {
+                opts.iter().position(|(export, _)| export == value)
+            }
+        });
+        if !has_cjk_space && selected_visible_option.is_none() {
             return Ok(());
         }
 
@@ -282,50 +299,56 @@ impl PdfDocument {
             return Ok(());
         }
 
-        let (layout_mode, displayed_text) = match widget_type {
-            WidgetType::Listbox => (
-                TextLayoutMode::Multiline {
-                    padding: border * 2.0,
-                },
-                listbox_displayed_text(&widget_obj)?,
-            ),
+        let (layout_mode, displayed_text, option_para_counts) = match widget_type {
+            WidgetType::Listbox => {
+                let opts = listbox_options.as_deref().unwrap_or(&[]);
+                let mut text = String::new();
+                let mut counts = Vec::with_capacity(opts.len());
+                for (_, label) in opts {
+                    let mut with_nl = String::with_capacity(label.len() + 1);
+                    with_nl.push_str(label);
+                    with_nl.push('\n');
+                    counts.push(split_mupdf_paragraphs(&with_nl).len());
+                    text.push_str(&with_nl);
+                }
+                (
+                    TextLayoutMode::Multiline {
+                        padding: border * 2.0,
+                    },
+                    text,
+                    counts,
+                )
+            }
             WidgetType::Combobox => (
                 TextLayoutMode::SingleLine {
                     padding: border * 2.0,
                 },
                 value.to_owned(),
+                Vec::new(),
             ),
             WidgetType::Text => {
-                if flags.contains(FieldFlags::MULTILINE) {
-                    (
-                        TextLayoutMode::Multiline {
-                            padding: border * 2.0,
-                        },
-                        value.to_owned(),
-                    )
+                let mode = if flags.contains(FieldFlags::MULTILINE) {
+                    TextLayoutMode::Multiline {
+                        padding: border * 2.0,
+                    }
                 } else if flags.contains(FieldFlags::COMB) {
                     let maxlen = widget_obj
                         .get_dict_inheritable("MaxLen")?
                         .and_then(|o| o.as_int().ok())
                         .unwrap_or(0);
                     if maxlen > 0 {
-                        (
-                            TextLayoutMode::Comb {
-                                cells: maxlen as usize,
-                            },
-                            value.to_owned(),
-                        )
+                        TextLayoutMode::Comb {
+                            cells: maxlen as usize,
+                        }
                     } else {
-                        (TextLayoutMode::SingleLine { padding: 0.0 }, value.to_owned())
+                        TextLayoutMode::SingleLine { padding: 0.0 }
                     }
                 } else {
-                    (
-                        TextLayoutMode::SingleLine {
-                            padding: border * 2.0,
-                        },
-                        value.to_owned(),
-                    )
-                }
+                    TextLayoutMode::SingleLine {
+                        padding: border * 2.0,
+                    }
+                };
+                (mode, value.to_owned(), Vec::new())
             }
             _ => return Ok(()),
         };
@@ -380,23 +403,48 @@ impl PdfDocument {
             measured_paragraphs.push(measured);
         }
 
-        // Ensure `/Resources /Font` defines `short_font` (MuPDF omits it for Chinese-only text).
-        ensure_latin_font_resource(&mut self.doc, &ap_n, short_font, &base14)?;
+        let highlight_rect = selected_visible_option.and_then(|sel_opt| {
+            listbox_highlight_rect(
+                &measured_paragraphs,
+                &option_para_counts,
+                sel_opt,
+                da_size,
+                border,
+                w,
+                h,
+            )
+        });
+        if !has_cjk_space && highlight_rect.is_none() {
+            return Ok(());
+        }
 
-        let mut new_stream = Vec::with_capacity(stream_bytes.len() + 64);
+        if has_cjk_space {
+            // Ensure `/Resources /Font` defines `short_font` (MuPDF omits it for Chinese-only text).
+            ensure_latin_font_resource(&mut self.doc, &ap_n, short_font, &base14)?;
+        }
+
+        let mut new_stream = Vec::with_capacity(stream_bytes.len() + 128);
         new_stream.extend_from_slice(split.prefix);
+        if let Some((rx, ry, rw, rh)) = highlight_rect {
+            let light_text = text_color_is_light(da.as_ref().and_then(|d| d.color));
+            push_listbox_highlight(&mut new_stream, rx, ry, rw, rh, light_text);
+        }
         new_stream.extend_from_slice(b"BT\n");
         new_stream.extend_from_slice(split.color_line);
         new_stream.push(b'\n');
-        emit_variable_text(
-            &mut new_stream,
-            &measured_paragraphs,
-            layout_mode,
-            da_size,
-            quadding,
-            w,
-            h,
-        );
+        if has_cjk_space {
+            emit_variable_text(
+                &mut new_stream,
+                &measured_paragraphs,
+                layout_mode,
+                da_size,
+                quadding,
+                w,
+                h,
+            );
+        } else {
+            new_stream.extend_from_slice(split.ops);
+        }
         new_stream.extend_from_slice(b"ET\nQ\nEMC\n");
 
         let buffer = Buffer::from_bytes(&new_stream)?;
@@ -786,14 +834,14 @@ fn parse_pdf_hex_u16s(bytes: &[u8], pos: &mut usize) -> Option<Vec<u16>> {
     None
 }
 
-/// Joins the visible listbox labels starting at `/TI` the same way MuPDF's
-/// `pdf_write_ch_widget_appearance` does.
-fn listbox_displayed_text(widget: &PdfObject) -> Result<String, EngineError> {
+/// Returns the visible `(export_value, display_label)` listbox options starting at `/TI`, matching
+/// MuPDF's `pdf_write_ch_widget_appearance`.
+fn visible_listbox_options(widget: &PdfObject) -> Result<Vec<(String, String)>, EngineError> {
     let Some(opt) = widget.get_dict("Opt")? else {
-        return Ok(String::new());
+        return Ok(Vec::new());
     };
     if !opt.is_array()? {
-        return Ok(String::new());
+        return Ok(Vec::new());
     }
     let ti = widget
         .get_dict("TI")?
@@ -801,22 +849,132 @@ fn listbox_displayed_text(widget: &PdfObject) -> Result<String, EngineError> {
         .unwrap_or(0)
         .max(0) as usize;
     let len = opt.len()?;
-    let mut out = String::new();
+    let mut out = Vec::new();
     for idx in ti..len {
         let Some(item) = opt.get_array(i32::try_from(idx).unwrap_or(i32::MAX))? else {
             continue;
         };
-        let label = if item.is_array()? {
-            item.get_array(1)?
+        let (export, label) = if item.is_array()? {
+            let export = item
+                .get_array(0)?
                 .and_then(|v| v.as_string().ok())
-                .unwrap_or_default()
+                .unwrap_or_default();
+            let label = item
+                .get_array(1)?
+                .and_then(|v| v.as_string().ok())
+                .unwrap_or_default();
+            (export, label)
         } else {
-            item.as_string().unwrap_or_default()
+            let text = item.as_string().unwrap_or_default();
+            (text.clone(), text)
         };
-        out.push_str(&label);
-        out.push('\n');
+        out.push((export, label));
     }
     Ok(out)
+}
+
+/// Computes the highlight rectangle `(x, y, w, h)` in `/AP /N` coordinates for visible listbox
+/// option `selected_visible_option`, using the same font size, padding, baseline, and line
+/// wrapping as MuPDF's multiline `write_variable_text`.
+fn listbox_highlight_rect(
+    measured_paragraphs: &[Vec<MeasuredGlyph>],
+    option_para_counts: &[usize],
+    selected_visible_option: usize,
+    da_size: f32,
+    border: f32,
+    w: f32,
+    h: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    let padding = border * 2.0;
+    let inner_w = w - padding * 2.0;
+    let inner_h = h - padding * 2.0;
+    let size = if da_size == 0.0 { 12.0 } else { da_size };
+    if size <= 0.0 || !size.is_finite() {
+        return None;
+    }
+    let lineheight = size * 1.116;
+    let mut baseline = size * 1.116;
+    if baseline + 0.2 * size > inner_h {
+        baseline = inner_h - 0.2 * size;
+    }
+
+    let mut para_idx = 0usize;
+    let mut line_idx = 0usize;
+    let mut selected_range = None;
+    for (opt_idx, &para_count) in option_para_counts.iter().enumerate() {
+        let opt_start_line = line_idx;
+        for _ in 0..para_count {
+            let para = measured_paragraphs.get(para_idx)?;
+            line_idx += wrap_paragraph(para, size, inner_w).len();
+            para_idx += 1;
+        }
+        if opt_idx == selected_visible_option {
+            selected_range = Some((opt_start_line, line_idx - opt_start_line));
+            break;
+        }
+    }
+    let (start_line, line_count) = selected_range?;
+    if line_count == 0 {
+        return None;
+    }
+
+    let y_base_0 = padding + inner_h - baseline;
+    let last_line = start_line + line_count - 1;
+    let rect_x = border;
+    let rect_w = w - border * 2.0;
+    let rect_y = y_base_0 - (last_line as f32) * lineheight - 0.2 * size;
+    let rect_h = (line_count as f32) * lineheight;
+    if rect_w > 0.0 && rect_h > 0.0 && rect_y + rect_h > border && rect_y < h - border {
+        Some((rect_x, rect_y, rect_w, rect_h))
+    } else {
+        None
+    }
+}
+
+fn text_color_is_light(color: Option<AnnotationColor>) -> bool {
+    let luminance = match color {
+        Some(AnnotationColor::Gray(g)) => g,
+        Some(AnnotationColor::Rgb { red, green, blue }) => {
+            0.2126 * red + 0.7152 * green + 0.0722 * blue
+        }
+        Some(AnnotationColor::Cmyk {
+            cyan,
+            magenta,
+            yellow,
+            key,
+        }) => {
+            let r = (1.0 - cyan) * (1.0 - key);
+            let g = (1.0 - magenta) * (1.0 - key);
+            let b = (1.0 - yellow) * (1.0 - key);
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        None => 0.0,
+    };
+    luminance > 0.7
+}
+
+fn push_listbox_highlight(
+    out: &mut Vec<u8>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    light_text: bool,
+) {
+    out.extend_from_slice(b"q\n");
+    if light_text {
+        out.extend_from_slice(b"0.2 0.45 0.75 rg\n");
+    } else {
+        out.extend_from_slice(b"0.72 0.84 0.98 rg\n");
+    }
+    push_pdf_num(out, x);
+    out.push(b' ');
+    push_pdf_num(out, y);
+    out.push(b' ');
+    push_pdf_num(out, w);
+    out.push(b' ');
+    push_pdf_num(out, h);
+    out.extend_from_slice(b" re\nf\nQ\n");
 }
 
 /// Splits `text` into paragraphs matching MuPDF's `write_string_with_quadding` (`while (*a)` +
