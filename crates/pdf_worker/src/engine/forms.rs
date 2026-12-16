@@ -6,6 +6,7 @@
 //! so the page can say that they will not run.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 use ipc_contract::limits::{
     MAX_FIELD_OPTIONS, MAX_FIELD_VALUE_BYTES, MAX_FIELDS_PER_PAGE, MAX_TEXT_BYTES,
@@ -13,7 +14,10 @@ use ipc_contract::limits::{
 use ipc_contract::text::{clean_display_text, clean_field_text};
 use ipc_contract::types::{FieldId, FieldKind, FieldOption, FormField, Rect};
 use ipc_contract::validate::check_field_value;
-use mupdf::pdf::{AnnotationFlags, FieldFlags, PdfObject, PdfWidget, WidgetType};
+use mupdf::pdf::{
+    AnnotationFlags, AnnotationTextAlign, FieldFlags, PdfObject, PdfWidget, WidgetType,
+};
+use mupdf::{Buffer, Font, SimpleFontEncoding};
 
 use super::{EngineError, PdfDocument};
 
@@ -218,7 +222,886 @@ impl PdfDocument {
             }
         }
         update_result?;
+        self.postprocess_appearance(widget, value)?;
         Ok(())
+    }
+
+    /// Post-processes a widget's MuPDF-generated `/AP /N` appearance stream after `widget.update()`
+    /// so ASCII spaces following CJK characters use the field's Latin Base-14 font and matching
+    /// advance width for sizing, alignment, and line wrapping (#865).
+    fn postprocess_appearance(
+        &mut self,
+        widget: &PdfWidget,
+        value: &str,
+    ) -> Result<(), EngineError> {
+        let widget_type = widget.r#type()?;
+        if !matches!(
+            widget_type,
+            WidgetType::Text | WidgetType::Combobox | WidgetType::Listbox
+        ) {
+            return Ok(());
+        }
+        let annot = widget.annotation();
+        let widget_obj = annot.object();
+        let Some(mut ap_n) = widget_obj
+            .get_dict("AP")?
+            .and_then(|ap| ap.get_dict("N").ok().flatten())
+        else {
+            return Ok(());
+        };
+        if !ap_n.is_stream()? {
+            return Ok(());
+        }
+        let Some((w, h)) = appearance_bbox_size(&ap_n)? else {
+            return Ok(());
+        };
+        let stream_bytes = ap_n.read_stream()?;
+        let Some(split) = split_tx_appearance_stream(&stream_bytes) else {
+            return Ok(());
+        };
+        let Some(mut tokens) = parse_bt_glyphs(split.ops) else {
+            return Ok(());
+        };
+        let has_cjk_space = tokens.iter().any(GlyphToken::is_cjk_space);
+        if !has_cjk_space {
+            return Ok(());
+        }
+
+        let flags = widget.field_flags()?;
+        let border = annot.border_width()?.max(0.0);
+        let quadding = match annot.quadding()? {
+            AnnotationTextAlign::Left => 0,
+            AnnotationTextAlign::Center => 1,
+            AnnotationTextAlign::Right => 2,
+        };
+        let da = annot.default_appearance()?;
+        let raw_font = da.as_ref().map(|d| d.font_name.as_str()).unwrap_or("");
+        let (short_font, base14_name) = map_da_font(raw_font);
+        let da_size = da.as_ref().map(|d| d.size).unwrap_or(12.0);
+        if !da_size.is_finite() || da_size < 0.0 {
+            return Ok(());
+        }
+
+        let (layout_mode, displayed_text) = match widget_type {
+            WidgetType::Listbox => (
+                TextLayoutMode::Multiline {
+                    padding: border * 2.0,
+                },
+                listbox_displayed_text(&widget_obj)?,
+            ),
+            WidgetType::Combobox => (
+                TextLayoutMode::SingleLine {
+                    padding: border * 2.0,
+                },
+                value.to_owned(),
+            ),
+            WidgetType::Text => {
+                if flags.contains(FieldFlags::MULTILINE) {
+                    (
+                        TextLayoutMode::Multiline {
+                            padding: border * 2.0,
+                        },
+                        value.to_owned(),
+                    )
+                } else if flags.contains(FieldFlags::COMB) {
+                    let maxlen = widget_obj
+                        .get_dict_inheritable("MaxLen")?
+                        .and_then(|o| o.as_int().ok())
+                        .unwrap_or(0);
+                    if maxlen > 0 {
+                        (
+                            TextLayoutMode::Comb {
+                                cells: maxlen as usize,
+                            },
+                            value.to_owned(),
+                        )
+                    } else {
+                        (TextLayoutMode::SingleLine { padding: 0.0 }, value.to_owned())
+                    }
+                } else {
+                    (
+                        TextLayoutMode::SingleLine {
+                            padding: border * 2.0,
+                        },
+                        value.to_owned(),
+                    )
+                }
+            }
+            _ => return Ok(()),
+        };
+
+        let paragraphs = match layout_mode {
+            TextLayoutMode::Multiline { .. } => split_mupdf_paragraphs(&displayed_text),
+            TextLayoutMode::SingleLine { .. } | TextLayoutMode::Comb { .. } => {
+                vec![displayed_text.as_str()]
+            }
+        };
+        let expected_chars: usize = paragraphs.iter().map(|p| p.chars().count()).sum();
+        if tokens.len() != expected_chars {
+            return Ok(());
+        }
+
+        let base14 = Font::new(base14_name)?;
+        let space_width = base14_char_width(&base14, ' ')?;
+        let short_font_bytes = short_font.as_bytes();
+
+        // Pair each MuPDF glyph token with its Unicode character, moving CJK-inherited ASCII
+        // spaces to the field's Latin Base-14 font and measuring every character with the same
+        // font metrics MuPDF uses in `next_text_walk`.
+        let mut measured_paragraphs: Vec<Vec<MeasuredGlyph>> =
+            Vec::with_capacity(paragraphs.len());
+        let mut token_iter = tokens.drain(..);
+        for para in paragraphs {
+            let mut measured = Vec::new();
+            for ch in para.chars() {
+                let Some(token) = token_iter.next() else {
+                    return Ok(());
+                };
+                if token.is_cjk_space() {
+                    if ch != ' ' {
+                        return Ok(());
+                    }
+                    measured.push(MeasuredGlyph {
+                        ch,
+                        token: GlyphToken::SingleByte {
+                            font: short_font_bytes.to_vec(),
+                            byte: b' ',
+                        },
+                        width: space_width,
+                    });
+                } else {
+                    let width = match &token {
+                        GlyphToken::Cjk { .. } => 1.0,
+                        GlyphToken::SingleByte { .. } => base14_char_width(&base14, ch)?,
+                    };
+                    measured.push(MeasuredGlyph { ch, token, width });
+                }
+            }
+            measured_paragraphs.push(measured);
+        }
+
+        // Ensure `/Resources /Font` defines `short_font` (MuPDF omits it for Chinese-only text).
+        ensure_latin_font_resource(&mut self.doc, &ap_n, short_font, &base14)?;
+
+        let mut new_stream = Vec::with_capacity(stream_bytes.len() + 64);
+        new_stream.extend_from_slice(split.prefix);
+        new_stream.extend_from_slice(b"BT\n");
+        new_stream.extend_from_slice(split.color_line);
+        new_stream.push(b'\n');
+        emit_variable_text(
+            &mut new_stream,
+            &measured_paragraphs,
+            layout_mode,
+            da_size,
+            quadding,
+            w,
+            h,
+        );
+        new_stream.extend_from_slice(b"ET\nQ\nEMC\n");
+
+        let buffer = Buffer::from_bytes(&new_stream)?;
+        ap_n.write_stream_buffer(&buffer)?;
+        Ok(())
+    }
+}
+
+enum TextLayoutMode {
+    SingleLine { padding: f32 },
+    Multiline { padding: f32 },
+    Comb { cells: usize },
+}
+
+struct TxStreamSplit<'a> {
+    prefix: &'a [u8],
+    color_line: &'a [u8],
+    ops: &'a [u8],
+}
+
+#[derive(Debug)]
+enum GlyphToken {
+    SingleByte { font: Vec<u8>, byte: u8 },
+    Cjk { font: Vec<u8>, code: u16 },
+}
+
+impl GlyphToken {
+    fn font(&self) -> &[u8] {
+        match self {
+            Self::SingleByte { font, .. } | Self::Cjk { font, .. } => font,
+        }
+    }
+
+    fn is_cjk(&self) -> bool {
+        matches!(self, Self::Cjk { .. })
+    }
+
+    fn is_cjk_space(&self) -> bool {
+        matches!(
+            self,
+            Self::Cjk { font, code: 0x0020 } if is_cjk_font_name(font)
+        )
+    }
+}
+
+struct MeasuredGlyph {
+    ch: char,
+    token: GlyphToken,
+    width: f32,
+}
+
+fn is_cjk_font_name(name: &[u8]) -> bool {
+    matches!(name, b"Batang" | b"Mincho" | b"Ming" | b"Song")
+}
+
+/// Maps an unmapped `/DA` font name the same way MuPDF's `pdf_parse_default_appearance` and
+/// `full_font_name` do.
+fn map_da_font(raw: &str) -> (&'static str, &'static str) {
+    match raw {
+        "Cour" => ("Cour", "Courier"),
+        "Helv" => ("Helv", "Helvetica"),
+        "TiRo" => ("TiRo", "Times-Roman"),
+        "Symb" => ("Symb", "Symbol"),
+        "ZaDb" => ("ZaDb", "ZapfDingbats"),
+        _ => ("Helv", "Helvetica"),
+    }
+}
+
+fn base14_char_width(font: &Font, ch: char) -> Result<f32, EngineError> {
+    let glyph = font.encode_character(ch as i32)?;
+    Ok(font.advance_glyph(glyph)?)
+}
+
+fn appearance_bbox_size(ap_n: &PdfObject) -> Result<Option<(f32, f32)>, EngineError> {
+    let Some(bbox) = ap_n.get_dict("BBox")? else {
+        return Ok(None);
+    };
+    if !bbox.is_array()? || bbox.len()? < 4 {
+        return Ok(None);
+    }
+    let (Some(x0), Some(y0), Some(x1), Some(y1)) = (
+        bbox.get_array(0)?.and_then(|v| v.as_float().ok()),
+        bbox.get_array(1)?.and_then(|v| v.as_float().ok()),
+        bbox.get_array(2)?.and_then(|v| v.as_float().ok()),
+        bbox.get_array(3)?.and_then(|v| v.as_float().ok()),
+    ) else {
+        return Ok(None);
+    };
+    let w = (x1 - x0).abs();
+    let h = (y1 - y0).abs();
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return Ok(None);
+    }
+    Ok(Some((w, h)))
+}
+
+/// Splits a MuPDF `pdf_write_tx_widget_appearance` stream (`/Tx BMC\nq\n ... BT\n<color>\n<ops>ET\nQ\nEMC\n`).
+/// Returns `None` if the stream does not match MuPDF's `write_variable_text` structure (for
+/// instance, rich-text HTML output).
+fn split_tx_appearance_stream(stream: &[u8]) -> Option<TxStreamSplit<'_>> {
+    const HEAD: &[u8] = b"/Tx BMC\nq\n";
+    const TAIL: &[u8] = b"ET\nQ\nEMC\n";
+    if !stream.starts_with(HEAD) || !stream.ends_with(TAIL) {
+        return None;
+    }
+    let before_tail = &stream[..stream.len() - TAIL.len()];
+    let bt_needle = b"\nBT\n";
+    let bt_pos = before_tail
+        .windows(bt_needle.len())
+        .rposition(|window| window == bt_needle)?;
+    let prefix = &before_tail[..=bt_pos];
+    let bt_body = &before_tail[bt_pos + bt_needle.len()..];
+    if bt_body.windows(4).any(|w| w == b"\nBT\n" || w == b"\nET\n") {
+        return None;
+    }
+    let nl = bt_body.iter().position(|&b| b == b'\n')?;
+    let color_line = &bt_body[..nl];
+    if !(color_line.ends_with(b" g") || color_line.ends_with(b" rg") || color_line.ends_with(b" k"))
+    {
+        return None;
+    }
+    let ops = &bt_body[nl + 1..];
+    Some(TxStreamSplit {
+        prefix,
+        color_line,
+        ops,
+    })
+}
+
+/// Parses the operator sequence MuPDF's `write_variable_text` emits inside `BT ... ET` (after the
+/// color line): `Td`, `Tf`, `(...) Tj`, `<hex> Tj`, and `[...] TJ`.
+fn parse_bt_glyphs(ops: &[u8]) -> Option<Vec<GlyphToken>> {
+    let mut pos = 0usize;
+    let mut current_font: Option<Vec<u8>> = None;
+    let mut tokens = Vec::new();
+    while pos < ops.len() {
+        skip_ws(ops, &mut pos);
+        if pos >= ops.len() {
+            break;
+        }
+        match ops[pos] {
+            b'/' => {
+                pos += 1;
+                let start = pos;
+                while pos < ops.len() && !ops[pos].is_ascii_whitespace() {
+                    pos += 1;
+                }
+                if pos == start {
+                    return None;
+                }
+                let font = ops[start..pos].to_vec();
+                skip_ws(ops, &mut pos);
+                read_pdf_number(ops, &mut pos)?;
+                skip_ws(ops, &mut pos);
+                expect_operator(ops, &mut pos, b"Tf")?;
+                current_font = Some(font);
+            }
+            b'(' => {
+                let bytes = parse_pdf_literal(ops, &mut pos)?;
+                skip_ws(ops, &mut pos);
+                expect_operator(ops, &mut pos, b"Tj")?;
+                let font = current_font.as_ref()?;
+                for byte in bytes {
+                    tokens.push(GlyphToken::SingleByte {
+                        font: font.clone(),
+                        byte,
+                    });
+                }
+            }
+            b'<' => {
+                let codes = parse_pdf_hex_u16s(ops, &mut pos)?;
+                skip_ws(ops, &mut pos);
+                expect_operator(ops, &mut pos, b"Tj")?;
+                let font = current_font.as_ref()?;
+                for code in codes {
+                    tokens.push(GlyphToken::Cjk {
+                        font: font.clone(),
+                        code,
+                    });
+                }
+            }
+            b'[' => {
+                pos += 1;
+                let font = current_font.as_ref()?;
+                loop {
+                    skip_ws(ops, &mut pos);
+                    if pos >= ops.len() {
+                        return None;
+                    }
+                    match ops[pos] {
+                        b']' => {
+                            pos += 1;
+                            break;
+                        }
+                        b'(' => {
+                            for byte in parse_pdf_literal(ops, &mut pos)? {
+                                tokens.push(GlyphToken::SingleByte {
+                                    font: font.clone(),
+                                    byte,
+                                });
+                            }
+                        }
+                        b'<' => {
+                            for code in parse_pdf_hex_u16s(ops, &mut pos)? {
+                                tokens.push(GlyphToken::Cjk {
+                                    font: font.clone(),
+                                    code,
+                                });
+                            }
+                        }
+                        _ => {
+                            read_pdf_number(ops, &mut pos)?;
+                        }
+                    }
+                }
+                skip_ws(ops, &mut pos);
+                expect_operator(ops, &mut pos, b"TJ")?;
+            }
+            _ => {
+                read_pdf_number(ops, &mut pos)?;
+                skip_ws(ops, &mut pos);
+                read_pdf_number(ops, &mut pos)?;
+                skip_ws(ops, &mut pos);
+                expect_operator(ops, &mut pos, b"Td")?;
+            }
+        }
+    }
+    Some(tokens)
+}
+
+fn skip_ws(bytes: &[u8], pos: &mut usize) {
+    while *pos < bytes.len() && bytes[*pos].is_ascii_whitespace() {
+        *pos += 1;
+    }
+}
+
+fn read_pdf_number(bytes: &[u8], pos: &mut usize) -> Option<()> {
+    let start = *pos;
+    if *pos < bytes.len() && matches!(bytes[*pos], b'+' | b'-') {
+        *pos += 1;
+    }
+    let mut digits = false;
+    while *pos < bytes.len() && bytes[*pos].is_ascii_digit() {
+        digits = true;
+        *pos += 1;
+    }
+    if *pos < bytes.len() && bytes[*pos] == b'.' {
+        *pos += 1;
+        while *pos < bytes.len() && bytes[*pos].is_ascii_digit() {
+            digits = true;
+            *pos += 1;
+        }
+    }
+    // MuPDF formats floats with `%g`, which can emit scientific notation for very small values.
+    if digits && *pos < bytes.len() && matches!(bytes[*pos], b'e' | b'E') {
+        let exp_start = *pos;
+        *pos += 1;
+        if *pos < bytes.len() && matches!(bytes[*pos], b'+' | b'-') {
+            *pos += 1;
+        }
+        let mut exp_digits = false;
+        while *pos < bytes.len() && bytes[*pos].is_ascii_digit() {
+            exp_digits = true;
+            *pos += 1;
+        }
+        if !exp_digits {
+            *pos = exp_start;
+        }
+    }
+    if digits && *pos > start {
+        Some(())
+    } else {
+        None
+    }
+}
+
+fn expect_operator(bytes: &[u8], pos: &mut usize, op: &[u8]) -> Option<()> {
+    if bytes[*pos..].starts_with(op) {
+        let end = *pos + op.len();
+        if end == bytes.len() || bytes[end].is_ascii_whitespace() {
+            *pos = end;
+            return Some(());
+        }
+    }
+    None
+}
+
+fn parse_pdf_literal(bytes: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
+    if bytes.get(*pos) != Some(&b'(') {
+        return None;
+    }
+    *pos += 1;
+    let mut out = Vec::new();
+    let mut depth = 1u32;
+    while *pos < bytes.len() {
+        let b = bytes[*pos];
+        *pos += 1;
+        match b {
+            b'\\' => {
+                if *pos >= bytes.len() {
+                    return None;
+                }
+                let esc = bytes[*pos];
+                *pos += 1;
+                match esc {
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    b'b' => out.push(0x08),
+                    b'f' => out.push(0x0c),
+                    b'(' | b')' | b'\\' => out.push(esc),
+                    b'0'..=b'7' => {
+                        let mut val = (esc - b'0') as u32;
+                        for _ in 0..2 {
+                            if let Some(&next) = bytes.get(*pos)
+                                && matches!(next, b'0'..=b'7')
+                            {
+                                val = val * 8 + (next - b'0') as u32;
+                                *pos += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        out.push((val & 0xff) as u8);
+                    }
+                    b'\r' => {
+                        if bytes.get(*pos) == Some(&b'\n') {
+                            *pos += 1;
+                        }
+                    }
+                    b'\n' => {}
+                    other => out.push(other),
+                }
+            }
+            b'(' => {
+                depth += 1;
+                out.push(b'(');
+            }
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(out);
+                }
+                out.push(b')');
+            }
+            other => out.push(other),
+        }
+    }
+    None
+}
+
+fn parse_pdf_hex_u16s(bytes: &[u8], pos: &mut usize) -> Option<Vec<u16>> {
+    if bytes.get(*pos) != Some(&b'<') {
+        return None;
+    }
+    *pos += 1;
+    let mut nibbles = Vec::new();
+    while *pos < bytes.len() {
+        let b = bytes[*pos];
+        *pos += 1;
+        if b == b'>' {
+            let (chunks, remainder) = nibbles.as_chunks::<4>();
+            if !remainder.is_empty() {
+                return None;
+            }
+            let mut codes = Vec::with_capacity(chunks.len());
+            for chunk in chunks {
+                let code = ((chunk[0] as u16) << 12)
+                    | ((chunk[1] as u16) << 8)
+                    | ((chunk[2] as u16) << 4)
+                    | (chunk[3] as u16);
+                codes.push(code);
+            }
+            return Some(codes);
+        }
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        let digit = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => return None,
+        };
+        nibbles.push(digit);
+    }
+    None
+}
+
+/// Joins the visible listbox labels starting at `/TI` the same way MuPDF's
+/// `pdf_write_ch_widget_appearance` does.
+fn listbox_displayed_text(widget: &PdfObject) -> Result<String, EngineError> {
+    let Some(opt) = widget.get_dict("Opt")? else {
+        return Ok(String::new());
+    };
+    if !opt.is_array()? {
+        return Ok(String::new());
+    }
+    let ti = widget
+        .get_dict("TI")?
+        .and_then(|v| v.as_int().ok())
+        .unwrap_or(0)
+        .max(0) as usize;
+    let len = opt.len()?;
+    let mut out = String::new();
+    for idx in ti..len {
+        let Some(item) = opt.get_array(i32::try_from(idx).unwrap_or(i32::MAX))? else {
+            continue;
+        };
+        let label = if item.is_array()? {
+            item.get_array(1)?
+                .and_then(|v| v.as_string().ok())
+                .unwrap_or_default()
+        } else {
+            item.as_string().unwrap_or_default()
+        };
+        out.push_str(&label);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// Splits `text` into paragraphs matching MuPDF's `write_string_with_quadding` (`while (*a)` +
+/// `\r\n`, `\n`, `\r` handling): a trailing newline closes the last paragraph without starting an
+/// extra empty paragraph.
+fn split_mupdf_paragraphs(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let bytes = text.as_bytes();
+    let mut paragraphs = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' || bytes[i] == b'\n' {
+            paragraphs.push(&text[start..i]);
+            if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < bytes.len() {
+        paragraphs.push(&text[start..]);
+    }
+    paragraphs
+}
+
+fn ensure_latin_font_resource(
+    doc: &mut mupdf::pdf::PdfDocument,
+    ap_n: &PdfObject,
+    short_font: &str,
+    base14: &Font,
+) -> Result<(), EngineError> {
+    let mut res = match ap_n.get_dict("Resources")? {
+        Some(res) if res.is_dict()? => res,
+        _ => {
+            let dict = doc.new_dict()?;
+            let mut ap_clone = ap_n.try_clone()?;
+            ap_clone.dict_put("Resources", dict.try_clone()?)?;
+            dict
+        }
+    };
+    let mut res_font = match res.get_dict("Font")? {
+        Some(fonts) if fonts.is_dict()? => fonts,
+        _ => {
+            let dict = doc.new_dict()?;
+            res.dict_put("Font", dict.try_clone()?)?;
+            dict
+        }
+    };
+    if res_font.get_dict(short_font)?.is_none() {
+        let latin_font = doc.add_simple_font(base14, SimpleFontEncoding::Latin)?;
+        res_font.dict_put(short_font, latin_font)?;
+    }
+    Ok(())
+}
+
+/// Re-emits the layout and text operators inside `BT ... ET` using the exact formulas of MuPDF's
+/// `write_variable_text`, `write_string_with_quadding`, `write_comb_string`, and `write_string`.
+fn emit_variable_text(
+    out: &mut Vec<u8>,
+    paragraphs: &[Vec<MeasuredGlyph>],
+    mode: TextLayoutMode,
+    da_size: f32,
+    quadding: i32,
+    w: f32,
+    h: f32,
+) {
+    match mode {
+        TextLayoutMode::Multiline { padding } => {
+            let inner_w = w - padding * 2.0;
+            let inner_h = h - padding * 2.0;
+            let size = if da_size == 0.0 { 12.0 } else { da_size };
+            let lineheight = size * 1.116;
+            let mut baseline = size * 1.116;
+            if baseline + 0.2 * size > inner_h {
+                baseline = inner_h - 0.2 * size;
+            }
+            push_td(out, padding, padding + inner_h - baseline + lineheight);
+            let mut px = 0.0_f32;
+            for para in paragraphs {
+                for (line, line_w) in wrap_paragraph(para, size, inner_w) {
+                    let x = match quadding {
+                        0 => 0.0,
+                        1 => (inner_w - line_w) / 2.0,
+                        _ => inner_w - line_w,
+                    };
+                    push_td(out, x - px, -lineheight);
+                    emit_runs(out, line, size);
+                    px = x;
+                }
+            }
+        }
+        TextLayoutMode::Comb { cells } => {
+            let chars = paragraphs.first().map(Vec::as_slice).unwrap_or(&[]);
+            let size = if da_size == 0.0 {
+                let ms: f32 = chars.iter().map(|c| c.width).sum();
+                let s = if ms > 0.0 { w / ms } else { 12.0 };
+                s.min(h)
+            } else {
+                da_size
+            };
+            let baseline = size * 0.8;
+            let ty = (h - size) / 2.0;
+            push_td(out, 0.0, h - baseline - ty);
+            let cell_w = (w * 1000.0 / size) / (cells as f32);
+            emit_comb_runs(out, chars, size, cell_w);
+        }
+        TextLayoutMode::SingleLine { padding } => {
+            let chars = paragraphs.first().map(Vec::as_slice).unwrap_or(&[]);
+            let inner_w = w - padding * 2.0;
+            let inner_h = h - padding * 2.0;
+            let ms: f32 = chars.iter().map(|c| c.width).sum();
+            let size = if da_size == 0.0 {
+                let s = if ms > 0.0 { inner_w / ms } else { 12.0 };
+                s.min(inner_h)
+            } else {
+                da_size
+            };
+            let baseline = size * 0.8;
+            let ty = (inner_h - size) / 2.0;
+            let tx = if quadding > 0 {
+                let tw = ms * size;
+                if quadding == 1 {
+                    (inner_w - tw) / 2.0
+                } else {
+                    inner_w - tw
+                }
+            } else {
+                0.0
+            };
+            push_td(out, padding + tx, padding + inner_h - baseline - ty);
+            emit_runs(out, chars, size);
+        }
+    }
+}
+
+/// Breaks a single paragraph into visual lines matching MuPDF's `break_string`.
+fn wrap_paragraph(chars: &[MeasuredGlyph], size: f32, maxw: f32) -> Vec<(&[MeasuredGlyph], f32)> {
+    if chars.is_empty() {
+        return vec![(&[], 0.0)];
+    }
+    let mut lines = Vec::new();
+    let mut rest = chars;
+    while !rest.is_empty() {
+        let mut space_end: Option<(usize, f32)> = None;
+        let mut x = 0.0_f32;
+        let mut split = None;
+        for (idx, item) in rest.iter().enumerate() {
+            if item.ch == ' ' {
+                space_end = Some((idx + 1, x));
+            }
+            x += item.width * size;
+            if let Some((end_idx, space_x)) = space_end
+                && x > maxw
+            {
+                split = Some((end_idx, space_x));
+                break;
+            }
+        }
+        match split {
+            Some((end_idx, space_x)) => {
+                lines.push((&rest[..end_idx], space_x));
+                rest = &rest[end_idx..];
+            }
+            None => {
+                lines.push((rest, x));
+                break;
+            }
+        }
+    }
+    lines
+}
+
+fn emit_runs(out: &mut Vec<u8>, chars: &[MeasuredGlyph], size: f32) {
+    let mut last_font: Option<(&[u8], bool)> = None;
+    for item in chars {
+        let font = item.token.font();
+        let is_cjk = item.token.is_cjk();
+        if last_font != Some((font, is_cjk)) {
+            if let Some((_, prev_cjk)) = last_font {
+                out.push(if prev_cjk { b'>' } else { b')' });
+                out.extend_from_slice(b" Tj\n");
+            }
+            push_tf(out, font, size);
+            out.push(if is_cjk { b'<' } else { b'(' });
+            last_font = Some((font, is_cjk));
+        }
+        match &item.token {
+            GlyphToken::SingleByte { byte, .. } => push_escaped_pdf_byte(out, *byte),
+            GlyphToken::Cjk { code, .. } => {
+                let mut hex = String::with_capacity(4);
+                let _ = write!(hex, "{code:04x}");
+                out.extend_from_slice(hex.as_bytes());
+            }
+        }
+    }
+    if let Some((_, prev_cjk)) = last_font {
+        out.push(if prev_cjk { b'>' } else { b')' });
+        out.extend_from_slice(b" Tj\n");
+    }
+}
+
+fn emit_comb_runs(out: &mut Vec<u8>, chars: &[MeasuredGlyph], size: f32, cell_w: f32) {
+    let mut last_font: Option<(&[u8], bool)> = None;
+    let mut carry = 0.0_f32;
+    for item in chars {
+        let font = item.token.font();
+        let is_cjk = item.token.is_cjk();
+        if last_font != Some((font, is_cjk)) {
+            if last_font.is_some() {
+                out.extend_from_slice(b"] TJ\n");
+            }
+            push_tf(out, font, size);
+            out.push(b'[');
+            last_font = Some((font, is_cjk));
+        }
+        let pad = (cell_w - item.width * 1000.0) / 2.0;
+        push_pdf_num(out, -(carry + pad));
+        carry = pad;
+        match &item.token {
+            GlyphToken::SingleByte { byte, .. } => {
+                out.push(b'(');
+                push_escaped_pdf_byte(out, *byte);
+                out.push(b')');
+            }
+            GlyphToken::Cjk { code, .. } => {
+                let mut hex = String::with_capacity(6);
+                let _ = write!(hex, "<{code:04x}>");
+                out.extend_from_slice(hex.as_bytes());
+            }
+        }
+    }
+    if last_font.is_some() {
+        out.extend_from_slice(b"] TJ\n");
+    }
+}
+
+fn push_escaped_pdf_byte(out: &mut Vec<u8>, byte: u8) {
+    if matches!(byte, b'(' | b')' | b'\\') {
+        out.push(b'\\');
+    }
+    out.push(byte);
+}
+
+fn push_tf(out: &mut Vec<u8>, font: &[u8], size: f32) {
+    out.push(b'/');
+    out.extend_from_slice(font);
+    out.push(b' ');
+    push_pdf_num(out, size);
+    out.extend_from_slice(b" Tf\n");
+}
+
+fn push_td(out: &mut Vec<u8>, x: f32, y: f32) {
+    push_pdf_num(out, x);
+    out.push(b' ');
+    push_pdf_num(out, y);
+    out.extend_from_slice(b" Td\n");
+}
+
+/// Formats a PDF real number without scientific notation (ISO 32000-1 §7.3.3).
+fn push_pdf_num(out: &mut Vec<u8>, value: f32) {
+    let clean = if !value.is_finite() || value.abs() < 0.000_05 {
+        0.0
+    } else {
+        value
+    };
+    let mut s = format!("{clean:.4}");
+    if s.contains('.') {
+        while s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.pop();
+        }
+    }
+    if s == "-0" {
+        out.push(b'0');
+    } else {
+        out.extend_from_slice(s.as_bytes());
     }
 }
 
