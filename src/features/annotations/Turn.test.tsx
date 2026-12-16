@@ -160,7 +160,8 @@ describe("turning a picture with the handle (B3-01)", () => {
   // 128 x 64 points at 100% are 170.7 x 85.3 CSS pixels: the handle is 24 above the top edge, which
   // is 42.7 above the centre.
   const REACH = (64 * 4) / 3 / 2 + 24;
-  const pointer = (x: number, y: number, shiftKey = false) => ({ pointerId: 2, button: 0, clientX: x, clientY: y, shiftKey });
+  // jsdom (31.1 and later) treats only the mouse, pointer 1, as active: setPointerCapture throws for any other id.
+  const pointer = (x: number, y: number, shiftKey = false) => ({ pointerId: 1, button: 0, clientX: x, clientY: y, shiftKey });
 
   it("shows the picture's outline as it is, and the handle above it", async () => {
     await setup([picture(0)]);
@@ -214,7 +215,7 @@ describe("turning a picture with the handle (B3-01)", () => {
     expect(editing.applyEdit).not.toHaveBeenCalled();
     fireEvent.pointerDown(handle()!, pointer(500, 300));
     fireEvent.pointerMove(handle()!, pointer(500 + REACH, 300 + REACH));
-    fireEvent.pointerCancel(handle()!, { pointerId: 2 });
+    fireEvent.pointerCancel(handle()!, { pointerId: 1 });
     fireEvent.pointerUp(handle()!, pointer(500 + REACH, 300 + REACH));
     expect(editing.applyEdit).not.toHaveBeenCalled();
     // Back where it was: the outline is upright again.
