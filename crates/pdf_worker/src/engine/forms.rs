@@ -188,8 +188,67 @@ impl PdfDocument {
     fn fill(&mut self, widget: &mut PdfWidget, value: &str) -> Result<(), EngineError> {
         // `true`: no script is told of it. There is none to run, and none would be.
         widget.set_value(&mut self.doc, value, true)?;
-        widget.update()?;
+        let widget_obj = widget.annotation().object();
+        // When neither the field hierarchy nor the document catalog specifies `/Lang`, MuPDF
+        // defaults Han characters to Adobe-Japan1 (`/Mincho`, `UniJIS-UTF16-H`), which drops
+        // Traditional Chinese glyphs in readers such as Chrome. Temporarily set `/Lang` to
+        // `zh-Hant` during appearance synthesis so MuPDF emits Adobe-CNS1 (`/Ming`,
+        // `UniCNS-UTF16-H`), then remove it without touching the document catalog or leaving
+        // PDF 2.0 annotation `/Lang` metadata behind on fields that did not have one (#865).
+        let temp_lang = if has_explicit_language(&self.doc, &widget_obj)? {
+            None
+        } else {
+            let mut target = if widget_obj.get_dict("Lang")?.is_some() {
+                widget_obj.try_clone()?
+            } else {
+                field_head(&widget_obj)?
+            };
+            let previous = target.get_dict("Lang")?;
+            target.dict_put("Lang", PdfObject::new_string("zh-Hant")?)?;
+            Some((target, previous))
+        };
+        let update_result = widget.update();
+        if let Some((mut target, previous)) = temp_lang {
+            let restore = match previous {
+                Some(old) => target.dict_put("Lang", old),
+                None => target.dict_delete("Lang"),
+            };
+            if update_result.is_ok() {
+                restore?;
+            }
+        }
+        update_result?;
         Ok(())
+    }
+}
+
+/// Whether `widget` (or any `/Parent` ancestor) or the document catalog has a non-empty `/Lang`
+/// string.
+fn has_explicit_language(
+    doc: &mupdf::pdf::PdfDocument,
+    widget: &PdfObject,
+) -> Result<bool, EngineError> {
+    if let Some(lang) = widget.get_dict_inheritable("Lang")?
+        && is_non_empty_pdf_string(&lang)?
+    {
+        return Ok(true);
+    }
+    if let Ok(catalog) = doc.catalog()
+        && let Some(lang) = catalog.get_dict("Lang")?
+        && is_non_empty_pdf_string(&lang)?
+    {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn is_non_empty_pdf_string(obj: &PdfObject) -> Result<bool, EngineError> {
+    if !obj.is_string()? {
+        return Ok(false);
+    }
+    match obj.as_string() {
+        Ok(text) => Ok(!text.is_empty()),
+        Err(_) => Ok(!obj.as_bytes()?.is_empty()),
     }
 }
 
