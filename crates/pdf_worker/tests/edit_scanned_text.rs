@@ -2079,6 +2079,7 @@ fn memory_ocr_timed_out_page_reports_ocr_timed_out_and_get_ocr_page_text_exclude
                     align: ipc_contract::types::TextAlign::Left,
                 },
                 callout: None,
+                author: None,
             },
         })
         .expect("PlaceTextBox")

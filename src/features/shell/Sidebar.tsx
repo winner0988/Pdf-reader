@@ -13,7 +13,7 @@ import { RedactionPanel, type RedactionPanelProps } from "@/features/redaction/R
 import { Thumbnails, type PageEditing, type SavePages } from "@/features/thumbnails/Thumbnails";
 import type { PageRenderer } from "@/features/viewer/renderer";
 import { strings } from "@/i18n";
-import type { AnnotationId, DocumentId } from "@/ipc/generated/contract";
+import type { AnnotationId, DocumentId, Edit } from "@/ipc/generated/contract";
 
 const t = strings.sidebar;
 
@@ -43,6 +43,12 @@ type SidebarProps = {
   redaction?: RedactionPanelProps;
   /** Jumping to an annotation in the document view (B4-06). */
   onJumpToAnnotation?: (pageIndex: number, id: AnnotationId) => void;
+  /** Whether the document author permits annotating (`/P` bit 6), for replies in the sidebar (B5-08). */
+  annotationsAllowed?: boolean;
+  /** Sends annotation/reply edits from the sidebar replies thread (B5-08). */
+  onAnnotationEdit?: (edit: Edit) => void;
+  /** Changes when display name changes in settings so `reply.editable` refreshes immediately. */
+  annotationRefreshKey?: string | number;
   /** Whether the view is in the active tab; hidden tabs keep their layout and scroll position (#513). */
   active?: boolean;
   /** Layer list & toggle handler (B5-05, #442). */
@@ -75,6 +81,9 @@ export function Sidebar({
   isSensitive = sensitive,
   redaction,
   onJumpToAnnotation,
+  annotationsAllowed,
+  onAnnotationEdit,
+  annotationRefreshKey,
   active = true,
   layers,
   renderVersion = 0,
@@ -176,6 +185,9 @@ export function Sidebar({
             doc={doc}
             active={activeTab === "annotations"}
             onJumpToAnnotation={onJumpToAnnotation}
+            allowed={annotationsAllowed}
+            onEdit={onAnnotationEdit}
+            refreshKey={annotationRefreshKey}
           />
         </TabsContent>
       </Tabs>

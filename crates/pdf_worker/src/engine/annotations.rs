@@ -6,18 +6,23 @@
 //! Nothing that tells who made them is written: MuPDF puts no author (`/T`), dates or unique
 //! name (`/NM`) in a new annotation, and none is added here.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use ipc_contract::limits::{
     MAX_ANNOTATION_QUADS, MAX_ANNOTATION_SUMMARY_ITEMS, MAX_ANNOTATION_SUMMARY_TEXT_BYTES,
     MAX_ANNOTATION_SUMMARY_TOTAL_BYTES, MAX_ANNOTATIONS_PER_PAGE, MAX_INK_POINTS,
-    MAX_NOTE_TEXT_BYTES, MAX_PAGE_SIDE_PT, MAX_PAGE_TEXT_CHARS, MAX_SHAPE_VERTICES,
+    MAX_NOTE_TEXT_BYTES, MAX_PAGE_SIDE_PT, MAX_PAGE_TEXT_CHARS, MAX_REPLY_DEPTH,
+    MAX_SHAPE_VERTICES, MAX_TEXT_BYTES,
 };
 use ipc_contract::text::{clean_display_text, clean_note_text};
 use ipc_contract::types::{
-    AnnotationId, AnnotationKind, AnnotationSummary, AnnotationSummaryItem, AnnotationSummaryKind,
-    HighlightColor, HighlightMark, InkColor, InkWidth, LineEnds, PageAnnotation,
-    PageText as TextLayer, Point, Quad, Rect, Shape, StampName, TextMarkKind,
+    AnnotationId, AnnotationKind, AnnotationReply, AnnotationSummary, AnnotationSummaryItem,
+    AnnotationSummaryKind, HighlightColor, HighlightMark, InkColor, InkWidth, LineEnds,
+    PageAnnotation, PageText as TextLayer, PdfDate, Point, Quad, Rect, Shape, StampName,
+    TextMarkKind,
+};
+use ipc_contract::validate::{
+    annotation_summary_item_bytes, check_note_text, check_stored_author_name,
 };
 use mupdf::Error;
 use mupdf::color::AnnotationColor;
@@ -176,18 +181,53 @@ fn binding_quad(quad: &Quad) -> mupdf::Quad {
 
 impl PdfDocument {
     /// The annotations of page `index` that the app shows and edits: links, form fields and
-    /// pop-up windows are not among them (MuPDF lists links and fields apart). At most
-    /// `MAX_ANNOTATIONS_PER_PAGE`; one that cannot be read is skipped.
+    /// pop-up windows are not among them (MuPDF lists links and fields apart). Replies (`Text`
+    /// with `/IRT` on the same page and `/RT` absent or `/R`, up to `MAX_REPLY_DEPTH`) are
+    /// attached to their root parent in page `/Annots` order instead of being listed as standalone
+    /// notes; review states (`/State` or `/StateModel`) are omitted. Top-level annotations and
+    /// replies together are capped at `MAX_ANNOTATIONS_PER_PAGE`.
     pub fn page_annotations(&self, index: u32) -> Result<Vec<PageAnnotation>, EngineError> {
         let page = self.pdf_page(index)?;
         let rotation = page.rotation().unwrap_or(0);
+        let classified = classify_page_annotations(&page)?;
+
         let mut annotations = Vec::new();
+        let mut index_by_xref: HashMap<i32, usize> = HashMap::new();
+        let mut pending_replies: Vec<(i32, AnnotationReply)> = Vec::new();
+
         for annotation in page.annotations() {
+            let Ok(xref) = annotation.xref() else {
+                continue;
+            };
+            if xref <= 0 {
+                continue;
+            }
+            if classified.review_states.contains(&xref) {
+                continue;
+            }
+            if let Some(&root_xref) = classified.reply_root.get(&xref) {
+                if let Some(reply) = build_reply(&annotation, xref) {
+                    pending_replies.push((root_xref, reply));
+                }
+                continue;
+            }
             if annotations.len() == MAX_ANNOTATIONS_PER_PAGE as usize {
-                break;
+                continue;
             }
             if let Ok(Some(entry)) = entry(&annotation, &page, rotation) {
+                index_by_xref.insert(xref, annotations.len());
                 annotations.push(entry);
+            }
+        }
+
+        let mut total = annotations.len();
+        for (root_xref, reply) in pending_replies {
+            if total >= MAX_ANNOTATIONS_PER_PAGE as usize {
+                break;
+            }
+            if let Some(&idx) = index_by_xref.get(&root_xref) {
+                annotations[idx].replies.push(reply);
+                total += 1;
             }
         }
         Ok(annotations)
@@ -203,6 +243,19 @@ impl PdfDocument {
         marks: &[HighlightMark],
         color: HighlightColor,
     ) -> Result<(), EngineError> {
+        self.add_text_marks_with_author(kind, marks, color, None)
+    }
+
+    /// As [`add_text_marks`](Self::add_text_marks), writing `author` into `/T` when given
+    /// (B5-08, ADR 0035 Option 2A).
+    pub fn add_text_marks_with_author(
+        &mut self,
+        kind: TextMarkKind,
+        marks: &[HighlightMark],
+        color: HighlightColor,
+        author: Option<&str>,
+    ) -> Result<(), EngineError> {
+        check_optional_author(author)?;
         let count = self.page_count()?;
         if marks.is_empty() || marks.iter().any(|mark| mark.quads.is_empty()) {
             return Err(EngineError::InvalidEdit("a text mark covers nothing"));
@@ -229,6 +282,9 @@ impl PdfDocument {
                 TextMarkKind::Squiggly => page.add_squiggly_annotation(quads)?,
             };
             annotation.set_color(annotation_color(color))?;
+            if let Some(name) = author {
+                annotation.set_author(name)?;
+            }
             annotation.update()?;
         }
         Ok(())
@@ -246,6 +302,18 @@ impl PdfDocument {
 
     /// Puts a note saying `text` at `at` (page space) on page `index`.
     pub fn add_note(&mut self, index: u32, at: Point, text: &str) -> Result<(), EngineError> {
+        self.add_note_with_author(index, at, text, None)
+    }
+
+    /// As [`add_note`](Self::add_note), writing `author` into `/T` when given (B5-08, ADR 0035).
+    pub fn add_note_with_author(
+        &mut self,
+        index: u32,
+        at: Point,
+        text: &str,
+        author: Option<&str>,
+    ) -> Result<(), EngineError> {
+        check_optional_author(author)?;
         let mut page = self.pdf_page(index)?;
         let rect = mupdf::Rect {
             x0: at.x,
@@ -254,7 +322,82 @@ impl PdfDocument {
             y1: at.y + NOTE_SIDE,
         };
         let mut annotation = page.add_text_annotation(rect, text)?;
+        if let Some(name) = author {
+            annotation.set_author(name)?;
+        }
         annotation.update()?;
+        Ok(())
+    }
+
+    /// Adds a reply (`Text` annotation with `/IRT` pointing to `in_reply_to`, without `/RT`,
+    /// `/Popup`, `/M`, `/CreationDate`, or `/NM`) at the same rectangle as `in_reply_to` on page
+    /// `index`, writing `author` into `/T` when given (B5-08, ADR 0035).
+    pub fn add_reply(
+        &mut self,
+        index: u32,
+        in_reply_to: AnnotationId,
+        text: &str,
+        author: Option<&str>,
+    ) -> Result<(), EngineError> {
+        check_note_text(text).map_err(|_| EngineError::InvalidEdit("invalid reply text"))?;
+        check_optional_author(author)?;
+        let mut page = self.pdf_page(index)?;
+        let target = find(&page, in_reply_to)?;
+        if target.r#type()? == PdfAnnotationType::Redact {
+            return Err(EngineError::InvalidEdit("cannot reply to a redaction mark"));
+        }
+        if has_review_state(&target)? {
+            return Err(EngineError::InvalidEdit("cannot reply to a review state"));
+        }
+        let parent_xref = target.xref()?;
+        let parent_bounds = target.bounds()?;
+        let parent_pdf_rect = target.object().get_dict("Rect")?;
+        drop(target);
+
+        let classified = classify_page_annotations(&page)?;
+        if classified
+            .reply_depth
+            .get(&parent_xref)
+            .copied()
+            .unwrap_or(0)
+            >= MAX_REPLY_DEPTH
+        {
+            return Err(EngineError::InvalidEdit("reply depth limit reached"));
+        }
+
+        let mut reply = page.add_text_annotation(parent_bounds, text)?;
+        if let Some(name) = author {
+            reply.set_author(name)?;
+        }
+        reply.update()?;
+        // Keep the exact same `/Rect` as the parent annotation (ADR 0035).
+        if let Some(rect_obj) = parent_pdf_rect {
+            reply.object().dict_put("Rect", rect_obj)?;
+        }
+        let parent_ref = self.doc.new_indirect(parent_xref, 0)?;
+        reply.object().dict_put("IRT", parent_ref)?;
+
+        // Owner decision 2026-12-14: replies carry no `/Popup`; remove MuPDF's auto-created
+        // Popup both from the reply dictionary and from the page's `/Annots` array.
+        let popup_xref = reply
+            .object()
+            .get_dict("Popup")?
+            .and_then(|obj| obj.as_indirect().ok())
+            .filter(|&n| n > 0);
+        reply.object().dict_delete("Popup")?;
+        reply.set_hidden_for_editing(true)?;
+        drop(reply);
+
+        if let Some(popup_xref) = popup_xref
+            && let Some(mut annots) = page.object().get_dict("Annots")?
+        {
+            for idx in (0..annots.len()?).rev() {
+                let i = i32::try_from(idx).unwrap_or(i32::MAX);
+                if annots.get_array(i)?.and_then(|obj| obj.as_indirect().ok()) == Some(popup_xref) {
+                    annots.array_delete(i)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -267,6 +410,19 @@ impl PdfDocument {
         color: InkColor,
         width: InkWidth,
     ) -> Result<(), EngineError> {
+        self.add_ink_with_author(index, strokes, color, width, None)
+    }
+
+    /// As [`add_ink`](Self::add_ink), writing `author` into `/T` when given (B5-08, ADR 0035).
+    pub fn add_ink_with_author(
+        &mut self,
+        index: u32,
+        strokes: &[Vec<Point>],
+        color: InkColor,
+        width: InkWidth,
+        author: Option<&str>,
+    ) -> Result<(), EngineError> {
+        check_optional_author(author)?;
         if strokes.is_empty() || strokes.iter().any(Vec::is_empty) {
             return Err(EngineError::InvalidEdit(
                 "a drawing needs strokes with points",
@@ -280,6 +436,9 @@ impl PdfDocument {
         let mut annotation = page.add_ink_annotation(strokes)?;
         annotation.set_color(annotation_rgb(ink_rgb(color)))?;
         annotation.set_border_width(ink_line_width(width))?;
+        if let Some(name) = author {
+            annotation.set_author(name)?;
+        }
         annotation.update()?;
         Ok(())
     }
@@ -293,10 +452,25 @@ impl PdfDocument {
         rect: Rect,
         stamp: StampName,
     ) -> Result<(), EngineError> {
+        self.add_stamp_with_author(index, rect, stamp, None)
+    }
+
+    /// As [`add_stamp`](Self::add_stamp), writing `author` into `/T` when given (B5-08, ADR 0035).
+    pub fn add_stamp_with_author(
+        &mut self,
+        index: u32,
+        rect: Rect,
+        stamp: StampName,
+        author: Option<&str>,
+    ) -> Result<(), EngineError> {
+        check_optional_author(author)?;
         let (name, color) = stamp_style(stamp);
         let mut page = self.pdf_page(index)?;
         let mut annotation = page.add_stamp_annotation(binding_rect(rect), name)?;
         annotation.set_color(annotation_rgb(color))?;
+        if let Some(author_name) = author {
+            annotation.set_author(author_name)?;
+        }
         annotation.update()?;
         Ok(())
     }
@@ -310,6 +484,19 @@ impl PdfDocument {
         color: InkColor,
         width: InkWidth,
     ) -> Result<(), EngineError> {
+        self.add_shape_with_author(index, shape, color, width, None)
+    }
+
+    /// As [`add_shape`](Self::add_shape), writing `author` into `/T` when given (B5-08, ADR 0035).
+    pub fn add_shape_with_author(
+        &mut self,
+        index: u32,
+        shape: &Shape,
+        color: InkColor,
+        width: InkWidth,
+        author: Option<&str>,
+    ) -> Result<(), EngineError> {
+        check_optional_author(author)?;
         let mut page = self.pdf_page(index)?;
         let mut annotation = match shape {
             Shape::Rectangle { rect, cloudy } => {
@@ -349,6 +536,9 @@ impl PdfDocument {
         };
         annotation.set_color(annotation_rgb(ink_rgb(color)))?;
         annotation.set_border_width(ink_line_width(width))?;
+        if let Some(name) = author {
+            annotation.set_author(name)?;
+        }
         annotation.update()?;
         Ok(())
     }
@@ -550,22 +740,35 @@ impl PdfDocument {
         Ok(())
     }
 
-    /// Removes annotation `id` of page `index`, with its pop-up window. What else still points
-    /// to them (a reply, the structure tree) points nowhere afterwards, so that a rewrite leaves
-    /// them out of the file ([`crate::unlink`]).
+    /// Removes annotation `id` of page `index`, together with its entire reply thread (including
+    /// nested replies and review states, ADR 0035 Option 3A) and their pop-up windows. Any other
+    /// references still pointing to them (cross-page `/IRT`, pop-up `/Parent`, structure tree
+    /// `/OBJR`) become `null` so that a rewrite leaves them out of the file ([`crate::unlink`]).
     pub fn delete_annotation(&mut self, index: u32, id: AnnotationId) -> Result<(), EngineError> {
         let mut page = self.pdf_page(index)?;
-        let annotation = find(&page, id)?;
-        let xref = annotation.xref()?;
-        self.redaction_groups.by_xref.remove(&xref);
-        let mut gone = HashSet::from([xref]);
-        if let Some(popup) = annotation.object().get_dict("Popup")?
-            && let Ok(number) = popup.as_indirect()
-            && number > 0
-        {
-            gone.insert(number);
+        let target = find(&page, id)?;
+        let root_xref = target.xref()?;
+        drop(target);
+
+        let to_delete = collect_reply_descendants(&page, &[root_xref])?;
+        let mut gone = HashSet::new();
+        for xref in to_delete {
+            self.redaction_groups.by_xref.remove(&xref);
+            let Some(annotation) = page
+                .annotations()
+                .find(|a| a.xref().is_ok_and(|n| n == xref))
+            else {
+                continue;
+            };
+            gone.insert(xref);
+            if let Some(popup) = annotation.object().get_dict("Popup")?
+                && let Ok(number) = popup.as_indirect()
+                && number > 0
+            {
+                gone.insert(number);
+            }
+            page.delete_annotation(annotation)?;
         }
-        page.delete_annotation(annotation)?;
         crate::unlink::unlink(&self.doc, &gone)
     }
 
@@ -591,7 +794,7 @@ impl PdfDocument {
         Ok(())
     }
 
-    /// Replaces what the note `id` of page `index` says.
+    /// Replaces what the note or reply `id` of page `index` says.
     pub fn set_note_text(
         &mut self,
         index: u32,
@@ -603,8 +806,34 @@ impl PdfDocument {
         if annotation.r#type()? != PdfAnnotationType::Text {
             return Err(EngineError::InvalidEdit("not a note"));
         }
+        if has_review_state(&annotation)? {
+            return Err(EngineError::InvalidEdit("cannot edit a review state"));
+        }
+        let had_popup = annotation.object().get_dict("Popup")?.is_some();
         annotation.set_contents(text)?;
         annotation.update()?;
+        if !had_popup {
+            // Preserve absence of `/Popup` (e.g. on replies created per ADR 0035).
+            let new_popup = annotation
+                .object()
+                .get_dict("Popup")?
+                .and_then(|obj| obj.as_indirect().ok())
+                .filter(|&n| n > 0);
+            if let Some(popup_xref) = new_popup {
+                annotation.object().dict_delete("Popup")?;
+                drop(annotation);
+                if let Some(mut annots) = page.object().get_dict("Annots")? {
+                    for idx in (0..annots.len()?).rev() {
+                        let i = i32::try_from(idx).unwrap_or(i32::MAX);
+                        if annots.get_array(i)?.and_then(|obj| obj.as_indirect().ok())
+                            == Some(popup_xref)
+                        {
+                            annots.array_delete(i)?;
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -626,8 +855,22 @@ impl PdfDocument {
         let mut work = MAX_SUMMARY_WORK;
         for page_index in 0..self.page_count()? {
             let page = self.pdf_page(page_index)?;
+            let classified = classify_page_annotations(&page)?;
             let mut found: Vec<(PdfAnnotation, SummaryEntry)> = Vec::new();
+            let mut pending_replies: Vec<(i32, AnnotationReply)> = Vec::new();
             for annotation in page.annotations() {
+                let Ok(xref) = annotation.xref() else {
+                    continue;
+                };
+                if xref <= 0 || classified.review_states.contains(&xref) {
+                    continue;
+                }
+                if let Some(&root_xref) = classified.reply_root.get(&xref) {
+                    if let Some(reply) = build_reply(&annotation, xref) {
+                        pending_replies.push((root_xref, reply));
+                    }
+                    continue;
+                }
                 let Some(entry) = summary_entry(&annotation, &page) else {
                     continue;
                 };
@@ -639,6 +882,23 @@ impl PdfDocument {
             }
             if found.is_empty() {
                 continue;
+            }
+            let mut replies_by_root: HashMap<u32, Vec<AnnotationReply>> = HashMap::new();
+            let found_numbers: HashSet<u32> = found.iter().map(|(_, e)| e.number).collect();
+            let mut page_total = found.len();
+            for (root_xref, reply) in pending_replies {
+                let Ok(root_num) = u32::try_from(root_xref) else {
+                    continue;
+                };
+                if !found_numbers.contains(&root_num) {
+                    continue;
+                }
+                if page_total >= MAX_ANNOTATIONS_PER_PAGE as usize {
+                    summary.left_out();
+                    break;
+                }
+                replies_by_root.entry(root_num).or_default().push(reply);
+                page_total += 1;
             }
             // Within half a point counts as the same height: marks on one line are read from
             // the left.
@@ -703,12 +963,18 @@ impl PdfDocument {
                     | AnnotationSummaryKind::Polygon
                     | AnnotationSummaryKind::PolyLine => String::new(),
                 };
+                let author = annotation_author(&annotation);
+                let date = annotation_date(&annotation);
+                let replies = replies_by_root.remove(&entry.number).unwrap_or_default();
                 if !summary.push(AnnotationSummaryItem {
                     id: AnnotationId(entry.number),
                     page_index,
                     kind: entry.kind,
                     rect: entry.rect,
                     text,
+                    author,
+                    date,
+                    replies,
                 }) {
                     return Ok(summary.finish());
                 }
@@ -1186,6 +1452,8 @@ fn entry(
         AnnotationKind::Rectangle | AnnotationKind::Polygon => has_app_cloudy_border(annotation),
         _ => false,
     };
+    let author = annotation_author(annotation);
+    let date = annotation_date(annotation);
     Ok(Some(PageAnnotation {
         id: AnnotationId(number),
         kind,
@@ -1199,7 +1467,226 @@ fn entry(
         vertices,
         shape_cloudy,
         callout,
+        author,
+        date,
+        replies: Vec::new(),
     }))
+}
+
+/// Validates an optional author display name passed to an annotation-creating method.
+pub(super) fn check_optional_author(author: Option<&str>) -> Result<(), EngineError> {
+    if let Some(name) = author {
+        check_stored_author_name(name)
+            .map_err(|_| EngineError::InvalidEdit("invalid author name"))?;
+    }
+    Ok(())
+}
+
+/// Cleaned author display name (`/T`), cut to `MAX_TEXT_BYTES`, or `None` when absent/empty.
+fn annotation_author(annotation: &PdfAnnotation) -> Option<String> {
+    annotation
+        .author()
+        .ok()
+        .flatten()
+        .map(|raw| clean_display_text(raw, MAX_TEXT_BYTES as usize))
+        .filter(|cleaned| !cleaned.is_empty())
+}
+
+/// Parsed modification date (`/M`), falling back to `/CreationDate`, per `PdfDate` (B5-04).
+fn annotation_date(annotation: &PdfAnnotation) -> Option<PdfDate> {
+    let dict = annotation.object();
+    let raw = dict
+        .get_dict("M")
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_string().ok())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            dict.get_dict("CreationDate")
+                .ok()
+                .flatten()
+                .and_then(|v| v.as_string().ok())
+                .filter(|s| !s.trim().is_empty())
+        })?;
+    PdfDate::parse(&raw)
+}
+
+/// Whether `annotation` carries `/State` or `/StateModel` (a PDF review state, ADR 0035).
+fn has_review_state(annotation: &PdfAnnotation) -> Result<bool, Error> {
+    let dict = annotation.object();
+    Ok(dict.get_dict("State")?.is_some() || dict.get_dict("StateModel")?.is_some())
+}
+
+/// Builds an [`AnnotationReply`] from a reply annotation on a page.
+fn build_reply(annotation: &PdfAnnotation, xref: i32) -> Option<AnnotationReply> {
+    let id = u32::try_from(xref).ok().filter(|&n| n != 0)?;
+    let text = annotation
+        .contents()
+        .ok()
+        .flatten()
+        .map(|contents| clean_note_text(contents, MAX_NOTE_TEXT_BYTES as usize))
+        .unwrap_or_default();
+    Some(AnnotationReply {
+        id: AnnotationId(id),
+        text,
+        author: annotation_author(annotation),
+        date: annotation_date(annotation),
+        // Computed by the main process from the current `Settings::author_name`.
+        editable: false,
+    })
+}
+
+/// Classification of replies and review states on a single page (ADR 0035).
+struct PageReplies {
+    /// Direct `/IRT` parent on the same page for `Text` annotations with `/RT` absent or `/R`
+    /// (including review states). Used for thread resolution and cascade deletion.
+    direct_parent: HashMap<i32, i32>,
+    /// `reply_xref -> root_parent_xref` for valid visible replies (depth <= `MAX_REPLY_DEPTH`,
+    /// acyclic, not a review state).
+    reply_root: HashMap<i32, i32>,
+    /// `reply_xref -> depth` (1..=`MAX_REPLY_DEPTH`) for valid visible replies.
+    reply_depth: HashMap<i32, u32>,
+    /// `Text` annotations carrying `/State` or `/StateModel` (with `/RT` absent or `/R`):
+    /// hidden on the page, omitted from listings, deleted with their parent.
+    review_states: HashSet<i32>,
+}
+
+fn classify_page_annotations(page: &PdfPage) -> Result<PageReplies, Error> {
+    let annots: Vec<PdfAnnotation> = page.annotations().collect();
+    let mut page_xrefs = HashSet::with_capacity(annots.len());
+    for annot in &annots {
+        if annot.r#type().ok() == Some(PdfAnnotationType::Popup) {
+            continue;
+        }
+        if let Ok(xref) = annot.xref()
+            && xref > 0
+        {
+            page_xrefs.insert(xref);
+        }
+    }
+
+    let mut direct_parent = HashMap::new();
+    let mut review_states = HashSet::new();
+
+    for annot in &annots {
+        if annot.r#type().ok() != Some(PdfAnnotationType::Text) {
+            continue;
+        }
+        let Ok(xref) = annot.xref() else {
+            continue;
+        };
+        if xref <= 0 {
+            continue;
+        }
+        let dict = annot.object();
+        let rt_is_reply = match dict.get_dict("RT")? {
+            None => true,
+            Some(rt) => rt.is_name().unwrap_or(false) && rt.as_name().ok().as_deref() == Some(b"R"),
+        };
+        if !rt_is_reply {
+            continue;
+        }
+        let is_state = dict.get_dict("State")?.is_some() || dict.get_dict("StateModel")?.is_some();
+        if let Some(irt) = dict.get_dict("IRT")?
+            && let Ok(target) = irt.as_indirect()
+            && target > 0
+            && target != xref
+            && page_xrefs.contains(&target)
+        {
+            direct_parent.insert(xref, target);
+        }
+        if is_state {
+            review_states.insert(xref);
+        }
+    }
+
+    let mut reply_root = HashMap::new();
+    let mut reply_depth = HashMap::new();
+    for &xref in direct_parent.keys() {
+        if review_states.contains(&xref) {
+            continue;
+        }
+        let mut visited = HashSet::new();
+        visited.insert(xref);
+        let mut current = xref;
+        let mut depth = 0u32;
+        let resolved = loop {
+            let Some(&parent) = direct_parent.get(&current) else {
+                break Some((current, depth));
+            };
+            depth += 1;
+            if depth > MAX_REPLY_DEPTH {
+                break None;
+            }
+            if !visited.insert(parent) {
+                break None;
+            }
+            current = parent;
+        };
+        if let Some((root, d)) = resolved
+            && !review_states.contains(&root)
+        {
+            reply_root.insert(xref, root);
+            reply_depth.insert(xref, d);
+        }
+    }
+
+    Ok(PageReplies {
+        direct_parent,
+        reply_root,
+        reply_depth,
+        review_states,
+    })
+}
+
+/// Marks every reply and review state on `page` as hidden in MuPDF memory so that rendering
+/// (whole page, thumbnails, print, region zoom, PNG/JPEG export) omits them (ADR 0035 Option 5A).
+/// Must be called on the loaded `PdfPage` right before rendering because the flag lives on each
+/// loaded `pdf_annot` instance, never in the PDF file.
+pub(super) fn hide_replies_on_page(page: &PdfPage) -> Result<(), Error> {
+    let classified = classify_page_annotations(page)?;
+    if classified.reply_root.is_empty() && classified.review_states.is_empty() {
+        return Ok(());
+    }
+    for mut annot in page.annotations() {
+        if let Ok(xref) = annot.xref()
+            && (classified.reply_root.contains_key(&xref)
+                || classified.review_states.contains(&xref))
+        {
+            annot.set_hidden_for_editing(true)?;
+        }
+    }
+    Ok(())
+}
+
+/// Returns `roots` together with every transitive same-page reply and review state whose `/IRT`
+/// chain leads to any annotation in `roots` (ADR 0035 Option 3A).
+pub(super) fn collect_reply_descendants(
+    page: &PdfPage,
+    roots: &[i32],
+) -> Result<HashSet<i32>, Error> {
+    let classified = classify_page_annotations(page)?;
+    let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
+    for (&child, &parent) in &classified.direct_parent {
+        children.entry(parent).or_default().push(child);
+    }
+    let mut visited = HashSet::new();
+    let mut queue = VecDeque::new();
+    for &root in roots {
+        if visited.insert(root) {
+            queue.push_back(root);
+        }
+    }
+    while let Some(curr) = queue.pop_front() {
+        if let Some(kids) = children.get(&curr) {
+            for &kid in kids {
+                if visited.insert(kid) {
+                    queue.push_back(kid);
+                }
+            }
+        }
+    }
+    Ok(visited)
 }
 
 /// How many characters a summary may test against the quads of highlighter marks in all (one
@@ -1364,7 +1851,9 @@ impl SummaryBuilder {
 
     /// Adds `item`; `false`, leaving it out, when it does not fit (and nothing more will).
     fn push(&mut self, item: AnnotationSummaryItem) -> bool {
-        let bytes = self.bytes.saturating_add(item.text.len());
+        let bytes = self
+            .bytes
+            .saturating_add(annotation_summary_item_bytes(&item));
         if self.items.len() == self.max_items || bytes > self.max_bytes {
             self.truncated = true;
             return false;
@@ -1682,6 +2171,9 @@ mod tests {
             kind: AnnotationSummaryKind::Note,
             rect: rect(0.0, 0.0, 20.0, 20.0),
             text: text.to_owned(),
+            author: None,
+            date: None,
+            replies: Vec::new(),
         };
         let mut summary = SummaryBuilder::new(2, 10);
         assert!(summary.push(item("12345")));

@@ -448,9 +448,9 @@ test("the sidebar annotation list shows annotations, selects them on click/enter
 
   // 4. Open sidebar annotation tab
   await page.getByRole("tab", { name: strings.sidebar.annotationsTab }).click();
-  const listbox = page.getByRole("listbox", { name: strings.annotationsList.title });
-  await expect(listbox).toBeVisible();
-  const items = listbox.getByRole("option");
+  const list = page.getByRole("list", { name: strings.annotationsList.title });
+  await expect(list).toBeVisible();
+  const items = list.getByTestId("annotation-list-item");
   await expect(items).toHaveCount(3);
 
   // 5. Click the second item: jumps to page and selects the annotation (outline button focused)
@@ -547,7 +547,9 @@ test("a text box can become a callout, adjust its pointer, save with standard PD
 
     await reopened.getByRole("tab", { name: strings.sidebar.annotationsTab }).click();
     await reopened.getByTestId("annotation-filter-select").selectOption("callout");
-    const options = reopened.getByRole("listbox", { name: strings.annotationsList.title }).getByRole("option");
+    const options = reopened
+      .getByRole("list", { name: strings.annotationsList.title })
+      .getByTestId("annotation-list-item");
     await expect(options).toHaveCount(1);
     await expect(options.first()).toContainText("Callout E2E");
   } finally {
@@ -629,6 +631,97 @@ test("a polygon can be drawn, its single vertex moved, saved, and reopened using
     const reopened = await launch(copy);
     await expect(firstPage(reopened)).toHaveAttribute("data-state", "ready");
     await expect(reopened.locator("[data-page-annotations] [data-annotation=polygon]")).toHaveCount(1);
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("annotation replies display from corpus, add/save/reopen in thread, cascade-delete, and undo (#445)", async ({
+  launch,
+}) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-replies-"));
+  try {
+    // 1. Open corpus sample with existing 2-level reply threads and verify sidebar expands them.
+    const corpusPage = await launch(corpus("benign/annotation-replies.pdf"));
+    await expect(firstPage(corpusPage)).toHaveAttribute("data-state", "ready");
+    await corpusPage.getByRole("tab", { name: strings.sidebar.annotationsTab }).click();
+    const corpusList = corpusPage.getByRole("list", { name: strings.annotationsList.title });
+    await expect(corpusList).toBeVisible();
+    const expandParent = corpusList.getByRole("button", { name: t.replies.expand(3) });
+    await expect(expandParent).toBeVisible();
+    await expandParent.click();
+    const corpusThread = corpusList.getByTestId("annotation-replies-thread");
+    await expect(corpusThread).toContainText("First reply");
+    await expect(corpusThread).toContainText("Nested reply");
+    await expect(corpusThread).toContainText("AliceHidden");
+    await quit(corpusPage);
+
+    // 2. Add a note + reply, save copy, reopen, verify thread persists, delete parent + undo.
+    const page = await launch(corpus("benign/mixed-text-zh-en.pdf"));
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+
+    const sheet = await firstPage(page).boundingBox();
+    if (!sheet) throw new Error("the page is not on screen");
+    await page.mouse.click(sheet.x + sheet.width * 0.4, sheet.y + sheet.height * 0.4, { button: "right" });
+    await page.getByRole("menuitem", { name: t.addNote }).click();
+    const addDialog = page.getByRole("dialog", { name: t.noteDialog.addTitle });
+    await addDialog.getByLabel(t.noteDialog.label).fill("Parent E2E note");
+    await addDialog.getByRole("button", { name: t.noteDialog.save }).click();
+    await expect(addDialog).toHaveCount(0);
+
+    const notes = page.locator("[data-page-annotations] [data-annotation=note]");
+    await expect(notes).toHaveCount(1);
+
+    // Open note dialog and add a reply.
+    await notes.first().focus();
+    await page.getByRole("button", { name: t.editNote }).click();
+    const editDialog = page.getByRole("dialog", { name: t.noteDialog.editTitle });
+    await editDialog.getByLabel(t.replies.inputLabel).fill("E2E reply text");
+    await editDialog.getByRole("button", { name: t.replies.submit }).click();
+    await expect(editDialog.getByTestId("annotation-reply-item")).toHaveCount(1);
+    await expect(editDialog.getByTestId("annotation-reply-item").first()).toContainText("E2E reply text");
+    await page.keyboard.press("Escape");
+    await expect(editDialog).toHaveCount(0);
+
+    // Reply stays hidden on the page (still only 1 note outline on the page).
+    await expect(notes).toHaveCount(1);
+
+    // Save copy and inspect PDF bytes: /IRT present, no /M /CreationDate /NM.
+    const copy = path.join(folder, "with-reply.pdf");
+    await page.keyboard.press("Control+Shift+S");
+    await answerFileDialog(page, { path: copy });
+    await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
+    await quit(page);
+
+    const saved = readFileSync(copy).toString("latin1");
+    expect(saved).toMatch(/\/IRT\s+\d+\s+0\s+R/);
+    expect(saved).not.toMatch(/\/M\s*[(<]/);
+    expect(saved).not.toMatch(/\/(NM|CreationDate)\b/);
+
+    // Reopen saved copy: reply is still in the same thread under the parent note.
+    const reopened = await launch(copy);
+    await expect(firstPage(reopened)).toHaveAttribute("data-state", "ready");
+    const reopenedNotes = reopened.locator("[data-page-annotations] [data-annotation=note]");
+    await expect(reopenedNotes).toHaveCount(1);
+    await reopened.getByRole("tab", { name: strings.sidebar.annotationsTab }).click();
+    const sidebarList = reopened.getByRole("list", { name: strings.annotationsList.title });
+    const expandOne = sidebarList.getByRole("button", { name: t.replies.expand(1) });
+    await expect(expandOne).toBeVisible();
+    await expandOne.click();
+    await expect(sidebarList.getByTestId("annotation-reply-item")).toContainText("E2E reply text");
+
+    // Delete parent note: cascades to the reply and announces "連同 1 則回覆".
+    await reopenedNotes.first().focus();
+    await reopened.getByRole("button", { name: t.deleteWithReplies(1) }).click();
+    await expect(reopenedNotes).toHaveCount(0);
+    await expect(reopened.getByRole("contentinfo")).toContainText(t.deletedWithReplies(1));
+
+    // Ctrl+Z brings BOTH parent note and its reply back in one undo step.
+    // The thread was expanded before deleting, so it remains expanded on restore.
+    await reopened.keyboard.press("Control+z");
+    await expect(reopenedNotes).toHaveCount(1);
+    await expect(sidebarList.getByRole("button", { name: t.replies.collapse(1) })).toBeVisible();
+    await expect(sidebarList.getByTestId("annotation-reply-item")).toContainText("E2E reply text");
   } finally {
     rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

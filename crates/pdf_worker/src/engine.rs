@@ -762,7 +762,10 @@ impl PdfDocument {
         if !scale.is_finite() || !(MIN_RENDER_SCALE..=MAX_RENDER_SCALE).contains(&scale) {
             return Err(EngineError::InvalidScale);
         }
-        let page = self.load_page(index)?;
+        let page = self.pdf_page(index)?;
+        if !without_annotations {
+            annotations::hide_replies_on_page(&page)?;
+        }
         let bounds = page.bounds()?;
         let size = PageSize {
             width_pt: bounds.x1 - bounds.x0,
@@ -859,7 +862,8 @@ impl PdfDocument {
         if !matches!(rotation, 0 | 90 | 180 | 270) {
             return Err(EngineError::InvalidRotation);
         }
-        let page = self.load_page(index)?;
+        let page = self.pdf_page(index)?;
+        annotations::hide_replies_on_page(&page)?;
 
         let bounds = page.bounds()?;
         let to_px = |points: f32| (f64::from(points) * f64::from(scale)).ceil().max(1.0) as u64;
@@ -3343,15 +3347,18 @@ mod tests {
                 (4, AnnotationKind::Highlight),
                 (5, AnnotationKind::Note),
                 (7, AnnotationKind::Rectangle),
-                (10, AnnotationKind::Note),
             ]
         );
         let highlight = &listed[0];
         assert_eq!(highlight.color, Some(HighlightColor::Yellow));
         // Page space, origin at the top left: where it shows, the marked area and a little more.
         assert!(covers(highlight.rect, [72.0, 72.0, 200.0, 92.0]));
-        // A note's text is cleaned like any text from a PDF.
+        // A note's text is cleaned like any text from a PDF, and same-page replies attach to it
+        // rather than appearing as standalone notes (ADR 0035).
         assert_eq!(listed[1].text.as_deref(), Some("Existing note text"));
+        assert_eq!(listed[1].replies.len(), 1);
+        assert_eq!(listed[1].replies[0].id, AnnotationId(10));
+        assert_eq!(listed[1].replies[0].text, "A reply");
         assert_eq!(listed[2].color, None);
         assert!(matches!(
             doc.page_annotations(1),
@@ -3643,24 +3650,21 @@ mod tests {
         // What the main process accepts.
         ipc_contract::validate::Validate::validate(&summary).expect("valid");
 
-        // Links, fields, shapes and pop-ups are not listed.
+        // Links, fields, shapes and pop-ups are not listed; same-page replies attach to their parent.
         let others = PdfDocument::from_bytes(&annotated_pdf()).expect("open");
-        let kinds: Vec<AnnotationSummaryKind> = others
-            .annotation_summary()
-            .expect("summary")
-            .items
-            .iter()
-            .map(|item| item.kind)
-            .collect();
+        let summary_others = others.annotation_summary().expect("summary");
+        let kinds: Vec<AnnotationSummaryKind> =
+            summary_others.items.iter().map(|item| item.kind).collect();
         assert_eq!(
             kinds,
             [
                 AnnotationSummaryKind::Highlight,
                 AnnotationSummaryKind::Note,
-                AnnotationSummaryKind::Note,
                 AnnotationSummaryKind::Rectangle,
             ]
         );
+        assert_eq!(summary_others.items[1].replies.len(), 1);
+        assert_eq!(summary_others.items[1].replies[0].text, "A reply");
         let empty = PdfDocument::from_bytes(&two_page_pdf()).expect("open");
         assert_eq!(
             empty.annotation_summary().expect("summary").items,
@@ -3797,8 +3801,8 @@ mod tests {
         doc.set_note_text(0, AnnotationId(10), "Changed reply")
             .expect("text");
         assert_eq!(
-            annotation(&doc, 0, 10).unwrap().text.as_deref(),
-            Some("Changed reply")
+            annotation(&doc, 0, 5).unwrap().replies[0].text,
+            "Changed reply"
         );
         // Only a highlighter mark has a color, only a note a text; links, fields and pop-ups are
         // not annotations the app edits.
@@ -3816,7 +3820,7 @@ mod tests {
             );
         }
 
-        // The note goes with its pop-up, and the reply no longer points to it.
+        // The note goes with its pop-up and its entire same-page reply thread (ADR 0035 Option 3A).
         doc.delete_annotation(0, AnnotationId(5)).expect("delete");
         doc.delete_annotation(0, AnnotationId(7)).expect("delete");
         assert_eq!(
@@ -3825,10 +3829,11 @@ mod tests {
                 .iter()
                 .map(|annotation| annotation.id.0)
                 .collect::<Vec<_>>(),
-            [4, 10]
+            [4]
         );
         let (bytes, _) = saved(&doc);
         assert!(!contains(&bytes, b"Existing"));
+        assert!(!contains(&bytes, b"Changed reply"));
         let reopened = PdfDocument::from_bytes(&bytes).expect("reopen");
         let dictionaries = every_dictionary(&reopened.doc);
         let says = |dict: &PdfObject, text: &str| {
@@ -3842,6 +3847,7 @@ mod tests {
                 .iter()
                 .any(|dict| says(dict, "Existing  note\ttext"))
         );
+        assert!(!dictionaries.iter().any(|dict| says(dict, "Changed reply")));
         let subtype = |dict: &PdfObject| {
             dict.get_dict("Subtype")
                 .ok()
@@ -3857,16 +3863,6 @@ mod tests {
             !dictionaries
                 .iter()
                 .any(|dict| subtype(dict) == Some(b"Square".to_vec()))
-        );
-        let reply = dictionaries
-            .iter()
-            .find(|dict| says(dict, "Changed reply"))
-            .expect("the reply stays");
-        assert!(
-            reply
-                .get_dict("IRT")
-                .unwrap()
-                .is_none_or(|target| target.is_null().unwrap())
         );
     }
 
@@ -4822,15 +4818,19 @@ endstream",
         doc.add_note(0, Point { x: 400.0, y: 400.0 }, "New note")
             .expect("note");
         doc.delete_annotation(0, AnnotationId(7)).expect("delete");
-        let numbered = |doc: &PdfDocument| -> Vec<(u32, Option<String>)> {
+        let numbered = |doc: &PdfDocument| -> Vec<(u32, Option<String>, Vec<u32>)> {
             doc.page_annotations(0)
                 .expect("annotations")
                 .into_iter()
-                .map(|annotation| (annotation.id.0, annotation.text))
+                .map(|annotation| {
+                    let reply_ids = annotation.replies.iter().map(|r| r.id.0).collect();
+                    (annotation.id.0, annotation.text, reply_ids)
+                })
                 .collect()
         };
         let before = numbered(&doc);
-        assert!(before.len() >= 4, "{before:?}");
+        assert!(before.len() >= 3, "{before:?}");
+        assert_eq!(before[1].2, [10]);
         let (bytes, _) = saved(&doc);
         let reopened = PdfDocument::from_bytes(&bytes).expect("reopen");
         assert_eq!(numbered(&reopened), before);
@@ -4896,9 +4896,8 @@ endstream",
 
         let annotated = PdfDocument::from_bytes(&annotated_pdf()).expect("open");
         let (copy, _) = pages_of(&annotated, &[0]);
-        let kinds: Vec<AnnotationKind> = copy
-            .page_annotations(0)
-            .expect("annotations")
+        let copied_annots = copy.page_annotations(0).expect("annotations");
+        let kinds: Vec<AnnotationKind> = copied_annots
             .iter()
             .map(|annotation| annotation.kind)
             .collect();
@@ -4908,9 +4907,10 @@ endstream",
                 AnnotationKind::Highlight,
                 AnnotationKind::Note,
                 AnnotationKind::Rectangle,
-                AnnotationKind::Note
             ]
         );
+        assert_eq!(copied_annots[1].replies.len(), 1);
+        assert_eq!(copied_annots[1].replies[0].text, "A reply");
     }
 
     #[test]

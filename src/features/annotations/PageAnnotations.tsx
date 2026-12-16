@@ -7,7 +7,7 @@
 // toolbar, or with the keys [ and ]; so can a text box (B2-30), which also has Enter and a button
 // to change what it says.
 
-import { ChevronDown, Cloud, Pencil, RotateCcw, RotateCw, Trash2 } from "lucide-react";
+import { ChevronDown, Cloud, MessageSquare, Pencil, RotateCcw, RotateCw, Trash2 } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -126,6 +126,8 @@ type PageAnnotationsProps = {
   onEdit?: (edit: Edit) => void;
   /** Asks for a note's new text (the shell's dialog). */
   onEditNote?: (page: number, annotation: PageAnnotation) => void;
+  /** Opens the reply thread dialog for any annotation (B5-08). */
+  onOpenReplies?: (page: number, annotation: PageAnnotation) => void;
   /** Starts editing a text box inline on the page (#719). */
   onEditTextBox?: (page: number, annotation: PageAnnotation, clickClient?: { x: number; y: number }) => void;
   /** Active inline text box editor session, when one is open on any page. */
@@ -166,6 +168,7 @@ export function PageAnnotations({
   onRelease,
   onEdit,
   onEditNote,
+  onOpenReplies,
   onEditTextBox,
   inlineTextBox,
   onProblem,
@@ -244,8 +247,13 @@ export function PageAnnotations({
   const change = (edit: Edit) => {
     if (fresh) onEdit?.(edit);
   };
-  const remove = (annotation: PageAnnotation) =>
+  const remove = (annotation: PageAnnotation) => {
+    const replyCount = annotation.replies?.length ?? 0;
     change({ kind: "deleteAnnotation", page: index, annotation: annotation.id });
+    if (replyCount > 0) {
+      onProblem?.(t.deletedWithReplies(replyCount));
+    }
+  };
   const place = (annotation: PageAnnotation, rect: Rect) =>
     change({ kind: "setAnnotationRect", page: index, annotation: annotation.id, rect });
   const placeLine = (annotation: PageAnnotation, from: Point, to: Point) =>
@@ -263,6 +271,9 @@ export function PageAnnotations({
     change({ kind: "setPictureAngle", page: index, annotation: annotation.id, degrees: normalizeAngle(degrees) });
   const editNote = (annotation: PageAnnotation) => {
     if (fresh) onEditNote?.(index, annotation);
+  };
+  const openReplies = (annotation: PageAnnotation) => {
+    if (fresh) onOpenReplies?.(index, annotation);
   };
   const editTextBox =
     onEditTextBox &&
@@ -479,6 +490,7 @@ export function PageAnnotations({
                     : undefined
                 }
                 onDelete={() => remove(annotation)}
+                onOpenReplies={onOpenReplies ? () => openReplies(annotation) : undefined}
                 onApply={change}
                 onProblem={onProblem}
                 onRelease={onRelease}
@@ -512,6 +524,7 @@ export function PageAnnotations({
                       : undefined
                   }
                   onEditNote={() => editNote(annotation)}
+                  onOpenReplies={onOpenReplies ? () => openReplies(annotation) : undefined}
                   onEditTextBox={editTextBox ? () => editTextBox(annotation) : undefined}
                   onToggleCallout={
                     annotation.kind === "textBox"
@@ -592,6 +605,7 @@ type SelectedTextBoxToolbarProps = {
   onToggleCallout: () => void;
   onToggleCalloutArrow?: () => void;
   onDelete: () => void;
+  onOpenReplies?: () => void;
   onApply: (edit: Edit) => void;
   onProblem?: (text: string) => void;
   onRelease: () => void;
@@ -615,6 +629,7 @@ function SelectedTextBoxToolbar({
   onToggleCallout,
   onToggleCalloutArrow,
   onDelete,
+  onOpenReplies,
   onApply,
   onProblem,
   onRelease,
@@ -782,6 +797,8 @@ function SelectedTextBoxToolbar({
       onToggleCallout={onToggleCallout}
       onToggleCalloutArrow={onToggleCalloutArrow}
       onDelete={onDelete}
+      replyCount={annotation.replies?.length ?? 0}
+      onOpenReplies={onOpenReplies}
       statusNotes={statusNotes}
       problem={problem}
       onKeyDown={(event) => {
@@ -813,6 +830,7 @@ type AnnotationToolbarProps = {
   onShapeWidth?: (width: InkWidth) => void;
   onShapeCloudy?: (cloudy: boolean) => void;
   onEditNote: () => void;
+  onOpenReplies?: () => void;
   onEditTextBox?: () => void;
   onToggleCallout?: () => void;
   onToggleCalloutArrow?: () => void;
@@ -832,6 +850,7 @@ function AnnotationToolbar({
   onShapeWidth,
   onShapeCloudy,
   onEditNote,
+  onOpenReplies,
   onEditTextBox,
   onToggleCallout,
   onToggleCalloutArrow,
@@ -840,6 +859,7 @@ function AnnotationToolbar({
   onKeyDown,
 }: AnnotationToolbarProps) {
   const why = allowed ? undefined : t.notAllowed;
+  const replyCount = annotation.replies?.length ?? 0;
   const isShape =
     annotation.kind === "rectangle" ||
     annotation.kind === "ellipse" ||
@@ -940,7 +960,14 @@ function AnnotationToolbar({
           <span className="min-w-0 truncate px-1" title={annotation.text ?? undefined}>
             {annotation.text ?? t.kind.note}
           </span>
-          <Button variant="ghost" size="icon-sm" aria-label={t.editNote} title={why ?? t.editNote} disabled={!allowed} onClick={onEditNote}>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t.editNote}
+            title={why ?? t.editNote}
+            disabled={!allowed && replyCount === 0}
+            onClick={onEditNote}
+          >
             <Pencil />
           </Button>
         </>
@@ -1022,7 +1049,40 @@ function AnnotationToolbar({
           </Button>
         </>
       )}
-      <Button variant="ghost" size="icon-sm" aria-label={t.delete} title={why ?? t.delete} disabled={!allowed} onClick={onDelete}>
+      {annotation.kind !== "redaction" &&
+        annotation.kind !== "other" &&
+        (onOpenReplies || annotation.kind === "note") &&
+        (allowed || replyCount > 0) && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label={t.replies.openThread(replyCount)}
+            title={t.replies.openThread(replyCount)}
+            onClick={annotation.kind === "note" ? onEditNote : onOpenReplies}
+            className="h-7 gap-1 px-1.5 text-xs"
+          >
+            <MessageSquare className="size-3.5" />
+            {replyCount > 0 && <span>{replyCount}</span>}
+          </Button>
+        )}
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label={
+          replyCount > 0
+            ? t.deleteWithReplies(replyCount)
+            : t.delete
+        }
+        title={
+          why ??
+          (replyCount > 0
+            ? t.deleteWithReplies(replyCount)
+            : t.delete)
+        }
+        disabled={!allowed}
+        onClick={onDelete}
+      >
         <Trash2 />
       </Button>
     </div>

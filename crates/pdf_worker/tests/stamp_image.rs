@@ -71,6 +71,7 @@ fn a_picture_with_exif_becomes_a_stamp_in_a_saved_document_without_it() {
                     y1: 164.0,
                 },
                 png: png.clone(),
+                author: None,
             },
         })
         .expect("the stamp");
@@ -146,6 +147,7 @@ fn a_picture_stamp_is_turned_in_the_real_worker_and_comes_back_turned_from_the_s
                 y1: 164.0,
             },
             png,
+            author: None,
         },
     );
     let [stamp] = &listed(&mut host)[..] else {
@@ -259,6 +261,7 @@ fn a_stamp_edit_with_something_else_than_a_stamp_picture_is_refused() {
                     y1: 50.0,
                 },
                 png: wrong.clone(),
+                author: None,
             },
         });
         assert!(refused.is_err(), "{refused:?}");
@@ -360,6 +363,7 @@ fn a_transparent_png_stamp_preserves_page_color_and_draws_lines_dark() {
                 page: 0,
                 rect,
                 png: png.clone(),
+                author: None,
             },
         })
         .expect("the stamp");

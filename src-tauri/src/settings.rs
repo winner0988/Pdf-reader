@@ -4,11 +4,11 @@
 
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ipc_contract::ocr::is_language_name;
 use ipc_contract::types::{LanguagePreference, Settings, ThemePreference};
-use ipc_contract::validate::{check_speech_rate, check_speech_voice_id};
+use ipc_contract::validate::{check_author_name, check_speech_rate, check_speech_voice_id};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::local_data;
@@ -43,6 +43,9 @@ struct Stored {
     speech_voice_id: Option<String>,
     #[serde(default = "default_speech_rate")]
     speech_rate: f64,
+    /// Added with annotation replies (B5-08, ADR 0035): empty string in older files.
+    #[serde(default)]
+    author_name: String,
 }
 
 fn deserialize_language<'de, D>(deserializer: D) -> Result<LanguagePreference, D::Error>
@@ -65,10 +68,11 @@ fn default_speech_rate() -> f64 {
     Settings::default().speech_rate
 }
 
+#[derive(Clone)]
 pub struct SettingsStore {
     /// `settings.json`, or `None` when there is no data folder: then nothing is kept between runs.
     file: Option<PathBuf>,
-    current: Mutex<Settings>,
+    current: Arc<Mutex<Settings>>,
 }
 
 impl SettingsStore {
@@ -97,10 +101,15 @@ impl SettingsStore {
                 } else {
                     default_speech_rate()
                 },
+                author_name: if check_author_name(&stored.author_name).is_ok() {
+                    stored.author_name.trim().to_owned()
+                } else {
+                    String::new()
+                },
             });
         Self {
             file,
-            current: Mutex::new(current),
+            current: Arc::new(Mutex::new(current)),
         }
     }
 
@@ -113,7 +122,8 @@ impl SettingsStore {
 
     /// Replaces the settings. They apply at once, even if the file cannot be written; the error
     /// says they will not survive a restart.
-    pub fn set(&self, settings: Settings) -> io::Result<()> {
+    pub fn set(&self, mut settings: Settings) -> io::Result<()> {
+        settings.author_name = settings.author_name.trim().to_owned();
         *self.current.lock().unwrap_or_else(PoisonError::into_inner) = settings.clone();
         let Some(file) = &self.file else {
             return Ok(());
@@ -128,6 +138,7 @@ impl SettingsStore {
             text_index: settings.text_index,
             speech_voice_id: settings.speech_voice_id,
             speech_rate: settings.speech_rate,
+            author_name: settings.author_name,
         };
         let json = serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?;
         local_data::write(file, &json)
@@ -163,6 +174,7 @@ mod tests {
             text_index: true,
             speech_voice_id: Some("voice-tw".to_owned()),
             speech_rate: 1.25,
+            author_name: "Alice".to_owned(),
         };
         store.set(dark.clone()).unwrap();
         assert_eq!(store.get(), dark);
@@ -189,6 +201,7 @@ mod tests {
         assert!(!settings.text_index);
         assert_eq!(settings.speech_voice_id, None);
         assert_eq!(settings.speech_rate, 1.0);
+        assert_eq!(settings.author_name, "");
 
         // Language setting: recognized values are kept; unknown falls back to system.
         for (raw, expected) in [
@@ -338,6 +351,54 @@ mod tests {
             SettingsStore::load(Some(file.clone())).get(),
             Settings::default()
         );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn author_name_is_trimmed_validated_and_defaults_empty_when_invalid_on_disk() {
+        let dir = folder("author-name");
+        let file = dir.join(FILE_NAME);
+        let store = SettingsStore::load(Some(file.clone()));
+
+        // Whitespace-only is normalized to empty; surrounding whitespace is trimmed.
+        let s = Settings {
+            author_name: "   ".to_owned(),
+            ..Default::default()
+        };
+        store.set(s).unwrap();
+        assert_eq!(store.get().author_name, "");
+
+        let s2 = Settings {
+            author_name: "  王小明  ".to_owned(),
+            ..Default::default()
+        };
+        store.set(s2).unwrap();
+        assert_eq!(store.get().author_name, "王小明");
+        assert_eq!(
+            SettingsStore::load(Some(file.clone())).get().author_name,
+            "王小明"
+        );
+
+        // Invalid author names on disk (over 64 chars, control char, invisible bidi char) fall back to "".
+        let too_long = "a".repeat(65);
+        for bad in [
+            too_long,
+            "Alice\nBob".to_owned(),
+            "Alice\u{202E}Bob".to_owned(),
+        ] {
+            let json = serde_json::json!({
+                "version": 1,
+                "theme": "system",
+                "recordRecentFiles": true,
+                "authorName": bad,
+            });
+            fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+            assert_eq!(
+                SettingsStore::load(Some(file.clone())).get().author_name,
+                ""
+            );
+        }
 
         let _ = fs::remove_dir_all(dir);
     }

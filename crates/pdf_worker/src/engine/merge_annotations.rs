@@ -714,6 +714,7 @@ pub(super) fn recreate_annotations(
                     mark_kind: *kind,
                     marks: vec![mark.clone()],
                     color: *color,
+                    author: None,
                 };
                 if edit.validate().is_ok() {
                     let _ = doc.add_text_marks(*kind, &[mark], *color);
@@ -724,6 +725,7 @@ pub(super) fn recreate_annotations(
                     page: at + page,
                     at: *pt,
                     text: text.clone(),
+                    author: None,
                 };
                 if edit.validate().is_ok() {
                     let _ = doc.add_note(at + page, *pt, text);
@@ -740,6 +742,7 @@ pub(super) fn recreate_annotations(
                     strokes: strokes.clone(),
                     color: *color,
                     width: *width,
+                    author: None,
                 };
                 if edit.validate().is_ok() {
                     let _ = doc.add_ink(at + page, strokes, *color, *width);
@@ -750,6 +753,7 @@ pub(super) fn recreate_annotations(
                     page: at + page,
                     rect: *rect,
                     stamp: *stamp,
+                    author: None,
                 };
                 if edit.validate().is_ok() {
                     let _ = doc.add_stamp(at + page, *rect, *stamp);
@@ -787,6 +791,7 @@ pub(super) fn recreate_annotations(
                     shape: shape.clone(),
                     color: *color,
                     width: *width,
+                    author: None,
                 };
                 if edit.validate().is_ok() {
                     let _ = doc.add_shape(at + page, shape, *color, *width);

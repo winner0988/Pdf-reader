@@ -838,6 +838,7 @@ mod tests {
                 y1: 164.0,
             },
             image: StampImageId(image),
+            author: None,
         }
     }
 
@@ -1093,6 +1094,7 @@ mod tests {
                 align: ipc_contract::types::TextAlign::Left,
             },
             callout: None,
+            author: None,
         }
     }
 

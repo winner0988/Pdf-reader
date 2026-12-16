@@ -15,7 +15,7 @@
 | 檔案或資料夾 | 內容 | 誰寫入 | 說明 |
 |---|---|---|---|
 | `recent.json` | 最近開啟的檔案的**完整路徑**（最多 20 筆）；「不記錄此檔案」的加鹽雜湊值 | 主行程 | [recent-files.md](recent-files.md) |
-| `settings.json` | 外觀、是否記錄最近開啟的檔案、掃描頁的文字辨識（自動或手動、語言）、本機全文索引的開關 | 主行程 | 本頁「設定」 |
+| `settings.json` | 外觀、介面語言、顯示名稱（選填，預設空白）、是否記錄最近開啟的檔案、掃描頁的文字辨識（自動或手動、語言）、本機全文索引、朗讀語音與速度 | 主行程 | 本頁「設定」 |
 | `sensitive.json` | 在這台電腦上標記為機敏的檔案：文件識別碼與**檔名**（沒有路徑），最多 1,000 筆。標記本身寫在每個檔案裡，這份清單只給設定頁顯示 | 主行程 | [sensitive-files.md](sensitive-files.md) |
 | `tessdata\` | 使用者匯入的 OCR 語言資料（`<代碼>.traineddata`，每個最多 64 MiB，最多 20 個）。內附的 `eng`、`chi_tra` 不在這裡，在安裝資料夾的 `tessdata\` | 主行程 | [ocr.md](ocr.md) |
 | `fonts\` | 使用者匯入的自訂字型檔（`<雜湊值>.ttf` 或 `.ttc`，每個最多 64 MiB，最多 50 個）與其名稱索引 `metadata.json` | 主行程 | [text-boxes.md](text-boxes.md) |
@@ -43,9 +43,10 @@
 | `ocrAuto` | `true` | 開啟文件時自動辨識掃描頁的文字；關閉時只在使用者要求時辨識（B2-10） |
 | `ocrLanguage` | `null` | 辨識用的語言代碼；`null` 表示 app 決定（繁體中文的資料，也認得英文與數字）。沒有安裝的語言當成 `null` |
 | `textIndex` | `false` | 本機全文索引（B3-21，ADR 0026）。`recordRecentFiles` 也開著時才有效；關閉時刪除整個索引 |
+| `authorName` | `""` | 註解與回覆的顯示名稱（B5-08，ADR 0035）。預設空白（不寫入作者）；最多 64 字元、單行，不含控制字元與隱藏格式字元，只有空白視同未填。填了之後新加的註解與回覆會由主行程寫入 `/T`（時間一律不寫） |
 
 - 啟動時就讀取，因為視窗一開始就需要外觀。
-- 前端送回**完整的一組設定**（`Settings`，`deny_unknown_fields`；`ocrLanguage` 要像語言代碼）。有新項目之前寫的檔案沒有 `ocrAuto`、`ocrLanguage` 或 `textIndex`，用預設值。
+- 前端送回**完整的一組設定**（`Settings`，`deny_unknown_fields`；`ocrLanguage` 要像語言代碼，`authorName` 過長度與字元檢查）。有新項目之前寫的檔案沒有 `ocrAuto`、`ocrLanguage`、`textIndex` 或 `authorName`，用預設值。
 - 變更立即套用；檔案寫不進去時仍然套用，畫面說明「重新啟動後會回到之前的設定」。
 - 所有分頁共用同一組設定（前端的 `SettingsProvider`）。
 

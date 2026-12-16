@@ -20,7 +20,7 @@ use mupdf::pdf::{
 };
 use zeroize::Zeroizing;
 
-use super::annotations::binding_rect;
+use super::annotations::{binding_rect, collect_reply_descendants};
 use super::redaction_alt_text::{
     AltTextScan, ResourceWalk, check_alt_text_limits, collect_alt_text, strip_parent_tree,
 };
@@ -563,19 +563,28 @@ struct Reaching {
 }
 
 /// The annotations (other than the marks and pop-up windows) and the form fields of `page` whose
-/// bounds reach into one of `marks`.
+/// bounds reach into one of `marks`, together with their same-page reply threads (including
+/// nested replies and review states, ADR 0035 Option 3A).
 fn reaching(page: &PdfPage, marks: &[mupdf::Rect]) -> Result<Reaching, EngineError> {
     let touches = |bounds: mupdf::Rect| marks.iter().any(|mark| overlaps(&bounds, mark));
-    let mut annotations = Vec::new();
+    let mut direct_annotations = Vec::new();
     for annotation in page.annotations() {
         let kind = annotation.r#type()?;
         if matches!(kind, PdfAnnotationType::Redact | PdfAnnotationType::Popup) {
             continue;
         }
         if touches(annotation.bounds()?) {
-            annotations.push(annotation.xref()?);
+            direct_annotations.push(annotation.xref()?);
         }
     }
+    let annotations = if direct_annotations.is_empty() {
+        Vec::new()
+    } else {
+        let expanded = collect_reply_descendants(page, &direct_annotations)?;
+        let mut list: Vec<i32> = expanded.into_iter().collect();
+        list.sort_unstable();
+        list
+    };
     let mut widgets = Vec::new();
     for widget in page.widgets() {
         if touches(widget.annotation().bounds()?) {

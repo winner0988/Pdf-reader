@@ -83,6 +83,8 @@ pub struct Documents {
     fonts: OnceLock<crate::fonts::Fonts>,
     /// Active main-process/output language strings, resolved once at startup (ADR 0029).
     strings: OnceLock<&'static crate::strings::Strings>,
+    /// User settings (for `author_name`, ADR 0035). Set once at startup.
+    settings: OnceLock<crate::settings::SettingsStore>,
 }
 
 struct Inner {
@@ -210,6 +212,7 @@ impl Documents {
             credentials: OnceLock::new(),
             fonts: OnceLock::new(),
             strings: OnceLock::new(),
+            settings: OnceLock::new(),
         }
     }
 
@@ -243,6 +246,18 @@ impl Documents {
     /// Where fonts come from to prepare text boxes on inserted pages.
     pub fn set_fonts(&self, fonts: crate::fonts::Fonts) {
         let _ = self.fonts.set(fonts);
+    }
+
+    /// User settings store, used to read the active annotation display name (ADR 0035).
+    pub fn set_settings(&self, settings: crate::settings::SettingsStore) {
+        let _ = self.settings.set(settings);
+    }
+
+    fn current_author_name(&self) -> String {
+        self.settings
+            .get()
+            .map(|store| store.get().author_name)
+            .unwrap_or_default()
     }
 
     pub fn fonts(&self) -> crate::fonts::Fonts {
@@ -641,7 +656,13 @@ impl Documents {
                 "recognised text lines cannot be supplied by the caller",
             ));
         }
+        if args.edit.has_author() {
+            return Err(invalid_argument(
+                "annotation author cannot be supplied by the caller",
+            ));
+        }
         args.validate().map_err(invalid_argument)?;
+        let current_author = self.current_author_name();
         let ((), event) = self.change_document(args.doc, |document| {
             let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
             let expected_pages = pages_after(
@@ -651,6 +672,52 @@ impl Documents {
                 &|source| document.sources.pages(source),
             )?;
             let mut recorded_edit = args.edit.clone();
+            // ADR 0035 Option 4A: `SetNoteText` on a reply is allowed only when the reply has
+            // no author or its author matches the user's current display name.
+            if let Edit::SetNoteText {
+                page, annotation, ..
+            } = &recorded_edit
+            {
+                let page_index = *page;
+                let response =
+                    request(document, |request, doc| WorkerRequest::GetPageAnnotations {
+                        request,
+                        doc,
+                        page_index,
+                    })?;
+                let WorkerResponse::PageAnnotations {
+                    page_index: answered,
+                    annotations,
+                    ..
+                } = response
+                else {
+                    return Err(unexpected_on(document, "GetPageAnnotations"));
+                };
+                if answered != page_index {
+                    return Err(IpcError {
+                        code: ErrorCode::ProtocolViolation,
+                        message: "page annotations do not match the document".to_owned(),
+                    });
+                }
+                if let Some(reply) = annotations
+                    .iter()
+                    .flat_map(|item| item.replies.iter())
+                    .find(|reply| reply.id == *annotation)
+                    && !ipc_contract::validate::can_edit_reply(
+                        reply.author.as_deref(),
+                        &current_author,
+                    )
+                {
+                    return Err(invalid_argument(
+                        "cannot edit a reply written by another author",
+                    ));
+                }
+            }
+            // ADR 0035 Options 1B & 2A: stamp the active display name (from settings only) on
+            // newly created annotations and replies so undo/redo/recovery replay it faithfully.
+            recorded_edit.set_author(ipc_contract::validate::normalize_author_name(
+                &current_author,
+            ));
             if let Edit::EditTextLine {
                 page, ocr_lines, ..
             } = &mut recorded_edit
@@ -2937,18 +3004,37 @@ impl Documents {
             })?;
             let WorkerResponse::PageAnnotations {
                 page_index: answered,
-                annotations,
+                mut annotations,
                 ..
             } = response
             else {
                 return Err(unexpected_on(document, "GetPageAnnotations"));
             };
+            let current_author = self.current_author_name();
             let mut ids = std::collections::HashSet::new();
-            if answered != page_index
-                || !annotations
-                    .iter()
-                    .all(|annotation| ids.insert(annotation.id))
-            {
+            let mut valid = answered == page_index;
+            if valid {
+                for annotation in &mut annotations {
+                    if annotation.id.0 == 0 || !ids.insert(annotation.id) {
+                        valid = false;
+                        break;
+                    }
+                    for reply in &mut annotation.replies {
+                        if reply.id.0 == 0 || !ids.insert(reply.id) {
+                            valid = false;
+                            break;
+                        }
+                        reply.editable = ipc_contract::validate::can_edit_reply(
+                            reply.author.as_deref(),
+                            &current_author,
+                        );
+                    }
+                    if !valid {
+                        break;
+                    }
+                }
+            }
+            if !valid {
                 return Err(IpcError {
                     code: ErrorCode::ProtocolViolation,
                     message: "page annotations do not match the document".to_owned(),
@@ -3120,20 +3206,34 @@ impl Documents {
             let response = request_long(document, |request, doc| {
                 WorkerRequest::AnnotationSummary { request, doc }
             })?;
-            let WorkerResponse::AnnotationSummary { summary, .. } = response else {
+            let WorkerResponse::AnnotationSummary { mut summary, .. } = response else {
                 return Err(unexpected_on(document, "AnnotationSummary"));
             };
             // The worker's answer is checked already (`WorkerResponse::validate`); its pages
             // must also be the document's.
             let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+            let current_author = self.current_author_name();
             let mut ids = std::collections::HashSet::new();
-            for item in &summary.items {
+            for item in &mut summary.items {
                 check_page_index(item.page_index, page_count).map_err(invalid_argument)?;
                 if item.id.0 == 0 || !ids.insert(item.id) {
                     return Err(IpcError {
                         code: ErrorCode::ProtocolViolation,
                         message: "annotation summary items do not match the document".to_owned(),
                     });
+                }
+                for reply in &mut item.replies {
+                    if reply.id.0 == 0 || !ids.insert(reply.id) {
+                        return Err(IpcError {
+                            code: ErrorCode::ProtocolViolation,
+                            message: "annotation summary items do not match the document"
+                                .to_owned(),
+                        });
+                    }
+                    reply.editable = ipc_contract::validate::can_edit_reply(
+                        reply.author.as_deref(),
+                        &current_author,
+                    );
                 }
             }
             Ok(summary)
@@ -3769,6 +3869,7 @@ fn pages_after(
     let annotated: Option<Vec<u32>> = match edit {
         Edit::AddHighlight { marks, .. } => Some(marks.iter().map(|mark| mark.page).collect()),
         Edit::AddNote { page, .. }
+        | Edit::AddReply { page, .. }
         | Edit::DeleteAnnotation { page, .. }
         | Edit::SetHighlightColor { page, .. }
         | Edit::SetNoteText { page, .. }
@@ -3980,6 +4081,7 @@ fn pages_after(
         }
         Edit::AddHighlight { .. }
         | Edit::AddNote { .. }
+        | Edit::AddReply { .. }
         | Edit::DeleteAnnotation { .. }
         | Edit::SetHighlightColor { .. }
         | Edit::SetNoteText { .. }
@@ -9013,6 +9115,7 @@ mod with_worker {
                     quads: vec![quad(72.0)],
                 }],
                 color: HighlightColor::Blue,
+                author: None,
             },
         );
         edit(
@@ -9021,6 +9124,7 @@ mod with_worker {
                 page: 1,
                 at: Point { x: 300.0, y: 300.0 },
                 text: "附註".to_owned(),
+                author: None,
             },
         );
         let [highlight] = &documents.page_annotations(doc, 0).unwrap()[..] else {
@@ -9086,6 +9190,7 @@ mod with_worker {
                 page: 0,
                 at: Point { x: 1.0, y: 1.0 },
                 text: "a\u{202E}b".to_owned(),
+                author: None,
             }),
             ErrorCode::InvalidArgument
         );
@@ -9117,6 +9222,7 @@ mod with_worker {
                         page: 0,
                         at: Point { x: 100.0, y: 100.0 },
                         text: "hello".to_owned(),
+                        author: None,
                     },
                 })
                 .unwrap(),
@@ -9166,6 +9272,7 @@ mod with_worker {
                     quads: vec![quad],
                 }],
                 color: HighlightColor::Blue,
+                author: None,
             },
         );
         // Add StrikeOut
@@ -9178,6 +9285,7 @@ mod with_worker {
                     quads: vec![quad],
                 }],
                 color: HighlightColor::Pink,
+                author: None,
             },
         );
         // Add Squiggly
@@ -9190,6 +9298,7 @@ mod with_worker {
                     quads: vec![quad],
                 }],
                 color: HighlightColor::Green,
+                author: None,
             },
         );
 
@@ -9320,6 +9429,7 @@ mod with_worker {
                 ]],
                 color: InkColor::Green,
                 width: InkWidth::Thin,
+                author: None,
             },
         );
         edit(
@@ -9333,6 +9443,7 @@ mod with_worker {
                     y1: 122.0,
                 },
                 stamp: StampName::Draft,
+                author: None,
             },
         );
         let [drawing] = &documents.page_annotations(doc, 0).unwrap()[..] else {
@@ -9412,12 +9523,14 @@ mod with_worker {
                 page: 2,
                 rect: rect(50.0),
                 stamp: StampName::Final,
+                author: None,
             },
             Edit::AddInk {
                 page: 0,
                 strokes: vec![],
                 color: InkColor::Black,
                 width: InkWidth::Thick,
+                author: None,
             },
         ] {
             assert_eq!(refused(wrong), ErrorCode::InvalidArgument);
@@ -9450,6 +9563,7 @@ mod with_worker {
                 },
                 color: InkColor::Red,
                 width: InkWidth::Thin,
+                author: None,
             },
         );
         apply(
@@ -9466,6 +9580,7 @@ mod with_worker {
                 },
                 color: InkColor::Blue,
                 width: InkWidth::Medium,
+                author: None,
             },
         );
         apply(
@@ -9481,6 +9596,7 @@ mod with_worker {
                 },
                 color: InkColor::Green,
                 width: InkWidth::Thick,
+                author: None,
             },
         );
 
@@ -9665,6 +9781,7 @@ mod with_worker {
                 },
                 color: InkColor::Blue,
                 width: InkWidth::Medium,
+                author: None,
             },
         );
         let poly_id = earlier.page_annotations(doc, 0).unwrap()[0].id;
@@ -9700,6 +9817,7 @@ mod with_worker {
                 },
                 color: InkColor::Black,
                 width: InkWidth::Thin,
+                author: None,
             },
         );
         drop(earlier);
@@ -9744,17 +9862,20 @@ mod with_worker {
                 page: 0,
                 at: Point { x: 72.0, y: 72.0 },
                 text: "no".to_owned(),
+                author: None,
             },
             Edit::AddInk {
                 page: 0,
                 strokes: vec![vec![Point { x: 72.0, y: 72.0 }]],
                 color: InkColor::Black,
                 width: InkWidth::Thin,
+                author: None,
             },
             Edit::AddStamp {
                 page: 0,
                 rect,
                 stamp: StampName::Approved,
+                author: None,
             },
             Edit::SetAnnotationRect {
                 page: 0,
@@ -9774,6 +9895,7 @@ mod with_worker {
                 },
                 color: InkColor::Black,
                 width: InkWidth::Thin,
+                author: None,
             },
             Edit::SetLineEnds {
                 page: 0,
@@ -10557,6 +10679,7 @@ mod with_worker {
                         strokes: vec![stroke(16_000)],
                         color: InkColor::Black,
                         width: InkWidth::Thin,
+                        author: None,
                     },
                 })
                 .expect("add large ink");
@@ -10575,6 +10698,7 @@ mod with_worker {
                         strokes: vec![stroke(pts)],
                         color: InkColor::Black,
                         width: InkWidth::Thin,
+                        author: None,
                     },
                 })
                 .expect("top up ink");
@@ -13257,6 +13381,7 @@ mod with_worker {
                 align: TextAlign::Left,
             },
             callout: None,
+            author: None,
         }
     }
 
@@ -13570,6 +13695,7 @@ mod with_worker {
                     align: TextAlign::Left,
                 },
                 callout: None,
+                author: None,
             },
         );
         let id = earlier.page_annotations(doc, 0).unwrap()[0].id;
@@ -13741,6 +13867,7 @@ mod with_worker {
                 y1: 164.0,
             },
             image,
+            author: None,
         }
     }
 
@@ -14622,6 +14749,249 @@ mod with_worker {
         }
 
         #[test]
+        fn annotation_replies_author_permissions_edit_restriction_journal_and_hidden_render() {
+            let data = DataFolder::new("replies-445");
+            let path = write_pdf("b508-replies", &letter_pdf(1));
+            let settings_store = crate::settings::SettingsStore::load(None);
+            let earlier = data.documents();
+            earlier.set_settings(settings_store.clone());
+
+            let mut doc = open_in(&earlier, &path).doc;
+
+            // 1. Caller cannot supply `author` directly in any Edit (ADR 0035).
+            let err = earlier
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: Edit::AddNote {
+                        page: 0,
+                        at: ipc_contract::types::Point { x: 72.0, y: 120.0 },
+                        text: "Forged".to_owned(),
+                        author: Some("Mallory".to_owned()),
+                    },
+                })
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidArgument);
+
+            // 2. With empty display name, newly added note has no author; capture baseline render.
+            edited_pages(
+                &earlier,
+                &mut doc,
+                Edit::AddNote {
+                    page: 0,
+                    at: ipc_contract::types::Point { x: 72.0, y: 120.0 },
+                    text: "Parent note".to_owned(),
+                    author: None,
+                },
+            );
+            let annots = earlier.page_annotations(doc, 0).unwrap();
+            assert_eq!(annots.len(), 1);
+            assert_eq!(annots[0].author, None);
+            let parent_id = annots[0].id;
+            let baseline_render = earlier
+                .render(&args(doc, 0, 1.0, Rotation::None))
+                .expect("baseline render");
+
+            // Caller cannot supply `author` in AddReply either.
+            let forged_reply = earlier
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: Edit::AddReply {
+                        page: 0,
+                        in_reply_to: parent_id,
+                        text: "Forged reply".to_owned(),
+                        author: Some("Mallory".to_owned()),
+                    },
+                })
+                .unwrap_err();
+            assert_eq!(forged_reply.code, ErrorCode::InvalidArgument);
+
+            // 3. Add an anonymous reply (authorName = ""), then set authorName = "Alice" and add Alice's reply.
+            edited_pages(
+                &earlier,
+                &mut doc,
+                Edit::AddReply {
+                    page: 0,
+                    in_reply_to: parent_id,
+                    text: "Anonymous reply".to_owned(),
+                    author: None,
+                },
+            );
+            let alice_settings = ipc_contract::types::Settings {
+                author_name: "Alice".to_owned(),
+                ..Default::default()
+            };
+            settings_store.set(alice_settings).unwrap();
+
+            edited_pages(
+                &earlier,
+                &mut doc,
+                Edit::AddReply {
+                    page: 0,
+                    in_reply_to: parent_id,
+                    text: "Alice reply".to_owned(),
+                    author: None,
+                },
+            );
+
+            // Both replies must be hidden on render (pixel-identical to baseline).
+            assert_eq!(
+                earlier
+                    .render(&args(doc, 0, 1.0, Rotation::None))
+                    .expect("render with replies"),
+                baseline_render
+            );
+
+            // Under Alice, both the anonymous reply and Alice's reply are editable.
+            let with_replies = earlier.page_annotations(doc, 0).unwrap();
+            assert_eq!(with_replies[0].replies.len(), 2);
+            assert_eq!(with_replies[0].replies[0].author, None);
+            assert!(with_replies[0].replies[0].editable);
+            assert_eq!(with_replies[0].replies[1].author.as_deref(), Some("Alice"));
+            assert!(with_replies[0].replies[1].editable);
+            let anon_reply_id = with_replies[0].replies[0].id;
+            let alice_reply_id = with_replies[0].replies[1].id;
+
+            // Editing Alice's reply succeeds while display name is "Alice".
+            edited_pages(
+                &earlier,
+                &mut doc,
+                Edit::SetNoteText {
+                    page: 0,
+                    annotation: alice_reply_id,
+                    text: "Alice reply edited".to_owned(),
+                },
+            );
+
+            // 4. Switch display name to "Bob": Alice's reply becomes non-editable and SetNoteText is refused;
+            // anonymous reply remains editable (ADR 0035 Option 4A).
+            let bob_settings = ipc_contract::types::Settings {
+                author_name: "Bob".to_owned(),
+                ..Default::default()
+            };
+            settings_store.set(bob_settings).unwrap();
+
+            let as_bob = earlier.page_annotations(doc, 0).unwrap();
+            assert!(as_bob[0].replies[0].editable);
+            assert!(!as_bob[0].replies[1].editable);
+            let summary_as_bob = earlier.annotation_summary(doc).unwrap();
+            assert!(summary_as_bob.items[0].replies[0].editable);
+            assert!(!summary_as_bob.items[0].replies[1].editable);
+
+            let denied = earlier
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: Edit::SetNoteText {
+                        page: 0,
+                        annotation: alice_reply_id,
+                        text: "Bob hijack".to_owned(),
+                    },
+                })
+                .unwrap_err();
+            assert_eq!(denied.code, ErrorCode::InvalidArgument);
+
+            edited_pages(
+                &earlier,
+                &mut doc,
+                Edit::SetNoteText {
+                    page: 0,
+                    annotation: anon_reply_id,
+                    text: "Anon edited by Bob".to_owned(),
+                },
+            );
+
+            // 5. Deleting parent removes the entire thread in one edit; undo brings parent + replies back
+            // with their originally recorded authors (still "Alice", not "Bob"!) and still hidden on render.
+            edited_pages(
+                &earlier,
+                &mut doc,
+                Edit::DeleteAnnotation {
+                    page: 0,
+                    annotation: parent_id,
+                },
+            );
+            assert!(earlier.page_annotations(doc, 0).unwrap().is_empty());
+
+            doc = opened_info(earlier.undo(doc, None).unwrap()).doc;
+            let after_undo = earlier.page_annotations(doc, 0).unwrap();
+            assert_eq!(after_undo.len(), 1);
+            assert_eq!(after_undo[0].replies.len(), 2);
+            assert_eq!(after_undo[0].replies[1].author.as_deref(), Some("Alice"));
+            assert_eq!(
+                earlier
+                    .render(&args(doc, 0, 1.0, Rotation::None))
+                    .expect("render after undo"),
+                baseline_render
+            );
+
+            // Redo removes them again; undo brings them back.
+            doc = opened_info(earlier.redo(doc).unwrap()).doc;
+            assert!(earlier.page_annotations(doc, 0).unwrap().is_empty());
+            doc = opened_info(earlier.undo(doc, None).unwrap()).doc;
+            assert_eq!(
+                earlier.page_annotations(doc, 0).unwrap()[0].replies.len(),
+                2
+            );
+
+            // 6. Worker crash/restart replays edits with recorded author "Alice" and keeps replies hidden.
+            earlier
+                .with_document(doc, |document| {
+                    document.lost = true;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(
+                earlier.page_annotations(doc, 0).unwrap()[0].replies[1]
+                    .author
+                    .as_deref(),
+                Some("Alice")
+            );
+            assert_eq!(
+                earlier
+                    .render(&args(doc, 0, 1.0, Rotation::None))
+                    .expect("render after worker restart"),
+                baseline_render
+            );
+            drop(earlier);
+
+            // 7. Crash recovery journal replays with recorded author "Alice" even under a new session with empty name!
+            let later = data.documents();
+            later.set_settings(crate::settings::SettingsStore::load(None));
+            let reopened = open_in(&later, &path);
+            assert_eq!(reopened.recovery, Recovery::Available);
+            let recovered = opened_info(later.recover(reopened.doc).unwrap());
+            let rec_annots = later.page_annotations(recovered.doc, 0).unwrap();
+            assert_eq!(rec_annots.len(), 1);
+            assert_eq!(rec_annots[0].replies.len(), 2);
+            assert_eq!(rec_annots[0].replies[1].author.as_deref(), Some("Alice"));
+            assert!(!rec_annots[0].replies[1].editable); // empty current name cannot edit Alice's reply
+            assert_eq!(
+                later
+                    .render(&args(recovered.doc, 0, 1.0, Rotation::None))
+                    .expect("render after crash recovery"),
+                baseline_render
+            );
+
+            // 8. Author forbids annotating (/P bit 6 = 0): AddReply is refused.
+            let restricted_path = corpus("benign/encrypted-rc4-40.pdf");
+            let (_, restricted) = unlocked(&later, &restricted_path);
+            assert!(!restricted.permissions.annotate);
+            let forbidden = later
+                .apply_edit(&EditArgs {
+                    doc: restricted.doc,
+                    edit: Edit::AddReply {
+                        page: 0,
+                        in_reply_to: ipc_contract::types::AnnotationId(1),
+                        text: "Not allowed".to_owned(),
+                        author: None,
+                    },
+                })
+                .unwrap_err();
+            assert_eq!(forbidden.code, ErrorCode::InvalidArgument);
+
+            std::fs::remove_file(path).ok();
+        }
+
+        #[test]
         fn xfdf_import_checks_name_mismatch_stale_edits_undo_redo_and_crash_recovery() {
             let dir = std::env::temp_dir()
                 .join(format!("pdf-reader-xfdf-main-test-{}", std::process::id()));
@@ -14684,6 +15054,7 @@ mod with_worker {
                             page: 0,
                             at: ipc_contract::types::Point { x: 10.0, y: 10.0 },
                             text: "Intervening".to_owned(),
+                            author: None,
                         },
                     })
                     .unwrap(),

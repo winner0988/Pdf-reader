@@ -476,8 +476,13 @@ impl PdfDocument {
         model: &TextBoxModel,
         style: &TextBoxStyle,
         callout: Option<&CalloutLine>,
+        author: Option<&str>,
         inverse: mupdf::Matrix,
     ) -> Result<(String, bool), EngineError> {
+        super::annotations::check_optional_author(author)?;
+        let author_entry = author
+            .map(|name| format!(" /T {}", pdf::utf16_hex(name)))
+            .unwrap_or_default();
         model
             .validate()
             .map_err(|_| EngineError::InvalidEdit("the words of a text box"))?;
@@ -530,7 +535,7 @@ impl PdfDocument {
             let entry = pdf::entry_source(model, style, laid.overflow, &file, None)?;
             let source = format!(
                 "<< /Type /Annot /Subtype /FreeText /Rect [{:.3} {:.3} {:.3} {:.3}] \
-                 /Contents {} /DA ({}) /Q {} /F 4 \
+                 /Contents {}{author_entry} /DA ({}) /Q {} /F 4 \
                  /IT /FreeTextTypeWriter /BS << /W 0 >> /AP << /N {} 0 R >> /{} {entry} >>",
                 at.x0,
                 at.y0,
@@ -674,7 +679,7 @@ impl PdfDocument {
             "<< /Type /Annot /Subtype /FreeText /Rect [{:.3} {:.3} {:.3} {:.3}] \
              /RD [{rd_l:.3} {rd_b:.3} {rd_r:.3} {rd_t:.3}] \
              /CL [{cl_str}] /LE {le} \
-             /Contents {} /DA ({}) /Q {} /F 4 \
+             /Contents {}{author_entry} /DA ({}) /Q {} /F 4 \
              /IT /FreeTextCallout /BS << /W {w:.3} >> /AP << /N {} 0 R >> /{} {entry} >>",
             at[0],
             at[1],
@@ -717,13 +722,28 @@ impl PdfDocument {
         style: &TextBoxStyle,
         callout: Option<&CalloutLine>,
     ) -> Result<TextBoxMade, EngineError> {
+        self.place_text_box_with_author(index, rect, model, style, callout, None)
+    }
+
+    /// As [`place_text_box`](Self::place_text_box), writing `author` into `/T` when given
+    /// (B5-08, ADR 0035).
+    pub fn place_text_box_with_author(
+        &mut self,
+        index: u32,
+        rect: Rect,
+        model: &TextBoxModel,
+        style: &TextBoxStyle,
+        callout: Option<&CalloutLine>,
+        author: Option<&str>,
+    ) -> Result<TextBoxMade, EngineError> {
         let page = self.pdf_page(index)?;
         if let Some(co) = callout {
             check_callout_on_page(&page, co)?;
         }
         drop(page);
         let (mut page_object, inverse) = self.page_to_pdf(index)?;
-        let (source, overflow) = self.make_text_box(rect, model, style, callout, inverse)?;
+        let (source, overflow) =
+            self.make_text_box(rect, model, style, callout, author, inverse)?;
         let annotation = pdf::parse(&self.doc, &source)?;
         let annotation = self.doc.add_object(&annotation)?;
         match page_object.get_dict("Annots")? {
@@ -764,7 +784,7 @@ impl PdfDocument {
             check_callout_on_page(&page, co)?;
         }
         drop(page_object);
-        let (source, overflow) = self.make_text_box(rect, model, style, callout, inverse)?;
+        let (source, overflow) = self.make_text_box(rect, model, style, callout, None, inverse)?;
         let fresh = pdf::parse(&self.doc, &source)?;
         let mut object = annotation.object();
         for key in ["Rect", "Contents", "DA", "Q", "IT", "BS", "AP", pdf::KEY] {

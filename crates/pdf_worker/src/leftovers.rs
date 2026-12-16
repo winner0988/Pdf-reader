@@ -22,7 +22,7 @@ const MAX_NODES: usize = 1_000_000;
 /// stay. A form too large is refused (`TooComplex`) with the document unchanged.
 pub fn take_out(doc: &PdfDocument, removed: &HashSet<i32>) -> Result<HashSet<i32>, EngineError> {
     let mut gone = HashSet::new();
-    let widgets = widgets_on(doc, removed)?;
+    let (widgets, all_annots) = annotations_on(doc, removed)?;
     if !widgets.is_empty()
         && let Some(form) = doc.catalog()?.get_dict("AcroForm")?
         && let Some(mut fields) = form.get_dict("Fields")?
@@ -32,7 +32,7 @@ pub fn take_out(doc: &PdfDocument, removed: &HashSet<i32>) -> Result<HashSet<i32
         count_fields(&fields, &mut nodes, &mut HashSet::new())?;
         prune_fields(&mut fields, &widgets, &mut gone, &mut HashSet::new())?;
     }
-    gone.extend(&widgets);
+    gone.extend(&all_annots);
     if let Some(root) = doc.catalog()?.get_dict("StructTreeRoot")? {
         let mut walk = StructureWalk {
             removed,
@@ -70,9 +70,14 @@ fn number_of(value: &PdfObject) -> Result<i32, EngineError> {
     })
 }
 
-/// The widget annotations on the `removed` pages, by object number.
-fn widgets_on(doc: &PdfDocument, removed: &HashSet<i32>) -> Result<HashSet<i32>, EngineError> {
+/// The widget annotations and all indirect annotations (including replies and pop-ups) on the
+/// `removed` pages, by object number.
+fn annotations_on(
+    doc: &PdfDocument,
+    removed: &HashSet<i32>,
+) -> Result<(HashSet<i32>, HashSet<i32>), EngineError> {
     let mut widgets = HashSet::new();
+    let mut all = HashSet::new();
     for &page in removed {
         let Some(annots) = doc.new_indirect(page, 0)?.get_dict("Annots")? else {
             continue;
@@ -87,12 +92,26 @@ fn widgets_on(doc: &PdfDocument, removed: &HashSet<i32>) -> Result<HashSet<i32>,
             let Some(annot) = annots.get_array(index_i32(index))? else {
                 continue;
             };
-            if annot.is_indirect()? && name_of(&annot, "Subtype")?.as_deref() == Some(b"Widget") {
-                widgets.insert(annot.as_indirect()?);
+            if annot.is_indirect()? {
+                let number = annot.as_indirect()?;
+                if number > 0 {
+                    all.insert(number);
+                    if name_of(&annot, "Subtype")?.as_deref() == Some(b"Widget") {
+                        widgets.insert(number);
+                    }
+                    if let Some(popup) = annot.get_dict("Popup")?
+                        && popup.is_indirect()?
+                    {
+                        let popup_num = popup.as_indirect()?;
+                        if popup_num > 0 {
+                            all.insert(popup_num);
+                        }
+                    }
+                }
             }
         }
     }
-    Ok(widgets)
+    Ok((widgets, all))
 }
 
 /// Counts the nodes of a field tree, up to `MAX_NODES`.

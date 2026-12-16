@@ -448,7 +448,12 @@ speechVoiceId: string | null,
 /**
  * Preferred speaking rate for read aloud (B6-14, #599): `0.5`–`6.0`, default `1.0`.
  */
-speechRate: number, };
+speechRate: number, 
+/**
+ * Optional display name written into `/T` of newly created annotations and replies
+ * (B5-08, ADR 0035). Empty string means no author is written.
+ */
+authorName: string, };
 
 /**
  * An offline speech voice installed on Windows (B6-14, #599).
@@ -671,7 +676,7 @@ arrow: boolean, };
  * A change to an open document (ADR 0013), applied in its worker. Pages are 0-based and are
  * those of the document as it is before the edit.
  */
-export type Edit = { "kind": "rotatePages", pages: Array<number>, by: Rotation, } | { "kind": "deletePages", pages: Array<number>, } | { "kind": "movePages", pages: Array<number>, before: number, } | { "kind": "insertBlankPage", at: number, like: number, } | { "kind": "insertPages", at: number, source: SourceId, } | { "kind": "addHighlight", markKind: TextMarkKind, marks: Array<HighlightMark>, color: HighlightColor, } | { "kind": "addNote", page: number, at: Point, text: string, } | { "kind": "deleteAnnotation", page: number, annotation: AnnotationId, } | { "kind": "setHighlightColor", page: number, annotation: AnnotationId, color: HighlightColor, } | { "kind": "setNoteText", page: number, annotation: AnnotationId, text: string, } | { "kind": "addInk", page: number, strokes: Array<Array<Point>>, color: InkColor, width: InkWidth, } | { "kind": "addStamp", page: number, rect: Rect, stamp: StampName, } | { "kind": "addImageStamp", page: number, rect: Rect, image: StampImageId, } | { "kind": "addTextBox", page: number, rect: Rect, model: TextBoxModelId, style: TextBoxStyle, callout?: CalloutLine, } | { "kind": "setTextBox", page: number, annotation: AnnotationId, model: TextBoxModelId | null, style: TextBoxStyle, rect?: Rect, } | { "kind": "setTextBoxCallout", page: number, annotation: AnnotationId, callout: CalloutLine | null, } | { "kind": "setAnnotationRect", page: number, annotation: AnnotationId, rect: Rect, } | { "kind": "setPictureAngle", page: number, annotation: AnnotationId, degrees: number, } | { "kind": "addShape", page: number, shape: Shape, color: InkColor, width: InkWidth, } | { "kind": "setLineEnds", page: number, annotation: AnnotationId, from: Point, to: Point, } | { "kind": "setShapeStyle", page: number, annotation: AnnotationId, color: InkColor, width: InkWidth, } | { "kind": "setShapeVertices", page: number, annotation: AnnotationId, vertices: Array<Point>, } | { "kind": "setShapeCloudy", page: number, annotation: AnnotationId, cloudy: boolean, } | { "kind": "setFieldValue", page: number, field: FieldId, value: string, } | { "kind": "flattenForm" } | { "kind": "resetForm" } | { "kind": "addRedaction", page: number, rect: Rect, } | { "kind": "addRedactionGroup", page: number, rects: Array<Rect>, } | { "kind": "applyRedactions" } | { "kind": "addBookmark", parent: BookmarkId | null, index: number, title: string, page: number, } | { "kind": "renameBookmark", id: BookmarkId, title: string, } | { "kind": "deleteBookmark", id: BookmarkId, } | { "kind": "moveBookmark", id: BookmarkId, parent: BookmarkId | null, index: number, } | { "kind": "cropPages", pages: Array<number>, margins: CropMargins, } | { "kind": "addWatermark", pages: Array<number>, watermark: Watermark, image: StampImageId | null, } | { "kind": "replacePages", first: number, count: number, source: SourceId, from: number, to: number, } | { "kind": "addLink", page: number, rect: Rect, target: NewLinkTarget, } | { "kind": "setLinkTarget", link: LinkId, target: NewLinkTarget, } | { "kind": "deleteLink", link: LinkId, } | { "kind": "correctRecognisedText", page: number, word: number, expected: string, text: string, } | { "kind": "editTextLine", page: number, line: number, expected: string, text: string, model: TextBoxModelId | null, } | { "kind": "importAnnotations", import: AnnotationImportId, };
+export type Edit = { "kind": "rotatePages", pages: Array<number>, by: Rotation, } | { "kind": "deletePages", pages: Array<number>, } | { "kind": "movePages", pages: Array<number>, before: number, } | { "kind": "insertBlankPage", at: number, like: number, } | { "kind": "insertPages", at: number, source: SourceId, } | { "kind": "addHighlight", markKind: TextMarkKind, marks: Array<HighlightMark>, color: HighlightColor, } | { "kind": "addNote", page: number, at: Point, text: string, } | { "kind": "addReply", page: number, inReplyTo: AnnotationId, text: string, } | { "kind": "deleteAnnotation", page: number, annotation: AnnotationId, } | { "kind": "setHighlightColor", page: number, annotation: AnnotationId, color: HighlightColor, } | { "kind": "setNoteText", page: number, annotation: AnnotationId, text: string, } | { "kind": "addInk", page: number, strokes: Array<Array<Point>>, color: InkColor, width: InkWidth, } | { "kind": "addStamp", page: number, rect: Rect, stamp: StampName, } | { "kind": "addImageStamp", page: number, rect: Rect, image: StampImageId, } | { "kind": "addTextBox", page: number, rect: Rect, model: TextBoxModelId, style: TextBoxStyle, callout?: CalloutLine, } | { "kind": "setTextBox", page: number, annotation: AnnotationId, model: TextBoxModelId | null, style: TextBoxStyle, rect?: Rect, } | { "kind": "setTextBoxCallout", page: number, annotation: AnnotationId, callout: CalloutLine | null, } | { "kind": "setAnnotationRect", page: number, annotation: AnnotationId, rect: Rect, } | { "kind": "setPictureAngle", page: number, annotation: AnnotationId, degrees: number, } | { "kind": "addShape", page: number, shape: Shape, color: InkColor, width: InkWidth, } | { "kind": "setLineEnds", page: number, annotation: AnnotationId, from: Point, to: Point, } | { "kind": "setShapeStyle", page: number, annotation: AnnotationId, color: InkColor, width: InkWidth, } | { "kind": "setShapeVertices", page: number, annotation: AnnotationId, vertices: Array<Point>, } | { "kind": "setShapeCloudy", page: number, annotation: AnnotationId, cloudy: boolean, } | { "kind": "setFieldValue", page: number, field: FieldId, value: string, } | { "kind": "flattenForm" } | { "kind": "resetForm" } | { "kind": "addRedaction", page: number, rect: Rect, } | { "kind": "addRedactionGroup", page: number, rects: Array<Rect>, } | { "kind": "applyRedactions" } | { "kind": "addBookmark", parent: BookmarkId | null, index: number, title: string, page: number, } | { "kind": "renameBookmark", id: BookmarkId, title: string, } | { "kind": "deleteBookmark", id: BookmarkId, } | { "kind": "moveBookmark", id: BookmarkId, parent: BookmarkId | null, index: number, } | { "kind": "cropPages", pages: Array<number>, margins: CropMargins, } | { "kind": "addWatermark", pages: Array<number>, watermark: Watermark, image: StampImageId | null, } | { "kind": "replacePages", first: number, count: number, source: SourceId, from: number, to: number, } | { "kind": "addLink", page: number, rect: Rect, target: NewLinkTarget, } | { "kind": "setLinkTarget", link: LinkId, target: NewLinkTarget, } | { "kind": "deleteLink", link: LinkId, } | { "kind": "correctRecognisedText", page: number, word: number, expected: string, text: string, } | { "kind": "editTextLine", page: number, line: number, expected: string, text: string, model: TextBoxModelId | null, } | { "kind": "importAnnotations", import: AnnotationImportId, };
 
 /**
  * The kind of text markup annotation (B2-07, B4-04).
@@ -771,6 +776,29 @@ export type PictureView = {
 angle: number, width: number, height: number, };
 
 /**
+ * One reply in an annotation's reply thread (B5-08, ADR 0035).
+ */
+export type AnnotationReply = { id: AnnotationId, 
+/**
+ * Cleaned note text (`MAX_NOTE_TEXT_BYTES`).
+ */
+text: string, 
+/**
+ * Cleaned author display name (`/T`, `MAX_TEXT_BYTES`), if present and non-empty.
+ */
+author: string | null, 
+/**
+ * Parsed modification (`/M`) or creation (`/CreationDate`) date, if valid.
+ */
+date: PdfDate | null, 
+/**
+ * Whether the current user may edit this reply's text (ADR 0035 Option 4A: true when
+ * `author` is `None` or matches the current `Settings::author_name`). Filled by the main
+ * process.
+ */
+editable: boolean, };
+
+/**
  * An annotation of a page (B2-07), from the page's worker; links, form fields and pop-up
  * windows are not listed. `text` is what a note says, cleaned like any text from a PDF.
  */
@@ -810,7 +838,19 @@ shapeCloudy: boolean,
 /**
  * The callout leader line of a text box in page space, if it is a callout (`FreeTextCallout`, B7-10).
  */
-callout?: CalloutLine, };
+callout?: CalloutLine, 
+/**
+ * Cleaned author display name (`/T`, `MAX_TEXT_BYTES`), if present (B5-08, ADR 0035).
+ */
+author?: string, 
+/**
+ * Parsed modification (`/M`) or creation (`/CreationDate`) date, if valid (B5-08, ADR 0035).
+ */
+date?: PdfDate, 
+/**
+ * Replies attached to this annotation in page `/Annots` order (B5-08, ADR 0035).
+ */
+replies: Array<AnnotationReply>, };
 
 /**
  * What applying the redaction marks of a document would do besides removing what their areas
@@ -2019,7 +2059,19 @@ rect: Rect,
  * text); what a note or text box says, as a note's text; empty for a drawing or a stamp,
  * which are listed by kind only.
  */
-text: string, };
+text: string, 
+/**
+ * Cleaned author display name (`/T`, `MAX_TEXT_BYTES`), if present (B5-08, ADR 0035).
+ */
+author?: string, 
+/**
+ * Parsed modification (`/M`) or creation (`/CreationDate`) date, if valid (B5-08, ADR 0035).
+ */
+date?: PdfDate, 
+/**
+ * Replies attached to this annotation in page `/Annots` order (B5-08, ADR 0035).
+ */
+replies: Array<AnnotationReply>, };
 
 /**
  * The annotations of a document (B3-18), page by page and on a page as it is read: from the top
@@ -2556,6 +2608,8 @@ export const LIMITS = {
   maxAnnotationQuads: 1000,
   maxHighlightPages: 100,
   maxNoteTextBytes: 4096,
+  maxReplyDepth: 64,
+  maxAuthorNameChars: 64,
   maxTextBoxBytes: 4096,
   minTextBoxSize: 4,
   maxTextBoxSize: 288,

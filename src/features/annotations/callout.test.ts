@@ -102,6 +102,7 @@ describe("callout geometry helpers (B7-10)", () => {
       vertices: null,
       shapeCloudy: false,
       callout,
+      replies: [],
     };
     expect(annotationLabel(annot)).toBe("圖說：重點");
     expect(annotationAt([annot], { x: 240, y: 165 })?.id).toBe(1);

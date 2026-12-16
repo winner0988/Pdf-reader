@@ -57,6 +57,7 @@ const box: PageAnnotation = {
   shapeCloudy: false,
   shapeColor: null,
   shapeWidth: null,
+  replies: [],
 };
 
 const INFO: TextBoxInfo = {

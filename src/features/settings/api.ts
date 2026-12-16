@@ -27,4 +27,5 @@ export const DEFAULT_SETTINGS: Settings = {
   textIndex: false,
   speechVoiceId: null,
   speechRate: 1,
+  authorName: "",
 };

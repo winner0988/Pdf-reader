@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { authorNameProblem } from "@/features/annotations/model";
 import type { OcrApi } from "@/features/ocr/api";
 import { OcrSection } from "@/features/ocr/OcrSection";
 import type { RecentApi } from "@/features/recent/api";
@@ -17,7 +18,7 @@ import { TextIndexSection } from "@/features/textIndex/TextIndexSection";
 import { useTextIndex } from "@/features/textIndex/useTextIndex";
 import { useTheme, type ThemePreference } from "@/features/theme/useTheme";
 import { getSystemLanguage, strings } from "@/i18n";
-import type { LanguagePreference } from "@/ipc/generated/contract";
+import { LIMITS, type LanguagePreference } from "@/ipc/generated/contract";
 
 type SettingsDialogProps = {
   open: boolean;
@@ -63,18 +64,26 @@ export function SettingsDialog({
   const [theme, setTheme] = useTheme();
   const [notice, setNotice] = useState<string | null>(null);
   const [languageChanged, setLanguageChanged] = useState(false);
+  const [authorDraft, setAuthorDraft] = useState(shared?.settings.authorName ?? "");
+  const [authorError, setAuthorError] = useState<string | null>(null);
   const appearanceId = useId();
   const languageId = useId();
+  const authorSectionId = useId();
+  const authorInputId = useId();
+  const authorNoteId = useId();
+  const authorErrorId = useId();
   const recentId = useId();
   const dataId = useId();
 
-  // Every time it opens, old notices are gone.
+  // Every time it opens, old notices are gone and the display name input syncs to saved settings.
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open) {
       setNotice(null);
       setLanguageChanged(false);
+      setAuthorDraft(shared?.settings.authorName ?? "");
+      setAuthorError(null);
     }
   }
 
@@ -155,6 +164,55 @@ export function SettingsDialog({
             <p className="text-xs text-muted-foreground">{t.restartRequired}</p>
           )}
         </section>
+
+        {shared && (
+          <section aria-labelledby={authorSectionId} className="space-y-2">
+            <h3 id={authorSectionId} className="text-sm font-medium">
+              {t.authorNameTitle}
+            </h3>
+            <div className="space-y-1.5 text-sm">
+              <label htmlFor={authorInputId} className="sr-only">
+                {t.authorNameLabel}
+              </label>
+              <input
+                id={authorInputId}
+                type="text"
+                value={authorDraft}
+                placeholder={t.authorNamePlaceholder}
+                aria-invalid={authorError !== null}
+                aria-describedby={authorError ? `${authorNoteId} ${authorErrorId}` : authorNoteId}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setAuthorDraft(next);
+                  const problem = authorNameProblem(next);
+                  if (problem === "tooLong") {
+                    setAuthorError(t.authorNameTooLong(LIMITS.maxAuthorNameChars));
+                  } else if (problem === "invalid") {
+                    setAuthorError(t.authorNameInvalid);
+                  } else {
+                    setAuthorError(null);
+                    shared.update({ authorName: next.trim() });
+                  }
+                }}
+                onBlur={() => {
+                  if (authorError === null) {
+                    const trimmed = authorDraft.trim();
+                    if (trimmed !== authorDraft) setAuthorDraft(trimmed);
+                  }
+                }}
+                className="h-8 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring aria-invalid:border-destructive"
+              />
+              <p id={authorNoteId} className="text-xs text-muted-foreground">
+                {t.authorNameNote}
+              </p>
+              {authorError && (
+                <p id={authorErrorId} role="alert" className="text-xs text-destructive">
+                  {authorError}
+                </p>
+              )}
+            </div>
+          </section>
+        )}
 
         {shared && recentApi && (
           <section aria-labelledby={recentId} className="space-y-2">

@@ -164,7 +164,7 @@ fuzz_target!(|data: &[u8]| {
     let mut applied_edits = Vec::new();
 
     for _ in 0..num_edits {
-        let kind = u.int_in_range(0..=41).unwrap_or(0);
+        let kind = u.int_in_range(0..=42).unwrap_or(0);
         let p = (u.int_in_range(0..=255).unwrap_or(0) as u32) % page_count;
 
         let edit = match kind {
@@ -230,12 +230,14 @@ fuzz_target!(|data: &[u8]| {
                     mark_kind,
                     marks: vec![mark],
                     color,
+                    author: None,
                 }
             }
             6 => Edit::AddNote {
                 page: p,
                 at: Point { x: 72.0, y: 72.0 },
                 text: "Fuzz note".to_string(),
+                author: None,
             },
             7 => {
                 let id = u.int_in_range(0..=10).unwrap_or(0);
@@ -314,6 +316,7 @@ fuzz_target!(|data: &[u8]| {
                     ]],
                     color,
                     width,
+                    author: None,
                 }
             }
             16 => {
@@ -336,6 +339,7 @@ fuzz_target!(|data: &[u8]| {
                         y1: 150.0,
                     },
                     stamp,
+                    author: None,
                 }
             }
             17 => {
@@ -369,6 +373,7 @@ fuzz_target!(|data: &[u8]| {
                     y1: 150.0,
                 },
                 image: StampImageId(1),
+                author: None,
             },
             20 => {
                 let id = u.int_in_range(0..=10).unwrap_or(0);
@@ -412,6 +417,7 @@ fuzz_target!(|data: &[u8]| {
                     model: TextBoxModelId(1),
                     style,
                     callout,
+                    author: None,
                 }
             }
             22 => Edit::AddBookmark {
@@ -480,6 +486,7 @@ fuzz_target!(|data: &[u8]| {
                     shape,
                     color,
                     width,
+                    author: None,
                 }
             }
             27 => {
@@ -687,7 +694,16 @@ fuzz_target!(|data: &[u8]| {
                     ocr_lines: None,
                 }
             }
-            40 => Edit::ResetForm,
+            40 => {
+                let id = u.int_in_range(1..=10).unwrap_or(1);
+                Edit::AddReply {
+                    page: p,
+                    in_reply_to: AnnotationId(id),
+                    text: "Fuzz reply".to_string(),
+                    author: None,
+                }
+            }
+            41 => Edit::ResetForm,
             _ => Edit::ImportAnnotations {
                 import: AnnotationImportId(1),
             },

@@ -22,7 +22,8 @@ worker 與主行程的做法在前面各節；畫面（選取文字後的「螢�
 | 圖說（B7-10） | `FreeText`，`/IT /FreeTextCallout`，`/CL` 是 4 或 6 個 PDF 座標（起點→〔轉折點→〕錨點），`/LE` 為單一名稱（`/OpenArrow` 或 `/None`），`/Rect` 包含內框與引線＋箭頭，`/RD` 是外框到文字內框的四邊內縮差，`/BS << /W 1.5 >>` | 與文字方塊共用內嵌字型子集與 `PdfReaderTextBox` 私有欄位（`/V 2` 含 `/Callout` 幾何，向後相容 `/V 1`），不呼叫 MuPDF `update()`，由 worker 自行寫出完整 `/AP /N` 外觀（引線、箭頭、方框邊線與內嵌文字）；讀取時若私有 `/Box` 或 `/CL` 與檔案的 `/Rect` 扣掉 `/RD` 或 `/CL` 相差超過 0.5 pt，改以檔案值為準並在下次寫入時更新私有項目（檔案值不合理時視同不認得、不可編輯）；不帶 `PdfReaderTextBox` 的外部 `FreeTextCallout` 維持 `Other` 不可編輯 |
 
 - 每個新註解都有外觀串流（`/AP`，MuPDF 產生），其他閱讀器也看得到。
-- **不寫入任何可識別使用者的資訊**：MuPDF 建立註解時不寫作者（`/T`）、建立與修改時間（`/CreationDate`、`/M`）或唯一名稱（`/NM`），app 也不加。worker 的測試檢查這幾個欄位都不存在。
+- **沒填顯示名稱時不寫入任何可識別使用者的資訊（ADR 0035）**：MuPDF 建立註解時不寫作者（`/T`）、建立與修改時間（`/CreationDate`、`/M`）或唯一名稱（`/NM`）；只有使用者在設定中填寫了「顯示名稱」（`Settings.authorName`，預設空白，最多 `MAX_AUTHOR_NAME_CHARS` = 64 字元，主行程驗證與填入）時，app 新加的註解與回覆才會以 `set_author` 寫進 `/T`，時間與 `/NM` 一律不寫。崩潰復原日誌記下當時寫入的名稱，復原、重做與還原時照樣寫入；前端送來的編輯不能帶有作者欄位（主行程拒絕）。隱私匯出與分享前淨化（移除隱藏資料）仍會拿掉所有註解的 `/T`（包括顯示名稱）。
+- **回覆（B5-08，ADR 0035）**：`Text` 註解且 `/IRT` 指向同一頁的另一個註解、`/RT` 沒有或為 `/R`。`/RT /Group` 以及 `/IRT` 指向不存在、跨頁或非註解的項目照常當作獨立附註；含 `/State` 或 `/StateModel` 的審閱狀態不顯示於清單與對話框，也不畫在頁面上，但隨父註解一併刪除。回覆的回覆往上追到第一個非回覆註解（防循環，最多 `MAX_REPLY_DEPTH` = 64 層，超過則降級為獨立附註），依頁面 `/Annots` 順序掛在父註解底下。渲染前（`pixmap()` 涵蓋整頁、縮圖、列印、PNG／JPEG 匯出；`render_region()` 涵蓋局部放大）於載入的 `PdfPage` 對該頁所有回覆與審閱狀態呼叫 `set_hidden_for_editing(true)`（僅在記憶體生效，不寫入檔案）。新增回覆寫出 `Text` 註解、`/IRT` 間接參照、與父註解相同 `/Rect`，沒有 `/RT`、`/Popup`（自頁面 `/Annots` 與回覆字典移除 MuPDF 自動建立的 Popup）、`/M`、`/CreationDate`、`/NM`。
 - **文字方塊**（[ADR 0018](../adr/0018-text-boxes-and-fonts.md)，尚未實作，實作卡 [#224](https://github.com/winner0988/Pdf-reader/issues/224)–[#228](https://github.com/winner0988/Pdf-reader/issues/228)）是另一種註解：`FreeText`。它的外觀串流由 worker 自己寫（字型的子集），不用上面 MuPDF 產生外觀的做法，也**絕不**對它呼叫 MuPDF 的註解 setter 或 `update()`（會把外觀換成 `/DA` 的字型）。
 
 ## 自訂圖片印章：worker 的部分（B2-08）
@@ -59,10 +60,11 @@ worker 與主行程的做法在前面各節；畫面（選取文字後的「螢�
 | `Edit` | 內容 | 驗證 |
 |---|---|---|
 | `addHighlight { mark_kind, marks, color }` | 標示文字（螢光筆、底線、刪除線、波浪線）：`mark_kind` 預設為 `Highlight`（相容舊版日誌），`marks` 的每一頁（`{ page, quads }`）各建立一個對應型別的註解。選取的文字跨頁時仍是一個編輯，一次復原全部取消 | 1 到 `LIMITS.maxHighlightPages`（100）頁，頁碼不重複，每頁至少一個四邊形，全部最多 `LIMITS.maxAnnotationQuads`（1,000）個，座標都是有限值且不超過頁面大小的上限；有一頁不符合時，任何一頁都不改變 |
-| `addNote { page, at, text }` | 在 `at` 放一個附註 | 文字見下方 |
-| `deleteAnnotation { page, annotation }` | 移除一個註解（app 加的，或文件原有的） | 註解必須在那一頁 |
+| `addNote { page, at, text }` | 在 `at` 放一個附註 | 文字見下方；作者僅由主行程依 `Settings.authorName` 填入（前端不得提供） |
+| `addReply { page, in_reply_to, text }` | 在 `page` 對 `in_reply_to` 新增一則回覆（`Text` + `/IRT`，無 `/RT`、無 `/Popup`、與父註解同 `/Rect`，B5-08、ADR 0035） | 目標須在同一頁且非遮蔽標記／審閱狀態、深度 < `MAX_REPLY_DEPTH`（64）；文字見下方；作者僅由主行程填入 |
+| `deleteAnnotation { page, annotation }` | 移除一個註解及其整串同頁回覆（含回覆的回覆與審閱狀態，ADR 0035 選項 3A） | 註解必須在那一頁 |
 | `setHighlightColor { page, annotation, color }` | 改變文字標記（螢光筆、底線、刪除線、波浪線）的顏色 | 只能是螢光筆、底線、刪除線或波浪線 |
-| `setNoteText { page, annotation, text }` | 改變附註的文字 | 只能是附註；文字見下方 |
+| `setNoteText { page, annotation, text }` | 改變附註或回覆的文字 | 只能是附註或回覆（非審閱狀態）；回覆限無作者或作者與目前顯示名稱相同（ADR 0035 選項 4A，主行程檢查）；文字見下方；保留原本有無 `/Popup` |
 | `addInk { page, strokes, color, width }` | 手繪：`strokes` 的每一筆（頁面空間的點）一起成為一個 `Ink` 註解，所以一次復原取消整張圖 | 至少一筆、每筆至少一個點；最多 `LIMITS.maxInkStrokes`（256）筆、全部最多 `LIMITS.maxInkPoints`（20,000）個點，座標都是有限值且不超過頁面大小的上限 |
 | `addShape { page, shape, color, width }` | 在頁面加上幾何圖形（矩形、橢圓、直線、箭頭、多邊形或折線，B4-05、B7-10） | 矩形與橢圓 `rect` 是正的，邊長至少 2 pt；直線與箭頭端點距離至少 2 pt；多邊形 ≥ 3 點、折線 ≥ 2 點、≤ `MAX_SHAPE_VERTICES`（1,000）且相鄰兩點不可相同；雲形邊框僅限矩形與多邊形；座標為有限值且在頁面範圍內；顏色與粗細為合法選項 |
 | `setLineEnds { page, annotation, line_ends }` | 移動或調整直線／箭頭的兩個端點（B4-05） | 只能是直線或箭頭；端點距離至少 2 pt；座標為有限值且在頁面範圍內 |
@@ -108,7 +110,7 @@ worker 與主行程的做法在前面各節；畫面（選取文字後的「螢�
 
 ## 列出頁面的註解（`get_page_annotations`）
 
-- 回傳 `PageAnnotation[]`：`id`、`kind`（`highlight`、`underline`、`strikeOut`、`squiggly`、`note`、`ink`、`stamp`、`textBox`、`rectangle`、`ellipse`、`line`、`arrow`、`polygon`、`polyLine`、`redaction`〔遮蔽標記，B2-19，見 [redaction.md](redaction.md)〕、`other`）、`rect`（顯示的範圍，頁面空間；手繪含線條四周的邊；圖說為內框文字方塊範圍）、`color`（螢光筆是 app 的四種顏色之一時）、`text`（附註或文字方塊的文字）、`picture`（認得的圖片印章才有：`angle`、`width`、`height`，見上方「旋轉圖片印章」；其他是 `null`）、`line_ends`（直線與箭頭的起訖端點座標）、`vertices`（多邊形與折線的頁面空間頂點陣列）、`shape_cloudy`（是否為雲形邊框）、`shape_color`（圖形顏色）、`shape_width`（圖形線寬）、`callout`（圖說的引線點陣列與是否帶箭頭，一般文字方塊為 `null`）。
+- 回傳 `PageAnnotation[]`：`id`、`kind`（`highlight`、`underline`、`strikeOut`、`squiggly`、`note`、`ink`、`stamp`、`textBox`、`rectangle`、`ellipse`、`line`、`arrow`、`polygon`、`polyLine`、`redaction`〔遮蔽標記，B2-19，見 [redaction.md](redaction.md)〕、`other`）、`rect`（顯示的範圍，頁面空間；手繪含線條四周的邊；圖說為內框文字方塊範圍）、`color`（螢光筆是 app 的四種顏色之一時）、`text`（附註或文字方塊的文字）、`picture`（認得的圖片印章才有：`angle`、`width`、`height`，見上方「旋轉圖片印章」；其他是 `null`）、`line_ends`（直線與箭頭的起訖端點座標）、`vertices`（多邊形與折線的頁面空間頂點陣列）、`shape_cloudy`（是否為雲形邊框）、`shape_color`（圖形顏色）、`shape_width`（圖形線寬）、`callout`（圖說的引線點陣列與是否帶箭頭，一般文字方塊為 `null`）、`author`（清理後的 `/T`，最多 `MAX_TEXT_BYTES` = 1,024 bytes）、`date`（依 `PdfDate` 解析的 `/M` 或 `/CreationDate`）、`replies`（同頁回覆串 `AnnotationReply[]`，含 `id`、`text`、`author`、`date` 與由主行程計算的 `editable`；回覆與頂層註解合計上限 `MAX_ANNOTATIONS_PER_PAGE` = 2,000）。
 - 不列出：連結（見 [links.md](links.md)）、表單欄位、彈出視窗。手繪、幾何圖形與印章（含文件原有的）可以移動與縮放，其他種類（方框等，`other`）只能選取並刪除。
 - 文件原有的註解照常由 MuPDF 渲染在頁面上。
 - worker 的輸出一律當成不可信任的資料：
@@ -131,9 +133,9 @@ worker 與主行程的做法在前面各節；畫面（選取文字後的「螢�
 
 ## 移除註解不留下內容
 
-- MuPDF 從頁面的 `/Annots` 移除註解與它的彈出視窗。
-- 其他還指向它們的地方（另一個註解的回覆 `/IRT`、彈出視窗的 `/Parent`、結構樹的 `/OBJR`）改成 `null`（`unlink.rs`，與刪除頁面相同，見 [page-management.md](page-management.md)）。
-- 完整重寫的存檔就不會再包含它們，例如附註的文字。
+- MuPDF 從頁面的 `/Annots` 移除註解、其整串同頁回覆（包含回覆的回覆與審閱狀態，ADR 0035 選項 3A）與各自的彈出視窗；刪除一則回覆時一併刪除回覆它的子回覆；套用遮蔽時 `RedactionSummary.annotations` 計入整串回覆並一併移除；刪除頁面亦移除整頁註解與回覆。
+- 其他還指向它們的地方（跨頁的 `/IRT`、彈出視窗的 `/Parent`、結構樹的 `/OBJR`）改成 `null`（`unlink.rs`，與刪除頁面相同，見 [page-management.md](page-management.md)）。
+- 完整重寫的存檔就不會再包含它們，例如附註與回覆的文字。
 
 ## 畫面
 

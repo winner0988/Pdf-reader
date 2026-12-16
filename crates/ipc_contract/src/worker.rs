@@ -761,9 +761,25 @@ pub enum WorkerEdit {
         mark_kind: TextMarkKind,
         marks: Vec<HighlightMark>,
         color: HighlightColor,
+        #[serde(default)]
+        author: Option<String>,
     },
     /// As [`Edit::AddNote`].
-    AddNote { page: u32, at: Point, text: String },
+    AddNote {
+        page: u32,
+        at: Point,
+        text: String,
+        #[serde(default)]
+        author: Option<String>,
+    },
+    /// As [`Edit::AddReply`] (B5-08, ADR 0035).
+    AddReply {
+        page: u32,
+        in_reply_to: AnnotationId,
+        text: String,
+        #[serde(default)]
+        author: Option<String>,
+    },
     /// As [`Edit::DeleteAnnotation`].
     DeleteAnnotation { page: u32, annotation: AnnotationId },
     /// As [`Edit::SetHighlightColor`].
@@ -800,12 +816,16 @@ pub enum WorkerEdit {
         strokes: Vec<Vec<Point>>,
         color: InkColor,
         width: InkWidth,
+        #[serde(default)]
+        author: Option<String>,
     },
     /// As [`Edit::AddStamp`].
     AddStamp {
         page: u32,
         rect: Rect,
         stamp: StampName,
+        #[serde(default)]
+        author: Option<String>,
     },
     /// As [`Edit::SetAnnotationRect`].
     SetAnnotationRect {
@@ -821,7 +841,13 @@ pub enum WorkerEdit {
     },
     /// Puts the picture `png` (as `StampImage` made it) over `rect` on page `page` as a stamp
     /// (B2-08).
-    AddImageStamp { page: u32, rect: Rect, png: Vec<u8> },
+    AddImageStamp {
+        page: u32,
+        rect: Rect,
+        png: Vec<u8>,
+        #[serde(default)]
+        author: Option<String>,
+    },
     /// As [`Edit::SetTextBox`], with the model itself if there is one (B2-29, B7-08).
     SetTextBox {
         page: u32,
@@ -837,6 +863,8 @@ pub enum WorkerEdit {
         model: TextBoxModel,
         style: TextBoxStyle,
         callout: Option<CalloutLine>,
+        #[serde(default)]
+        author: Option<String>,
     },
     /// As [`Edit::SetTextBoxCallout`] (B7-10).
     SetTextBoxCallout {
@@ -867,6 +895,8 @@ pub enum WorkerEdit {
         shape: Shape,
         color: InkColor,
         width: InkWidth,
+        #[serde(default)]
+        author: Option<String>,
     },
     /// As [`Edit::SetLineEnds`] (B4-05).
     SetLineEnds {
@@ -1021,15 +1051,34 @@ impl WorkerEdit {
                 mark_kind,
                 marks,
                 color,
+                author,
             } => WorkerEdit::AddHighlight {
                 mark_kind: *mark_kind,
                 marks: marks.clone(),
                 color: *color,
+                author: author.clone(),
             },
-            Edit::AddNote { page, at, text } => WorkerEdit::AddNote {
+            Edit::AddNote {
+                page,
+                at,
+                text,
+                author,
+            } => WorkerEdit::AddNote {
                 page: *page,
                 at: *at,
                 text: text.clone(),
+                author: author.clone(),
+            },
+            Edit::AddReply {
+                page,
+                in_reply_to,
+                text,
+                author,
+            } => WorkerEdit::AddReply {
+                page: *page,
+                in_reply_to: *in_reply_to,
+                text: text.clone(),
+                author: author.clone(),
             },
             Edit::DeleteAnnotation { page, annotation } => WorkerEdit::DeleteAnnotation {
                 page: *page,
@@ -1074,21 +1123,35 @@ impl WorkerEdit {
                 strokes,
                 color,
                 width,
+                author,
             } => WorkerEdit::AddInk {
                 page: *page,
                 strokes: strokes.clone(),
                 color: *color,
                 width: *width,
+                author: author.clone(),
             },
-            Edit::AddStamp { page, rect, stamp } => WorkerEdit::AddStamp {
+            Edit::AddStamp {
+                page,
+                rect,
+                stamp,
+                author,
+            } => WorkerEdit::AddStamp {
                 page: *page,
                 rect: *rect,
                 stamp: *stamp,
+                author: author.clone(),
             },
-            Edit::AddImageStamp { page, rect, image } => WorkerEdit::AddImageStamp {
+            Edit::AddImageStamp {
+                page,
+                rect,
+                image,
+                author,
+            } => WorkerEdit::AddImageStamp {
                 page: *page,
                 rect: *rect,
                 png: picture(*image).ok_or(UnknownFile::Picture)?,
+                author: author.clone(),
             },
             Edit::SetTextBox {
                 page,
@@ -1111,12 +1174,14 @@ impl WorkerEdit {
                 model,
                 style,
                 callout,
+                author,
             } => WorkerEdit::PlaceTextBox {
                 page: *page,
                 rect: *rect,
                 model: text_box(*model).ok_or(UnknownFile::TextBox)?,
                 style: *style,
                 callout: callout.clone(),
+                author: author.clone(),
             },
             Edit::SetTextBoxCallout {
                 page,
@@ -1171,11 +1236,13 @@ impl WorkerEdit {
                 shape,
                 color,
                 width,
+                author,
             } => WorkerEdit::AddShape {
                 page: *page,
                 shape: shape.clone(),
                 color: *color,
                 width: *width,
+                author: author.clone(),
             },
             Edit::SetLineEnds {
                 page,
@@ -2428,6 +2495,7 @@ mod tests {
                 align: TextAlign::Right,
             },
             callout: None,
+            author: None,
         };
         let model = |id: TextBoxModelId| (id == TextBoxModelId(4)).then(sample_model);
         let made = WorkerEdit::of(&edit, |_| None, |_| None, model, |_| None).unwrap();
@@ -3427,6 +3495,9 @@ mod tests {
                     vertices: None,
                     shape_cloudy: false,
                     callout: None,
+                    author: None,
+                    date: None,
+                    replies: Vec::new(),
                 },
                 PageAnnotation {
                     id: AnnotationId(2),
@@ -3453,6 +3524,9 @@ mod tests {
                         ],
                         arrow: true,
                     }),
+                    author: None,
+                    date: None,
+                    replies: Vec::new(),
                 },
             ],
         };
