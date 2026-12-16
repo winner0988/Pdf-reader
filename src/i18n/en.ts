@@ -365,6 +365,7 @@ export const strings: Strings = {
   },
   forms: {
     scriptNotRun: "This field contains scripts (auto-calculation, formatting, or validation) which will not be executed.",
+    passwordNotSaved: "Values entered in password fields are not saved to the file.",
     notAllowed: "The document author does not permit filling out forms",
     readOnly: "This field is read-only",
     failed: "Could not fill this field. Please try again.",

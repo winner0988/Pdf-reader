@@ -43,9 +43,9 @@ impl PdfDocument {
     }
 
     /// Sets the value of field `field` of page `index` (see `Edit::SetFieldValue`). A field the
-    /// page does not list, one that cannot be changed, and a value the field cannot have (not an
-    /// option of a list, too long, several lines in one line, a check box neither on nor off)
-    /// change nothing.
+    /// page does not list, one that cannot be changed (read-only or password), and a value the
+    /// field cannot have (not an option of a list, too long, several lines in one line, a check
+    /// box neither on nor off) change nothing.
     pub fn set_field_value(
         &mut self,
         index: u32,
@@ -62,15 +62,20 @@ impl PdfDocument {
         if listed.read_only {
             return Err(EngineError::InvalidEdit("the field cannot be changed"));
         }
+        if listed.password {
+            return Err(EngineError::InvalidEdit(
+                "password field values are not saved",
+            ));
+        }
         let object = widget.annotation().object();
         let edit = validate_field_edit(&object, &listed, value, false)?;
         self.apply_field_edit(&mut widget, &edit)
     }
 
     /// Resets every fillable form field on every page back to its default value (`/DV`) when valid,
-    /// or clears it otherwise (B8-02, Issue #832). Read-only, hidden, push-button, and signature
-    /// fields are untouched. All target values are computed and validated before any widget is
-    /// modified; no scripts are run.
+    /// or clears it otherwise (B8-02, Issue #832). Read-only, password, hidden, push-button, and
+    /// signature fields are untouched. All target values are computed and validated before any
+    /// widget is modified; no scripts are run.
     pub fn reset_form(&mut self) -> Result<(), EngineError> {
         let page_count = self.page_count()?;
         let mut per_page: Vec<(u32, HashMap<i32, FieldEditValue>)> = Vec::new();
@@ -90,7 +95,7 @@ impl PdfDocument {
                     continue;
                 };
                 listed_count += 1;
-                if listed.read_only {
+                if listed.read_only || listed.password {
                     continue;
                 }
                 let xref = widget.xref()?;
@@ -207,6 +212,11 @@ fn validate_field_edit(
     value: &str,
     allow_radio_off: bool,
 ) -> Result<FieldEditValue, EngineError> {
+    if listed.password {
+        return Err(EngineError::InvalidEdit(
+            "password field values are not saved",
+        ));
+    }
     check_field_value(value).map_err(|_| EngineError::InvalidEdit("invalid field value"))?;
     match listed.kind {
         FieldKind::Text => {

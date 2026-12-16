@@ -467,7 +467,9 @@ export function ReaderShell({
   const [redactionConfirmOpen, setRedactionConfirmOpen] = useState(false);
   const [findPersonalDataOpen, setFindPersonalDataOpen] = useState(false);
   const [flattenOpen, setFlattenOpen] = useState(false);
-  const [resetFormCount, setResetFormCount] = useState<number | null>(null);
+  const [resetFormTarget, setResetFormTarget] = useState<{ count: number; hasDocumentFields: boolean } | null>(null);
+  const [passwordFieldValues, setPasswordFieldValues] = useState<ReadonlyMap<number, string>>(() => new Map());
+  const [passwordFieldsCleared, setPasswordFieldsCleared] = useState(false);
   const pageInputRef = useRef<HTMLInputElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLElement>(null);
@@ -565,7 +567,9 @@ export function ReaderShell({
     setRedactionMarks([]);
     setRedactionConfirmOpen(false);
     setFlattenOpen(false);
-    setResetFormCount(null);
+    setResetFormTarget(null);
+    setPasswordFieldValues(new Map());
+    setPasswordFieldsCleared(false);
     if (
       dialog === "print" ||
       dialog === "export" ||
@@ -1126,11 +1130,22 @@ export function ReaderShell({
         throw error;
       });
   };
+  const setPasswordFieldValue = useCallback((fieldId: number, value: string) => {
+    setPasswordFieldValues((prev) => {
+      const next = new Map(prev);
+      next.set(fieldId, value);
+      return next;
+    });
+  }, []);
   // Flattened, the document is to be saved as another file: where is asked next (by the system).
   const flatten = () => {
     setFlattenOpen(false);
     editField({ kind: "flattenForm" }).then(
-      () => saveAs(),
+      () => {
+        setPasswordFieldValues(new Map());
+        setPasswordFieldsCleared(false);
+        saveAs();
+      },
       () => showHint(strings.forms.flattenFailed),
     );
   };
@@ -1139,6 +1154,7 @@ export function ReaderShell({
     if (currentDoc === undefined || !formSource) return;
     try {
       const groups = new Set<number>();
+      const documentGroups = new Set<number>();
       const batchSize = 16;
       for (let start = 0; start < pageCount; start += batchSize) {
         const end = Math.min(start + batchSize, pageCount);
@@ -1149,6 +1165,9 @@ export function ReaderShell({
           for (const field of pageFields) {
             if (!field.readOnly) {
               groups.add(field.group);
+              if (!field.password) {
+                documentGroups.add(field.group);
+              }
             }
           }
         }
@@ -1158,15 +1177,28 @@ export function ReaderShell({
         showHint(strings.forms.resetEmpty);
         return;
       }
-      setResetFormCount(groups.size);
+      setResetFormTarget({ count: groups.size, hasDocumentFields: documentGroups.size > 0 });
     } catch {
       showHint(strings.forms.resetFailed);
     }
   };
   const resetForm = () => {
-    setResetFormCount(null);
+    const target = resetFormTarget;
+    setResetFormTarget(null);
+    const clearPasswords = () => {
+      setPasswordFieldValues(new Map());
+      setPasswordFieldsCleared(true);
+    };
+    if (!target?.hasDocumentFields) {
+      clearPasswords();
+      showDoneHint(strings.forms.resetDone);
+      return;
+    }
     editField({ kind: "resetForm" }).then(
-      () => showDoneHint(strings.forms.resetDone),
+      () => {
+        clearPasswords();
+        showDoneHint(strings.forms.resetDone);
+      },
       () => showHint(strings.forms.resetFailed),
     );
   };
@@ -1724,7 +1756,7 @@ export function ReaderShell({
         redactionConfirmOpen ||
         findPersonalDataOpen ||
         flattenOpen ||
-        resetFormCount !== null
+        resetFormTarget !== null
       ) {
         return false;
       }
@@ -2094,7 +2126,7 @@ export function ReaderShell({
   const confirmApplyRedactions = async () => {
     setRedactionConfirmOpen(false);
     setFlattenOpen(false);
-    setResetFormCount(null);
+    setResetFormTarget(null);
     if (!editingApi || doc === undefined) return;
     try {
       await editingApi.applyEdit(latestDocument()?.doc ?? doc, {
@@ -2722,6 +2754,10 @@ export function ReaderShell({
                       forms={formSource}
                       onFieldEdit={fillForms ? editField : undefined}
                       onFieldScript={() => showHint(strings.forms.scriptNotRun)}
+                      passwordFieldValues={passwordFieldValues}
+                      passwordFieldsCleared={passwordFieldsCleared}
+                      onPasswordFieldChange={setPasswordFieldValue}
+                      onFieldPassword={() => showHint(strings.forms.passwordNotSaved)}
                     />
                   </ContextMenuTrigger>
                   <ContextMenuContent>
@@ -2923,8 +2959,12 @@ export function ReaderShell({
         />
       )}
       {flattenOpen && <FlattenDialog onConfirm={flatten} onCancel={() => setFlattenOpen(false)} />}
-      {resetFormCount !== null && (
-        <ResetFormDialog count={resetFormCount} onConfirm={resetForm} onCancel={() => setResetFormCount(null)} />
+      {resetFormTarget !== null && (
+        <ResetFormDialog
+          count={resetFormTarget.count}
+          onConfirm={resetForm}
+          onCancel={() => setResetFormTarget(null)}
+        />
       )}
       <RedactionConfirmDialog
         open={redactionConfirmOpen}
