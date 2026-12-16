@@ -1,4 +1,4 @@
-//! Exporting pages as text, PNG or JPEG files (B2-04, #111, docs/architecture/export.md). The
+//! Exporting pages as text, Markdown, PNG or JPEG files (B2-04, #111, ADR 0040, docs/architecture/export.md). The
 //! WebView only says what to export. The main process asks the user where, in the system's
 //! dialogs (`file_dialog`), gets each page's text or image file from the document's worker, and
 //! writes the files; no file content passes through the WebView.
@@ -378,6 +378,41 @@ pub fn write_text(
     )?;
     let strings = *app.state::<&'static crate::strings::Strings>();
     write_whole(file, text_file(&texts, strings).as_bytes()).map_err(not_written)
+}
+
+/// Writes `pages` of `doc` as one Markdown file (ADR 0040, #855), whole: nothing is written if it
+/// is cancelled. The worker finds each page's blocks; the file is made here
+/// (`crate::markdown`), so no text of the document passes through the WebView.
+pub fn write_markdown(
+    app: &AppHandle,
+    request: RequestId,
+    doc: DocumentId,
+    pages: &[u32],
+    file: &Path,
+    channel: &Channel<ExportEvent>,
+) -> Result<(), IpcError> {
+    let mut found = Vec::with_capacity(pages.len());
+    each_page(
+        app,
+        request,
+        pages,
+        channel,
+        move |app, page| app.state::<Documents>().page_blocks(doc, page),
+        |page, (blocks, truncated)| {
+            found.push(crate::markdown::MarkdownPage {
+                number: page + 1,
+                blocks,
+                truncated,
+            });
+            Ok(())
+        },
+    )?;
+    let strings = *app.state::<&'static crate::strings::Strings>();
+    write_whole(
+        file,
+        crate::markdown::markdown_file(&found, strings).as_bytes(),
+    )
+    .map_err(not_written)
 }
 
 /// A summary of annotations (B3-18) as a file: plain text with the page and kind on each line,

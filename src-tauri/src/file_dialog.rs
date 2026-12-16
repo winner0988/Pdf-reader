@@ -45,6 +45,8 @@ enum Kind {
     SaveMergedPdf { file_name: String },
     /// Where to save exported text (B2-04), suggesting `file_name`.
     SaveText { file_name: String },
+    /// Where to save pages exported as Markdown (ADR 0040, #855), suggesting `file_name`.
+    SaveMarkdown { file_name: String },
     /// Where to save exported annotation summary (Issue #306), suggesting `file_name`.
     SaveAnnotationSummary { file_name: String, markdown: bool },
     /// Where to save exported annotations as XFDF (#446), suggesting `file_name`.
@@ -123,6 +125,16 @@ pub async fn save_text_file(
     file_name: String,
 ) -> Result<Option<PathBuf>, IpcError> {
     Ok(run(window, Kind::SaveText { file_name })
+        .await?
+        .and_then(|mut paths| paths.pop()))
+}
+
+/// Asks where to save pages exported as Markdown (ADR 0040, #855), suggesting `file_name`.
+pub async fn save_markdown_file(
+    window: &WebviewWindow,
+    file_name: String,
+) -> Result<Option<PathBuf>, IpcError> {
+    Ok(run(window, Kind::SaveMarkdown { file_name })
         .await?
         .and_then(|mut paths| paths.pop()))
 }
@@ -450,6 +462,7 @@ fn options(kind: &Kind, defaults: FILEOPENDIALOGOPTIONS) -> FILEOPENDIALOGOPTION
             common | FOS_ALLOWMULTISELECT
         }
         Kind::SaveText { .. }
+        | Kind::SaveMarkdown { .. }
         | Kind::SaveAnnotationSummary { .. }
         | Kind::SaveXfdf { .. }
         | Kind::SaveCompareText { .. }
@@ -524,6 +537,7 @@ fn new_dialog(kind: &Kind) -> windows::core::Result<IFileDialog> {
     unsafe {
         match kind {
             Kind::SaveText { .. }
+            | Kind::SaveMarkdown { .. }
             | Kind::SaveAnnotationSummary { .. }
             | Kind::SaveXfdf { .. }
             | Kind::SaveCompareText { .. }
@@ -600,6 +614,10 @@ fn configure(dialog: &IFileDialog, kind: &Kind, strings: &Strings) -> windows::c
         Kind::SaveText { .. } => (
             strings.export_text_dialog_title,
             one(strings.text_filter_name, "*.txt"),
+        ),
+        Kind::SaveMarkdown { .. } => (
+            strings.export_markdown_dialog_title,
+            one(strings.markdown_filter_name, "*.md"),
         ),
         Kind::SaveAnnotationSummary { markdown, .. } => {
             if *markdown {
@@ -755,6 +773,7 @@ fn configure(dialog: &IFileDialog, kind: &Kind, strings: &Strings) -> windows::c
             dialog.SetFileTypes(&specs)?;
         }
         if let Kind::SaveText { file_name }
+        | Kind::SaveMarkdown { file_name }
         | Kind::SaveAnnotationSummary { file_name, .. }
         | Kind::SaveXfdf { file_name }
         | Kind::SaveCompareText { file_name, .. }
@@ -775,6 +794,7 @@ fn configure(dialog: &IFileDialog, kind: &Kind, strings: &Strings) -> windows::c
         {
             let extension = match kind {
                 Kind::SaveText { .. } => "txt",
+                Kind::SaveMarkdown { .. } => "md",
                 Kind::SaveDocx { .. } => "docx",
                 Kind::SaveXfdf { .. } => "xfdf",
                 Kind::SaveAnnotationSummary { markdown: true, .. }
@@ -862,6 +882,15 @@ mod tests {
         });
         assert!(
             save(FOS_DONTADDTORECENT) && save(FOS_OVERWRITEPROMPT) && save(FOS_FORCEFILESYSTEM)
+        );
+
+        let markdown = options_of(Kind::SaveMarkdown {
+            file_name: "報告.md".to_owned(),
+        });
+        assert!(
+            markdown(FOS_DONTADDTORECENT)
+                && markdown(FOS_OVERWRITEPROMPT)
+                && markdown(FOS_FORCEFILESYSTEM)
         );
 
         let summary = options_of(Kind::SaveAnnotationSummary {
