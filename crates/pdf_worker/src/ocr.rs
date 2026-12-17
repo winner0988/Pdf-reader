@@ -1461,4 +1461,40 @@ pub(crate) mod tests {
             assert!(layout_line(&empty_text, (500, 500)).is_empty());
         }
     }
+
+    /// A line left out (nothing in it) hands where it began to the next line kept, the larger of
+    /// the two starts winning; a line kept takes nothing further on (ADR 0040, #855).
+    #[test]
+    fn a_line_left_out_hands_where_it_began_to_the_next_line_kept() {
+        use LineStart::{Block, Continues, Paragraph};
+        let line = |ch| {
+            vec![OcrChar {
+                ch,
+                left: 0,
+                top: 0,
+                right: 10,
+                bottom: 10,
+            }]
+        };
+        let mut recognition = Recognition::default();
+        let mut carried = Continues;
+        recognition.push(line('a'), Block, &mut carried);
+        recognition.push(Vec::new(), Paragraph, &mut carried);
+        recognition.push(line('b'), Continues, &mut carried);
+        recognition.push(line('c'), Continues, &mut carried);
+        recognition.push(Vec::new(), Block, &mut carried);
+        recognition.push(Vec::new(), Paragraph, &mut carried);
+        recognition.push(line('d'), Continues, &mut carried);
+        recognition.push(Vec::new(), Paragraph, &mut carried);
+        recognition.push(line('e'), Block, &mut carried);
+        recognition.push(Vec::new(), Paragraph, &mut carried);
+        let kept: String = recognition.lines.iter().map(|line| line[0].ch).collect();
+        assert_eq!(kept, "abcde");
+        assert_eq!(
+            recognition.starts,
+            [Block, Paragraph, Continues, Block, Block]
+        );
+        // A start left at the end has no line to go to.
+        assert_eq!(carried, Paragraph);
+    }
 }

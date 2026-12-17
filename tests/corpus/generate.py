@@ -618,8 +618,10 @@ def benign_scanned_text() -> bytes:
 
 
 # A scanned page in two columns under a title, two paragraphs of four lines in each column (ADR
-# 0040, #855): the title in larger letters, a gap between the paragraphs of a column and a wider one
-# between the columns. Read in order, it is the title, then the left column, then the right one.
+# 0040, #855): the title in larger letters, and a wide gap between the columns. A paragraph starts
+# with an indented line and no gap above it, so only Tesseract's paragraph starts can tell two
+# paragraphs of a column apart. Read in order, it is the title, then the left column, then the
+# right one.
 SCANNED_COLUMNS_TITLE = "FIFTY CITIES"
 SCANNED_COLUMNS = [
     [["FIRST STEP", "IS PRIVACY", "SAFE SPACE", "IS FREE"],
@@ -640,7 +642,6 @@ def benign_scanned_two_columns() -> bytes:
             for number, line in enumerate(paragraph):
                 draw_scan_text(rows, line, x=x + (42 if number == 0 else 0), top=top, cell=7)
                 top += 80
-            top += 0
     image = doc.pdf.add_stream(
         f"/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray "
         "/BitsPerComponent 1 /Filter /RunLengthDecode",

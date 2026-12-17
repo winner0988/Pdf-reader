@@ -121,6 +121,12 @@ pub struct Session {
     /// Pages someone else polled from the worker (a Markdown export, ADR 0040), to be taken at
     /// the next step as if this session had polled them.
     delivered: Vec<OcrFinished>,
+    /// Markdown exports of this tab that may have its pages recognised (ADR 0040): while there is
+    /// one, the tab is one of the [`MAX_ACTIVE`] documents being read, whatever the session does.
+    exporting: u32,
+    /// Whether the tab's turn came at the last step: an export asks the worker for pages only
+    /// then, as a session does.
+    export_turn: bool,
 }
 
 impl Session {
@@ -147,6 +153,8 @@ impl Session {
             retry_at: None,
             sent: None,
             delivered: Vec::new(),
+            exporting: 0,
+            export_turn: false,
         }
     }
 
@@ -530,6 +538,9 @@ pub trait ExportLink {
     /// Polls the worker: how many pages it finished since the last poll, by anyone's request,
     /// and how many are waiting or being read.
     fn poll(&mut self) -> Result<(usize, u32), IpcError>;
+    /// Whether the document may be asked for pages now: it is one of the [`MAX_ACTIVE`] read at
+    /// once, in the order the tabs have their turn ([`Ocr::export_may_read`]).
+    fn has_turn(&mut self) -> bool;
 }
 
 /// How long an export waits for a page, and how often it asks.
@@ -563,9 +574,11 @@ pub enum ExportWait {
 /// Has page `page_index` recognised now if it is a scan that has not been (ADR 0040): queues it
 /// (loading the language the settings or the app choose, as a session does, if the worker has
 /// none) and waits until the worker knows what it is, polling. The page goes to the back of the
-/// worker's queue: at most [`ipc_contract::limits::MAX_OCR_QUEUE`] pages are ahead of it. A page
-/// that cannot even be looked at is as one that failed. `stop` set ends it with `Cancelled`;
-/// what is queued is read and kept all the same.
+/// worker's queue: at most [`ipc_contract::limits::MAX_OCR_QUEUE`] pages are ahead of it. The
+/// document is asked only in its turn, so that no more than [`MAX_ACTIVE`] documents are read at
+/// once (ADR 0040: the limits stay those of ADR 0015). A page that cannot even be looked at is as
+/// one that failed. `stop` set ends it with `Cancelled`; what is queued is read and kept all the
+/// same.
 pub fn recognise_for_export(
     link: &mut dyn ExportLink,
     languages: &Languages,
@@ -574,6 +587,18 @@ pub fn recognise_for_export(
     stop: &AtomicBool,
     times: ExportWaitTimes,
 ) -> Result<ExportWait, IpcError> {
+    let cancelled = || IpcError {
+        code: ErrorCode::Cancelled,
+        message: "cancelled".to_owned(),
+    };
+    while !link.has_turn() {
+        if stop.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
+        if !times.poll_interval.is_zero() {
+            std::thread::sleep(times.poll_interval);
+        }
+    }
     let check = |link: &mut dyn ExportLink| match link.check_page(page_index) {
         Ok(state) => Ok(Some(state)),
         Err(error) if worker_lost(&error) => Err(error),
@@ -610,10 +635,7 @@ pub fn recognise_for_export(
             OcrPageState::Queued | OcrPageState::Full => {}
         }
         if stop.load(Ordering::SeqCst) {
-            return Err(IpcError {
-                code: ErrorCode::Cancelled,
-                message: "cancelled".to_owned(),
-            });
+            return Err(cancelled());
         }
         if progress_at.elapsed() > times.stall {
             return Ok(ExportWait::Stalled);
@@ -644,6 +666,24 @@ pub trait Tabs {
     /// Runs `step` on the tab's open document if that can be had at once: not if it is busy with
     /// a request, or not open. Whether it ran.
     fn with_link(&self, tab: TabId, step: &mut dyn FnMut(&mut dyn OcrLink)) -> bool;
+}
+
+/// A Markdown export of a tab that may have its pages recognised ([`Ocr::begin_export`]): while
+/// it lives, the tab counts as one of the documents being read.
+pub struct ExportTurn {
+    ocr: Arc<Ocr>,
+    tab: TabId,
+}
+
+impl Drop for ExportTurn {
+    fn drop(&mut self) {
+        let session = lock(&self.ocr.sessions).get(&self.tab).cloned();
+        if let Some(session) = session {
+            let mut session = lock(&session);
+            session.exporting = session.exporting.saturating_sub(1);
+        }
+        self.ocr.wake();
+    }
 }
 
 /// The sessions of all tabs, stepped by one thread.
@@ -695,6 +735,32 @@ impl Ocr {
         }
         lock(&self.session(tab)).deliver(finished);
         self.wake();
+    }
+
+    /// A Markdown export of `tab` that may have its pages recognised begins (ADR 0040): until the
+    /// returned turn is dropped, the tab counts as one of the documents being read, and the
+    /// export asks for pages only when [`Ocr::export_may_read`] says so.
+    pub fn begin_export(self: &Arc<Self>, tab: TabId) -> ExportTurn {
+        {
+            let session = self.session(tab);
+            let mut session = lock(&session);
+            session.exporting += 1;
+            // Wait for a step that counts this export.
+            session.export_turn = false;
+        }
+        self.wake();
+        ExportTurn {
+            ocr: Arc::clone(self),
+            tab,
+        }
+    }
+
+    /// Whether an export of `tab` may ask its worker for pages: the tab had its turn at the last
+    /// step, fewer than [`MAX_ACTIVE`] documents being read before it in the tabs' order. A tab
+    /// that is closed has nothing to wait for.
+    pub fn export_may_read(&self, tab: TabId) -> bool {
+        let session = lock(&self.sessions).get(&tab).cloned();
+        session.is_none_or(|session| lock(&session).export_turn)
     }
 
     /// The page of `tab`'s document that the user looks at.
@@ -757,20 +823,26 @@ impl Ocr {
         for tab in order {
             let session = self.session(tab);
             let mut session = lock(&session);
+            let may_start = reading < MAX_ACTIVE;
+            // An export of the tab reads its pages in the tab's turn (ADR 0040).
+            session.export_turn = may_start;
             if session.is_dormant() {
+                if session.exporting > 0 {
+                    reading += 1;
+                }
                 continue;
             }
             let context = Context {
                 settings,
                 languages: &self.languages,
-                may_start: reading < MAX_ACTIVE,
+                may_start,
                 now,
             };
             let mut events = Vec::new();
             tabs.with_link(tab, &mut |link| {
                 events = session.step(tab, link, &context);
             });
-            if session.is_reading() {
+            if session.is_reading() || session.exporting > 0 {
                 reading += 1;
             }
             drop(session);
@@ -1360,6 +1432,9 @@ mod tests {
         finished_per_poll: usize,
         load_error: Option<IpcError>,
         poll_error: Option<IpcError>,
+        /// How many times `has_turn` says no before it says yes, and how many times it was asked.
+        no_turn: u32,
+        turns_asked: u32,
     }
 
     impl ExportFake {
@@ -1372,6 +1447,8 @@ mod tests {
                 finished_per_poll: 0,
                 load_error: None,
                 poll_error: None,
+                no_turn: 0,
+                turns_asked: 0,
             }
         }
     }
@@ -1379,6 +1456,10 @@ mod tests {
     impl ExportLink for ExportFake {
         fn check_page(&mut self, page_index: u32) -> Result<OcrPageState, IpcError> {
             assert_eq!(page_index, 4);
+            assert!(
+                self.turns_asked > self.no_turn,
+                "asked for its page before its turn"
+            );
             let at = (self.asked as usize).min(self.answers.len() - 1);
             self.asked += 1;
             self.answers[at].clone()
@@ -1396,6 +1477,10 @@ mod tests {
                 return Err(error.clone());
             }
             Ok((self.finished_per_poll, 1))
+        }
+        fn has_turn(&mut self) -> bool {
+            self.turns_asked += 1;
+            self.turns_asked > self.no_turn
         }
     }
 
@@ -1484,6 +1569,28 @@ mod tests {
             wait_for(&mut link, &languages, false, stuck),
             Ok(ExportWait::Settled)
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_export_asks_for_its_page_only_in_its_turn_and_can_be_stopped_meanwhile() {
+        let (languages, dir) = languages("export-turn", &["eng"]);
+        let mut link = ExportFake::new(&[OcrPageState::Recognised]);
+        link.no_turn = 3;
+        assert_eq!(
+            wait_for(&mut link, &languages, false, QUICK),
+            Ok(ExportWait::Settled)
+        );
+        assert_eq!((link.turns_asked, link.asked), (4, 1));
+
+        let mut link = ExportFake::new(&[OcrPageState::Queued]);
+        link.no_turn = u32::MAX;
+        let stopped = wait_for(&mut link, &languages, true, QUICK);
+        assert_eq!(
+            stopped.map_err(|error| error.code),
+            Err(ErrorCode::Cancelled)
+        );
+        assert_eq!((link.turns_asked, link.asked), (1, 0));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1612,6 +1719,64 @@ mod tests {
             .collect();
         assert_eq!(told, [tab(3)]);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Three tabs, each a document of three pages; `scans` lists the tabs whose pages are all
+    /// scans (the others have none).
+    fn three_tabs(scans: &[u32]) -> FakeTabs {
+        let mut links = HashMap::new();
+        for n in 1..=3 {
+            let mut fake = Fake::new(3);
+            if scans.contains(&n) {
+                fake = fake.scans(&[0, 1, 2]);
+            }
+            fake.room = 1;
+            links.insert(TabId(n), fake);
+        }
+        FakeTabs {
+            links: Mutex::new(links),
+            order: vec![TabId(1), TabId(2), TabId(3)],
+            busy: HashSet::new(),
+        }
+    }
+
+    #[test]
+    fn a_markdown_export_is_one_of_the_documents_read_at_once_and_waits_for_its_tabs_turn() {
+        let (installed, dir) = languages("export-turns", &["eng"]);
+        let (installed_too, dir_too) = languages("export-turns-last", &["eng"]);
+        let settings = Settings::default();
+        let asked = |tabs: &FakeTabs, n| lock(&tabs.links)[&TabId(n)].asked.len();
+
+        // The first tab, which has no scans, is exported: it takes one of the two turns, so the
+        // third tab waits for its own.
+        let ocr = Arc::new(Ocr::new(installed));
+        let tabs = three_tabs(&[2, 3]);
+        let turn = ocr.begin_export(TabId(1));
+        assert!(
+            !ocr.export_may_read(TabId(1)),
+            "not before a step counts it"
+        );
+        ocr.tick(&tabs, &settings, Instant::now(), &mut |_| {});
+        assert!(ocr.export_may_read(TabId(1)));
+        assert!(asked(&tabs, 2) > 0);
+        assert_eq!(asked(&tabs, 3), 0);
+        // Once the export is over, the third tab has its turn.
+        drop(turn);
+        ocr.tick(&tabs, &settings, Instant::now(), &mut |_| {});
+        assert!(asked(&tabs, 3) > 0);
+
+        // The last tab is exported while the two before it are read: it waits.
+        let ocr = Arc::new(Ocr::new(installed_too));
+        let tabs = three_tabs(&[1, 2]);
+        let turn = ocr.begin_export(TabId(3));
+        ocr.tick(&tabs, &settings, Instant::now(), &mut |_| {});
+        assert!(asked(&tabs, 1) > 0 && asked(&tabs, 2) > 0);
+        assert!(!ocr.export_may_read(TabId(3)));
+        drop(turn);
+        // A tab with no session has nothing to wait for.
+        assert!(ocr.export_may_read(TabId(9)));
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dir_too);
     }
 
     #[test]

@@ -165,6 +165,10 @@ struct OpenDocument {
     history: History,
     /// How many edits or OCR recognitions have changed this document's content since opening.
     edit_count: u64,
+    /// How many pages the worker reported finished recognising (recognised or given up on) since
+    /// opening, whoever polled them: a Markdown export waiting for a page sees in it that the
+    /// worker goes on, even when the tab's OCR session took the pages (ADR 0040, #855).
+    ocr_pages_finished: u64,
     /// The file has a form (B2-09); `info.has_form` is that, unless the form is flattened.
     form_in_file: bool,
     /// The file has an outline in its original state (B3-17).
@@ -430,6 +434,7 @@ impl Documents {
                 identity,
                 history: History::default(),
                 edit_count: 0,
+                ocr_pages_finished: 0,
                 form_in_file: info_has_form,
                 outline_in_file: info_has_outline,
                 journal: None,
@@ -4922,6 +4927,12 @@ impl Documents {
         self.with_document(doc, |document| work(&mut Link { document }))
     }
 
+    /// How many pages `doc`'s worker has reported finished recognising since the document was
+    /// opened, whoever polled them (ADR 0040, #855).
+    pub fn ocr_pages_finished(&self, doc: DocumentId) -> Result<u64, IpcError> {
+        self.with_document(doc, |document| Ok(document.ocr_pages_finished))
+    }
+
     /// The tab whose document the page knows as `doc` (B2-10).
     pub fn tab_of(&self, doc: DocumentId) -> Option<TabId> {
         let tabs = self.lock().tabs.clone();
@@ -5042,6 +5053,10 @@ impl OcrLink for Link<'_> {
                         self.document.edit_count += 1;
                     }
                 }
+                self.document.ocr_pages_finished = self
+                    .document
+                    .ocr_pages_finished
+                    .saturating_add(u64::try_from(finished.len()).unwrap_or(u64::MAX));
                 Ok((finished, waiting))
             }
             _ => Err(unexpected_on(self.document, "OcrPoll")),
@@ -14688,6 +14703,20 @@ mod with_worker {
                 !export_result.empty_a,
                 "exported result must not mark side A as empty after OCR has recognised text"
             );
+        }
+
+        /// A Markdown export waiting for a page sees that the worker goes on from the pages it
+        /// finished, also those the tab's OCR session polled (ADR 0040, #855).
+        #[test]
+        fn pages_the_ocr_session_polled_count_as_finished_for_an_export() {
+            let documents = Documents::new(worker());
+            let info = open_in(&documents, &corpus("benign/scanned-text.pdf"));
+            assert_eq!(documents.ocr_pages_finished(info.doc), Ok(0));
+            run(&documents, &ocr(), &english(), |progress| {
+                progress.doc == info.doc && done(progress)
+            });
+            assert!(documents.page_text(info.doc, 0).unwrap().recognised);
+            assert!(documents.ocr_pages_finished(info.doc).unwrap() >= 1);
         }
 
         #[test]

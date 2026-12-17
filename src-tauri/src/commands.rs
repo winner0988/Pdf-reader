@@ -1298,8 +1298,9 @@ impl text_index::Source for IndexSource {
 
 /// Exports pages of an open document as text, Markdown, Word, image or PDF files (B2-04). The WebView says what to
 /// export; the main process asks where, in the system's dialogs, and writes the files. Returns
-/// false if the user cancelled a dialog; progress arrives on `on_event`; `cancel(args.request)`
-/// stops it.
+/// `None` if the user cancelled a dialog, otherwise what the export has to tell (for Markdown,
+/// how many scans had nothing recognised, ADR 0040); progress arrives on `on_event`;
+/// `cancel(args.request)` stops it.
 #[tauri::command]
 pub async fn export_pages(
     app: AppHandle,

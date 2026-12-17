@@ -426,6 +426,11 @@ pub fn write_markdown(
     let mut recognising = recognise;
     let language = app.state::<SettingsStore>().get().ocr_language;
     let tab = app.state::<Documents>().tab_of(doc);
+    // While it may recognise, the export is one of the documents being read (at most two).
+    let _turn = match (recognise, tab) {
+        (true, Some(tab)) => Some(app.state::<Arc<Ocr>>().begin_export(tab)),
+        _ => None,
+    };
     each_page_prepared(
         app,
         request,
@@ -441,6 +446,7 @@ pub fn write_markdown(
                 ocr: &ocr,
                 doc,
                 tab,
+                seen: None,
             };
             let waited = crate::ocr::recognise_for_export(
                 &mut link,
@@ -469,7 +475,7 @@ pub fn write_markdown(
     .map_err(not_written)?;
     let scans = found
         .iter()
-        .filter(|page| page.source == PageBlockSource::Scan)
+        .filter(|page| page.is_unrecognised_scan())
         .count();
     Ok(u32::try_from(scans).unwrap_or(u32::MAX))
 }
@@ -508,6 +514,8 @@ struct ExportOcrLink<'a> {
     ocr: &'a Ocr,
     doc: DocumentId,
     tab: Option<TabId>,
+    /// How many pages the worker had reported finished at the last poll, whoever polled them.
+    seen: Option<u64>,
 }
 
 impl ExportLink for ExportOcrLink<'_> {
@@ -521,13 +529,25 @@ impl ExportLink for ExportOcrLink<'_> {
             .with_ocr_link(self.doc, |link| link.load_language(language, data))
     }
 
+    /// Pages the tab's OCR session polled count too: the worker finished them all the same, so
+    /// an export does not take a worker that goes on for a stuck one.
     fn poll(&mut self) -> Result<(usize, u32), IpcError> {
+        let before = match self.seen {
+            Some(seen) => seen,
+            None => self.documents.ocr_pages_finished(self.doc)?,
+        };
         let (finished, waiting) = self.documents.with_ocr_link(self.doc, |link| link.poll())?;
-        let count = finished.len();
         if let Some(tab) = self.tab {
             self.ocr.deliver(tab, finished);
         }
+        let now = self.documents.ocr_pages_finished(self.doc)?;
+        self.seen = Some(now);
+        let count = usize::try_from(now.saturating_sub(before)).unwrap_or(usize::MAX);
         Ok((count, waiting))
+    }
+
+    fn has_turn(&mut self) -> bool {
+        self.tab.is_none_or(|tab| self.ocr.export_may_read(tab))
     }
 }
 

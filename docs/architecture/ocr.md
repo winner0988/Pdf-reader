@@ -153,7 +153,7 @@ Tesseract 與 Leptonica 隨 `mupdf-sys` 建置，版本由 fork 的 `mupdf` =0.8
 - **狀態**（`OcrRun`）：`idle`（設定為手動，或還沒輪到）→ `running` → `done`；`stopped`（使用者停止）、`noLanguage`（沒有可用的語言，每 2 秒再找一次，因為可能剛匯入）、`failed`（語言資料被拒絕，或 worker 遺失／卡住）。**`stopped` 與 `failed` 不會自動再開始**：避免一份讓辨識崩潰的文件造成「崩潰、重開、再崩潰」的迴圈；使用者按「辨識此文件的文字」（`start_ocr`）才再試。
 - **卡住**：有頁面排著、`PAGE_MILLIS`（2 分鐘）加 90 秒都沒有任何結果，就停止這個 worker（文件在使用者的下一個請求重新開啟），狀態 `failed`。worker 說沒有任何頁面排著、我們卻以為有（佇列被丟掉）時，重新問一遍所有頁面。
 - 訂閱開檔頻道時，目前的進度也一併送出（`Ocr::snapshot`）。
-- **匯出 Markdown 時先辨識**（#855，`recognise_for_export`）：勾選「辨識掃描頁的文字」的匯出在自己的背景執行緒中，每頁先問 `OcrPage`，是掃描頁就等它辨識完（每 150 ms `OcrPoll`），設定是手動時也一樣；沒有語言時依設定載入。它 poll 到的結果都交給這個分頁的 `Session`（`Ocr::deliver`），下一步照常送 `ocrPage`、計數，所以不會吃掉 session 自己排的頁。`STALL` 時間內沒有任何結果，匯出就不再辨識之後的頁（不停止 worker，那是 session 的事）。細節見 [markdown-export.md](markdown-export.md#掃描頁)。
+- **匯出 Markdown 時先辨識**（#855，`recognise_for_export`）：勾選「辨識掃描頁的文字」的匯出在自己的背景執行緒中，每頁先問 `OcrPage`，是掃描頁就等它辨識完（每 150 ms `OcrPoll`），設定是手動時也一樣；沒有語言時依設定載入。它 poll 到的結果都交給這個分頁的 `Session`（`Ocr::deliver`），下一步照常送 `ocrPage`、計數，所以不會吃掉 session 自己排的頁。匯出期間這個分頁算是在辨識的文件之一（`Ocr::begin_export`），與各分頁共用 `MAX_ACTIVE`，每頁問 worker 前先等輪到（`export_may_read`）。`STALL` 時間內這份文件沒有任何一頁完成（`ocr_pages_finished`，誰取走的都算），匯出就不再辨識之後的頁（不停止 worker，那是 session 的事）。細節見 [markdown-export.md](markdown-export.md#掃描頁)。
 
 ### 命令與事件
 

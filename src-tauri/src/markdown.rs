@@ -23,6 +23,21 @@ pub struct MarkdownPage {
     pub truncated: bool,
 }
 
+impl MarkdownPage {
+    /// A scan the file says nothing was recognised in (ADR 0040, "掃描頁"): nothing was, or none
+    /// of the paragraphs recognised fits in what the worker sends. The export counts these.
+    pub fn is_unrecognised_scan(&self) -> bool {
+        match self.source {
+            PageBlockSource::Scan => true,
+            PageBlockSource::Recognised => !self
+                .blocks
+                .iter()
+                .any(|block| matches!(block, PageBlock::Text { .. })),
+            PageBlockSource::Text => false,
+        }
+    }
+}
+
 /// How much larger than the body text a block is to be a heading of level 1, 2 or 3; level 3
 /// must also be bold (ADR 0040, "寫法").
 const HEADING_1: f32 = 1.6;
@@ -74,7 +89,7 @@ pub fn markdown_file(pages: &[MarkdownPage], strings: &Strings) -> String {
             }
         }
         if !has_text {
-            parts.push(if page.source == PageBlockSource::Recognised {
+            parts.push(if page.is_unrecognised_scan() {
                 strings.markdown_scan_page(page.number)
             } else {
                 strings.markdown_no_text_page(page.number)
@@ -650,6 +665,14 @@ mod tests {
                 "(Page 4 is a scan; no text was recognised in it)".to_owned()
             )
         );
+
+        // The pages the file says nothing was recognised in are the ones the export counts.
+        let counted: Vec<bool> = pages
+            .iter()
+            .chain(&empty)
+            .map(MarkdownPage::is_unrecognised_scan)
+            .collect();
+        assert_eq!(counted, [false, true, false, true]);
     }
 
     #[test]
