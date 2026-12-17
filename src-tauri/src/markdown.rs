@@ -164,8 +164,9 @@ fn heading_level(
 
 /// `text`, one line of the document, as Markdown that reads as the text itself (ADR 0040, "文件的
 /// 字只會是文字"): every character Markdown, GFM or a common extension gives a meaning to has a
-/// backslash before it, wherever it is; at the start, so do what would start a list, a quote or
-/// a heading underline. A backslash before any ASCII punctuation shows only the character.
+/// backslash before it, wherever it is; at the start, so do what would start a list, a quote, a
+/// heading underline or a definition (which would make the block before it a term). A backslash
+/// before any ASCII punctuation shows only the character.
 pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + text.len() / 4);
     for c in text.chars() {
@@ -194,7 +195,7 @@ pub fn escape(text: &str) -> String {
     }
     // ASCII digits are a byte each, so their count is where they end.
     let digits = out.chars().take_while(|c| c.is_ascii_digit()).count();
-    if out.starts_with(['+', '-', '=']) {
+    if out.starts_with(['+', '-', '=', ':']) {
         out.insert(0, '\\');
     } else if digits > 0 && out[digits..].starts_with(['.', ')']) {
         out.insert(digits, '\\');
@@ -340,6 +341,8 @@ mod tests {
             "$x^2$ and $$y$$",
             "H~2~O and x^2^",
             "term\n: definition",
+            ": a definition of the block before",
+            ":: two colons",
             "back\\slash at the end\\",
             "a line break  ",
             "\\*not em\\*",
@@ -421,6 +424,40 @@ mod tests {
                 [("h2".to_owned(), word.clone())],
                 "{heading:?}"
             );
+            let two = format!("Before\n\n{paragraph}");
+            assert_eq!(
+                blocks(&two),
+                [
+                    ("p".to_owned(), "Before".to_owned()),
+                    ("p".to_owned(), word.clone())
+                ],
+                "{two:?}"
+            );
+        }
+    }
+
+    /// A block of the document is written after a paragraph, a heading and a list item: neither
+    /// becomes anything else for it (a term of a definition list, a heading underline, a table).
+    #[test]
+    fn a_block_never_changes_the_block_before_it() {
+        let before = [
+            ("Before".to_owned(), ("p", "Before")),
+            ("## Before".to_owned(), ("h2", "Before")),
+            ("- Before".to_owned(), ("li", "Before")),
+        ];
+        for word in hostile_words() {
+            let word = as_sent(&word);
+            for (markdown, (kind, text)) in &before {
+                let two = format!("{markdown}\n\n{}", escape(&word));
+                assert_eq!(
+                    blocks(&two),
+                    [
+                        (kind.to_string(), text.to_string()),
+                        ("p".to_owned(), word.clone())
+                    ],
+                    "{two:?}"
+                );
+            }
         }
     }
 
