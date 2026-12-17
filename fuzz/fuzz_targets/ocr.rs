@@ -111,7 +111,7 @@ fuzz_target!(|data: &[u8]| {
                 return;
             }
             let cancel = AtomicBool::new(false);
-            let lines = with_recogniser(|recogniser| {
+            let recognition = with_recogniser(|recogniser| {
                 recogniser.recognise(
                     &picture.grey,
                     picture.width,
@@ -121,8 +121,9 @@ fuzz_target!(|data: &[u8]| {
                     &cancel,
                 )
             });
-            if let Some(Ok(lines)) = lines {
-                let _ = ocr_worker::page_text(&lines, geometry);
+            if let Some(Ok(recognition)) = recognition {
+                let _ =
+                    ocr_worker::recognised_page(&recognition.lines, &recognition.starts, geometry);
             }
         }
         _ => {}
