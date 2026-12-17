@@ -66,6 +66,7 @@ sequenceDiagram
 - **直書行的字元外框**（#828）：在內附的 Tesseract 5.5.2（`OEM_LSTM_ONLY`）中，直書區塊（`TessPageIteratorOrientation` 回報 `WRITING_DIRECTION_TOP_TO_BOTTOM`）於 `PAGE_RES_IT::ReplaceCurrentWord` 建立 `box_word` 時留在旋轉後的內部座標，而 `PageIterator::BoundingBoxInternal` 對 `RIL_SYMBOL` 跳過 `re_rotation()`，導致負座標被截成 `left = right = 0`、`top..bottom` 帶出欄位的 x 範圍；相對地 `RIL_TEXTLINE` 有套用 `re_rotation()`，在頁面座標中正確。因此每一行先查 `TessPageIteratorOrientation`，橫書完全維持逐字外框；直書若逐字外框不可信（寬或高為 0、超出圖片或行框、或未由上往下遞增），改以該行的 `RIL_TEXTLINE` 外框維持欄位寬度並沿寫字方向由上往下均分給每個字（非中日韓字詞之間補空白）；若連 `RIL_TEXTLINE` 也缺失或退化，則略過該行而不輸出位置錯誤的字框。
 - **空白**：字詞之間補一個空白（寬度為字詞間的空隙）。Tesseract 把中日韓的文字切成「詞」，詞之間並沒有空隙；有中日韓字元的交界，空隙小於行高的四分之一就不補空白，所以「隱私優先的 PDF 閱讀器」不會變成「隱 私 優 先 的…」。
 - 辨識出的行交給與一般文字層相同的 `TextLayerBuilder`（清除控制字元與雙向文字控制、限制字數 `MAX_PAGE_TEXT_CHARS`），所以主行程用同一套 `validate` 檢查。
+- **區塊與段落**（#855）：每一行也以 `TessPageIteratorIsAtBeginningOf` 記下它是不是 `RIL_BLOCK` 或 `RIL_PARA` 的開頭（`LineStart`），與辨識出的字一起存在 `OcrPages`；匯出 Markdown 時以此分段（[markdown-export.md](markdown-export.md#掃描頁)）。被 `TextLayerBuilder` 丟掉的行把開頭交給下一行。
 
 ## 在獨立的執行緒中
 
@@ -86,6 +87,7 @@ sequenceDiagram
 - `OcrPoll` 回報完成的頁面時，用 MuPDF 的頁面查詢取得它**現在**的頁碼；頁面已經被刪除的結果直接丟掉。
 - **誰用它**：`GetPageText` 與 `SearchPage` 在頁面本身沒有文字時，用辨識出的文字（`PageText.recognised` 為真，畫面據此標示「此頁文字由 OCR 辨識，可能有誤」；搜尋的 `has_text` 也為真，所以不會說「沒有文字層」）。有文字的頁面一律用它自己的文字。辨識後沒有任何字元的頁面（例如一張漸層圖）維持沒有文字，也不標示為辨識的結果。
 - 搜尋的每個字元位置由文字行的外框與各字元的起點還原（`char_quads`）。
+- **匯出 Markdown**（#855）：`GetPageBlocks` 在頁面本身沒有文字時，把辨識出的行依區塊與段落的開頭接成文字區塊（`source: Recognised`）；有文字的頁面一律用它自己的文字。
 
 ## 語言資料
 
@@ -151,6 +153,7 @@ Tesseract 與 Leptonica 隨 `mupdf-sys` 建置，版本由 fork 的 `mupdf` =0.8
 - **狀態**（`OcrRun`）：`idle`（設定為手動，或還沒輪到）→ `running` → `done`；`stopped`（使用者停止）、`noLanguage`（沒有可用的語言，每 2 秒再找一次，因為可能剛匯入）、`failed`（語言資料被拒絕，或 worker 遺失／卡住）。**`stopped` 與 `failed` 不會自動再開始**：避免一份讓辨識崩潰的文件造成「崩潰、重開、再崩潰」的迴圈；使用者按「辨識此文件的文字」（`start_ocr`）才再試。
 - **卡住**：有頁面排著、`PAGE_MILLIS`（2 分鐘）加 90 秒都沒有任何結果，就停止這個 worker（文件在使用者的下一個請求重新開啟），狀態 `failed`。worker 說沒有任何頁面排著、我們卻以為有（佇列被丟掉）時，重新問一遍所有頁面。
 - 訂閱開檔頻道時，目前的進度也一併送出（`Ocr::snapshot`）。
+- **匯出 Markdown 時先辨識**（#855，`recognise_for_export`）：勾選「辨識掃描頁的文字」的匯出在自己的背景執行緒中，每頁先問 `OcrPage`，是掃描頁就等它辨識完（每 150 ms `OcrPoll`），設定是手動時也一樣；沒有語言時依設定載入。它 poll 到的結果都交給這個分頁的 `Session`（`Ocr::deliver`），下一步照常送 `ocrPage`、計數，所以不會吃掉 session 自己排的頁。`STALL` 時間內沒有任何結果，匯出就不再辨識之後的頁（不停止 worker，那是 session 的事）。細節見 [markdown-export.md](markdown-export.md#掃描頁)。
 
 ### 命令與事件
 

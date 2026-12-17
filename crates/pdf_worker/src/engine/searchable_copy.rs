@@ -630,7 +630,8 @@ mod tests {
                 OCR_TIME,
                 &AtomicBool::new(false),
             )
-            .expect("recognise");
+            .expect("recognise")
+            .lines;
         let text = page_text(&lines, geometry);
         let epoch = doc.ocr_epoch();
         doc.ocr_finish(key, epoch, Some(text.clone()));

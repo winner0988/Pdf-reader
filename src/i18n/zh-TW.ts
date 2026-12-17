@@ -1330,7 +1330,10 @@ export const strings = {
       "只匯出頁面上的文字（保留字型、大小、粗體、斜體與顏色）與圖片，依閱讀順序排成段落，每一頁一節；欄位、表格與圖片的位置不會保留，要原樣請存成 PDF。",
     markdown: "Markdown（.md，標題、段落與清單）",
     markdownNote:
-      "依閱讀順序把每一頁的文字寫成標題、段落與項目清單，圖片寫成「（圖片）」一行；表格、欄位與版面不會保留。文件裡的符號一律當成文字，不會變成連結、圖片或網頁程式碼。沒有文字層的頁面（例如掃描頁）會寫一行說明。",
+      "依閱讀順序把每一頁的文字寫成標題、段落與項目清單，圖片寫成「（圖片）」一行；表格、欄位與版面不會保留。文件裡的符號一律當成文字，不會變成連結、圖片或網頁程式碼。沒有文字的頁面會寫一行說明。",
+    recogniseScans: "辨識掃描頁的文字",
+    recogniseScansNote:
+      "掃描頁會先用 OCR 辨識（在這台電腦上，可能要一點時間），辨識出的字可能有誤，檔案中會註明。不勾選時，掃描頁只寫一行說明。",
     png: "頁面圖片（PNG，每頁一個檔案）",
     jpg: "頁面圖片（JPG，每頁一個檔案，檔案較小）",
     pdf: "PDF 檔案（選的頁面存成一個新檔案）",
@@ -1348,6 +1351,8 @@ export const strings = {
     stop: "停止",
     progress: (done: number, total: number) => `正在匯出…（${done}／${total} 頁）`,
     done: (pages: number) => `已匯出 ${pages} 頁。`,
+    doneWithScans: (pages: number, scans: number) =>
+      `已匯出 ${pages} 頁，其中 ${scans} 頁是掃描頁，沒有辨識出文字。`,
     splitDone: (files: number, pages: number) => `已將 ${pages} 頁存成 ${files} 個檔案。`,
     stopped: (pages: number) => `已停止，已匯出 ${pages} 頁。`,
     failed: "匯出失敗，請再試一次。",

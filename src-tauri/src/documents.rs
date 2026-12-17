@@ -39,9 +39,9 @@ use ipc_contract::validate::{
 };
 use ipc_contract::worker::{
     ExportedAnnotations, FontData, InsertedTextBox, InspectedFont, NewSignature, OcrFinished,
-    OcrOutcome, OcrPageState, PageBlock, ParsedXfdfAnnotation, ParsedXfdfOutcome, PasswordKey,
-    PreparedTextBoxModel, PreparedXfdfAnnotation, SourceTextBox, TextBoxModel, UnknownFile,
-    WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse,
+    OcrOutcome, OcrPageState, PageBlock, PageBlockSource, ParsedXfdfAnnotation, ParsedXfdfOutcome,
+    PasswordKey, PreparedTextBoxModel, PreparedXfdfAnnotation, SourceTextBox, TextBoxModel,
+    UnknownFile, WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse,
 };
 use worker_host::{HostConfig, HostError, MAX_DOCUMENT_BYTES, WorkerHost};
 
@@ -2308,12 +2308,13 @@ impl Documents {
     }
 
     /// The blocks of one page for a Markdown export (ADR 0040, #855), as the worker reported them
-    /// (checked by the worker host), and whether some were left out.
+    /// (checked by the worker host): where they come from, the blocks, and whether some were left
+    /// out.
     pub fn page_blocks(
         &self,
         doc: DocumentId,
         page_index: u32,
-    ) -> Result<(Vec<PageBlock>, bool), IpcError> {
+    ) -> Result<(PageBlockSource, Vec<PageBlock>, bool), IpcError> {
         self.with_document(doc, |document| {
             let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
             check_page_index(page_index, page_count).map_err(invalid_argument)?;
@@ -2325,10 +2326,11 @@ impl Documents {
             match response {
                 WorkerResponse::PageBlocks {
                     page_index: answered,
+                    source,
                     blocks,
                     truncated,
                     ..
-                } if answered == page_index => Ok((blocks, truncated)),
+                } if answered == page_index => Ok((source, blocks, truncated)),
                 _ => Err(unexpected_on(document, "GetPageBlocks")),
             }
         })
@@ -4909,6 +4911,17 @@ fn document_info(
 }
 
 impl Documents {
+    /// Runs `work` on the open document `doc` as recognising uses it (B2-10), holding the
+    /// document's lock only while `work` lasts: for a Markdown export that has its scans
+    /// recognised first (ADR 0040, #855). A lost worker is never replaced by this.
+    pub fn with_ocr_link<T>(
+        &self,
+        doc: DocumentId,
+        work: impl FnOnce(&mut dyn OcrLink) -> Result<T, IpcError>,
+    ) -> Result<T, IpcError> {
+        self.with_document(doc, |document| work(&mut Link { document }))
+    }
+
     /// The tab whose document the page knows as `doc` (B2-10).
     pub fn tab_of(&self, doc: DocumentId) -> Option<TabId> {
         let tabs = self.lock().tabs.clone();

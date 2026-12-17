@@ -27,10 +27,10 @@ use ipc_contract::types::{
 use ipc_contract::worker::{
     CreateSource, EditableLineCheck, FileHandle, FontData, InsertedTextBox, ModelGlyph,
     NewSignature, OcrFinished, OcrOutcome, OcrPageState, OpenedDocument, PageBlock,
-    PageNumberParts, ParsedXfdf, ParsedXfdfAnnotation, ParsedXfdfOutcome, PasswordKey,
-    PreparedTextBoxModel, PreparedXfdfAnnotation, Raster, SigningTime, SourceTextBox, TextBoxModel,
-    VisibleSignature, WorkerAttachment, WorkerDocumentProperties, WorkerEdit, WorkerError,
-    WorkerErrorCode, WorkerPageMarks, WorkerRequest, WorkerResponse, WorkerWatermark,
+    PageBlockSource, PageNumberParts, ParsedXfdf, ParsedXfdfAnnotation, ParsedXfdfOutcome,
+    PasswordKey, PreparedTextBoxModel, PreparedXfdfAnnotation, Raster, SigningTime, SourceTextBox,
+    TextBoxModel, VisibleSignature, WorkerAttachment, WorkerDocumentProperties, WorkerEdit,
+    WorkerError, WorkerErrorCode, WorkerPageMarks, WorkerRequest, WorkerResponse, WorkerWatermark,
 };
 
 /// The words of a text box, as a worker would prepare them (a small one).
@@ -1167,6 +1167,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         WorkerResponse::PageBlocks {
             request,
             page_index: 0,
+            source: PageBlockSource::Text,
             blocks: vec![
                 PageBlock::Text {
                     bounds: Rect {
@@ -1190,6 +1191,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 },
             ],
+            truncated: false,
+        },
+        WorkerResponse::PageBlocks {
+            request,
+            page_index: 1,
+            source: PageBlockSource::Recognised,
+            blocks: vec![PageBlock::Text {
+                bounds: Rect {
+                    x0: 50.0,
+                    y0: 150.0,
+                    x1: 290.0,
+                    y1: 200.0,
+                },
+                text: "PRIVACY FIRST <b>".to_owned(),
+                lines: 2,
+                size: 24.5,
+                size_chars: 15,
+                bold: false,
+            }],
+            truncated: false,
+        },
+        WorkerResponse::PageBlocks {
+            request,
+            page_index: 2,
+            source: PageBlockSource::Scan,
+            blocks: Vec::new(),
             truncated: false,
         },
     ];

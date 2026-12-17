@@ -1076,7 +1076,9 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | export.docx | Word 文件（.docx，文字與圖片，不保留版面） |
 | export.docxNote | 只匯出頁面上的文字（保留字型、大小、粗體、斜體與顏色）與圖片，依閱讀順序排成段落，每一頁一節；欄位、表格與圖片的位置不會保留，要原樣請存成 PDF。 |
 | export.markdown | Markdown（.md，標題、段落與清單） |
-| export.markdownNote | 依閱讀順序把每一頁的文字寫成標題、段落與項目清單，圖片寫成「（圖片）」一行；表格、欄位與版面不會保留。文件裡的符號一律當成文字，不會變成連結、圖片或網頁程式碼。沒有文字層的頁面（例如掃描頁）會寫一行說明。 |
+| export.markdownNote | 依閱讀順序把每一頁的文字寫成標題、段落與項目清單，圖片寫成「（圖片）」一行；表格、欄位與版面不會保留。文件裡的符號一律當成文字，不會變成連結、圖片或網頁程式碼。沒有文字的頁面會寫一行說明。 |
+| export.recogniseScans | 辨識掃描頁的文字（核取方塊，只在選 Markdown 時出現；預設勾選，除非 OCR 已檢查過每一頁而且沒有掃描頁） |
+| export.recogniseScansNote | 掃描頁會先用 OCR 辨識（在這台電腦上，可能要一點時間），辨識出的字可能有誤，檔案中會註明。不勾選時，掃描頁只寫一行說明。 |
 | export.png | 頁面圖片（PNG，每頁一個檔案） |
 | export.jpg | 頁面圖片（JPG，每頁一個檔案，檔案較小） |
 | export.pdf | PDF 檔案（選的頁面存成一個新檔案） |
@@ -1094,6 +1096,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | export.stop | 停止 |
 | export.progress | 正在匯出…（<n>／<N> 頁） |
 | export.done | 已匯出 <N> 頁。 |
+| export.doneWithScans | 已匯出 <N> 頁，其中 <n> 頁是掃描頁，沒有辨識出文字。 |
 | export.splitDone | 已將 <N> 頁存成 <K> 個檔案。 |
 | export.stopped | 已停止，已匯出 <n> 頁。 |
 | export.failed | 匯出失敗，請再試一次。 |
@@ -1101,6 +1104,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | EXPORT_DOCX_DIALOG_TITLE／DOCX_FILTER_NAME（主行程） | 匯出 Word 文件／Word 文件（.docx） |
 | EXPORT_MARKDOWN_DIALOG_TITLE／MARKDOWN_FILTER_NAME（主行程） | 匯出 Markdown／Markdown 文件（.md） |
 | MARKDOWN_PICTURE、MARKDOWN_NO_TEXT_PAGE、MARKDOWN_PAGE_COMMENT、MARKDOWN_PAGE_TRUNCATED（主行程，寫進 .md） | （圖片）／（第 <n> 頁沒有文字層）／`<!-- 第 <n> 頁 -->`／（這一頁的文字太多，其餘沒有匯出。） |
+| MARKDOWN_SCAN_PAGE、MARKDOWN_RECOGNISED_PAGE_COMMENT（主行程，寫進 .md） | （第 <n> 頁是掃描頁，沒有辨識出文字）／`<!-- 第 <n> 頁：OCR 辨識，可能有誤 -->` |
 | TEXT_FILTER_NAME（主行程） | 純文字檔 |
 | EXPORT_IMAGES_DIALOG_TITLE（主行程） | 選擇匯出頁面圖片的資料夾 |
 | SPLIT_DIALOG_TITLE（主行程） | 將選取的頁面另存為新檔 |

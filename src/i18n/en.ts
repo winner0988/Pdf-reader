@@ -1317,7 +1317,10 @@ export const strings: Strings = {
       "Exports page text (preserving font, size, bold, italic, and color) and images in reading order as sections per page; columns, tables, and exact coordinates are not preserved. To preserve exact layout, save as PDF.",
     markdown: "Markdown (.md, headings, paragraphs and lists)",
     markdownNote:
-      "Writes each page's text in reading order as headings, paragraphs and bulleted lists, and each picture as a \"(Picture)\" line; tables, columns and layout are not kept. Symbols in the document stay plain text and never become links, pictures or web code. A page without a text layer (a scanned page, say) gets a line saying so.",
+      "Writes each page's text in reading order as headings, paragraphs and bulleted lists, and each picture as a \"(Picture)\" line; tables, columns and layout are not kept. Symbols in the document stay plain text and never become links, pictures or web code. A page without text gets a line saying so.",
+    recogniseScans: "Recognise the text of scanned pages",
+    recogniseScansNote:
+      "Scanned pages are recognised first with OCR (on this computer; it may take a while). The recognised text may be wrong, and the file says so. Unchecked, a scanned page gets only a line saying so.",
     png: "Page images (PNG, one file per page)",
     jpg: "Page images (JPG, smaller files, one per page)",
     pdf: "PDF document (save selected pages as a new file)",
@@ -1335,6 +1338,10 @@ export const strings: Strings = {
     stop: "Stop",
     progress: (done: number, total: number) => `Exporting… (${done} / ${total} pages)`,
     done: (pages: number) => (pages === 1 ? "Exported 1 page." : `Exported ${pages} pages.`),
+    doneWithScans: (pages: number, scans: number) =>
+      `Exported ${pages === 1 ? "1 page" : `${pages} pages`}; ${
+        scans === 1 ? "1 of them is a scanned page" : `${scans} of them are scanned pages`
+      } with no recognised text.`,
     splitDone: (files: number, pages: number) =>
       `Saved ${pages === 1 ? "1 page" : `${pages} pages`} into ${files === 1 ? "1 file" : `${files} files`}.`,
     stopped: (pages: number) => `Stopped. Exported ${pages === 1 ? "1 page" : `${pages} pages`}.`,

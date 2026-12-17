@@ -13,6 +13,7 @@
 //! language.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -117,6 +118,9 @@ pub struct Session {
     retry_at: Option<Instant>,
     /// What the page was last told.
     sent: Option<OcrProgress>,
+    /// Pages someone else polled from the worker (a Markdown export, ADR 0040), to be taken at
+    /// the next step as if this session had polled them.
+    delivered: Vec<OcrFinished>,
 }
 
 impl Session {
@@ -142,6 +146,7 @@ impl Session {
             failed: 0,
             retry_at: None,
             sent: None,
+            delivered: Vec::new(),
         }
     }
 
@@ -180,7 +185,15 @@ impl Session {
 
     /// A session that has nothing to do until the user does something.
     pub fn is_dormant(&self) -> bool {
-        matches!(self.run, OcrRun::Stopped | OcrRun::Failed) && !self.needs_stop
+        matches!(self.run, OcrRun::Stopped | OcrRun::Failed)
+            && !self.needs_stop
+            && self.delivered.is_empty()
+    }
+
+    /// Pages another poll of the worker took: the page is told about them at the next step, and
+    /// those this session queued are counted, as if it had polled them itself.
+    pub fn deliver(&mut self, finished: Vec<OcrFinished>) {
+        self.delivered.extend(finished);
     }
 
     /// Whether it has pages to ask the worker about, so that it counts as one of the documents
@@ -270,6 +283,15 @@ impl Session {
     ) {
         if link.is_lost() {
             return;
+        }
+        if !self.delivered.is_empty() {
+            let delivered = std::mem::take(&mut self.delivered);
+            self.quiet_polls = 0;
+            self.busy_since = Some(ctx.now);
+            self.take_finished(tab, link, delivered, events);
+            if self.queued.is_empty() {
+                self.busy_since = None;
+            }
         }
         if self.needs_stop {
             self.needs_stop = false;
@@ -383,7 +405,6 @@ impl Session {
         now: Instant,
         events: &mut Vec<OpenEvent>,
     ) {
-        let (doc, worker) = (link.frontend_doc(), link.worker_doc());
         let (finished, waiting) = match link.poll() {
             Ok(polled) => polled,
             Err(error) => {
@@ -400,6 +421,32 @@ impl Session {
             self.quiet_polls = 0;
             self.busy_since = Some(now);
         }
+        self.take_finished(tab, link, finished, events);
+        if self.queued.is_empty() {
+            self.busy_since = None;
+        } else if waiting == 0 && self.quiet_polls >= 3 {
+            // The worker has nothing for us (its queue was dropped): ask about every page again.
+            self.reset_walk(link.page_count());
+        } else if self
+            .busy_since
+            .is_some_and(|since| now.duration_since(since) > STALL)
+        {
+            link.give_up();
+            self.queued.clear();
+            self.run = OcrRun::Failed;
+        }
+    }
+
+    /// The page is told about each page in `finished` that is of the document's worker, and
+    /// those this session queued are counted.
+    fn take_finished(
+        &mut self,
+        tab: TabId,
+        link: &dyn OcrLink,
+        finished: Vec<OcrFinished>,
+        events: &mut Vec<OpenEvent>,
+    ) {
+        let (doc, worker) = (link.frontend_doc(), link.worker_doc());
         for page in finished {
             if page.doc != worker {
                 continue;
@@ -415,19 +462,6 @@ impl Session {
                     OcrOutcome::TimedOut | OcrOutcome::Failed => self.failed += 1,
                 }
             }
-        }
-        if self.queued.is_empty() {
-            self.busy_since = None;
-        } else if waiting == 0 && self.quiet_polls >= 3 {
-            // The worker has nothing for us (its queue was dropped): ask about every page again.
-            self.reset_walk(link.page_count());
-        } else if self
-            .busy_since
-            .is_some_and(|since| now.duration_since(since) > STALL)
-        {
-            link.give_up();
-            self.queued.clear();
-            self.run = OcrRun::Failed;
         }
     }
 
@@ -486,6 +520,123 @@ impl Session {
     }
 }
 
+/// What a Markdown export asks of its document's worker to have a page recognised first (ADR
+/// 0040, #855): the same requests as a session, one at a time, each holding the document only
+/// while it lasts. What a poll takes goes on to the tab's session ([`Ocr::deliver`]), so the page
+/// and the counts hear of it as if the session had polled.
+pub trait ExportLink {
+    fn check_page(&mut self, page_index: u32) -> Result<OcrPageState, IpcError>;
+    fn load_language(&mut self, language: &str, data: Vec<u8>) -> Result<(), IpcError>;
+    /// Polls the worker: how many pages it finished since the last poll, by anyone's request,
+    /// and how many are waiting or being read.
+    fn poll(&mut self) -> Result<(usize, u32), IpcError>;
+}
+
+/// How long an export waits for a page, and how often it asks.
+#[derive(Debug, Clone, Copy)]
+pub struct ExportWaitTimes {
+    /// No page finished in this long: the worker is taken to be stuck (as [`STALL`]).
+    pub stall: Duration,
+    pub poll_interval: Duration,
+}
+
+impl Default for ExportWaitTimes {
+    fn default() -> Self {
+        Self {
+            stall: STALL,
+            poll_interval: TICK,
+        }
+    }
+}
+
+/// How waiting for a page to be recognised for an export ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportWait {
+    /// The worker knows all it will about the page: no scan, recognised, or failed or too long.
+    Settled,
+    /// No language to read it in: none is installed, or its data cannot be read.
+    NoLanguage,
+    /// Nothing finished in [`ExportWaitTimes::stall`]: the export stops waiting for pages.
+    Stalled,
+}
+
+/// Has page `page_index` recognised now if it is a scan that has not been (ADR 0040): queues it
+/// (loading the language the settings or the app choose, as a session does, if the worker has
+/// none) and waits until the worker knows what it is, polling. The page goes to the back of the
+/// worker's queue: at most [`ipc_contract::limits::MAX_OCR_QUEUE`] pages are ahead of it. A page
+/// that cannot even be looked at is as one that failed. `stop` set ends it with `Cancelled`;
+/// what is queued is read and kept all the same.
+pub fn recognise_for_export(
+    link: &mut dyn ExportLink,
+    languages: &Languages,
+    preferred_language: Option<&str>,
+    page_index: u32,
+    stop: &AtomicBool,
+    times: ExportWaitTimes,
+) -> Result<ExportWait, IpcError> {
+    let check = |link: &mut dyn ExportLink| match link.check_page(page_index) {
+        Ok(state) => Ok(Some(state)),
+        Err(error) if worker_lost(&error) => Err(error),
+        Err(_) => Ok(None),
+    };
+    let Some(mut state) = check(link)? else {
+        return Ok(ExportWait::Settled);
+    };
+    if state == OcrPageState::NoLanguage {
+        let Some(code) = languages.choose(preferred_language) else {
+            return Ok(ExportWait::NoLanguage);
+        };
+        let Ok(data) = languages.read(&code) else {
+            return Ok(ExportWait::NoLanguage);
+        };
+        // Data the worker refuses is as good as none; a lost worker ends the export.
+        match link.load_language(&code, data) {
+            Ok(()) => {}
+            Err(error) if worker_lost(&error) => return Err(error),
+            Err(_) => return Ok(ExportWait::NoLanguage),
+        }
+        let Some(again) = check(link)? else {
+            return Ok(ExportWait::Settled);
+        };
+        state = again;
+    }
+    let mut progress_at = Instant::now();
+    loop {
+        match state {
+            OcrPageState::NotScan | OcrPageState::Recognised | OcrPageState::Failed => {
+                return Ok(ExportWait::Settled);
+            }
+            OcrPageState::NoLanguage => return Ok(ExportWait::NoLanguage),
+            OcrPageState::Queued | OcrPageState::Full => {}
+        }
+        if stop.load(Ordering::SeqCst) {
+            return Err(IpcError {
+                code: ErrorCode::Cancelled,
+                message: "cancelled".to_owned(),
+            });
+        }
+        if progress_at.elapsed() > times.stall {
+            return Ok(ExportWait::Stalled);
+        }
+        let finished = match link.poll() {
+            Ok((finished, _)) => finished,
+            Err(error) if worker_lost(&error) => return Err(error),
+            // Not knowing what was finished, it cannot wait for anything.
+            Err(_) => return Ok(ExportWait::Stalled),
+        };
+        if finished > 0 {
+            progress_at = Instant::now();
+        }
+        if !times.poll_interval.is_zero() {
+            std::thread::sleep(times.poll_interval);
+        }
+        let Some(next) = check(link)? else {
+            return Ok(ExportWait::Settled);
+        };
+        state = next;
+    }
+}
+
 /// The tabs, and a way into their documents: what [`Ocr`] steps over.
 pub trait Tabs {
     /// Every tab; the one the window shows first, so that it is read first.
@@ -533,6 +684,16 @@ impl Ocr {
     /// The user stops it.
     pub fn stop_tab(&self, tab: TabId) {
         lock(&self.session(tab)).stop();
+        self.wake();
+    }
+
+    /// Pages of `tab`'s document that a Markdown export polled from the worker (ADR 0040): the
+    /// tab's session takes them at its next step, so the page hears of them as ever.
+    pub fn deliver(&self, tab: TabId, finished: Vec<OcrFinished>) {
+        if finished.is_empty() {
+            return;
+        }
+        lock(&self.session(tab)).deliver(finished);
         self.wake();
     }
 
@@ -1146,6 +1307,228 @@ mod tests {
             "the page is told, though it was not one of ours"
         );
         assert_eq!(rig.progress().validate(), Ok(()));
+    }
+
+    #[test]
+    fn pages_another_poll_took_are_told_and_counted_as_if_the_session_had_polled_them() {
+        let mut rig = Rig::new("delivered", &["eng"]);
+        let mut link = Fake::new(5).scans(&[1, 3]);
+        rig.walk(&mut link);
+        assert_eq!(rig.progress().scans, 2);
+        // A Markdown export polled the worker and took page 3.
+        link.waiting -= 1;
+        link.queued -= 1;
+        rig.session.deliver(vec![OcrFinished {
+            doc: link.worker,
+            page_index: 3,
+            outcome: OcrOutcome::Recognised { chars: 9 },
+        }]);
+        rig.step(&mut link);
+        assert_eq!(rig.pages_told(), [3]);
+        assert_eq!(rig.progress().recognised, 1);
+        assert!(rig.session.delivered.is_empty());
+        // A stopped session still tells the page of what was delivered; others' are not counted.
+        rig.session.stop();
+        rig.step(&mut link);
+        assert!(rig.session.is_dormant());
+        rig.session.deliver(vec![
+            OcrFinished {
+                doc: link.worker,
+                page_index: 1,
+                outcome: OcrOutcome::Failed,
+            },
+            OcrFinished {
+                doc: DocumentId(99),
+                page_index: 2,
+                outcome: OcrOutcome::Recognised { chars: 1 },
+            },
+        ]);
+        assert!(!rig.session.is_dormant());
+        rig.step(&mut link);
+        assert_eq!(rig.pages_told(), [3, 1]);
+        assert!(rig.session.is_dormant());
+    }
+
+    /// A document's worker as a Markdown export sees it: what `check_page` says, in turn (the last
+    /// answer stays), and what was asked of it.
+    struct ExportFake {
+        answers: Vec<Result<OcrPageState, IpcError>>,
+        asked: u32,
+        loaded: Vec<String>,
+        polls: u32,
+        /// How many pages each poll says finished.
+        finished_per_poll: usize,
+        load_error: Option<IpcError>,
+        poll_error: Option<IpcError>,
+    }
+
+    impl ExportFake {
+        fn new(answers: &[OcrPageState]) -> Self {
+            Self {
+                answers: answers.iter().map(|&answer| Ok(answer)).collect(),
+                asked: 0,
+                loaded: Vec::new(),
+                polls: 0,
+                finished_per_poll: 0,
+                load_error: None,
+                poll_error: None,
+            }
+        }
+    }
+
+    impl ExportLink for ExportFake {
+        fn check_page(&mut self, page_index: u32) -> Result<OcrPageState, IpcError> {
+            assert_eq!(page_index, 4);
+            let at = (self.asked as usize).min(self.answers.len() - 1);
+            self.asked += 1;
+            self.answers[at].clone()
+        }
+        fn load_language(&mut self, language: &str, _data: Vec<u8>) -> Result<(), IpcError> {
+            if let Some(error) = &self.load_error {
+                return Err(error.clone());
+            }
+            self.loaded.push(language.to_owned());
+            Ok(())
+        }
+        fn poll(&mut self) -> Result<(usize, u32), IpcError> {
+            self.polls += 1;
+            if let Some(error) = &self.poll_error {
+                return Err(error.clone());
+            }
+            Ok((self.finished_per_poll, 1))
+        }
+    }
+
+    const QUICK: ExportWaitTimes = ExportWaitTimes {
+        stall: Duration::from_secs(600),
+        poll_interval: Duration::ZERO,
+    };
+
+    fn wait_for(
+        link: &mut ExportFake,
+        languages: &Languages,
+        stop: bool,
+        times: ExportWaitTimes,
+    ) -> Result<ExportWait, IpcError> {
+        recognise_for_export(link, languages, None, 4, &AtomicBool::new(stop), times)
+    }
+
+    #[test]
+    fn an_export_waits_for_its_page_polling_and_loads_a_language_if_the_worker_has_none() {
+        use OcrPageState::{Full, NoLanguage, NotScan, Queued, Recognised};
+        let (installed, dir) = languages("export-wait", &["eng"]);
+        let mut link = ExportFake::new(&[Queued, Queued, Recognised]);
+        assert_eq!(
+            wait_for(&mut link, &installed, false, QUICK),
+            Ok(ExportWait::Settled)
+        );
+        assert_eq!((link.asked, link.polls), (3, 2));
+        assert!(link.loaded.is_empty());
+
+        let mut link = ExportFake::new(&[NoLanguage, Full, Queued, Recognised]);
+        assert_eq!(
+            wait_for(&mut link, &installed, false, QUICK),
+            Ok(ExportWait::Settled)
+        );
+        assert_eq!(link.loaded, ["eng"]);
+        assert_eq!((link.asked, link.polls), (4, 2));
+
+        // What the worker already knows needs no wait.
+        for known in [NotScan, Recognised, OcrPageState::Failed] {
+            let mut link = ExportFake::new(&[known]);
+            assert_eq!(
+                wait_for(&mut link, &installed, false, QUICK),
+                Ok(ExportWait::Settled)
+            );
+            assert_eq!((link.asked, link.polls), (1, 0));
+        }
+        let _ = fs::remove_dir_all(dir);
+
+        // No language installed: nothing to read it in.
+        let (none, dir) = languages("export-no-language", &[]);
+        let mut link = ExportFake::new(&[NoLanguage]);
+        assert_eq!(
+            wait_for(&mut link, &none, false, QUICK),
+            Ok(ExportWait::NoLanguage)
+        );
+        assert!(link.loaded.is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_export_stops_when_cancelled_and_gives_up_on_a_worker_that_finishes_nothing() {
+        let (languages, dir) = languages("export-stop", &["eng"]);
+        let mut link = ExportFake::new(&[OcrPageState::Queued]);
+        let stopped = wait_for(&mut link, &languages, true, QUICK);
+        assert_eq!(
+            stopped.map_err(|error| error.code),
+            Err(ErrorCode::Cancelled)
+        );
+
+        let stuck = ExportWaitTimes {
+            stall: Duration::from_millis(30),
+            poll_interval: Duration::from_millis(5),
+        };
+        let mut link = ExportFake::new(&[OcrPageState::Queued]);
+        assert_eq!(
+            wait_for(&mut link, &languages, false, stuck),
+            Ok(ExportWait::Stalled)
+        );
+        assert!(link.polls > 1);
+        // Pages finishing, though not this one, are no stall.
+        let mut answers = vec![OcrPageState::Queued; 12];
+        answers.push(OcrPageState::Recognised);
+        let mut link = ExportFake::new(&answers);
+        link.finished_per_poll = 1;
+        assert_eq!(
+            wait_for(&mut link, &languages, false, stuck),
+            Ok(ExportWait::Settled)
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_page_an_export_cannot_look_at_is_as_one_that_failed_but_a_lost_worker_ends_it() {
+        let (languages, dir) = languages("export-errors", &["eng"]);
+        let mut link = ExportFake::new(&[]);
+        link.answers = vec![Err(error(ErrorCode::Corrupted))];
+        assert_eq!(
+            wait_for(&mut link, &languages, false, QUICK),
+            Ok(ExportWait::Settled)
+        );
+        link.answers = vec![Err(error(ErrorCode::WorkerCrashed))];
+        let lost = wait_for(&mut link, &languages, false, QUICK);
+        assert_eq!(
+            lost.map_err(|error| error.code),
+            Err(ErrorCode::WorkerCrashed)
+        );
+
+        // Language data the worker refuses: no language. A poll that fails: no more waiting.
+        let mut link = ExportFake::new(&[OcrPageState::NoLanguage]);
+        link.load_error = Some(error(ErrorCode::InvalidArgument));
+        assert_eq!(
+            wait_for(&mut link, &languages, false, QUICK),
+            Ok(ExportWait::NoLanguage)
+        );
+        link.load_error = Some(error(ErrorCode::WorkerCrashed));
+        let lost = wait_for(&mut link, &languages, false, QUICK);
+        assert_eq!(
+            lost.map_err(|error| error.code),
+            Err(ErrorCode::WorkerCrashed)
+        );
+        let mut link = ExportFake::new(&[OcrPageState::Queued]);
+        link.poll_error = Some(error(ErrorCode::Internal));
+        assert_eq!(
+            wait_for(&mut link, &languages, false, QUICK),
+            Ok(ExportWait::Stalled)
+        );
+        link.poll_error = Some(error(ErrorCode::WorkerTimeout));
+        let lost = wait_for(&mut link, &languages, false, QUICK);
+        assert_eq!(
+            lost.map_err(|error| error.code),
+            Err(ErrorCode::WorkerTimeout)
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 
     /// Tabs with a fake document each, stepped by `Ocr::tick`.
