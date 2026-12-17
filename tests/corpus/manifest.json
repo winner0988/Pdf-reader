@@ -1393,6 +1393,50 @@
       "sha256": "1e60d0ca1894596bbf0df6b443aee789d8d4abc85a98de4955480fb1bef85681"
     },
     {
+      "path": "malformed/form-kids-parent-cycle.pdf",
+      "category": "malformed",
+      "purpose": "AcroForm where /Kids and /Parent form a cycle (B7-05, #687, ADR 0030).",
+      "expected": "Opens (1 page); form field edits reject the cycle without hanging or panicking.",
+      "pages": 1,
+      "findings": [],
+      "text": [],
+      "bytes": 1054,
+      "sha256": "701388c48a32e92108c874286627cbfae4096ef08595334ceed4f11777d3beb6"
+    },
+    {
+      "path": "malformed/form-fields-not-array.pdf",
+      "category": "malformed",
+      "purpose": "AcroForm whose /Fields entry is an integer instead of an array (B7-05, #687, ADR 0030).",
+      "expected": "Opens (1 page); form field edits reject cleanly without modifying the document.",
+      "pages": 1,
+      "findings": [],
+      "text": [],
+      "bytes": 951,
+      "sha256": "3bdf97b153d8fc367239e44612965fee48a9d5d0aec489b9b79101ce100b9f48"
+    },
+    {
+      "path": "malformed/form-orphan-widget.pdf",
+      "category": "malformed",
+      "purpose": "Widget annotation on page /Annots that is missing from /AcroForm /Fields (B7-05, #687, ADR 0030).",
+      "expected": "Opens (1 page); form field edits handle or reject the orphan widget safely.",
+      "pages": 1,
+      "findings": [],
+      "text": [],
+      "bytes": 976,
+      "sha256": "f9bcdec750ace90c9952550ed015ede2b1c0f47f2db62f4c4c38778c23690ca8"
+    },
+    {
+      "path": "malformed/form-dotted-and-duplicate-names.pdf",
+      "category": "malformed",
+      "purpose": "AcroForm with dotted (/T containing '.') and duplicate field names (B7-05, #687, ADR 0030).",
+      "expected": "Opens (1 page); adding duplicate names is rejected and existing fields do not panic.",
+      "pages": 1,
+      "findings": [],
+      "text": [],
+      "bytes": 1323,
+      "sha256": "bfd7c35daa2524eea993b01d75f0f24349010dcf23ae3755051b5f620965bed9"
+    },
+    {
       "path": "malformed/not-a-pdf.pdf",
       "category": "malformed",
       "purpose": "Text file named .pdf.",

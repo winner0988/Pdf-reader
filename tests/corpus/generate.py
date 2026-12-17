@@ -2562,6 +2562,80 @@ def malformed_tiling_pattern_blend() -> bytes:
                                "/ExtGState << /G << /BM /Multiply >> >> ")
 
 
+def malformed_form_kids_parent_cycle() -> bytes:
+    """AcroForm where /Kids and /Parent form a cycle (B7-05, #687, ADR 0030)."""
+    doc = Document("form-kids-parent-cycle")
+    doc.reserve_pages(1)
+    page = doc.page_nums[0]
+    parent = doc.pdf.reserve()
+    child = doc.pdf.reserve()
+    doc.pdf.set(
+        parent,
+        f"<< /FT /Tx /T (CycleParent) /Kids [{child} 0 R] /Parent {child} 0 R >>",
+    )
+    doc.pdf.set(
+        child,
+        f"<< /Type /Annot /Subtype /Widget /Rect [72 650 240 674] /F 4 /P {page} 0 R"
+        f" /Parent {parent} 0 R /Kids [{parent} 0 R] >>",
+    )
+    doc.set_page(0, Page(lines=[(72, 740, 14, "Cyclic form field hierarchy")], annots=[child]))
+    acro = doc.pdf.add(f"<< /Fields [{parent} 0 R] /DA (/Helv 12 Tf 0 g) >>")
+    doc.catalog_extra = f" /AcroForm {acro} 0 R"
+    return doc.build()
+
+
+def malformed_form_fields_not_array() -> bytes:
+    """AcroForm whose /Fields entry is an integer instead of an array (B7-05, #687, ADR 0030)."""
+    doc = Document("form-fields-not-array")
+    doc.reserve_pages(1)
+    page = doc.page_nums[0]
+    widget = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Loose) /Rect [72 650 240 674] /F 4 /P {page} 0 R >>"
+    )
+    doc.set_page(0, Page(lines=[(72, 740, 14, "AcroForm /Fields is not an array")], annots=[widget]))
+    acro = doc.pdf.add("<< /Fields 42 /DA (/Helv 12 Tf 0 g) >>")
+    doc.catalog_extra = f" /AcroForm {acro} 0 R"
+    return doc.build()
+
+
+def malformed_form_orphan_widget() -> bytes:
+    """Widget annotation on a page that is not listed in /AcroForm /Fields (B7-05, #687, ADR 0030)."""
+    doc = Document("form-orphan-widget")
+    doc.reserve_pages(1)
+    page = doc.page_nums[0]
+    orphan = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Tx /T (OrphanField) /Rect [72 650 240 674]"
+        f" /F 4 /P {page} 0 R /DA (/Helv 12 Tf 0 g) >>"
+    )
+    doc.set_page(0, Page(lines=[(72, 740, 14, "Orphan widget outside /Fields")], annots=[orphan]))
+    acro = doc.pdf.add("<< /Fields [] /DA (/Helv 12 Tf 0 g) >>")
+    doc.catalog_extra = f" /AcroForm {acro} 0 R"
+    return doc.build()
+
+
+def malformed_form_dotted_and_duplicate_names() -> bytes:
+    """AcroForm containing field names with '.' and duplicate names (B7-05, #687, ADR 0030)."""
+    doc = Document("form-dotted-and-duplicate-names")
+    doc.reserve_pages(1)
+    page = doc.page_nums[0]
+    w1 = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Tx /T (bad.dotted) /Rect [72 650 240 674]"
+        f" /F 4 /P {page} 0 R /DA (/Helv 12 Tf 0 g) >>"
+    )
+    w2 = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Tx /T (DuplicateName) /Rect [72 610 240 634]"
+        f" /F 4 /P {page} 0 R /DA (/Helv 12 Tf 0 g) >>"
+    )
+    w3 = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Tx /T (DuplicateName) /Rect [72 570 240 594]"
+        f" /F 4 /P {page} 0 R /DA (/Helv 12 Tf 0 g) >>"
+    )
+    doc.set_page(0, Page(lines=[(72, 740, 14, "Dotted and duplicate field names")], annots=[w1, w2, w3]))
+    acro = doc.pdf.add(f"<< /Fields [{w1} 0 R {w2} 0 R {w3} 0 R] /DA (/Helv 12 Tf 0 g) >>")
+    doc.catalog_extra = f" /AcroForm {acro} 0 R"
+    return doc.build()
+
+
 # --------------------------------------------------------------------------- on demand
 
 
@@ -4147,6 +4221,18 @@ SAMPLES = [
            "runs its content once per repeat (#550).",
            "Opens (1 page); rendering fails at once with limit exceeded instead of running into the render "
            "timeout; the worker stays running.", 1),
+    Sample("malformed/form-kids-parent-cycle.pdf", malformed_form_kids_parent_cycle,
+           "AcroForm where /Kids and /Parent form a cycle (B7-05, #687, ADR 0030).",
+           "Opens (1 page); form field edits reject the cycle without hanging or panicking.", 1),
+    Sample("malformed/form-fields-not-array.pdf", malformed_form_fields_not_array,
+           "AcroForm whose /Fields entry is an integer instead of an array (B7-05, #687, ADR 0030).",
+           "Opens (1 page); form field edits reject cleanly without modifying the document.", 1),
+    Sample("malformed/form-orphan-widget.pdf", malformed_form_orphan_widget,
+           "Widget annotation on page /Annots that is missing from /AcroForm /Fields (B7-05, #687, ADR 0030).",
+           "Opens (1 page); form field edits handle or reject the orphan widget safely.", 1),
+    Sample("malformed/form-dotted-and-duplicate-names.pdf", malformed_form_dotted_and_duplicate_names,
+           "AcroForm with dotted (/T containing '.') and duplicate field names (B7-05, #687, ADR 0030).",
+           "Opens (1 page); adding duplicate names is rejected and existing fields do not panic.", 1),
     Sample("malformed/not-a-pdf.pdf", lambda: b"This is a plain text file with a .pdf extension.\n",
            "Text file named .pdf.", "Reports not a PDF."),
     Sample("malformed/empty.pdf", lambda: b"", "Zero bytes.", "Reports not a PDF or corrupted."),
