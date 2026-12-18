@@ -14469,6 +14469,31 @@ mod with_worker {
             run(&documents, &ocr, &settings, done);
             assert!(documents.page_text(info.doc, 0).unwrap().recognised);
         }
+
+        /// A Markdown export waiting for a page sees that the worker goes on from the pages it
+        /// finished, also those the tab's OCR session polled before the export did, so it does
+        /// not take a busy worker for a stuck one (ADR 0040, #855).
+        #[test]
+        fn an_export_counts_the_pages_the_tabs_ocr_session_polled() {
+            use crate::ocr::ExportLink;
+
+            let documents = Documents::new(worker());
+            let info = open_in(&documents, &corpus("benign/scanned-text.pdf"));
+            let ocr = ocr();
+            let tab = tab_of(&documents, info.doc);
+            assert_eq!(documents.ocr_pages_finished(info.doc), Ok(0));
+            let mut link = crate::export::ExportOcrLink::new(&documents, &ocr, info.doc, Some(tab));
+            assert_eq!(link.poll().map(|(finished, _)| finished), Ok(0));
+
+            run(&documents, &ocr, &english(), done);
+            assert!(documents.page_text(info.doc, 0).unwrap().recognised);
+            let finished = documents.ocr_pages_finished(info.doc).unwrap();
+            assert!(finished >= 1);
+            // The session took the page, so the worker has nothing more to hand the export, and
+            // still the export counts it, once.
+            assert_eq!(link.poll().map(|(counted, _)| counted as u64), Ok(finished));
+            assert_eq!(link.poll().map(|(counted, _)| counted), Ok(0));
+        }
     }
 
     mod compare_tests {
@@ -14703,20 +14728,6 @@ mod with_worker {
                 !export_result.empty_a,
                 "exported result must not mark side A as empty after OCR has recognised text"
             );
-        }
-
-        /// A Markdown export waiting for a page sees that the worker goes on from the pages it
-        /// finished, also those the tab's OCR session polled (ADR 0040, #855).
-        #[test]
-        fn pages_the_ocr_session_polled_count_as_finished_for_an_export() {
-            let documents = Documents::new(worker());
-            let info = open_in(&documents, &corpus("benign/scanned-text.pdf"));
-            assert_eq!(documents.ocr_pages_finished(info.doc), Ok(0));
-            run(&documents, &ocr(), &english(), |progress| {
-                progress.doc == info.doc && done(progress)
-            });
-            assert!(documents.page_text(info.doc, 0).unwrap().recognised);
-            assert!(documents.ocr_pages_finished(info.doc).unwrap() >= 1);
         }
 
         #[test]

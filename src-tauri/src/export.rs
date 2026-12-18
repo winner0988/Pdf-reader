@@ -441,13 +441,8 @@ pub fn write_markdown(
                 return Ok(());
             }
             let ocr = app.state::<Arc<Ocr>>();
-            let mut link = ExportOcrLink {
-                documents: &app.state::<Documents>(),
-                ocr: &ocr,
-                doc,
-                tab,
-                seen: None,
-            };
+            let documents = app.state::<Documents>();
+            let mut link = ExportOcrLink::new(&documents, &ocr, doc, tab);
             let waited = crate::ocr::recognise_for_export(
                 &mut link,
                 ocr.languages(),
@@ -509,13 +504,31 @@ fn markdown_page(
 /// A Markdown export's way to its document's worker for recognising (ADR 0040, #855): each
 /// request holds the document only while it lasts, and what a poll takes goes to the tab's OCR
 /// session, which tells the page as it always does.
-struct ExportOcrLink<'a> {
+pub(crate) struct ExportOcrLink<'a> {
     documents: &'a Documents,
     ocr: &'a Ocr,
     doc: DocumentId,
     tab: Option<TabId>,
     /// How many pages the worker had reported finished at the last poll, whoever polled them.
     seen: Option<u64>,
+}
+
+impl<'a> ExportOcrLink<'a> {
+    /// A link for one page of an export of `doc`, shown in `tab` if it is open in one.
+    pub(crate) fn new(
+        documents: &'a Documents,
+        ocr: &'a Ocr,
+        doc: DocumentId,
+        tab: Option<TabId>,
+    ) -> Self {
+        Self {
+            documents,
+            ocr,
+            doc,
+            tab,
+            seen: None,
+        }
+    }
 }
 
 impl ExportLink for ExportOcrLink<'_> {

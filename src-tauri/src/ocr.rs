@@ -1744,6 +1744,7 @@ mod tests {
     fn a_markdown_export_is_one_of_the_documents_read_at_once_and_waits_for_its_tabs_turn() {
         let (installed, dir) = languages("export-turns", &["eng"]);
         let (installed_too, dir_too) = languages("export-turns-last", &["eng"]);
+        let (installed_stopped, dir_stopped) = languages("export-turns-stopped", &["eng"]);
         let settings = Settings::default();
         let asked = |tabs: &FakeTabs, n| lock(&tabs.links)[&TabId(n)].asked.len();
 
@@ -1764,6 +1765,11 @@ mod tests {
         drop(turn);
         ocr.tick(&tabs, &settings, Instant::now(), &mut |_| {});
         assert!(asked(&tabs, 3) > 0);
+        // A new export waits for a step that counts it, even in a tab that had its turn.
+        assert!(ocr.export_may_read(TabId(1)));
+        let again = ocr.begin_export(TabId(1));
+        assert!(!ocr.export_may_read(TabId(1)));
+        drop(again);
 
         // The last tab is exported while the two before it are read: it waits.
         let ocr = Arc::new(Ocr::new(installed_too));
@@ -1775,8 +1781,28 @@ mod tests {
         drop(turn);
         // A tab with no session has nothing to wait for.
         assert!(ocr.export_may_read(TabId(9)));
+
+        // The first tab's own reading was stopped, so its session rests; exported, it still
+        // takes one of the two turns, so the third tab waits.
+        let ocr = Arc::new(Ocr::new(installed_stopped));
+        let tabs = three_tabs(&[2, 3]);
+        ocr.start_tab(TabId(1));
+        ocr.stop_tab(TabId(1));
+        let turn = ocr.begin_export(TabId(1));
+        // The first step tells the worker to stop; the next finds the session resting.
+        for _ in 0..2 {
+            ocr.tick(&tabs, &settings, Instant::now(), &mut |_| {});
+            assert!(ocr.export_may_read(TabId(1)));
+            assert!(!ocr.is_reading(TabId(1)));
+            assert!(asked(&tabs, 2) > 0);
+            assert_eq!(asked(&tabs, 3), 0);
+        }
+        drop(turn);
+        ocr.tick(&tabs, &settings, Instant::now(), &mut |_| {});
+        assert!(asked(&tabs, 3) > 0);
         let _ = fs::remove_dir_all(dir);
         let _ = fs::remove_dir_all(dir_too);
+        let _ = fs::remove_dir_all(dir_stopped);
     }
 
     #[test]
