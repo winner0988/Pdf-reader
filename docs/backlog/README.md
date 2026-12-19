@@ -174,7 +174,7 @@ flowchart LR
 ## 第五批
 
 - 第五批（B5）：工作卡 B5-01～B5-16 是 [#438](https://github.com/winner0988/Pdf-reader/issues/438)–[#453](https://github.com/winner0988/Pdf-reader/issues/453)，2026-11-03 開卡（來源：與 [pdfcraft](https://github.com/storytold/pdfcraft) 的比較），都還沒排程。
-- 1.0 之後從 [Acrobat Pro 對照清單](../planning/acrobat-pro-parity.md)的「缺口排名」挑卡，寫成那一批的計畫。
+- 1.0 之後從 [Acrobat Pro 對照清單](../planning/acrobat-pro-parity.md)挑卡，寫成那一批的計畫；2026-12-16 起照清單的「2.0 路線圖」挑（原本的「缺口排名」）。
 
 ## 第六批
 
