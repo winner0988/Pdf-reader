@@ -6,7 +6,7 @@
 
 - **查驗基準版本**：MuPDF 1.28.7（git commit [`7f219ad862f17bb33eb1f4f716a8c03c1b588d9e`](https://github.com/ArtifexSoftware/mupdf/commit/7f219ad862f17bb33eb1f4f716a8c03c1b588d9e)）
 - **mupdf-sys 來源**：[`winner0988/mupdf-rs`](https://github.com/winner0988/mupdf-rs) 的 `v0.8.0-mupdf-1.28` 分支（commit `3add151ab69942749e794e46358a02f8d34a2f45`，見 [mupdf-binding.md](../architecture/mupdf-binding.md)）
-- **查驗日期**：2026-12-04
+- **查驗日期**：2026-12-19
 - **1.28.7 的第三方函式庫**：MuPDF 1.28.7 的 `thirdparty/` 子模組（18 個）commit 和 1.28.6 完全相同，下表第三方函式庫的版本與 commit 都沒有變（#799）。
 
 ---
