@@ -269,6 +269,7 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     Ok(found) => WorkerResponse::PageBlocks {
                         request,
                         page_index,
+                        source: found.source,
                         blocks: found.blocks,
                         truncated: found.truncated,
                     },
@@ -2553,22 +2554,23 @@ fn ocr_poll(
         let Some(document) = documents.get_mut(&item.doc) else {
             continue;
         };
-        let (text, outcome) = match item.outcome {
-            Ok(text) => {
-                let chars = text
+        let (page, outcome) = match item.outcome {
+            Ok(page) => {
+                let chars = page
+                    .text
                     .lines
                     .iter()
                     .map(|line| line.edges.len().saturating_sub(1))
                     .sum::<usize>();
                 let chars = u32::try_from(chars).unwrap_or(u32::MAX);
-                (Some(text), OcrOutcome::Recognised { chars })
+                (Some(page), OcrOutcome::Recognised { chars })
             }
             Err(OcrError::Stopped) => (None, OcrOutcome::TimedOut),
             Err(_) => (None, OcrOutcome::Failed),
         };
         let timed_out = matches!(outcome, OcrOutcome::TimedOut);
         if let Some(page_index) =
-            document.ocr_finish_with_reason(item.page_key, item.epoch, text, timed_out)
+            document.ocr_finish_with_reason(item.page_key, item.epoch, page, timed_out)
         {
             finished.push(OcrFinished {
                 doc: item.doc,

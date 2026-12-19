@@ -17,10 +17,12 @@ use ipc_contract::limits::MAX_PAGE_TEXT_CHARS;
 use thiserror::Error;
 
 /// `TessOcrEngineMode::OEM_LSTM_ONLY`, `TessPageSegMode::PSM_AUTO`, the iterator levels
-/// `RIL_TEXTLINE`, `RIL_WORD` and `RIL_SYMBOL`, and `WRITING_DIRECTION_TOP_TO_BOTTOM`
-/// (`capi.h` and `publictypes.h`).
+/// `RIL_BLOCK`, `RIL_PARA`, `RIL_TEXTLINE`, `RIL_WORD` and `RIL_SYMBOL`, and
+/// `WRITING_DIRECTION_TOP_TO_BOTTOM` (`capi.h` and `publictypes.h`).
 const OEM_LSTM_ONLY: c_int = 1;
 const PSM_AUTO: c_int = 3;
+const RIL_BLOCK: c_int = 0;
+const RIL_PARA: c_int = 1;
 const RIL_TEXTLINE: c_int = 2;
 const RIL_WORD: c_int = 3;
 const RIL_SYMBOL: c_int = 4;
@@ -243,6 +245,40 @@ pub struct OcrChar {
 /// A line of characters recognised, in reading order, spaces between its words included.
 pub type OcrLine = Vec<OcrChar>;
 
+/// Where a recognised line stands in the layout Tesseract found (`PSM_AUTO`, ADR 0040): it begins
+/// one of the page's blocks of text, or a paragraph within a block, or goes on with the paragraph
+/// of the line before it. A block begins a paragraph too, so the larger one is what is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum LineStart {
+    #[default]
+    Continues,
+    Paragraph,
+    Block,
+}
+
+/// The lines recognised in a picture, in reading order, and where each begins: one
+/// [`LineStart`] for each line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Recognition {
+    pub lines: Vec<OcrLine>,
+    pub starts: Vec<LineStart>,
+}
+
+impl Recognition {
+    /// Adds `line`, which Tesseract said begins as `start`. A line with no character is left out,
+    /// and where it began goes to the next line kept, so that no paragraph is lost with it.
+    fn push(&mut self, line: OcrLine, start: LineStart, carried: &mut LineStart) {
+        let start = start.max(*carried);
+        if line.is_empty() {
+            *carried = start;
+            return;
+        }
+        *carried = LineStart::Continues;
+        self.lines.push(line);
+        self.starts.push(start);
+    }
+}
+
 /// Tesseract with one language's data, ready to recognise pictures one after another. There is
 /// one at a time in a process.
 pub struct Recogniser {
@@ -335,7 +371,8 @@ impl Recogniser {
 impl Recogniser {
     /// Recognises the picture `grey` (8 bits a pixel, `width` x `height`, a row after another with
     /// no padding), drawn at `ppi` pixels an inch, in at most `time`: its lines, with the pixels
-    /// of every character. Another thread sets `cancel` to stop it early.
+    /// of every character, and where its blocks and paragraphs begin. Another thread sets `cancel`
+    /// to stop it early.
     pub fn recognise(
         &mut self,
         grey: &[u8],
@@ -344,7 +381,7 @@ impl Recogniser {
         ppi: u32,
         time: Duration,
         cancel: &AtomicBool,
-    ) -> Result<Vec<OcrLine>, OcrError> {
+    ) -> Result<Recognition, OcrError> {
         if width == 0
             || height == 0
             || width > MAX_OCR_SIDE_PX
@@ -378,7 +415,7 @@ impl Recogniser {
         image_size: (i32, i32),
         deadline: c_int,
         cancel: &AtomicBool,
-    ) -> Result<Vec<OcrLine>, OcrError> {
+    ) -> Result<Recognition, OcrError> {
         // SAFETY: no arguments; the monitor is owned by `monitor`.
         let raw = unsafe { TessMonitorCreate() };
         if raw.is_null() {
@@ -405,7 +442,7 @@ impl Recogniser {
         let raw = unsafe { TessBaseAPIGetIterator(self.api.0) };
         if raw.is_null() {
             // Nothing on the page.
-            return Ok(Vec::new());
+            return Ok(Recognition::default());
         }
         let results = Results(raw);
         // SAFETY: a live result iterator; its page iterator is the same object, not deleted
@@ -414,7 +451,9 @@ impl Recogniser {
         if page.is_null() {
             return Err(OcrError::NoResult);
         }
-        let mut lines: Vec<OcrLine> = Vec::new();
+        let mut recognition = Recognition::default();
+        // Where a line that was left out began, for the next line kept.
+        let mut carried = LineStart::Continues;
         let mut current: Option<RawLine> = None;
         let mut committed_chars = 0;
         let mut pending_chars = 0;
@@ -429,10 +468,8 @@ impl Recogniser {
             if new_line || current.is_none() {
                 if let Some(raw_line) = current.take() {
                     let built = layout_line(&raw_line, image_size);
-                    if !built.is_empty() {
-                        committed_chars += built.len();
-                        lines.push(built);
-                    }
+                    committed_chars += built.len();
+                    recognition.push(built, raw_line.start, &mut carried);
                     pending_chars = 0;
                 }
                 let vertical = is_vertical_line(page);
@@ -440,6 +477,7 @@ impl Recogniser {
                 current = Some(RawLine {
                     vertical,
                     line_box,
+                    start: line_start(page),
                     symbols: Vec::new(),
                 });
             }
@@ -461,12 +499,13 @@ impl Recogniser {
             }
         }
         if let Some(raw_line) = current.take() {
-            let built = layout_line(&raw_line, image_size);
-            if !built.is_empty() {
-                lines.push(built);
-            }
+            recognition.push(
+                layout_line(&raw_line, image_size),
+                raw_line.start,
+                &mut carried,
+            );
         }
-        Ok(lines)
+        Ok(recognition)
     }
 }
 
@@ -493,7 +532,28 @@ struct RawSymbol {
 struct RawLine {
     vertical: bool,
     line_box: Option<Rect>,
+    /// Whether Tesseract's layout begins a block or a paragraph with it.
+    start: LineStart,
     symbols: Vec<RawSymbol>,
+}
+
+/// Whether the line the page iterator is at (on its first symbol) begins a block of text or a
+/// paragraph, in the layout Tesseract found.
+fn line_start(page: *const c_void) -> LineStart {
+    // SAFETY: a live page iterator, at an element (the caller's loop said so); only reads it.
+    let (block, paragraph) = unsafe {
+        (
+            TessPageIteratorIsAtBeginningOf(page, RIL_BLOCK) != 0,
+            TessPageIteratorIsAtBeginningOf(page, RIL_PARA) != 0,
+        )
+    };
+    if block {
+        LineStart::Block
+    } else if paragraph {
+        LineStart::Paragraph
+    } else {
+        LineStart::Continues
+    }
 }
 
 /// The box `(left, top, right, bottom)` of the element at `level`, if Tesseract reports one.
@@ -860,7 +920,8 @@ pub(crate) mod tests {
         let mut recogniser = Recogniser::new("eng", &traineddata("eng")).expect("english");
         let lines = recogniser
             .recognise(&grey, width, height, DPI, TIME, &AtomicBool::new(false))
-            .expect("recognise");
+            .expect("recognise")
+            .lines;
         let text = text_of(&lines);
         assert!(
             text.contains(&"Privacy-first PDF Reader".to_owned()),
@@ -892,7 +953,8 @@ pub(crate) mod tests {
         let mut recogniser = Recogniser::new("chi_tra", &traineddata("chi_tra")).expect("chinese");
         let lines = recogniser
             .recognise(&grey, width, height, DPI, TIME, &AtomicBool::new(false))
-            .expect("recognise");
+            .expect("recognise")
+            .lines;
         // The engine may put a space between Chinese characters.
         let text: Vec<String> = text_of(&lines)
             .iter()
@@ -911,7 +973,8 @@ pub(crate) mod tests {
         let white = vec![255u8; 400 * 300];
         let lines = recogniser
             .recognise(&white, 400, 300, DPI, TIME, &AtomicBool::new(false))
-            .expect("recognise");
+            .expect("recognise")
+            .lines;
         assert!(lines.is_empty(), "{lines:?}");
     }
 
@@ -1029,7 +1092,8 @@ pub(crate) mod tests {
         );
         let lines = recogniser
             .recognise(&grey, width, height, DPI, TIME, &AtomicBool::new(false))
-            .expect("recognise");
+            .expect("recognise")
+            .lines;
         assert!(text_of(&lines).contains(&"Privacy-first PDF Reader".to_owned()));
     }
 
@@ -1049,7 +1113,8 @@ pub(crate) mod tests {
         assert!(matches!(stopped, Err(OcrError::Stopped)), "{stopped:?}");
         let lines = recogniser
             .recognise(&grey, width, height, DPI, TIME, &AtomicBool::new(false))
-            .expect("recognise");
+            .expect("recognise")
+            .lines;
         assert!(text_of(&lines).contains(&"Privacy-first PDF Reader".to_owned()));
     }
 
@@ -1135,6 +1200,7 @@ pub(crate) mod tests {
         let raw = RawLine {
             vertical: true,
             line_box: Some((624, 461, 665, 1034)),
+            start: LineStart::Continues,
             symbols,
         };
         let line = layout_line(&raw, (1700, 2200));
@@ -1177,6 +1243,7 @@ pub(crate) mod tests {
         let raw = RawLine {
             vertical: true,
             line_box: Some((100, 200, 140, 400)),
+            start: LineStart::Continues,
             symbols: vec![
                 raw_symbol("P", Some((0, 500, 0, 540)), true),
                 raw_symbol("D", Some((0, 500, 0, 540)), false),
@@ -1202,6 +1269,7 @@ pub(crate) mod tests {
         let raw = RawLine {
             vertical: true,
             line_box: Some((600, 400, 640, 600)),
+            start: LineStart::Continues,
             symbols: vec![
                 raw_symbol("甲", Some((10, 400, 50, 500)), true),
                 raw_symbol("乙", Some((10, 500, 50, 600)), false),
@@ -1234,6 +1302,7 @@ pub(crate) mod tests {
         let raw = RawLine {
             vertical: true,
             line_box: Some((200, 100, 240, 340)),
+            start: LineStart::Continues,
             symbols: vec![
                 raw_symbol("直書", Some((202, 100, 238, 220)), true),
                 raw_symbol("字", Some((204, 260, 236, 340)), true),
@@ -1284,6 +1353,7 @@ pub(crate) mod tests {
             let raw = RawLine {
                 vertical: true,
                 line_box,
+                start: LineStart::Continues,
                 symbols: broken_symbols.clone(),
             };
             assert!(
@@ -1298,6 +1368,7 @@ pub(crate) mod tests {
         let raw = RawLine {
             vertical: false,
             line_box: None,
+            start: LineStart::Continues,
             symbols: vec![
                 raw_symbol("fi", Some((10, 20, 30, 40)), true),
                 raw_symbol("t", Some((30, 20, 40, 40)), false),
@@ -1376,6 +1447,7 @@ pub(crate) mod tests {
             let empty = RawLine {
                 vertical,
                 line_box: Some((10, 10, 50, 200)),
+                start: LineStart::Continues,
                 symbols: Vec::new(),
             };
             assert!(layout_line(&empty, (500, 500)).is_empty());
@@ -1383,9 +1455,46 @@ pub(crate) mod tests {
             let empty_text = RawLine {
                 vertical,
                 line_box: Some((10, 10, 50, 200)),
+                start: LineStart::Continues,
                 symbols: vec![raw_symbol("", Some((10, 10, 50, 50)), true)],
             };
             assert!(layout_line(&empty_text, (500, 500)).is_empty());
         }
+    }
+
+    /// A line left out (nothing in it) hands where it began to the next line kept, the larger of
+    /// the two starts winning; a line kept takes nothing further on (ADR 0040, #855).
+    #[test]
+    fn a_line_left_out_hands_where_it_began_to_the_next_line_kept() {
+        use LineStart::{Block, Continues, Paragraph};
+        let line = |ch| {
+            vec![OcrChar {
+                ch,
+                left: 0,
+                top: 0,
+                right: 10,
+                bottom: 10,
+            }]
+        };
+        let mut recognition = Recognition::default();
+        let mut carried = Continues;
+        recognition.push(line('a'), Block, &mut carried);
+        recognition.push(Vec::new(), Paragraph, &mut carried);
+        recognition.push(line('b'), Continues, &mut carried);
+        recognition.push(line('c'), Continues, &mut carried);
+        recognition.push(Vec::new(), Block, &mut carried);
+        recognition.push(Vec::new(), Paragraph, &mut carried);
+        recognition.push(line('d'), Continues, &mut carried);
+        recognition.push(Vec::new(), Paragraph, &mut carried);
+        recognition.push(line('e'), Block, &mut carried);
+        recognition.push(Vec::new(), Paragraph, &mut carried);
+        let kept: String = recognition.lines.iter().map(|line| line[0].ch).collect();
+        assert_eq!(kept, "abcde");
+        assert_eq!(
+            recognition.starts,
+            [Block, Paragraph, Continues, Block, Block]
+        );
+        // A start left at the end has no line to go to.
+        assert_eq!(carried, Paragraph);
     }
 }

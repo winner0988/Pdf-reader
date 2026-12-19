@@ -38,10 +38,11 @@ use crate::types::{
 };
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedTextStyle,
-    InsertedTextBox, InspectedFont, OcrOutcome, OpenedDocument, PageBlock, ParsedXfdf,
-    ParsedXfdfAnnotation, ParsedXfdfOutcome, PreparedTextBoxModel, PreparedXfdfAnnotation, Raster,
-    SourceTextBox, TextBoxModel, WorkerAttachment, WorkerDocumentProperties, WorkerError,
-    WorkerErrorCode, WorkerPageMarks, WorkerPageNumberFormat, WorkerResponse,
+    InsertedTextBox, InspectedFont, OcrOutcome, OpenedDocument, PageBlock, PageBlockSource,
+    ParsedXfdf, ParsedXfdfAnnotation, ParsedXfdfOutcome, PreparedTextBoxModel,
+    PreparedXfdfAnnotation, Raster, SourceTextBox, TextBoxModel, WorkerAttachment,
+    WorkerDocumentProperties, WorkerError, WorkerErrorCode, WorkerPageMarks,
+    WorkerPageNumberFormat, WorkerResponse,
 };
 
 /// Maximum length of the worker version string in `Hello`.
@@ -1188,8 +1189,36 @@ impl Validate for WorkerResponse {
                 Ok(())
             }
             WorkerResponse::XfdfParsed { outcome, .. } => outcome.validate(),
-            WorkerResponse::PageBlocks { blocks, .. } => {
+            WorkerResponse::PageBlocks {
+                source,
+                blocks,
+                truncated,
+                ..
+            } => {
                 check_count("page blocks", blocks.len(), MAX_PAGE_BLOCKS)?;
+                match source {
+                    PageBlockSource::Text => {}
+                    // What OCR read is text: the page's picture is not one of its blocks.
+                    PageBlockSource::Recognised => {
+                        if blocks
+                            .iter()
+                            .any(|block| matches!(block, PageBlock::Image { .. }))
+                        {
+                            return Err(ValidationError::Invalid {
+                                what: "page blocks",
+                                reason: "a picture among the text recognised in a scan",
+                            });
+                        }
+                    }
+                    PageBlockSource::Scan => {
+                        if !blocks.is_empty() || *truncated {
+                            return Err(ValidationError::Invalid {
+                                what: "page blocks",
+                                reason: "blocks for a scan with nothing recognised",
+                            });
+                        }
+                    }
+                }
                 let mut chars = 0usize;
                 for block in blocks {
                     block.validate()?;
@@ -4999,7 +5028,7 @@ mod tests {
 
     #[test]
     fn page_blocks_are_checked_one_by_one_and_together() {
-        use crate::worker::PageBlock;
+        use crate::worker::{PageBlock, PageBlockSource};
         let area = Rect {
             x0: 72.0,
             y0: 72.0,
@@ -5014,12 +5043,16 @@ mod tests {
             size_chars,
             bold: false,
         };
-        let response = |blocks: Vec<PageBlock>| WorkerResponse::PageBlocks {
-            request: RequestId(1),
-            page_index: 0,
-            blocks,
-            truncated: false,
+        let answer = |source: PageBlockSource, blocks: Vec<PageBlock>, truncated: bool| {
+            WorkerResponse::PageBlocks {
+                request: RequestId(1),
+                page_index: 0,
+                source,
+                blocks,
+                truncated,
+            }
         };
+        let response = |blocks: Vec<PageBlock>| answer(PageBlockSource::Text, blocks, false);
         // Four letters on two lines, three of them 12 points.
         assert_eq!(block("ab cd", 2, 12.0, 3).validate(), Ok(()));
         assert_eq!(block("隱私", 1, 12.0, 2).validate(), Ok(()));
@@ -5073,6 +5106,33 @@ mod tests {
                 .validate()
                 .is_err()
         );
+        // A scan's recognised text is text only; a scan with nothing recognised has no blocks.
+        let text = || block("ab cd", 2, 12.0, 3);
+        let picture = || PageBlock::Image { bounds: area };
+        assert_eq!(
+            answer(PageBlockSource::Recognised, vec![text(), text()], true).validate(),
+            Ok(())
+        );
+        assert_eq!(
+            answer(PageBlockSource::Text, vec![text(), picture()], false).validate(),
+            Ok(())
+        );
+        assert!(
+            answer(PageBlockSource::Recognised, vec![text(), picture()], false)
+                .validate()
+                .is_err()
+        );
+        assert_eq!(
+            answer(PageBlockSource::Scan, vec![], false).validate(),
+            Ok(())
+        );
+        for bad in [
+            answer(PageBlockSource::Scan, vec![text()], false),
+            answer(PageBlockSource::Scan, vec![picture()], false),
+            answer(PageBlockSource::Scan, vec![], true),
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
     }
 
     #[test]

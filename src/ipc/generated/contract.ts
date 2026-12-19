@@ -621,7 +621,7 @@ export type RemoveLanguageArgs = { code: string, };
 /**
  * What an export writes (B2-04).
  */
-export type ExportFormat = { "kind": "text" } | { "kind": "png", dpi: number, } | { "kind": "jpg", dpi: number, } | { "kind": "pdf" } | { "kind": "pdfEvery", count: number, } | { "kind": "docx" } | { "kind": "markdown" };
+export type ExportFormat = { "kind": "text" } | { "kind": "png", dpi: number, } | { "kind": "jpg", dpi: number, } | { "kind": "pdf" } | { "kind": "pdfEvery", count: number, } | { "kind": "docx" } | { "kind": "markdown", recognise: boolean, };
 
 /**
  * Arguments of `export_pages` (B2-04): what to export, never where; the main process asks the
@@ -636,6 +636,17 @@ request: RequestId, doc: DocumentId,
  * Zero-based, in the order they are exported; at most `MAX_EXPORT_PAGES`, no repeats.
  */
 pages: Array<number>, format: ExportFormat, };
+
+/**
+ * What `export_pages` did, once its files are written (B2-04); `null` instead when the user
+ * closed the system's dialog.
+ */
+export type ExportDone = { 
+/**
+ * Pages of a Markdown export that are scans in which no text was recognised (ADR 0040,
+ * #855): the file has a line saying so for each. Always 0 for the other formats.
+ */
+scansNotRecognised: number, };
 
 /**
  * Progress of `export_pages` on its channel (B2-04).

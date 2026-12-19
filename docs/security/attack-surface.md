@@ -155,7 +155,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 命令 | 做什麼 | 主行程的檢查與上限 | 對話框、寫入、行程 | 測試 |
 |---|---|---|---|---|
-| `export_pages` | 匯出頁面：純文字、Markdown、Word、PNG、JPEG、PDF（拆分） | `ExportArgs`：頁面不得為空、不重複、≤ 1000（PDF ≤ 100,000）；dpi 只能是 72、150、300；每 N 頁一個檔時 N > 0、≤ 1000 個檔；作者禁止複製時拒絕；加密文件不能拆成 PDF | 純文字、Markdown、Word、PDF：另存對話框，擋文件自己的檔案（#423）。圖片、每 N 頁一個檔：選資料夾，已有的檔案要確認取代。`GetPageBlocks`、`RenderPng`、`RenderJpeg`、`ExportDocx`、`SavePages`。Markdown 由主行程寫出，文件的每個字都跳脫（ADR 0040，`markdown.rs`） | `export.spec.ts`（含純文字不能取代原檔）、`split.spec.ts`；`export.rs` 9 個；`markdown.rs`（以 CommonMark／GFM 解析器讀回）；worker `docx.rs`、`blocks.rs` |
+| `export_pages` | 匯出頁面：純文字、Markdown、Word、PNG、JPEG、PDF（拆分） | `ExportArgs`：頁面不得為空、不重複、≤ 1000（PDF ≤ 100,000）；dpi 只能是 72、150、300；每 N 頁一個檔時 N > 0、≤ 1000 個檔；作者禁止複製時拒絕；加密文件不能拆成 PDF | 純文字、Markdown、Word、PDF：另存對話框，擋文件自己的檔案（#423）。圖片、每 N 頁一個檔：選資料夾，已有的檔案要確認取代。`GetPageBlocks`、`RenderPng`、`RenderJpeg`、`ExportDocx`、`SavePages`。Markdown 由主行程寫出，文件的每個字（包括 OCR 辨識的字）都跳脫（ADR 0040，`markdown.rs`）；勾選 `recognise` 時先以 `OcrPage`、`OcrLoad`、`OcrPoll` 辨識掃描頁（與 OCR 排程相同的語言、資料與限制），結果交給分頁的 OCR 工作階段；回傳沒有辨識出文字的掃描頁數 | `export.spec.ts`（含純文字不能取代原檔、掃描頁辨識與不辨識）、`split.spec.ts`；`export.rs` 9 個；`markdown.rs`（以 CommonMark／GFM 解析器讀回）；`ocr.rs`（`recognise_for_export`、`deliver`）；worker `docx.rs`、`blocks.rs` |
 | `export_annotation_summary` | 註解摘要寫成純文字或 Markdown | 作者禁止複製時拒絕 | 另存對話框，擋文件自己的檔案；`AnnotationSummary` | `annotation-summary.spec.ts`；`export.rs` |
 | `export_annotations_xfdf` | 註解匯出成 ISO 19444-1 XFDF 檔（B5-09） | 作者禁止複製時拒絕 | 另存對話框，擋文件自己的檔案；`AnnotationExport`；不含路徑、作者、時間、ID | `annotation-summary.spec.ts`；`xfdf.rs` |
 | `pick_xfdf_import` | 選取並解析 XFDF 檔案，準備將註解匯入目前文件（B5-10、#447、ADR 0033） | 作者禁止註解時拒絕；開啟後於 handle 上檢查為一般檔案且 ≤ `MAX_XFDF_BYTES`（16 MiB），最多讀上限加 1 位元組；worker 解析結果經 `Validate` 檢查；若有文字方塊則批次準備字型並以復原日誌 JSON 格式（含十六進位字型子集）檢查總大小 ≤ `MAX_XFDF_IMPORT_BYTES`（3 MiB）；前端只拿到不透明編號、計數、略過原因種類與檔名，沒有路徑或 XML | 開啟對話框（僅 `*.xfdf`）；`ParseXfdf`、`PrepareTextBoxes`；主行程保管準備好的資料，確認後以 `apply_edit` 套用 `ImportAnnotations` | `annotation-summary.spec.ts`；`ImportXfdfDialog.test.tsx`；`documents.rs`、`imports.rs`、`recovery.rs`；worker `xfdf_import.rs`；fuzz `xfdf_import` |
@@ -309,7 +309,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `CheckAccessibility` | 十項唯讀 PDF 無障礙檢查（結構樹走訪受深度／節點／項目與時間上限保護，防循環，不回傳文件文字；B8-04、#834） | `engine/accessibility.rs` | `engine/accessibility.rs` 單元測試；worker `accessibility.rs`；`accessibility-check.spec.ts` | `read_document`、`worker_messages` |
 | `FindPersonalData` | 頁面文字 | `engine/personal_data.rs` | worker `personal_data.rs` | `read_document`（#426） |
 | `GetPageText` | 頁面文字 | `engine.rs`、`text_cache.rs` | worker `text.rs` | `read_document`（前兩頁，#426） |
-| `GetPageBlocks` | 一頁的文字區塊與圖片區塊（外框、文字、行數、字級、粗體），給 Markdown 匯出；≤ `MAX_PAGE_BLOCKS`（2,000）個、文字合計 ≤ `MAX_PAGE_TEXT_CHARS`，每個區塊經 `Validate` 檢查（#855、ADR 0040） | `engine/blocks.rs` | worker `blocks.rs`；`validate.rs`；`export.spec.ts` | `read_document`（前兩頁，斷言通過驗證）、`worker_messages` |
+| `GetPageBlocks` | 一頁的文字區塊與圖片區塊（外框、文字、行數、字級、粗體），給 Markdown 匯出；`source` 說是文字頁、OCR 辨識的掃描頁（區塊是記憶體中 OCR 結果的段落，沒有圖片）或沒有辨識的掃描頁（沒有區塊）；本身不辨識。≤ `MAX_PAGE_BLOCKS`（2,000）個、文字合計 ≤ `MAX_PAGE_TEXT_CHARS`，每個區塊與 `source` 的組合經 `Validate` 檢查（#855、ADR 0040） | `engine/blocks.rs` | worker `blocks.rs`（含 `scanned-text.pdf`、`scanned-two-columns.pdf`）；`validate.rs`；`export.spec.ts` | `read_document`（前兩頁，斷言通過驗證）、`worker_messages`（三種 `source` 的種子） |
 | `SearchPage` | 頁面文字 | `search.rs` | worker `search_cache.rs` | `open_document`（前兩頁） |
 | `AnnotationSummary` | 每一頁的註解，與註解蓋住的文字 | `engine.rs` | `engine.rs` 的單元測試；`annotation-summary.spec.ts` | `read_document`（#426） |
 | `AnnotationExport` | 每一頁的註解與幾何資料，匯出 XFDF（B5-09） | `engine/xfdf.rs` | worker `engine::xfdf`；`annotation-summary.spec.ts` | `read_document`（#426） |
@@ -348,7 +348,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `CreatePdf` | 圖片、HTML、純文字、EPUB、XPS、SVG、docx、xlsx、pptx（唯讀代號） | `engine/create.rs` | worker `create_pdf.rs` | `create_pdf` |
 | `ScanAddPage`、`ScanAppendPage`、`ScanWritePdf`、`ScanBuildSource` | 掃描專用 worker：解碼單頁掃描影像（JPEG 去 EXIF、TIFF／BMP 解像素以 Flate 壓縮，≤ 64 MiB、≤ 6,400 萬畫素）產出乾淨單頁 PDF 與 PNG 縮圖；依旋轉逐頁組裝，寫到只能寫的代號（建立 PDF）或回傳 ≤ 64 MiB 記憶體 PDF 位元組（插入目前文件），皆不含 `/Info`（B7-07、ADR 0031） | `engine/scan_page.rs`、`serve.rs` | worker `scan_pdf.rs`；`scan::` 單元測試 | `create_pdf` |
 | `OcrLoad` | `.traineddata`（≤ 64 MiB；worker 再跑一次 `check_language_data`） | `ocr.rs` | worker `ocr.rs` | `ocr`（#431） |
-| `OcrPage`、`OcrPoll`、`OcrStop` | 掃描頁：判斷、渲染成灰階、辨識、做成文字層 | `engine/ocr.rs`、`ocr_worker.rs`、`text_layer.rs` | worker `ocr.rs`、`search_cache.rs` | `ocr`（#431） |
+| `OcrPage`、`OcrPoll`、`OcrStop` | 掃描頁：判斷、渲染成灰階、辨識、做成文字層；每一行另記是否為區塊或段落的開頭（`TessPageIteratorIsAtBeginningOf`，#855） | `engine/ocr.rs`、`ocr_worker.rs`、`text_layer.rs` | worker `ocr.rs`、`ocr_worker.rs`、`search_cache.rs` | `ocr`（#431） |
 | `Close` | 關閉文件 | `serve.rs` | `tabs.spec.ts` | `worker_messages` |
 | `Cancel` | 主行程目前不送；worker 收到也不處理 | `serve.rs` | — | `worker_messages` |
 | `Shutdown` | 主行程目前不送（直接結束 worker）；worker 收到就結束 | `serve.rs` | `crates/ipc_contract/src/frame.rs` | `worker_messages` |

@@ -15,8 +15,8 @@ use mupdf::text_page::TextBlockType;
 use mupdf::{Colorspace, Matrix, TextPageFlags};
 
 use super::{EngineError, PdfDocument};
-use crate::ocr::{MAX_OCR_PIXELS, MAX_OCR_SIDE_PX};
-use crate::ocr_worker::{Geometry, Picture};
+use crate::ocr::{LineStart, MAX_OCR_PIXELS, MAX_OCR_SIDE_PX};
+use crate::ocr_worker::{Geometry, Picture, RecognisedPage};
 
 /// The resolution pages are read at, in pixels an inch: sharp enough for ordinary text and the
 /// strokes of Chinese, without a picture or a time far larger than that needs.
@@ -57,6 +57,9 @@ pub enum OcrKnown {
 #[derive(Debug)]
 pub(super) struct OcrPages {
     text: HashMap<i32, TextLayer>,
+    /// Where the blocks and paragraphs of `text` begin: one for each of its lines (ADR 0040).
+    /// None for text that came without them.
+    starts: HashMap<i32, Vec<LineStart>>,
     not_scans: HashSet<i32>,
     failed: HashSet<i32>,
     timed_out: HashSet<i32>,
@@ -87,6 +90,7 @@ impl OcrPages {
     pub(super) fn new() -> Self {
         Self {
             text: HashMap::new(),
+            starts: HashMap::new(),
             not_scans: HashSet::new(),
             failed: HashSet::new(),
             timed_out: HashSet::new(),
@@ -99,6 +103,7 @@ impl OcrPages {
     fn forget(&mut self, keys: impl IntoIterator<Item = i32>) {
         for key in keys {
             self.text.remove(&key);
+            self.starts.remove(&key);
             self.not_scans.remove(&key);
             self.failed.remove(&key);
             self.timed_out.remove(&key);
@@ -151,25 +156,8 @@ impl PdfDocument {
     pub(super) fn is_scan_page(&self, index: u32) -> Result<bool, EngineError> {
         let page = self.load_page(index)?;
         let bounds = page.bounds()?;
-        let area = (bounds.x1 - bounds.x0).max(0.0) * (bounds.y1 - bounds.y0).max(0.0);
         let text_page = page.to_text_page(TextPageFlags::PRESERVE_IMAGES)?;
-        let (mut has_text, mut covered) = (false, 0.0_f32);
-        for block in text_page.blocks() {
-            if block.r#type() == TextBlockType::Image {
-                let b = block.bounds();
-                let width = (b.x1.min(bounds.x1) - b.x0.max(bounds.x0)).max(0.0);
-                let height = (b.y1.min(bounds.y1) - b.y0.max(bounds.y0)).max(0.0);
-                covered += width * height;
-            } else {
-                has_text |= block.lines().any(|line| {
-                    line.chars().any(|c| {
-                        c.char()
-                            .is_some_and(|c| !c.is_whitespace() && !c.is_control())
-                    })
-                });
-            }
-        }
-        Ok(!has_text && area > 0.0 && covered >= area * SCAN_COVERAGE)
+        Ok(is_scan(&text_page, bounds))
     }
 
     /// Whether page `index` is a scan: it has no text and images cover most of it. A page that
@@ -327,7 +315,11 @@ impl PdfDocument {
     /// `epoch`: the text, or that it could not. Gives the page's index if the result is still
     /// about it, and nothing if the page was turned or deleted since.
     pub fn ocr_finish(&mut self, key: i32, epoch: u64, text: Option<TextLayer>) -> Option<u32> {
-        self.ocr_finish_with_reason(key, epoch, text, false)
+        let page = text.map(|text| RecognisedPage {
+            text,
+            starts: Vec::new(),
+        });
+        self.ocr_finish_with_reason(key, epoch, page, false)
     }
 
     /// As [`ocr_finish`](Self::ocr_finish), recording whether a missing result was caused by a
@@ -336,7 +328,7 @@ impl PdfDocument {
         &mut self,
         key: i32,
         epoch: u64,
-        text: Option<TextLayer>,
+        page: Option<RecognisedPage>,
         timed_out: bool,
     ) -> Option<u32> {
         self.ocr.waiting.remove(&key);
@@ -344,10 +336,15 @@ impl PdfDocument {
             return None;
         }
         let index = self.ocr_index(key)?;
-        match text {
-            Some(text) => {
+        match page {
+            Some(RecognisedPage { text, starts }) => {
                 self.ocr.failed.remove(&key);
                 self.ocr.timed_out.remove(&key);
+                if starts.len() == text.lines.len() {
+                    self.ocr.starts.insert(key, starts);
+                } else {
+                    self.ocr.starts.remove(&key);
+                }
                 self.ocr.text.insert(key, text);
             }
             None if timed_out => {
@@ -414,6 +411,7 @@ impl PdfDocument {
         self.ocr.not_scans.remove(&key);
         self.ocr.failed.remove(&key);
         self.ocr.timed_out.remove(&key);
+        self.ocr.starts.remove(&key);
         self.ocr.text.insert(key, text);
     }
 
@@ -423,6 +421,27 @@ impl PdfDocument {
         let key = self.ocr_key(index).expect("page key");
         let epoch = self.ocr.epoch;
         self.ocr_finish_with_reason(key, epoch, None, timed_out);
+    }
+
+    /// The text read from page `index`, when it has any, and where its blocks and paragraphs
+    /// begin (one for each line) when that is known (ADR 0040).
+    pub(super) fn ocr_text_with_starts(
+        &self,
+        index: u32,
+    ) -> Option<(&TextLayer, Option<&[LineStart]>)> {
+        let key = self.ocr_key(index).ok()?;
+        let text = self
+            .ocr
+            .text
+            .get(&key)
+            .filter(|text| !text.lines.is_empty())?;
+        let starts = self
+            .ocr
+            .starts
+            .get(&key)
+            .filter(|starts| starts.len() == text.lines.len())
+            .map(Vec::as_slice);
+        Some((text, starts))
     }
 
     /// The text read from page `index`, when it has any.
@@ -455,6 +474,30 @@ impl PdfDocument {
             self.ocr.forget([key]);
         }
     }
+}
+
+/// Whether a page whose text (with its pictures, `PRESERVE_IMAGES`) is `text_page` and whose box
+/// is `bounds` is a scan: it has no text, and pictures cover at least [`SCAN_COVERAGE`] of it.
+/// What recognising and the Markdown export (ADR 0040) both take a scan to be.
+pub(super) fn is_scan(text_page: &mupdf::TextPage, bounds: mupdf::Rect) -> bool {
+    let area = (bounds.x1 - bounds.x0).max(0.0) * (bounds.y1 - bounds.y0).max(0.0);
+    let (mut has_text, mut covered) = (false, 0.0_f32);
+    for block in text_page.blocks() {
+        if block.r#type() == TextBlockType::Image {
+            let b = block.bounds();
+            let width = (b.x1.min(bounds.x1) - b.x0.max(bounds.x0)).max(0.0);
+            let height = (b.y1.min(bounds.y1) - b.y0.max(bounds.y0)).max(0.0);
+            covered += width * height;
+        } else {
+            has_text |= block.lines().any(|line| {
+                line.chars().any(|c| {
+                    c.char()
+                        .is_some_and(|c| !c.is_whitespace() && !c.is_control())
+                })
+            });
+        }
+    }
+    !has_text && area > 0.0 && covered >= area * SCAN_COVERAGE
 }
 
 /// The characters of a line of text and a box for each, from the line's box and the edges of its
