@@ -39,7 +39,7 @@ use ipc_contract::validate::{
 };
 use ipc_contract::worker::{
     ExportedAnnotations, FontData, InsertedTextBox, InspectedFont, NewSignature, OcrFinished,
-    OcrOutcome, OcrPageState, ParsedXfdfAnnotation, ParsedXfdfOutcome, PasswordKey,
+    OcrOutcome, OcrPageState, PageBlock, ParsedXfdfAnnotation, ParsedXfdfOutcome, PasswordKey,
     PreparedTextBoxModel, PreparedXfdfAnnotation, SourceTextBox, TextBoxModel, UnknownFile,
     WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse,
 };
@@ -2303,6 +2303,33 @@ impl Documents {
                     ..
                 } if answered == page_index => Ok(text),
                 _ => Err(unexpected_on(document, "GetPageText")),
+            }
+        })
+    }
+
+    /// The blocks of one page for a Markdown export (ADR 0040, #855), as the worker reported them
+    /// (checked by the worker host), and whether some were left out.
+    pub fn page_blocks(
+        &self,
+        doc: DocumentId,
+        page_index: u32,
+    ) -> Result<(Vec<PageBlock>, bool), IpcError> {
+        self.with_document(doc, |document| {
+            let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+            check_page_index(page_index, page_count).map_err(invalid_argument)?;
+            let response = request(document, |request, doc| WorkerRequest::GetPageBlocks {
+                request,
+                doc,
+                page_index,
+            })?;
+            match response {
+                WorkerResponse::PageBlocks {
+                    page_index: answered,
+                    blocks,
+                    truncated,
+                    ..
+                } if answered == page_index => Ok((blocks, truncated)),
+                _ => Err(unexpected_on(document, "GetPageBlocks")),
             }
         })
     }

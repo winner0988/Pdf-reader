@@ -155,7 +155,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 命令 | 做什麼 | 主行程的檢查與上限 | 對話框、寫入、行程 | 測試 |
 |---|---|---|---|---|
-| `export_pages` | 匯出頁面：純文字、Word、PNG、JPEG、PDF（拆分） | `ExportArgs`：頁面不得為空、不重複、≤ 1000（PDF ≤ 100,000）；dpi 只能是 72、150、300；每 N 頁一個檔時 N > 0、≤ 1000 個檔；作者禁止複製時拒絕；加密文件不能拆成 PDF | 純文字、Word、PDF：另存對話框，擋文件自己的檔案（#423）。圖片、每 N 頁一個檔：選資料夾，已有的檔案要確認取代。`RenderPng`、`RenderJpeg`、`ExportDocx`、`SavePages` | `export.spec.ts`（含純文字不能取代原檔）、`split.spec.ts`；`export.rs` 9 個；worker `docx.rs` |
+| `export_pages` | 匯出頁面：純文字、Markdown、Word、PNG、JPEG、PDF（拆分） | `ExportArgs`：頁面不得為空、不重複、≤ 1000（PDF ≤ 100,000）；dpi 只能是 72、150、300；每 N 頁一個檔時 N > 0、≤ 1000 個檔；作者禁止複製時拒絕；加密文件不能拆成 PDF | 純文字、Markdown、Word、PDF：另存對話框，擋文件自己的檔案（#423）。圖片、每 N 頁一個檔：選資料夾，已有的檔案要確認取代。`GetPageBlocks`、`RenderPng`、`RenderJpeg`、`ExportDocx`、`SavePages`。Markdown 由主行程寫出，文件的每個字都跳脫（ADR 0040，`markdown.rs`） | `export.spec.ts`（含純文字不能取代原檔）、`split.spec.ts`；`export.rs` 9 個；`markdown.rs`（以 CommonMark／GFM 解析器讀回）；worker `docx.rs`、`blocks.rs` |
 | `export_annotation_summary` | 註解摘要寫成純文字或 Markdown | 作者禁止複製時拒絕 | 另存對話框，擋文件自己的檔案；`AnnotationSummary` | `annotation-summary.spec.ts`；`export.rs` |
 | `export_annotations_xfdf` | 註解匯出成 ISO 19444-1 XFDF 檔（B5-09） | 作者禁止複製時拒絕 | 另存對話框，擋文件自己的檔案；`AnnotationExport`；不含路徑、作者、時間、ID | `annotation-summary.spec.ts`；`xfdf.rs` |
 | `pick_xfdf_import` | 選取並解析 XFDF 檔案，準備將註解匯入目前文件（B5-10、#447、ADR 0033） | 作者禁止註解時拒絕；開啟後於 handle 上檢查為一般檔案且 ≤ `MAX_XFDF_BYTES`（16 MiB），最多讀上限加 1 位元組；worker 解析結果經 `Validate` 檢查；若有文字方塊則批次準備字型並以復原日誌 JSON 格式（含十六進位字型子集）檢查總大小 ≤ `MAX_XFDF_IMPORT_BYTES`（3 MiB）；前端只拿到不透明編號、計數、略過原因種類與檔名，沒有路徑或 XML | 開啟對話框（僅 `*.xfdf`）；`ParseXfdf`、`PrepareTextBoxes`；主行程保管準備好的資料，確認後以 `apply_edit` 套用 `ImportAnnotations` | `annotation-summary.spec.ts`；`ImportXfdfDialog.test.tsx`；`documents.rs`、`imports.rs`、`recovery.rs`；worker `xfdf_import.rs`；fuzz `xfdf_import` |
@@ -290,7 +290,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | Windows CryptoAPI（`crypt.rs`） | 簽章的 CMS 與憑證；憑證鏈只用本機的快取 | Windows | 沒有：Linux 的 fuzz 跑不到（#426 只 fuzz 讀簽章欄位） |
 | jpeg-encoder 0.7.1 | 只編碼 worker 自己渲染的像素，不解析輸入 | 純 Rust（不開 `simd`） | 不需要 |
 
-### 2.4 worker 的請求（67 個）
+### 2.4 worker 的請求（68 個）
 
 除了另外註明的，請求都送到那個分頁自己的 worker（ADR 0012）。用新的 worker 的有：驗證剛簽好的副本、批次的每個檔案、`CreatePdf`、`InspectFont`、批次的浮水印圖片、多份合併專用 worker（`MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite`），以及掃描專用 worker（`ScanAddPage`、`ScanAppendPage`、`ScanWritePdf`、`ScanBuildSource`）。
 
@@ -309,6 +309,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `CheckAccessibility` | 十項唯讀 PDF 無障礙檢查（結構樹走訪受深度／節點／項目與時間上限保護，防循環，不回傳文件文字；B8-04、#834） | `engine/accessibility.rs` | `engine/accessibility.rs` 單元測試；worker `accessibility.rs`；`accessibility-check.spec.ts` | `read_document`、`worker_messages` |
 | `FindPersonalData` | 頁面文字 | `engine/personal_data.rs` | worker `personal_data.rs` | `read_document`（#426） |
 | `GetPageText` | 頁面文字 | `engine.rs`、`text_cache.rs` | worker `text.rs` | `read_document`（前兩頁，#426） |
+| `GetPageBlocks` | 一頁的文字區塊與圖片區塊（外框、文字、行數、字級、粗體），給 Markdown 匯出；≤ `MAX_PAGE_BLOCKS`（2,000）個、文字合計 ≤ `MAX_PAGE_TEXT_CHARS`，每個區塊經 `Validate` 檢查（#855、ADR 0040） | `engine/blocks.rs` | worker `blocks.rs`；`validate.rs`；`export.spec.ts` | `read_document`（前兩頁，斷言通過驗證）、`worker_messages` |
 | `SearchPage` | 頁面文字 | `search.rs` | worker `search_cache.rs` | `open_document`（前兩頁） |
 | `AnnotationSummary` | 每一頁的註解，與註解蓋住的文字 | `engine.rs` | `engine.rs` 的單元測試；`annotation-summary.spec.ts` | `read_document`（#426） |
 | `AnnotationExport` | 每一頁的註解與幾何資料，匯出 XFDF（B5-09） | `engine/xfdf.rs` | worker `engine::xfdf`；`annotation-summary.spec.ts` | `read_document`（#426） |

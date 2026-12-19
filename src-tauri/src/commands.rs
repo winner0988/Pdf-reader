@@ -1296,7 +1296,7 @@ impl text_index::Source for IndexSource {
     }
 }
 
-/// Exports pages of an open document as text or PNG files (B2-04). The WebView says what to
+/// Exports pages of an open document as text, Markdown, Word, image or PDF files (B2-04). The WebView says what to
 /// export; the main process asks where, in the system's dialogs, and writes the files. Returns
 /// false if the user cancelled a dialog; progress arrives on `on_event`; `cancel(args.request)`
 /// stops it.
@@ -1367,6 +1367,23 @@ pub async fn export_pages(
             };
             blocking(move || {
                 export::write_text(&app, request, doc, &pages, &destination, &on_event)
+            })
+            .await?;
+        }
+        ExportFormat::Markdown => {
+            let destination = loop {
+                let Some(path) =
+                    file_dialog::save_markdown_file(&window, format!("{stem}.md")).await?
+                else {
+                    return Ok(false);
+                };
+                if !app.state::<Documents>().is_document_file(doc, &path) {
+                    break path;
+                }
+                tell_same_file(&window).await;
+            };
+            blocking(move || {
+                export::write_markdown(&app, request, doc, &pages, &destination, &on_event)
             })
             .await?;
         }

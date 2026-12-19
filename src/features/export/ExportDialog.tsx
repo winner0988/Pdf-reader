@@ -146,7 +146,9 @@ export function ExportDialog({
         setProgress(null);
         if (errorCodeOf(error) === "cancelled") {
           onOpenChange(false);
-          onFinished(t.stopped(kind === "text" || kind === "docx" ? 0 : written.current));
+          // One file, written whole or not at all.
+          const oneFile = kind === "text" || kind === "docx" || kind === "markdown";
+          onFinished(t.stopped(oneFile ? 0 : written.current));
         } else {
           setProblem("failed");
         }
@@ -188,6 +190,11 @@ export function ExportDialog({
               {t.docx}
             </label>
             {kind === "docx" && <p className="pl-6 text-xs text-muted-foreground">{t.docxNote}</p>}
+            <label className="flex items-center gap-2">
+              <input type="radio" name="format" checked={kind === "markdown"} onChange={() => setKind("markdown")} />
+              {t.markdown}
+            </label>
+            {kind === "markdown" && <p className="pl-6 text-xs text-muted-foreground">{t.markdownNote}</p>}
             <label className="flex items-center gap-2">
               <input type="radio" name="format" checked={kind === "png"} onChange={() => setKind("png")} />
               {t.png}

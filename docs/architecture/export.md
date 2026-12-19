@@ -75,6 +75,10 @@ sequenceDiagram
 
 匯出對話框的「Word 文件（.docx）」把選的頁面存成一個 `.docx`：文字（段落與字型樣式）與圖片，不保留版面。做法、限制與測試見 [docx-export.md](docx-export.md)。與純文字的差異：頁面不是一頁一頁取回再由主行程寫出，而是 worker 直接把這些頁面寫成檔案（只能寫入的 handle，與 PDF 拆分相同）；進度只有開始與結束。
 
+## Markdown（#855）
+
+匯出對話框的「Markdown（.md，標題、段落與清單）」把選的頁面存成一個 `.md`：依閱讀順序寫出標題、段落與項目清單，圖片寫一行「（圖片）」，文件的字一律跳脫。worker 只回傳每一頁的區塊（`GetPageBlocks`），Markdown 由主行程寫出，最後一次寫出（與純文字相同）。做法、限制與測試見 [markdown-export.md](markdown-export.md)。
+
 ## 尚未處理
 
 - 掃描頁的文字（OCR，B2-10）。

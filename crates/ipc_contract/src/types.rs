@@ -673,6 +673,10 @@ pub enum ExportFormat {
     /// slant and colour of each run, and their pictures, in the order MuPDF reads them. The
     /// layout of the pages (columns, tables, where a picture is) is not kept.
     Docx,
+    /// One Markdown file (`.md`) of the pages (ADR 0040, #855): headings, paragraphs and bulleted
+    /// lists in the order MuPDF reads them; every character of the document is escaped, so it
+    /// reads as text only.
+    Markdown,
 }
 
 /// Arguments of `export_pages` (B2-04): what to export, never where; the main process asks the

@@ -76,6 +76,7 @@ pub const MAX_PAGE_LABELS_ITEMS: usize = 2 * MAX_PAGE_COUNT as usize;
 mod accessibility;
 mod annotations;
 mod attachments;
+mod blocks;
 mod create;
 mod crop;
 mod deskew;
@@ -98,6 +99,7 @@ mod sanitize;
 mod scan_page;
 mod searchable_copy;
 
+pub use blocks::PageBlocks;
 pub use create::{Created, PdfBuilder};
 pub use identifier::write_identifier;
 pub use ocr::OcrKnown;

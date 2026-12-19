@@ -82,5 +82,10 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 
+[dev-dependencies]
+# Tests only: a strict CommonMark/GFM reader reads every Markdown export back and checks that the
+# document's words are text and nothing else (ADR 0040, #855). Never in the app.
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+
 [lints]
 workspace = true
