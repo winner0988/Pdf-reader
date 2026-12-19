@@ -1,9 +1,11 @@
 //! A Markdown file of some pages (ADR 0040 step 1, #855, docs/architecture/markdown-export.md):
 //! the blocks the document's worker found on each page (`GetPageBlocks`), in the order MuPDF
 //! reads them (for a scan, the paragraphs OCR recognised, in the order Tesseract read them),
-//! written as headings, paragraphs and bulleted lists. Every character of the document is
-//! escaped, so a viewer shows it as text and never as a picture, a link, HTML, code, a table, a
-//! heading or a list; what the app writes itself (`#`, `- `, the comment at the start of each
+//! written as headings, paragraphs and bulleted lists. The document's text is escaped, so a
+//! viewer shows it as text and never as a picture, HTML, code, a table, a heading, a list or a
+//! link that leads somewhere else; only text that looks like a web or email address may still
+//! become a link to that same address in a viewer with GFM's autolinks, which loads nothing
+//! (ADR 0040). What the app writes itself (`#`, `- `, the comment at the start of each
 //! page, the line for a picture or a scan) comes only from here and from the string table.
 
 use std::cmp::Reverse;
@@ -178,10 +180,14 @@ fn heading_level(
 }
 
 /// `text`, one line of the document, as Markdown that reads as the text itself (ADR 0040, "文件的
-/// 字只會是文字"): every character Markdown, GFM or a common extension gives a meaning to has a
-/// backslash before it, wherever it is; at the start, so do what would start a list, a quote, a
+/// 字只會是文字"): every character Markdown, GFM or a common extension gives a meaning to, but
+/// for what makes an autolink (below), has a backslash before it, wherever it is; at the start,
+/// so do what would start a list, a quote, a
 /// heading underline or a definition (which would make the block before it a term). A backslash
-/// before any ASCII punctuation shows only the character.
+/// before any ASCII punctuation shows only the character. `:`, `/`, `.` and `@` in the middle of
+/// a line are left as they are, so a viewer with GFM's autolinks may still show text that looks
+/// like a web or email address as a link to that same address; that loads nothing (ADR 0040
+/// lists it as what escaping does not stop).
 pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + text.len() / 4);
     for c in text.chars() {

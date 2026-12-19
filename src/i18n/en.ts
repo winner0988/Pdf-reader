@@ -1040,7 +1040,7 @@ export const strings: Strings = {
       "Only clears image metadata: camera model, timestamp, GPS position, thumbnails, and descriptions written by other programs. Images are not re-encoded and look identical. Document metadata (author, title, etc.) is untouched; use \"Clear metadata\" separately.",
     notes: (limit: number) => [
       `At most ${limit} files at a time, processed sequentially; one failure does not affect the others.`,
-      "Password-protected PDFs are skipped: batch processing does not prompt for passwords.",
+      "Password-protected PDFs are not processed and count as failed: batch processing does not prompt for passwords.",
       "The window can be closed while processing: batch processing continues in the system tray, displays results upon completion, saves a report in folder, and exits.",
     ],
     start: "Choose files and start…",
@@ -1317,7 +1317,7 @@ export const strings: Strings = {
       "Exports page text (preserving font, size, bold, italic, and color) and images in reading order as sections per page; columns, tables, and exact coordinates are not preserved. To preserve exact layout, save as PDF.",
     markdown: "Markdown (.md, headings, paragraphs and lists)",
     markdownNote:
-      "Writes each page's text in reading order as headings, paragraphs and bulleted lists, and each picture as a \"(Picture)\" line; tables, columns and layout are not kept. Symbols in the document stay plain text and never become links, pictures or web code. A page without text gets a line saying so.",
+      "Writes each page's text in reading order as headings, paragraphs and bulleted lists, and each picture as a \"(Picture)\" line; tables, columns and layout are not kept. Symbols in the document stay plain text and never become pictures, web code or links that lead somewhere else (only text that looks like a web or email address may be shown as a clickable link by some viewers; nothing loads automatically). A page without text gets a line saying so.",
     recogniseScans: "Recognise the text of scanned pages",
     recogniseScansNote:
       "Scanned pages are recognised first with OCR (on this computer; it may take a while). The recognised text may be wrong, and the file says so. Unchecked, a scanned page gets only a line saying so.",
