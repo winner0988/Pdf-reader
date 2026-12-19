@@ -112,7 +112,7 @@
 
 | 項目 | 區 | 優先 | 大小 | 卡 | 開工前 |
 |---|---|---|---|---|---|
-| 匯出 Markdown：依結構樹或分段排順序、表格（清單外） | — | — | 中 | [#855] 的後續 | 負責人解開 POC 的 fuzz 樣本、查出原因；在 fork 補讀 `Struct` 的安全函式（要負責人同意） |
+| 匯出 Markdown：依結構樹或分段排順序、表格（清單外） | — | — | 中 | [#855] 的後續 | 先修 [#882]（POC 的 fuzz 崩潰：MuPDF 在 GCC／Clang 的 x86-64 只把結構區塊之後的節點對齊到 4 位元組，fork 的 iterator 因此是未定義行為；12-19 查出原因）；在 fork 補讀 `Struct` 的安全函式（要負責人同意） |
 | AI：摘要、問答（離線） | T | P2 | 大 | [#320] | POC 先做，下載模型前先問負責人；ADR 0040 第 2 步（AI 校正閱讀順序）接在後面 |
 | 匯出 Excel | H | P1 | 中 |  | 沿用 [#877] 的表格 |
 | 匯出 PowerPoint | H | P2 | 中 |  | 沿用 Word 的版面 |
@@ -589,3 +589,4 @@
 [#879]: https://github.com/winner0988/Pdf-reader/issues/879
 [#880]: https://github.com/winner0988/Pdf-reader/pull/880
 [#881]: https://github.com/winner0988/Pdf-reader/pull/881
+[#882]: https://github.com/winner0988/Pdf-reader/issues/882
