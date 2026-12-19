@@ -32,6 +32,11 @@ impl TextLayerBuilder {
         self.truncated
     }
 
+    /// How many lines it has so far.
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
     /// Adds a line: its characters with their quads (page space), in reading order.
     /// Whitespace at either end is left out, and a line without any other character is skipped.
     pub fn push_line(&mut self, chars: impl IntoIterator<Item = (char, Quad)>) {

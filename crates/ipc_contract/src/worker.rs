@@ -47,6 +47,20 @@ pub enum PageBlock {
     Image { bounds: Rect },
 }
 
+/// Where the blocks of a page come from (ADR 0040, #855).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageBlockSource {
+    /// The page's own text and pictures. A page with no text has no text blocks.
+    Text,
+    /// The page is a scan with no text of its own, and these are the paragraphs OCR recognised
+    /// in it (in memory, ADR 0015), in the order Tesseract read them, one text block each. Never
+    /// a picture: the page's picture is what was read. The text may be wrong.
+    Recognised,
+    /// The page is a scan with no text of its own, and nothing was recognised in it (not yet, or
+    /// it failed or took too long): no blocks.
+    Scan,
+}
+
 /// An attachment of a document as reported by the worker (B3-20, ADR 0025).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerAttachment {
@@ -1921,8 +1935,10 @@ pub enum WorkerRequest {
         bytes: Vec<u8>,
     },
     /// The blocks of one page for a Markdown export (ADR 0040, #855): its text and pictures in
-    /// the order MuPDF reads them, as the Word export takes them; at most `MAX_PAGE_BLOCKS`
-    /// blocks and `MAX_PAGE_TEXT_CHARS` characters. Answered by `PageBlocks`.
+    /// the order MuPDF reads them, as the Word export takes them, or for a scan with no text of
+    /// its own the paragraphs OCR recognised in it; at most `MAX_PAGE_BLOCKS` blocks and
+    /// `MAX_PAGE_TEXT_CHARS` characters. Never recognises anything itself. Answered by
+    /// `PageBlocks`.
     GetPageBlocks {
         request: RequestId,
         doc: DocumentId,
@@ -2260,6 +2276,8 @@ pub enum WorkerResponse {
     PageBlocks {
         request: RequestId,
         page_index: u32,
+        /// Where the blocks come from: the page's text, or what OCR recognised in a scan.
+        source: PageBlockSource,
         blocks: Vec<PageBlock>,
         /// The page had more blocks or characters than the limits; the rest was left out.
         truncated: bool,

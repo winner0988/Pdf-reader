@@ -3303,6 +3303,7 @@ export function ReaderShell({
           preset={exportPreset}
           api={exportApi}
           onFinished={showHint}
+          ocrProgress={ocrView.progress}
         />
       )}
       {summaryApi && document_?.doc !== undefined && (

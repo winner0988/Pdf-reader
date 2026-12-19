@@ -1,23 +1,41 @@
 //! A Markdown file of some pages (ADR 0040 step 1, #855, docs/architecture/markdown-export.md):
 //! the blocks the document's worker found on each page (`GetPageBlocks`), in the order MuPDF
-//! reads them, written as headings, paragraphs and bulleted lists. Every character of the
-//! document is escaped, so a viewer shows it as text and never as a picture, a link, HTML, code,
-//! a table, a heading or a list; what the app writes itself (`#`, `- `, the comment at the start
-//! of each page, the line for a picture) comes only from here and from the string table.
+//! reads them (for a scan, the paragraphs OCR recognised, in the order Tesseract read them),
+//! written as headings, paragraphs and bulleted lists. Every character of the document is
+//! escaped, so a viewer shows it as text and never as a picture, a link, HTML, code, a table, a
+//! heading or a list; what the app writes itself (`#`, `- `, the comment at the start of each
+//! page, the line for a picture or a scan) comes only from here and from the string table.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
-use ipc_contract::worker::PageBlock;
+use ipc_contract::worker::{PageBlock, PageBlockSource};
 
 use crate::strings::Strings;
 
 /// One page of the export: its number, counted from 1, and what the worker found on it.
 pub struct MarkdownPage {
     pub number: u32,
+    /// Its own text, what OCR recognised in it, or a scan with nothing recognised (no blocks).
+    pub source: PageBlockSource,
     pub blocks: Vec<PageBlock>,
     /// The page had more blocks or text than the worker sends; the rest is left out.
     pub truncated: bool,
+}
+
+impl MarkdownPage {
+    /// A scan the file says nothing was recognised in (ADR 0040, "掃描頁"): nothing was, or none
+    /// of the paragraphs recognised fits in what the worker sends. The export counts these.
+    pub fn is_unrecognised_scan(&self) -> bool {
+        match self.source {
+            PageBlockSource::Scan => true,
+            PageBlockSource::Recognised => !self
+                .blocks
+                .iter()
+                .any(|block| matches!(block, PageBlock::Text { .. })),
+            PageBlockSource::Text => false,
+        }
+    }
 }
 
 /// How much larger than the body text a block is to be a heading of level 1, 2 or 3; level 3
@@ -34,15 +52,26 @@ const BULLETS: [char; 9] = ['•', '◦', '▪', '▫', '‣', '●', '○', '�
 /// These start an item only when a space follows them ("-5" is a number, "·" a middle dot).
 const SPACED_BULLETS: [char; 2] = ['-', '·'];
 
-/// The Markdown file of `pages`: each page starts with a comment saying which it is; then its
-/// blocks, a blank line between two; a picture is a line saying so; a page without text says
-/// so; a page that was cut off says so at its end. UTF-8, `\n` line ends, nothing about who made
-/// the file or when.
+/// The Markdown file of `pages`: each page starts with a comment saying which it is (and, for
+/// a scan whose text OCR recognised, that it may be wrong); then its blocks, a blank line between
+/// two; a picture is a line saying so; a scan with nothing recognised says so, and so does a page
+/// without text; a page that was cut off says so at its end. UTF-8, `\n` line ends, nothing about
+/// who made the file or when.
 pub fn markdown_file(pages: &[MarkdownPage], strings: &Strings) -> String {
     let body = body_size(pages);
     let mut parts: Vec<String> = Vec::new();
     for page in pages {
-        parts.push(strings.markdown_page_comment(page.number));
+        match page.source {
+            PageBlockSource::Text => parts.push(strings.markdown_page_comment(page.number)),
+            PageBlockSource::Recognised => {
+                parts.push(strings.markdown_recognised_page_comment(page.number));
+            }
+            PageBlockSource::Scan => {
+                parts.push(strings.markdown_page_comment(page.number));
+                parts.push(strings.markdown_scan_page(page.number));
+                continue;
+            }
+        }
         let mut has_text = false;
         for block in &page.blocks {
             match block {
@@ -60,7 +89,11 @@ pub fn markdown_file(pages: &[MarkdownPage], strings: &Strings) -> String {
             }
         }
         if !has_text {
-            parts.push(strings.markdown_no_text_page(page.number));
+            parts.push(if page.is_unrecognised_scan() {
+                strings.markdown_scan_page(page.number)
+            } else {
+                strings.markdown_no_text_page(page.number)
+            });
         }
         if page.truncated {
             parts.push(strings.markdown_page_truncated.to_owned());
@@ -448,6 +481,7 @@ mod tests {
         let pages = [
             MarkdownPage {
                 number: 1,
+                source: PageBlockSource::Text,
                 blocks: vec![
                     text("A title", 1, 24.0, true),
                     text("A section", 1, 16.0, false),
@@ -464,11 +498,13 @@ mod tests {
             },
             MarkdownPage {
                 number: 2,
+                source: PageBlockSource::Text,
                 blocks: vec![PageBlock::Image { bounds: AREA }],
                 truncated: false,
             },
             MarkdownPage {
                 number: 3,
+                source: PageBlockSource::Text,
                 blocks: vec![body("Cut off")],
                 truncated: true,
             },
@@ -513,6 +549,7 @@ mod tests {
         let long = "x".repeat(MAX_HEADING_CHARS + 1);
         let pages = [MarkdownPage {
             number: 1,
+            source: PageBlockSource::Text,
             blocks: vec![
                 body("body text that sets the size"),
                 text(&long, 1, 30.0, true),
@@ -529,6 +566,7 @@ mod tests {
     fn the_body_size_is_the_one_most_letters_have() {
         let pages = [MarkdownPage {
             number: 1,
+            source: PageBlockSource::Text,
             // Fewer large letters than small ones: the small are the body.
             blocks: vec![
                 text("Big but short", 1, 20.0, false),
@@ -548,9 +586,100 @@ mod tests {
     }
 
     #[test]
+    fn a_recognised_scan_says_so_and_a_scan_with_nothing_recognised_says_that() {
+        let pages = [
+            MarkdownPage {
+                number: 1,
+                source: PageBlockSource::Recognised,
+                blocks: vec![
+                    text("FIFTY CITIES", 1, 30.0, false),
+                    body("Recognised *text* <b> of a paragraph"),
+                    body("Another paragraph"),
+                ],
+                truncated: false,
+            },
+            MarkdownPage {
+                number: 2,
+                source: PageBlockSource::Scan,
+                blocks: Vec::new(),
+                truncated: false,
+            },
+            MarkdownPage {
+                number: 3,
+                source: PageBlockSource::Text,
+                blocks: Vec::new(),
+                truncated: false,
+            },
+        ];
+        let expected = |strings: &Strings, recognised: &str, scan: &str, no_text: &str| {
+            vec![
+                (
+                    "html".to_owned(),
+                    format!(
+                        "<!-- {}{recognised} -->",
+                        strings.annotation_summary_page(1)
+                    ),
+                ),
+                ("h1".to_owned(), "FIFTY CITIES".to_owned()),
+                (
+                    "p".to_owned(),
+                    "Recognised *text* <b> of a paragraph".to_owned(),
+                ),
+                ("p".to_owned(), "Another paragraph".to_owned()),
+                ("html".to_owned(), strings.markdown_page_comment(2)),
+                ("p".to_owned(), scan.to_owned()),
+                ("html".to_owned(), strings.markdown_page_comment(3)),
+                ("p".to_owned(), no_text.to_owned()),
+            ]
+        };
+        assert_eq!(
+            blocks(&markdown_file(&pages, &EN)),
+            expected(
+                &EN,
+                ": recognised by OCR, may be wrong",
+                "(Page 2 is a scan; no text was recognised in it)",
+                "(Page 3 has no text layer)",
+            )
+        );
+        assert_eq!(
+            blocks(&markdown_file(&pages, &ZH_TW)),
+            expected(
+                &ZH_TW,
+                "：OCR 辨識，可能有誤",
+                "（第 2 頁是掃描頁，沒有辨識出文字）",
+                "（第 3 頁沒有文字層）",
+            )
+        );
+        // A recognised scan whose paragraphs were all left out has nothing recognised to show.
+        let empty = [MarkdownPage {
+            number: 4,
+            source: PageBlockSource::Recognised,
+            blocks: Vec::new(),
+            truncated: true,
+        }];
+        let found = blocks(&markdown_file(&empty, &EN));
+        assert_eq!(
+            found[1],
+            (
+                "p".to_owned(),
+                "(Page 4 is a scan; no text was recognised in it)".to_owned()
+            )
+        );
+
+        // The pages the file says nothing was recognised in are the ones the export counts.
+        let counted: Vec<bool> = pages
+            .iter()
+            .chain(&empty)
+            .map(MarkdownPage::is_unrecognised_scan)
+            .collect();
+        assert_eq!(counted, [false, true, false, true]);
+    }
+
+    #[test]
     fn the_words_of_the_app_follow_the_language_and_only_the_app_writes_markup() {
         let pages = [MarkdownPage {
             number: 3,
+            source: PageBlockSource::Text,
             blocks: vec![PageBlock::Image { bounds: AREA }],
             truncated: false,
         }];
@@ -568,13 +697,18 @@ mod tests {
             for line in [
                 strings.markdown_picture.to_owned(),
                 strings.markdown_no_text_page(12),
+                strings.markdown_scan_page(12),
                 strings.markdown_page_truncated.to_owned(),
             ] {
                 assert_eq!(escape(&line), line);
             }
-            let comment = strings.markdown_page_comment(12);
-            let inside = &comment["<!-- ".len()..comment.len() - " -->".len()];
-            assert!(!inside.contains("--") && !inside.contains('>'), "{comment}");
+            for comment in [
+                strings.markdown_page_comment(12),
+                strings.markdown_recognised_page_comment(12),
+            ] {
+                let inside = &comment["<!-- ".len()..comment.len() - " -->".len()];
+                assert!(!inside.contains("--") && !inside.contains('>'), "{comment}");
+            }
         }
     }
 }

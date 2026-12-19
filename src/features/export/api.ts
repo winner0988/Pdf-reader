@@ -9,6 +9,7 @@ import type {
   DocumentId,
   ExportAnnotationSummaryArgs,
   ExportArgs,
+  ExportDone,
   ExportEvent,
   ExportFormat,
   ExportXfdfArgs,
@@ -21,8 +22,11 @@ import { nextRequestId } from "@/ipc/requests";
 
 export type ExportJob = {
   request: RequestId;
-  /** True once the files are written; false if the user closed a dialog; rejects on failure. */
-  done: Promise<boolean>;
+  /**
+   * What was done once the files are written (how many pages of a Markdown export are scans with
+   * no recognised text); null if the user closed a dialog; rejects on failure.
+   */
+  done: Promise<ExportDone | null>;
 };
 
 export type ExportApi = {
@@ -60,7 +64,7 @@ export const tauriExportApi: ExportApi = {
     const channel = new Channel<ExportEvent>();
     channel.onmessage = (event) => onProgress(event.pagesDone, event.total);
     const args: ExportArgs = { request, doc, pages, format };
-    return { request, done: invoke<boolean>("export_pages", { args, onEvent: channel }) };
+    return { request, done: invoke<ExportDone | null>("export_pages", { args, onEvent: channel }) };
   },
   cancel: (request) => invoke<void>("cancel", { request }),
   exportAnnotationSummary: (args) => invoke<AnnotationSummaryOutcome>("export_annotation_summary", { args }),

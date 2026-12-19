@@ -52,6 +52,7 @@ fn exercise_document(document: &PdfDocument) {
             let response = WorkerResponse::PageBlocks {
                 request: RequestId(1),
                 page_index: index,
+                source: found.source,
                 blocks: found.blocks,
                 truncated: found.truncated,
             };

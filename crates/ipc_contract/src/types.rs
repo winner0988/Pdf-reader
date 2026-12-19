@@ -675,8 +675,10 @@ pub enum ExportFormat {
     Docx,
     /// One Markdown file (`.md`) of the pages (ADR 0040, #855): headings, paragraphs and bulleted
     /// lists in the order MuPDF reads them; every character of the document is escaped, so it
-    /// reads as text only.
-    Markdown,
+    /// reads as text only. With `recognise`, the scans among the pages that have not been
+    /// recognised yet are recognised first (OCR, ADR 0015), whatever the OCR setting says, and
+    /// their text is written; without it, a scan is a line saying no text was recognised in it.
+    Markdown { recognise: bool },
 }
 
 /// Arguments of `export_pages` (B2-04): what to export, never where; the main process asks the
@@ -690,6 +692,16 @@ pub struct ExportArgs {
     /// Zero-based, in the order they are exported; at most `MAX_EXPORT_PAGES`, no repeats.
     pub pages: Vec<u32>,
     pub format: ExportFormat,
+}
+
+/// What `export_pages` did, once its files are written (B2-04); `null` instead when the user
+/// closed the system's dialog.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportDone {
+    /// Pages of a Markdown export that are scans in which no text was recognised (ADR 0040,
+    /// #855): the file has a line saying so for each. Always 0 for the other formats.
+    pub scans_not_recognised: u32,
 }
 
 /// Progress of `export_pages` on its channel (B2-04).

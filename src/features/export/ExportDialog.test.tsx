@@ -5,15 +5,18 @@ import { describe, expect, it, vi } from "vitest";
 import type { ExportApi } from "@/features/export/api";
 import { demoDocument } from "@/features/shell/demo";
 import type { DocumentPermissions, ShellDocument, ShellState } from "@/features/shell/model";
+import { ExportDialog } from "@/features/export/ExportDialog";
 import { ReaderShell } from "@/features/shell/ReaderShell";
 import type { EditingApi } from "@/features/thumbnails/api";
 import { strings } from "@/i18n";
+import type { ExportDone, OcrProgress } from "@/ipc/generated/contract";
 
 const t = strings.export;
+const DONE: ExportDone = { scansNotRecognised: 0 };
 
 /** An export that finishes, fails or reports progress when the test says so. */
 function fakeExportApi() {
-  let finish: (exported: boolean) => void = () => {};
+  let finish: (exported: ExportDone | null) => void = () => {};
   let fail: (error: unknown) => void = () => {};
   let progress: (done: number, total: number) => void = () => {};
   const api = {
@@ -21,7 +24,7 @@ function fakeExportApi() {
       progress = onProgress;
       return {
         request: 42,
-        done: new Promise<boolean>((resolve, reject) => {
+        done: new Promise<ExportDone | null>((resolve, reject) => {
           finish = resolve;
           fail = reject;
         }),
@@ -31,7 +34,7 @@ function fakeExportApi() {
   } satisfies ExportApi;
   return {
     api,
-    finish: (exported: boolean) => act(() => finish(exported)),
+    finish: (exported: ExportDone | null) => act(() => finish(exported)),
     fail: (error: unknown) => act(() => fail(error)),
     progress: (done: number, total: number) => act(() => progress(done, total)),
   };
@@ -65,7 +68,7 @@ describe("export (B2-04)", () => {
     const pages = demoDocument.pages.map((_, index) => index);
     expect(fake.api.exportPages).toHaveBeenCalledWith(5, pages, { kind: "text" }, expect.any(Function));
 
-    await fake.finish(true);
+    await fake.finish(DONE);
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(statusText()).toContain(t.done(pages.length));
   });
@@ -106,7 +109,7 @@ describe("export (B2-04)", () => {
     expect(fake.api.exportPages).toHaveBeenCalledWith(5, [0, 2], { kind: "docx" }, expect.any(Function));
 
     await fake.progress(2, 2);
-    await fake.finish(true);
+    await fake.finish(DONE);
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(statusText()).toContain(t.done(2));
   });
@@ -134,12 +137,86 @@ describe("export (B2-04)", () => {
     expect(within(dialog).getByRole("combobox", { name: t.resolution })).toBeDisabled();
     await user.type(within(dialog).getByRole("textbox", { name: strings.print.pages }), "2-3");
     await user.click(within(dialog).getByRole("button", { name: t.start }));
-    expect(fake.api.exportPages).toHaveBeenCalledWith(5, [1, 2], { kind: "markdown" }, expect.any(Function));
+    expect(fake.api.exportPages).toHaveBeenCalledWith(
+      5,
+      [1, 2],
+      { kind: "markdown", recognise: true },
+      expect.any(Function),
+    );
 
     await fake.progress(2, 2);
-    await fake.finish(true);
+    await fake.finish(DONE);
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(statusText()).toContain(t.done(2));
+  });
+
+  it("recognises scanned pages for Markdown only, unless told not to, and says how many had no text (#855)", async () => {
+    const fake = fakeExportApi();
+    const { user } = renderShell(fake.api);
+    const dialog = await openExport(user);
+    expect(within(dialog).queryByRole("checkbox", { name: t.recogniseScans })).toBeNull();
+
+    await user.click(within(dialog).getByRole("radio", { name: t.markdown }));
+    const recognise = within(dialog).getByRole("checkbox", { name: t.recogniseScans });
+    expect(recognise).toBeChecked();
+    expect(recognise).toHaveAccessibleDescription(t.recogniseScansNote);
+    await user.click(recognise);
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(fake.api.exportPages).toHaveBeenCalledWith(
+      5,
+      demoDocument.pages.map((_, index) => index),
+      { kind: "markdown", recognise: false },
+      expect.any(Function),
+    );
+
+    await fake.finish({ scansNotRecognised: 2 });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(statusText()).toContain(t.doneWithScans(demoDocument.pages.length, 2));
+  });
+
+  it("leaves the box unchecked when every page was looked at and none is a scan (#855)", async () => {
+    const fake = fakeExportApi();
+    const finished = vi.fn();
+    const progress = (scans: number): OcrProgress => ({
+      doc: 5,
+      run: "done",
+      pages: 3,
+      checked: 3,
+      scans,
+      recognised: scans,
+      failed: 0,
+    });
+    const { rerender } = render(
+      <ExportDialog
+        open
+        onOpenChange={vi.fn()}
+        doc={5}
+        pageCount={3}
+        currentPage={0}
+        encrypted={false}
+        api={fake.api}
+        onFinished={finished}
+        ocrProgress={progress(0)}
+      />,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("radio", { name: t.markdown }));
+    expect(screen.getByRole("checkbox", { name: t.recogniseScans })).not.toBeChecked();
+
+    // Opened again once scans are known, it is checked again.
+    const props = {
+      onOpenChange: vi.fn(),
+      doc: 5,
+      pageCount: 3,
+      currentPage: 0,
+      encrypted: false,
+      api: fake.api,
+      onFinished: finished,
+    };
+    rerender(<ExportDialog open={false} {...props} ocrProgress={progress(1)} />);
+    rerender(<ExportDialog open {...props} ocrProgress={progress(1)} />);
+    await user.click(screen.getByRole("radio", { name: t.markdown }));
+    expect(screen.getByRole("checkbox", { name: t.recogniseScans })).toBeChecked();
   });
 
   it("stopped, a Markdown file has no pages written even after some were read (#855)", async () => {
@@ -183,7 +260,7 @@ describe("export (B2-04)", () => {
     await user.click(within(dialog).getByRole("button", { name: t.start }));
     expect(fake.api.exportPages).toHaveBeenCalledWith(5, [1, 2, 3, 6], { kind: "pdf" }, expect.any(Function));
 
-    await fake.finish(true);
+    await fake.finish(DONE);
     await waitFor(() => expect(statusText()).toContain(t.done(4)));
   });
 
@@ -201,7 +278,7 @@ describe("export (B2-04)", () => {
     const pages = demoDocument.pages.map((_, index) => index);
     expect(fake.api.exportPages).toHaveBeenCalledWith(5, pages, { kind: "pdfEvery", count: 5 }, expect.any(Function));
 
-    await fake.finish(true);
+    await fake.finish(DONE);
     // Twelve pages, five to a file: three files.
     await waitFor(() => expect(statusText()).toContain(t.splitDone(3, pages.length)));
   });
@@ -288,7 +365,7 @@ describe("export (B2-04)", () => {
     expect(within(dialog).getByRole("textbox", { name: strings.print.pages })).toHaveValue("2-4, 6");
     await user.click(within(dialog).getByRole("button", { name: t.start }));
     expect(fake.api.exportPages).toHaveBeenCalledWith(5, [1, 2, 3, 5], { kind: "pdf" }, expect.any(Function));
-    await fake.finish(false);
+    await fake.finish(null);
 
     // Opened from the menu, it starts over: every page.
     await user.keyboard("{Escape}");
@@ -303,7 +380,7 @@ describe("export (B2-04)", () => {
     const dialog = await openExport(user);
 
     await user.click(within(dialog).getByRole("button", { name: t.start }));
-    await fake.finish(false);
+    await fake.finish(null);
     expect(screen.getByRole("dialog", { name: t.title })).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: t.start }));

@@ -512,6 +512,21 @@ def run_length_encode(data: bytes) -> bytes:
     return bytes(out)
 
 
+def draw_scan_text(rows: list, text: str, *, x: int, top: int, cell: int) -> None:
+    """Draws `text` in SCAN_GLYPHS into the 1-bit `rows` (0 is black), its top left corner at `x`, `top`."""
+    for index, letter in enumerate(text):
+        left = x + index * 6 * cell
+        for glyph_row, bits in enumerate(SCAN_GLYPHS[letter]):
+            for glyph_column, bit in enumerate(bits):
+                if bit != "1":
+                    continue
+                for dy in range(cell):
+                    row = rows[top + glyph_row * cell + dy]
+                    for dx in range(cell):
+                        column = left + glyph_column * cell + dx
+                        row[column // 8] &= ~(0x80 >> (column % 8)) & 255
+
+
 def scan_image(
     lines: list[str],
     *,
@@ -529,18 +544,7 @@ def scan_image(
     row_bytes = (width + 7) // 8
     rows = [bytearray(bytes([255]) * row_bytes) for _ in range(height)]
     for line_number, text in enumerate(lines):
-        top = y + line_number * leading
-        for index, letter in enumerate(text):
-            left = x + index * 6 * cell
-            for glyph_row, bits in enumerate(SCAN_GLYPHS[letter]):
-                for glyph_column, bit in enumerate(bits):
-                    if bit != "1":
-                        continue
-                    for dy in range(cell):
-                        row = rows[top + glyph_row * cell + dy]
-                        for dx in range(cell):
-                            column = left + glyph_column * cell + dx
-                            row[column // 8] &= ~(0x80 >> (column % 8)) & 255
+        draw_scan_text(rows, text, x=x, top=y + line_number * leading, cell=cell)
 
     if skew_degrees != 0.0:
         import math
@@ -605,6 +609,43 @@ def benign_scanned_text() -> bytes:
         f"/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray "
         "/BitsPerComponent 1 /Filter /RunLengthDecode",
         run_length_encode(scan_image(SCANNED_LINES, width=width, height=height, cell=7, x=100, y=300, leading=140)),
+    )
+    doc.add_pages([Page(
+        extra_content=b"q 612 0 0 792 0 0 cm /Im1 Do Q" + bytes([10]),
+        resources=f"/XObject << /Im1 {image} 0 R >> ",
+    )])
+    return doc.build()
+
+
+# A scanned page in two columns under a title, two paragraphs of four lines in each column (ADR
+# 0040, #855): the title in larger letters, and a wide gap between the columns. A paragraph starts
+# with an indented line and no gap above it, so only Tesseract's paragraph starts can tell two
+# paragraphs of a column apart. Read in order, it is the title, then the left column, then the
+# right one.
+SCANNED_COLUMNS_TITLE = "FIFTY CITIES"
+SCANNED_COLUMNS = [
+    [["FIRST STEP", "IS PRIVACY", "SAFE SPACE", "IS FREE"],
+     ["CREATE A", "SAFE CITY", "SEE TREES", "AT REST"]],
+    [["SECRET", "PAPERS", "STAY SAFE", "IF PRIVATE"],
+     ["FAST CITY", "TRAFFIC", "IS VAST", "EASY PACE"]],
+]
+
+
+def benign_scanned_two_columns() -> bytes:
+    doc = Document("scanned-two-columns")
+    width, height = 1224, 1584  # a Letter page at 144 dpi
+    rows = [bytearray(bytes([255]) * ((width + 7) // 8)) for _ in range(height)]
+    draw_scan_text(rows, SCANNED_COLUMNS_TITLE, x=80, top=120, cell=10)
+    for column, x in zip(SCANNED_COLUMNS, (60, 760)):
+        top = 330
+        for paragraph in column:
+            for number, line in enumerate(paragraph):
+                draw_scan_text(rows, line, x=x + (42 if number == 0 else 0), top=top, cell=7)
+                top += 80
+    image = doc.pdf.add_stream(
+        f"/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray "
+        "/BitsPerComponent 1 /Filter /RunLengthDecode",
+        run_length_encode(b"".join(bytes(row) for row in rows)),
     )
     doc.add_pages([Page(
         extra_content=b"q 612 0 0 792 0 0 cm /Im1 Do Q" + bytes([10]),
@@ -3776,6 +3817,11 @@ SAMPLES = [
            "else, so it has no text layer.",
            "Search finds nothing and text cannot be selected until the text is recognised (OCR, B2-10); "
            "then both lines can be searched.", 1),
+    Sample("benign/scanned-two-columns.pdf", benign_scanned_two_columns,
+           "A scan in two columns under a title (FIFTY CITIES), two paragraphs of four lines in each column, "
+           "with no text layer.",
+           "Once recognised (OCR, B2-10), the Markdown export (ADR 0040, #855) writes the title as a heading, "
+           "then the left column's two paragraphs, then the right column's.", 1),
     Sample("benign/scanned-skew-2.pdf", benign_scanned_skew_2,
            "A scan: two lines of text (PRIVACY FIRST, SECRET PAPER) skewed by 2 degrees clockwise.",
            "Deskewed and recognised by OCR (B6-11).", 1),
