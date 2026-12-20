@@ -1541,7 +1541,9 @@ export function ReaderShell({
       const typing = target instanceof Element && target.closest("input, textarea, select") !== null;
       // With the link tool on, Enter on one of the page's links edits that link (B6-03, #890): taken
       // here, it would put a new link in the middle of the page and turn the tool off before the
-      // link saw it. With any other tool the link never gets the Enter, so it is not followed.
+      // link saw it. With the stamp, picture, text box and redaction tools the link still never
+      // gets the Enter, so it is not followed (pen and shape return above and leave Enter to what
+      // has the focus, as with no tool on).
       const ownLink =
         tool.kind === "link" &&
         target instanceof Element &&
