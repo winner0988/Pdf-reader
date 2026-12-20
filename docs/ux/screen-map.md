@@ -818,15 +818,17 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | linkHoverBlocked | 已封鎖：<原因> |
 | linkConfirmTitle | 要開啟外部連結嗎？ |
 | linkConfirmBody | 這個連結會在預設瀏覽器中開啟。瀏覽器會連上網路，對方可能因此得知你的 IP 位址。 |
-| linkConfirmHost | 網站 |
+| linkConfirmHost | 網站： |
 | linkConfirmFullUrl | 完整網址 |
 | linkWarnIdn | 網址包含非拉丁字母，可能是假冒的網站。實際網址：<punycode 主機> |
 | linkWarnControl | 網址包含會改變文字顯示方向的隱藏字元，已以 [U+XXXX] 標示。 |
 | linkCopy | 複製連結 |
 | linkCancel | 取消 |
 | linkOpen | 開啟 |
+| linkOpenFailed | 無法開啟這個連結：系統沒有可以開啟它的程式。 |
 | linkBlockedTitle | 已封鎖這個連結 |
 | linkBlockedContent | 連結內容（僅供檢視） |
+| linkBlockedNoContent | （沒有內容） |
 | linkBlockedCopy | 複製內容 |
 | close | 關閉 |
 
@@ -848,27 +850,29 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 
 | 鍵 | 文字 |
 |---|---|
-| toolbar.link | 連結 |
-| toolbar.linkOn | 連結工具已開啟：在頁面上拖曳建立連結，或點選連結修改目標，按 Esc 結束。 |
-| links.addLink | 加入連結… |
-| links.editLink | 編輯 |
-| links.deleteLink | 刪除 |
-| links.crossPageNotAllowed | 連結不能跨頁，請在同一頁選取文字 |
-| links.addTitle | 加入連結 |
+| links.tool | 連結 |
+| links.toolOn | 連結工具已開啟：在頁面上點一下或拖曳放置連結，或點擊現有連結進行編輯，按 Esc 結束。 |
+| links.addLink | 在這裡新增連結… |
+| links.editLink | 編輯連結… |
+| links.deleteLink | 刪除連結 |
+| links.crossPageNotAllowed | 無法跨頁建立連結 |
+| links.addTitle | 新增連結 |
 | links.editTitle | 編輯連結 |
-| links.targetType | 目標類型 |
-| links.targetPage | 此文件的頁面 |
-| links.targetUri | 外部網址 |
+| links.targetType | 連結目標 |
+| links.targetPage | 文件內頁面 |
+| links.targetUri | 網址或電子郵件 |
 | links.pageNumber | 頁碼 |
-| links.pageNumberPlaceholder | 1 到 <總頁數> |
+| links.pageNumberPlaceholder | 1 至 <總頁數> |
 | links.pageNumberError | 頁碼必須介於 1 到 <總頁數> 之間 |
-| links.uriLabel | 網址（http://、https:// 或 mailto:） |
-| links.uriPlaceholder | https://example.com |
-| links.uriError | 請輸入以 http://、https:// 或 mailto: 開頭的有效網址 |
+| links.uriLabel | 網址或郵件位址 |
+| links.uriPlaceholder | https://example.com 或 mailto:user@example.com |
+| links.uriError | 網址必須以 http://、https:// 或 mailto: 開頭，且不可包含空白 |
 | links.save | 儲存 |
-| links.add | 加入 |
-| links.delete | 刪除連結 |
+| links.add | 新增 |
+| links.delete | 刪除 |
 | links.confirmDelete | 確定要刪除這個連結嗎？ |
+
+`links.editLink`、`links.deleteLink`、`links.targetType`、`links.confirmDelete` 在 `zh-TW.ts` 裡有，但目前沒有元件用到：連結工具開啟時，頁面上的連結只有藍色外框，沒有編輯或刪除按鈕；連按兩下或按 `Enter` 開啟「編輯連結」對話框，按 `Delete` 或對話框的「刪除」直接刪除，不再詢問（可以 `Ctrl+Z` 復原）。
 
 ### 已封鎖內容
 
