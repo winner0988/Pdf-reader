@@ -872,7 +872,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | links.delete | 刪除 |
 | links.confirmDelete | 確定要刪除這個連結嗎？ |
 
-`links.editLink`、`links.deleteLink`、`links.targetType`、`links.confirmDelete` 在 `zh-TW.ts` 裡有，但目前沒有元件用到：連結工具開啟時，頁面上的連結只有藍色外框，沒有編輯或刪除按鈕；連按兩下或按 `Enter` 開啟「編輯連結」對話框，按 `Delete` 或對話框的「刪除」直接刪除，不再詢問（可以 `Ctrl+Z` 復原）。
+`links.editLink`、`links.deleteLink`、`links.targetType`、`links.confirmDelete` 在 `zh-TW.ts` 裡有，但目前沒有元件用到：連結工具開啟時，頁面上的連結只有藍色外框，沒有編輯或刪除按鈕；連按兩下或按空白鍵開啟「編輯連結」對話框，按 `Delete`／`Backspace` 或對話框的「刪除」直接刪除，不再詢問（可以 `Ctrl+Z` 復原）。
 
 ### 已封鎖內容
 
