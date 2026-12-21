@@ -1550,9 +1550,12 @@ mod tests {
             Err(ErrorCode::Cancelled)
         );
 
+        // Wide enough that a busy runner cannot pass for a stall (#896): two checks are a poll
+        // interval apart, far under `stall`, while the 12 polls below take longer than `stall`,
+        // so a wait that forgot the finished pages still gives up there.
         let stuck = ExportWaitTimes {
-            stall: Duration::from_millis(30),
-            poll_interval: Duration::from_millis(5),
+            stall: Duration::from_millis(500),
+            poll_interval: Duration::from_millis(100),
         };
         let mut link = ExportFake::new(&[OcrPageState::Queued]);
         assert_eq!(
