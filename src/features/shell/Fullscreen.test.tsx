@@ -1,5 +1,5 @@
 // F11 pressed again before the window answered the first one (#899).
-import { act, fireEvent, render } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { demoDocument } from "@/features/shell/demo";
@@ -7,6 +7,7 @@ import { ReaderShell } from "@/features/shell/ReaderShell";
 import type { EditingApi } from "@/features/thumbnails/api";
 import type { PageRenderer } from "@/features/viewer/renderer";
 import type { WindowApi } from "@/features/window/api";
+import { strings } from "@/i18n";
 
 function fakeRenderer(): PageRenderer {
   return {
@@ -83,5 +84,25 @@ describe("full screen", () => {
     await window_.fail(1);
     pressF11();
     expect(window_.asked()).toEqual([true, true, true]);
+  });
+
+  it("F5 right after F11 counts the window as full screen, and closing keeps it so", async () => {
+    const window_ = slowWindow();
+
+    pressF11();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "F5" });
+    });
+    const presentation = await screen.findByRole("dialog", { name: strings.presentation.title });
+    // Full screen was already asked for: presentation mode asks nothing more.
+    expect(window_.asked()).toEqual([true]);
+
+    await window_.answer(0, true);
+    await act(async () => {
+      fireEvent.keyDown(presentation, { key: "Escape" });
+    });
+    expect(screen.queryByRole("dialog", { name: strings.presentation.title })).not.toBeInTheDocument();
+    // The user's own F11 stays: closing presentation mode does not leave full screen.
+    expect(window_.asked()).toEqual([true]);
   });
 });
