@@ -110,6 +110,30 @@ test("full screen: F11 toggles full screen and does not reload the page (B4-03)"
   expect(marker).toBe(42);
 });
 
+test("full screen: F11 pressed twice in a row ends where it started (#899)", async ({ launch }) => {
+  const page = await launch(corpus("benign/multi-page-10.pdf"));
+  await expect(page.getByRole("img", { name: strings.canvas.page(1) })).toHaveAttribute("data-state", "ready");
+  const size = () => page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  const originalSize = await size();
+
+  // The second press comes before the window has answered the first: it asks to leave full screen.
+  await page.keyboard.press("F11");
+  await page.keyboard.press("F11");
+
+  // The window may not even have entered full screen yet when the first poll looks: it has to end
+  // at its size and stay there.
+  await expect.poll(size, { timeout: 10_000 }).toEqual(originalSize);
+  await page.waitForTimeout(2_000);
+  expect(await size()).toEqual(originalSize);
+
+  // The menu agrees with the window.
+  await page.getByRole("button", { name: strings.toolbar.more }).click();
+  await expect(page.getByRole("menuitemcheckbox", { name: strings.menu.fullscreen })).toHaveAttribute(
+    "aria-checked",
+    "false",
+  );
+});
+
 test("presentation mode: F5 from page 1, navigation, Esc returns, Shift+F5 from current page (B4-03)", async ({ launch }) => {
   const page = await launch(corpus("benign/multi-page-10.pdf"));
   await expect(page.getByRole("img", { name: strings.canvas.page(1) })).toHaveAttribute("data-state", "ready");
