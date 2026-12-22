@@ -100,9 +100,7 @@ pub fn prepare_signature(
                 .iter()
                 .any(|field| field.certification.is_some())
         {
-            return Err(EngineError::NotAllowed(
-                "the document is already certified",
-            ));
+            return Err(EngineError::NotAllowed("the document is already certified"));
         }
         if !existing.fields.is_empty() || existing.truncated {
             return Err(EngineError::NotAllowed(
@@ -281,9 +279,7 @@ impl PdfDocument {
             match catalog.get_dict("Perms")? {
                 Some(mut perms) if perms.is_dict()? => {
                     if perms.get_dict("DocMDP")?.is_some() {
-                        return Err(EngineError::NotAllowed(
-                            "the document is already certified",
-                        ));
+                        return Err(EngineError::NotAllowed("the document is already certified"));
                     }
                     perms.dict_put("DocMDP", value.try_clone()?)?;
                     if !perms.is_indirect()? {
@@ -1286,7 +1282,11 @@ mod tests {
         let dummy = base.doc.add_object(&dummy).unwrap();
         let mut perms = base.doc.new_dict().unwrap();
         perms.dict_put("DocMDP", dummy).unwrap();
-        base.doc.catalog().unwrap().dict_put("Perms", perms).unwrap();
+        base.doc
+            .catalog()
+            .unwrap()
+            .dict_put("Perms", perms)
+            .unwrap();
         let mut orphan_docmdp = Vec::new();
         base.save(&mut orphan_docmdp).unwrap();
         assert!(matches!(
