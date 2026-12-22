@@ -3401,6 +3401,7 @@ export function ReaderShell({
         passwordsApi={passwordsApi}
         sensitiveApi={sensitiveApi}
         signaturesApi={signaturesApi}
+        signingApi={signingApi}
       />
       {signaturesApi && (
         <SignaturesDialog
