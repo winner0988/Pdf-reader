@@ -794,6 +794,52 @@
       "sha256": "d22fca337f47071f2db1d667e4fdecfd0f9d7e67e78d1db4ba0a950fc41fa287"
     },
     {
+      "path": "benign/docx-paragraphs.pdf",
+      "category": "benign",
+      "purpose": "One page with left, centered, right-aligned and justified paragraphs, left and first-line indents, paragraph spacing, and horizontal divider rules (ADR 0041, #877).",
+      "expected": "Word export with keepLayout=true preserves alignment (w:jc), indents (w:ind), spacing (w:spacing), and divider rules (w:pBdr); keepLayout=false emits plain paragraphs.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Annual Compliance Summary",
+        "Centered Caption Line",
+        "Dated: 2026-12-22"
+      ],
+      "bytes": 2279,
+      "sha256": "c846dee46df20dff8eda85319c533a2e275c65d086ba5d4e01f16b717061965c"
+    },
+    {
+      "path": "benign/docx-bordered-table.pdf",
+      "category": "benign",
+      "purpose": "Two pages with bordered tables: page 1 has shaded header, multi-line cell, right-aligned numbers and a 3-column merged total row (gridSpan); page 2 has a 2-row vertically merged APAC cell (vMerge) (ADR 0041, #877).",
+      "expected": "Word export with keepLayout=true emits native w:tbl grids with w:shd, w:tcBorders, w:gridSpan and w:vMerge; keepLayout=false emits plain paragraphs with no w:tbl.",
+      "pages": 2,
+      "findings": [],
+      "text": [
+        "Quarterly Expense Summary",
+        "Total Approved Budget",
+        "Regional Support Roster",
+        "APAC"
+      ],
+      "bytes": 3209,
+      "sha256": "4646f7889e57276800e7129f092900d9989c830316329b6f91130c581d81a1a6"
+    },
+    {
+      "path": "benign/docx-borderless-table.pdf",
+      "category": "benign",
+      "purpose": "One page with a 5x4 column-aligned server inventory table without drawn border lines (ADR 0041, #877).",
+      "expected": "Word export with keepLayout=true emits a native borderless w:tbl; keepLayout=false emits plain paragraphs with no w:tbl.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Server Inventory (No Borders)",
+        "worker-01",
+        "End of borderless table sample."
+      ],
+      "bytes": 1863,
+      "sha256": "0497cb7d700c447df6b585819cb7690c54b3fb2e219b4b194053d9cbba4a2912"
+    },
+    {
       "path": "malicious/js-document-level.pdf",
       "category": "malicious",
       "purpose": "Document-level JavaScript in the names tree.",

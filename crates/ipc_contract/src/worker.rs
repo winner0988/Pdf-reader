@@ -1717,6 +1717,9 @@ pub enum WorkerRequest {
         doc: DocumentId,
         pages: Vec<u32>,
         file: FileHandle,
+        /// When true, keep paragraphs (alignment, indents, spacing, divider rules) and tables
+        /// (ADR 0041, #877); when false, emit plain text-and-image paragraphs as before.
+        keep_layout: bool,
     },
     /// Makes a PDF of `sources` and writes it to `file` (write-only, as for `Save`): pictures
     /// are a page each and go together, any other source is the whole document, alone (B3-03,
