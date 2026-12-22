@@ -2363,6 +2363,7 @@ impl Validate for AnnotationSummaryItem {
             }
             AnnotationSummaryKind::Ink
             | AnnotationSummaryKind::Stamp
+            | AnnotationSummaryKind::Symbol
             | AnnotationSummaryKind::Rectangle
             | AnnotationSummaryKind::Ellipse
             | AnnotationSummaryKind::Line
@@ -2375,6 +2376,7 @@ impl Validate for AnnotationSummaryItem {
             }
             AnnotationSummaryKind::Ink
             | AnnotationSummaryKind::Stamp
+            | AnnotationSummaryKind::Symbol
             | AnnotationSummaryKind::Rectangle
             | AnnotationSummaryKind::Ellipse
             | AnnotationSummaryKind::Line
@@ -3061,6 +3063,9 @@ impl Validate for Edit {
                 Ok(())
             }
             Edit::AddStamp {
+                page, rect, author, ..
+            }
+            | Edit::AddSymbol {
                 page, rect, author, ..
             }
             | Edit::AddImageStamp {
@@ -4051,6 +4056,20 @@ impl Validate for PageAnnotation {
                 }
             }
         }
+        if self.kind == AnnotationKind::Symbol && self.symbol.is_none() {
+            return Err(ValidationError::Invalid {
+                what: "symbol annotation",
+                reason: "missing symbol kind",
+            });
+        }
+        if (self.symbol.is_some() || self.symbol_color.is_some())
+            && self.kind != AnnotationKind::Symbol
+        {
+            return Err(ValidationError::Invalid {
+                what: "symbol annotation",
+                reason: "only symbol annotations can have symbol kind or color",
+            });
+        }
         if let Some(text) = &self.text {
             check_cleaned_note("note text", text, MAX_NOTE_TEXT_BYTES)?;
         }
@@ -4747,7 +4766,7 @@ mod tests {
         FontId, HeaderFooterMarks, HighlightColor, HighlightMark, ImageQuality, IndexEntryId,
         IndexPageHits, InkColor, InkWidth, LinkId, NewLinkTarget, PageNumberMark, PictureView,
         RecentId, Recovery, RequestId, Restrictions, Rgb, Rotation, SecurityFinding, SourceId,
-        StampImageId, StampName, TabId, TextAlign, TextBoxInfo, TextBoxModelId, TextMarkKind,
+        StampImageId, StampName, SymbolKind, TabId, TextAlign, TextBoxInfo, TextBoxModelId, TextMarkKind,
         UnverifiableReason, WatermarkPages, WatermarkPlace,
     };
     use crate::worker::{ModelGlyph, WorkerErrorCode};
@@ -5288,6 +5307,8 @@ mod tests {
             color: None,
             text: None,
             picture,
+            symbol: None,
+            symbol_color: None,
             line_ends: None,
             shape_color: None,
             shape_width: None,
@@ -7570,7 +7591,14 @@ mod tests {
             image: StampImageId(1),
             author: None,
         };
-        for make in [stamp, moved, picture] {
+        let symbol = |rect: Rect| Edit::AddSymbol {
+            page: 0,
+            rect,
+            symbol: SymbolKind::Check,
+            color: InkColor::Blue,
+            author: None,
+        };
+        for make in [stamp, moved, picture, symbol] {
             assert!(
                 make(rect(10.0, 10.0, 10.0 + side, 10.0 + side))
                     .validate()
@@ -7627,6 +7655,21 @@ mod tests {
             }
         );
 
+        assert_eq!(
+            serde_json::from_value::<Edit>(serde_json::json!({
+                "kind": "addSymbol", "page": 1, "symbol": "cross", "color": "red",
+                "rect": {"x0": 10.0, "y0": 20.0, "x1": 26.0, "y1": 36.0}
+            }))
+            .unwrap(),
+            Edit::AddSymbol {
+                page: 1,
+                rect: rect(10.0, 20.0, 26.0, 36.0),
+                symbol: SymbolKind::Cross,
+                color: InkColor::Red,
+                author: None,
+            }
+        );
+
         // The frontend form.
         assert_eq!(
             serde_json::from_value::<Edit>(serde_json::json!({
@@ -7672,6 +7715,8 @@ mod tests {
             color: None,
             text: text.map(str::to_owned),
             picture: None,
+            symbol: None,
+            symbol_color: None,
             line_ends: None,
             shape_color: None,
             shape_width: None,
@@ -7727,6 +7772,8 @@ mod tests {
             color: None,
             text: None,
             picture: None,
+            symbol: None,
+            symbol_color: None,
             line_ends: None,
             shape_color: None,
             shape_width: None,
@@ -7870,6 +7917,46 @@ mod tests {
             });
             assert!(arrow.validate().is_err(), "out of range to: {out_of_range}");
         }
+    }
+
+    #[test]
+    fn page_annotation_symbols_are_validated() {
+        let mut valid = PageAnnotation {
+            id: AnnotationId(7),
+            kind: AnnotationKind::Symbol,
+            rect: Rect {
+                x0: 10.0,
+                y0: 10.0,
+                x1: 26.0,
+                y1: 26.0,
+            },
+            color: None,
+            text: None,
+            picture: None,
+            symbol: Some(SymbolKind::Check),
+            symbol_color: Some(InkColor::Green),
+            line_ends: None,
+            shape_color: None,
+            shape_width: None,
+            vertices: None,
+            shape_cloudy: false,
+            callout: None,
+            author: None,
+            date: None,
+            replies: Vec::new(),
+        };
+        assert!(valid.validate().is_ok());
+
+        let mut without_color = valid.clone();
+        without_color.symbol_color = None;
+        assert!(without_color.validate().is_ok());
+
+        let mut missing_symbol = valid.clone();
+        missing_symbol.symbol = None;
+        assert!(missing_symbol.validate().is_err());
+
+        valid.kind = AnnotationKind::Stamp;
+        assert!(valid.validate().is_err());
     }
 
     #[test]

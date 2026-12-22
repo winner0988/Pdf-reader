@@ -125,6 +125,7 @@ pub fn bindings() -> String {
         InkColor,
         InkWidth,
         StampName,
+        SymbolKind,
         StampImageId,
         StampImageInfo,
         SignatureImageId,
