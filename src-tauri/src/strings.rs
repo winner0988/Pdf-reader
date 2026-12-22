@@ -135,6 +135,11 @@ pub struct Strings {
     pub xfdf_filter_name: &'static str,
     xfdf_file_suffix: &'static str,
 
+    pub export_form_data_dialog_title: &'static str,
+    pub fdf_filter_name: &'static str,
+    pub xml_filter_name: &'static str,
+    pub csv_filter_name: &'static str,
+
     kind_highlight: &'static str,
     kind_underline: &'static str,
     kind_strike_out: &'static str,
@@ -383,6 +388,10 @@ impl Strings {
 
     pub fn xfdf_file_name(&self, stem: &str) -> String {
         format!("{stem}{}", self.xfdf_file_suffix)
+    }
+
+    pub fn form_data_file_name(&self, stem: &str) -> String {
+        format!("{stem}.fdf")
     }
 
     pub fn annotation_kind_name(&self, kind: AnnotationSummaryKind) -> &'static str {
@@ -806,6 +815,11 @@ pub static ZH_TW: Strings = Strings {
     xfdf_filter_name: "XFDF (*.xfdf)",
     xfdf_file_suffix: "（註解）.xfdf",
 
+    export_form_data_dialog_title: "匯出表單資料",
+    fdf_filter_name: "FDF 表單資料 (*.fdf)",
+    xml_filter_name: "XML 表單資料 (*.xml)",
+    csv_filter_name: "CSV 表單資料 (*.csv)",
+
     kind_highlight: "螢光筆標示",
     kind_underline: "底線標示",
     kind_strike_out: "刪除線標示",
@@ -1049,6 +1063,11 @@ pub static EN: Strings = Strings {
     import_xfdf_dialog_title: "Import Annotations (XFDF)",
     xfdf_filter_name: "XFDF (*.xfdf)",
     xfdf_file_suffix: " (annotations).xfdf",
+
+    export_form_data_dialog_title: "Export Form Data",
+    fdf_filter_name: "FDF Form Data (*.fdf)",
+    xml_filter_name: "XML Form Data (*.xml)",
+    csv_filter_name: "CSV Form Data (*.csv)",
 
     kind_highlight: "Highlight",
     kind_underline: "Underline",
@@ -1416,6 +1435,13 @@ mod tests {
             ("import_xfdf_dialog_title", s.import_xfdf_dialog_title),
             ("xfdf_filter_name", s.xfdf_filter_name),
             ("xfdf_file_suffix", s.xfdf_file_suffix),
+            (
+                "export_form_data_dialog_title",
+                s.export_form_data_dialog_title,
+            ),
+            ("fdf_filter_name", s.fdf_filter_name),
+            ("xml_filter_name", s.xml_filter_name),
+            ("csv_filter_name", s.csv_filter_name),
             ("kind_highlight", s.kind_highlight),
             ("kind_underline", s.kind_underline),
             ("kind_strike_out", s.kind_strike_out),
@@ -1597,6 +1623,7 @@ mod tests {
             s.explorer_create_all_skipped_message(4),
             s.annotation_summary_file_name("report", true),
             s.xfdf_file_name("report"),
+            s.form_data_file_name("report"),
             s.annotation_summary_page(3),
             s.compare_file_name("a", "b", true),
             s.compare_title("a.pdf", "b.pdf"),

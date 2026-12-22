@@ -210,6 +210,7 @@ pub fn run() {
             commands::export_pages,
             commands::export_annotation_summary,
             commands::export_annotations_xfdf,
+            commands::export_form_data,
             commands::pick_xfdf_import,
             commands::compare_text,
             commands::export_compare_text,

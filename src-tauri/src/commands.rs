@@ -16,8 +16,9 @@ use ipc_contract::types::{
     CompareTextArgs, CompareTextResult, CompressArgs, CompressResult, CreateKind, CreateResult,
     DecryptArgs, DocumentFonts, DocumentId, DocumentInfo, DocumentProperties, EditArgs,
     EncryptArgs, ErrorCode, ExplorerCreateStatus, ExportAnnotationSummaryArgs, ExportArgs,
-    ExportCompareTextArgs, ExportCompareTextOutcome, ExportDone, ExportEvent, ExportFormat,
-    ExportXfdfArgs, FileRecordingArgs, FindPersonalDataQuery, FontImport, FontInfo, FormField,
+    ExportCompareTextArgs, ExportCompareTextOutcome, ExportDone, ExportEvent, ExportFormDataArgs,
+    ExportFormat, ExportXfdfArgs, FileRecordingArgs, FindPersonalDataQuery, FontImport, FontInfo,
+    FormDataExportOutcome, FormField,
     ImportXfdfArgs, IndexSearchArgs, IndexSearchEvent, IpcError, LanguageImport, LayersResult,
     LinkArgs, LinkPreview, MarkCheck, MergeAddOutcome, MergeProgressEvent, MergeRemoveArgs,
     MergeResult, MergeRunArgs, MergeUnlockArgs, OcrArgs, OcrFocusArgs, OcrLanguages, OpenEvent,
@@ -1582,6 +1583,49 @@ pub async fn export_annotations_xfdf(
     Ok(XfdfOutcome::Written {
         count: u32::try_from(exported.items.len()).unwrap_or(u32::MAX),
         skipped: exported.skipped,
+        truncated: exported.truncated,
+    })
+}
+
+/// Exports all listed non-password form field values of `doc` as FDF, XFDF, XML, or CSV
+/// (B9-05, #905, ADR 0042), where the user chooses in the system save dialog, never over the
+/// document's own file.
+///
+/// Disabled when the document author forbids copying content (MVP-19).
+#[tauri::command]
+pub async fn export_form_data(
+    app: AppHandle,
+    window: WebviewWindow,
+    args: ExportFormDataArgs,
+) -> Result<FormDataExportOutcome, IpcError> {
+    let ExportFormDataArgs { doc } = args;
+    let info = copy_allowed(&app, doc)?;
+    let worker_app = app.clone();
+    let exported = blocking(move || worker_app.state::<Documents>().form_data_export(doc)).await?;
+
+    if exported.fields.is_empty() {
+        return Ok(FormDataExportOutcome::Empty);
+    }
+
+    let ui_strings = *app.state::<&'static crate::strings::Strings>();
+    let default_name = ui_strings.form_data_file_name(&export::stem(&info.display_name));
+
+    let (destination, format) = loop {
+        let Some((path, format)) =
+            file_dialog::save_form_data_file(&window, default_name.clone()).await?
+        else {
+            return Ok(FormDataExportOutcome::Cancelled);
+        };
+        if !app.state::<Documents>().is_document_file(doc, &path) {
+            break (path, format);
+        }
+        tell_same_file(&window).await;
+    };
+
+    let bytes = ipc_contract::form_data::serialize(&exported, &info.display_name, format);
+    blocking(move || export::write_form_data(&destination, &bytes)).await?;
+    Ok(FormDataExportOutcome::Written {
+        count: u32::try_from(exported.fields.len()).unwrap_or(u32::MAX),
         truncated: exported.truncated,
     })
 }
