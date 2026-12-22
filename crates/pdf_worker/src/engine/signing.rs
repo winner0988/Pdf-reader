@@ -1148,6 +1148,27 @@ mod tests {
 
     #[test]
     fn certifying_preserves_other_catalog_perms_entries_direct_and_indirect() {
+        // First check the committed corpus sample whose Catalog carries `/Perms << /UR3 ... >>`.
+        let corpus_ur3 = corpus("benign/perms-ur3.pdf");
+        let mut sig = invisible();
+        sig.certify = Some(Certification::FillForms);
+        let (corpus_copy, _) = prepare(&corpus_ur3, &sig);
+        assert!(corpus_copy.starts_with(&corpus_ur3));
+        let signed = PdfDocument::from_bytes(&corpus_copy).unwrap();
+        let fields = signed.signature_fields().unwrap();
+        assert!(fields.has_doc_mdp);
+        assert_eq!(fields.fields.len(), 1);
+        assert_eq!(fields.fields[0].certification, Some(2));
+        let perms = signed
+            .doc
+            .catalog()
+            .unwrap()
+            .get_dict("Perms")
+            .unwrap()
+            .expect("/Perms exists");
+        assert!(perms.get_dict("UR3").unwrap().is_some());
+        assert!(perms.get_dict("DocMDP").unwrap().is_some());
+
         // Test both direct `/Perms << /UR3 ... >>` (with an indirect `/AcroForm` so Catalog is
         // only dirtied through `/Perms`) and indirect `/Perms N 0 R`.
         for indirect_perms in [false, true] {

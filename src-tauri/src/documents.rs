@@ -6918,6 +6918,19 @@ mod with_worker {
         );
         std::fs::remove_file(path).ok();
 
+        // A document whose Catalog has /Perms /UR3 (no /DocMDP and no signatures) can be certified.
+        let (documents, info, path) = open_bytes(
+            "sign-check-perms-ur3",
+            &std::fs::read(corpus.join("perms-ur3.pdf")).unwrap(),
+        );
+        assert_eq!(
+            documents.sign_check(info.doc).unwrap(),
+            SignCheck::Ready {
+                cannot_certify: None
+            }
+        );
+        std::fs::remove_file(path).ok();
+
         // A document whose Catalog already has /Perms /DocMDP (not /P 1) can be signed, not
         // certified.
         let (documents, _info, path) = open_bytes(
@@ -7340,6 +7353,42 @@ mod with_worker {
         assert!(!recert.exists());
         drop(signed_docs);
         std::fs::remove_file(&signed_path).ok();
+
+        // Document with existing /Perms /UR3 can be certified and keeps /UR3 intact.
+        let ur3_original = std::fs::read(corpus.join("perms-ur3.pdf")).unwrap();
+        let (ur3_docs, ur3_info, ur3_path) = open_bytes("certify-perms-ur3", &ur3_original);
+        let ur3_copy =
+            path.with_file_name(format!("certify-perms-ur3-out-{}.pdf", std::process::id()));
+        std::fs::remove_file(&ur3_copy).ok();
+        let mut sig = new_signature(false);
+        sig.certify = Some(Certification::FillForms);
+        ur3_docs
+            .sign_copy(ur3_info.doc, &ur3_copy, &signer, sig, 1_792_631_110)
+            .unwrap();
+        let ur3_written = std::fs::read(&ur3_copy).unwrap();
+        assert!(ur3_written.starts_with(&ur3_original));
+        assert!(
+            ur3_written[ur3_original.len()..]
+                .windows(b"/UR3".len())
+                .any(|w| w == b"/UR3"),
+            "existing /UR3 entry preserved in updated Catalog /Perms"
+        );
+        check_qpdf(&ur3_copy);
+        let ur3_reader = Documents::new(worker());
+        let ur3_opened = open_in(&ur3_reader, &ur3_copy);
+        let ur3_report = ur3_reader.signatures(ur3_opened.doc).unwrap();
+        assert!(ur3_report.has_doc_mdp);
+        assert_eq!(ur3_report.signatures.len(), 1);
+        assert_eq!(ur3_report.signatures[0].status, SignatureStatus::Valid);
+        assert_eq!(
+            ur3_report.signatures[0].certification,
+            Some(Certification::FillForms)
+        );
+        drop(ur3_reader);
+        drop(ur3_docs);
+        std::fs::remove_file(&ur3_copy).ok();
+        std::fs::remove_file(&ur3_path).ok();
+
         drop(documents);
         std::fs::remove_file(&path).ok();
     }
