@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use ipc_contract::types::DocumentId;
 use ipc_contract::worker::{WorkerErrorCode, WorkerResponse};
 use mupdf::TextPageFlags;
+use pdf_worker::engine::PdfDocument;
+use sha2::{Digest, Sha256};
 use worker_host::{HostConfig, HostError, WorkerHost};
 
 fn host() -> WorkerHost {
@@ -416,4 +418,71 @@ fn what_is_not_a_request_for_pages_is_refused_and_the_worker_goes_on() {
         Ok(WorkerResponse::Saved { .. })
     ));
     let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn text_only_is_byte_for_byte_what_it_was_before_877() {
+    // Baseline byte counts and SHA-256 digests captured from main before #877 (commit 0068e1f9).
+    // If the text-only ("keep_layout = false") Word export output is intentionally changed in the
+    // future, update these expected values in the same PR and explain the reason for the change.
+    let cases: &[(&str, &[u32], usize, &str)] = &[
+        (
+            "benign/single-page.pdf",
+            &[0],
+            3200,
+            "5dd8a8fc2fdbf6e84e39fb34effa20af0e8646237e53747e21609b0a4524093a",
+        ),
+        (
+            "benign/mixed-text-zh-en.pdf",
+            &[0],
+            3398,
+            "4d3295c48e560120f6952881cbb6701db3ae03d34631871307e7f2bf96b44eb9",
+        ),
+        (
+            "benign/image-only.pdf",
+            &[0],
+            11789,
+            "798368bf0bdf51f789bb74e6bdfd0ce63036695884f93b0b02573b1663bbe84a",
+        ),
+        (
+            "benign/docx-paragraphs.pdf",
+            &[0],
+            5002,
+            "214a33cde43077f86daebe6d54ea1f378d95ea7885b6b204525bc61df77e224e",
+        ),
+        (
+            "benign/docx-bordered-table.pdf",
+            &[0, 1],
+            6520,
+            "4356d4376168276fb84ea8dc83d421a1d95e7d166f4308979d7a373914beab96",
+        ),
+        (
+            "benign/docx-bordered-table.pdf",
+            &[1, 0],
+            6520,
+            "979d80f097956cc42b38e8f724cf09e755b2d0097ee752168951471925c0fb78",
+        ),
+        (
+            "benign/docx-borderless-table.pdf",
+            &[0],
+            4647,
+            "ce4d85d2d8a7097ae0ec860259eaab30ed677178c629ab051f59235f21fa452c",
+        ),
+    ];
+
+    for &(sample, pages, expected_bytes, expected_sha256) in cases {
+        let pdf = std::fs::read(corpus(sample)).unwrap_or_else(|e| panic!("{sample}: {e}"));
+        let doc = PdfDocument::from_bytes(&pdf).unwrap_or_else(|e| panic!("{sample}: {e}"));
+        let mut out = Vec::new();
+        let written = doc
+            .docx(pages, false, &mut out)
+            .unwrap_or_else(|e| panic!("{sample} {pages:?}: {e}"));
+        assert_eq!(written, out.len() as u64, "{sample} {pages:?} written len");
+        let mut actual_sha256 = String::with_capacity(64);
+        for byte in Sha256::digest(&out) {
+            let _ = write!(actual_sha256, "{byte:02x}");
+        }
+        assert_eq!(out.len(), expected_bytes, "{sample} {pages:?} byte count");
+        assert_eq!(actual_sha256, expected_sha256, "{sample} {pages:?} sha256");
+    }
 }
