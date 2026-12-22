@@ -337,6 +337,9 @@ pub const MAX_FIELD_OPTIONS: u32 = 1_000;
 /// and the report says so.
 pub const MAX_SIGNATURES: u32 = 100;
 
+/// Most empty signature fields listed for signing (B9-02, #902); the rest are not listed.
+pub const MAX_EMPTY_SIGNATURE_FIELDS: u32 = 100;
+
 /// Largest signature the worker verifies (B2-14): the bytes of its `/Contents` value, which the
 /// file holds as hex text twice as long. A signature is a few kilobytes; one of this size has
 /// little but padding or many certificates.

@@ -2860,13 +2860,50 @@ pub enum Certification {
     FillFormsAndAnnotate,
 }
 
-/// Whether the document shown can be signed (B3-06, ADR 0020, docs/architecture/signing.md):
-/// asked when the dialog opens. The first reason it cannot be, or that it can.
+/// Why an empty signature field already in the document cannot be signed into in this version
+/// (B9-02, #902).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+pub enum SignatureFieldProblem {
+    /// The field has a `/Lock` dictionary (FieldMDP: locks other fields on signing).
+    FieldLock,
+    /// The field has a `/SV` dictionary (seed value restricting how it may be signed).
+    SeedValue,
+    /// The field has more than one widget annotation.
+    MultipleWidgets,
+}
+
+/// An unsigned signature field (`/FT /Sig`, no `/V`) already in the document (B9-02, #902).
+/// The page receives its number (`field`), cleaned full name, 0-based page index, whether it is
+/// visible on the page, and why it cannot be signed into if it cannot. When signing, the worker
+/// re-validates `field` from the file and never trusts anything else sent back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmptySignatureField {
+    /// The field dictionary's PDF object number (> 0).
+    pub field: u32,
+    /// Full field name (joined with `.` from ancestors' `/T`), cleaned display text, up to
+    /// `MAX_SIGNATURE_TEXT_BYTES` bytes.
+    pub name: String,
+    /// 0-based page index of the field's widget.
+    pub page_index: u32,
+    /// Whether the widget is visible on the page (not hidden/invisible/no-view and has positive
+    /// area).
+    pub visible: bool,
+    /// Why this field cannot be signed into in this version; `None` if it can be.
+    pub problem: Option<SignatureFieldProblem>,
+}
+
+/// Whether the document shown can be signed (B3-06, B9-02, ADR 0020,
+/// docs/architecture/signing.md): asked when the dialog opens. The first reason it cannot be, or
+/// that it can, together with any empty signature fields already in the document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SignCheck {
-    /// It can be: the signed copy is a file of its own.
-    Ready,
+    /// It can be: the signed copy is a file of its own. `fields` lists empty signature fields
+    /// already in the document, ordered by page then top-to-bottom.
+    #[serde(rename_all = "camelCase")]
+    Ready { fields: Vec<EmptySignatureField> },
     /// The document is encrypted: not signed in this version.
     Encrypted,
     /// The document has changes not saved yet, or an earlier run left some (B2-13): what is
@@ -2887,17 +2924,49 @@ pub enum PageCorner {
     BottomRight,
 }
 
-/// Where a visible signature goes (B3-06): a box with the signer, the date and the reason, in a
-/// corner of a page, with an optional saved signature picture (B7-09).
+/// Where a signature goes (B3-06, B9-02): a new visible signature box in a corner of a page, or
+/// an existing empty signature field already in the document. `SignArgs::place` being `None`
+/// means a new invisible signature (seen on no page).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SignaturePlace {
-    pub page_index: u32,
-    pub corner: PageCorner,
-    /// Optional saved signature image (B6-02, #744); allowed only for visible signatures.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub signature_image: Option<SignatureImageId>,
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum SignaturePlace {
+    /// A new visible signature box with the signer, the date and the reason, in a corner of a
+    /// page, with an optional saved signature picture (B7-09).
+    #[serde(rename_all = "camelCase")]
+    Corner {
+        page_index: u32,
+        corner: PageCorner,
+        /// Optional saved signature image (B6-02, #744); allowed only for visible signatures.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        signature_image: Option<SignatureImageId>,
+    },
+    /// An existing empty signature field already in the document (B9-02, #902). The worker
+    /// re-validates `field` from the file; if the field is hidden or has no area, it is signed
+    /// invisibly without an appearance.
+    #[serde(rename_all = "camelCase")]
+    Field {
+        /// The field dictionary's PDF object number (> 0).
+        field: u32,
+        /// Optional saved signature image (B6-02, #744) for visible existing fields.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        signature_image: Option<SignatureImageId>,
+    },
+}
+
+impl SignaturePlace {
+    /// The chosen saved signature picture, if any.
+    pub fn signature_image(&self) -> Option<SignatureImageId> {
+        match *self {
+            Self::Corner {
+                signature_image, ..
+            }
+            | Self::Field {
+                signature_image, ..
+            } => signature_image,
+        }
+    }
 }
 
 /// The certificate file chosen for signing (B3-06, ADR 0020): its number and its name, for
