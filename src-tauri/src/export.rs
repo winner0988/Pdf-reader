@@ -1,4 +1,4 @@
-//! Exporting pages as text, PNG or JPEG files (B2-04, #111, docs/architecture/export.md). The
+//! Exporting pages as text, Markdown, PNG or JPEG files (B2-04, #111, ADR 0040, docs/architecture/export.md). The
 //! WebView only says what to export. The main process asks the user where, in the system's
 //! dialogs (`file_dialog`), gets each page's text or image file from the document's worker, and
 //! writes the files; no file content passes through the WebView.
@@ -15,14 +15,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ipc_contract::types::{
     AnnotationSummary, CompareTextResult, DocumentId, ErrorCode, ExportEvent, IpcError, PageText,
-    RequestId,
+    RequestId, TabId,
 };
+use ipc_contract::worker::{OcrPageState, PageBlock, PageBlockSource};
 use tauri::async_runtime::block_on;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
 
 use crate::documents::Documents;
+use crate::ocr::{ExportLink, ExportWait, ExportWaitTimes, Ocr};
 use crate::render::Renderer;
+use crate::settings::SettingsStore;
 
 /// Exports in progress, so `cancel` can stop them.
 #[derive(Default)]
@@ -220,6 +223,21 @@ fn each_page<T: Send + 'static>(
     pages: &[u32],
     channel: &Channel<ExportEvent>,
     work: impl Fn(&AppHandle, u32) -> Result<T, IpcError> + Send + Sync + Clone + 'static,
+    done: impl FnMut(u32, T) -> Result<(), IpcError>,
+) -> Result<(), IpcError> {
+    each_page_prepared(app, request, pages, channel, |_, _, _| Ok(()), work, done)
+}
+
+/// As [`each_page`], with `prepare` run first for each page here, on the blocking pool and not on
+/// the render thread, since it may wait (a Markdown export has the page recognised first, ADR
+/// 0040): it is given the flag that `cancel` sets.
+fn each_page_prepared<T: Send + 'static>(
+    app: &AppHandle,
+    request: RequestId,
+    pages: &[u32],
+    channel: &Channel<ExportEvent>,
+    mut prepare: impl FnMut(&AppHandle, u32, &AtomicBool) -> Result<(), IpcError>,
+    work: impl Fn(&AppHandle, u32) -> Result<T, IpcError> + Send + Sync + Clone + 'static,
     mut done: impl FnMut(u32, T) -> Result<(), IpcError>,
 ) -> Result<(), IpcError> {
     let exports = app.state::<Exports>();
@@ -227,6 +245,10 @@ fn each_page<T: Send + 'static>(
     let total = u32::try_from(pages.len()).unwrap_or(u32::MAX);
     let result = (|| {
         for (index, page) in pages.iter().copied().enumerate() {
+            if stop.load(Ordering::SeqCst) {
+                return Err(cancelled());
+            }
+            prepare(app, page, &stop)?;
             if stop.load(Ordering::SeqCst) {
                 return Err(cancelled());
             }
@@ -378,6 +400,168 @@ pub fn write_text(
     )?;
     let strings = *app.state::<&'static crate::strings::Strings>();
     write_whole(file, text_file(&texts, strings).as_bytes()).map_err(not_written)
+}
+
+/// Writes `pages` of `doc` as one Markdown file (ADR 0040, #855), whole: nothing is written if it
+/// is cancelled. The worker finds each page's blocks; the file is made here
+/// (`crate::markdown`), so no text of the document passes through the WebView.
+///
+/// With `recognise`, each page that is a scan not recognised yet is recognised before its blocks
+/// are asked for ([`crate::ocr::recognise_for_export`]), in the language the OCR settings choose,
+/// whatever they say about recognising on its own: the user asked for it. Once there is no
+/// language, or the worker stops answering for pages, the remaining pages are not waited for.
+/// Without it, a scan is written as one with nothing recognised, even if the tab's OCR read it.
+/// Gives how many pages are scans with nothing recognised.
+#[allow(clippy::too_many_arguments)]
+pub fn write_markdown(
+    app: &AppHandle,
+    request: RequestId,
+    doc: DocumentId,
+    pages: &[u32],
+    recognise: bool,
+    file: &Path,
+    channel: &Channel<ExportEvent>,
+) -> Result<u32, IpcError> {
+    let mut found = Vec::with_capacity(pages.len());
+    let mut recognising = recognise;
+    let language = app.state::<SettingsStore>().get().ocr_language;
+    let tab = app.state::<Documents>().tab_of(doc);
+    // While it may recognise, the export is one of the documents being read (at most two).
+    let _turn = match (recognise, tab) {
+        (true, Some(tab)) => Some(app.state::<Arc<Ocr>>().begin_export(tab)),
+        _ => None,
+    };
+    each_page_prepared(
+        app,
+        request,
+        pages,
+        channel,
+        |app, page, stop| {
+            if !recognising {
+                return Ok(());
+            }
+            let ocr = app.state::<Arc<Ocr>>();
+            let documents = app.state::<Documents>();
+            let mut link = ExportOcrLink::new(&documents, &ocr, doc, tab);
+            let waited = crate::ocr::recognise_for_export(
+                &mut link,
+                ocr.languages(),
+                language.as_deref(),
+                page,
+                stop,
+                ExportWaitTimes::default(),
+            )?;
+            if waited != ExportWait::Settled {
+                recognising = false;
+            }
+            Ok(())
+        },
+        move |app, page| app.state::<Documents>().page_blocks(doc, page),
+        |page, (source, blocks, truncated)| {
+            found.push(markdown_page(page, source, blocks, truncated, recognise));
+            Ok(())
+        },
+    )?;
+    let strings = *app.state::<&'static crate::strings::Strings>();
+    write_whole(
+        file,
+        crate::markdown::markdown_file(&found, strings).as_bytes(),
+    )
+    .map_err(not_written)?;
+    let scans = found
+        .iter()
+        .filter(|page| page.is_unrecognised_scan())
+        .count();
+    Ok(u32::try_from(scans).unwrap_or(u32::MAX))
+}
+
+/// A page of a Markdown export as the worker found it. Without `recognise`, what OCR read in a
+/// scan is not written: the scan is one with nothing recognised (ADR 0040, "掃描頁").
+fn markdown_page(
+    page: u32,
+    source: PageBlockSource,
+    blocks: Vec<PageBlock>,
+    truncated: bool,
+    recognise: bool,
+) -> crate::markdown::MarkdownPage {
+    let number = page + 1;
+    if source == PageBlockSource::Recognised && !recognise {
+        return crate::markdown::MarkdownPage {
+            number,
+            source: PageBlockSource::Scan,
+            blocks: Vec::new(),
+            truncated: false,
+        };
+    }
+    crate::markdown::MarkdownPage {
+        number,
+        source,
+        blocks,
+        truncated,
+    }
+}
+
+/// A Markdown export's way to its document's worker for recognising (ADR 0040, #855): each
+/// request holds the document only while it lasts, and what a poll takes goes to the tab's OCR
+/// session, which tells the page as it always does.
+pub(crate) struct ExportOcrLink<'a> {
+    documents: &'a Documents,
+    ocr: &'a Ocr,
+    doc: DocumentId,
+    tab: Option<TabId>,
+    /// How many pages the worker had reported finished at the last poll, whoever polled them.
+    seen: Option<u64>,
+}
+
+impl<'a> ExportOcrLink<'a> {
+    /// A link for one page of an export of `doc`, shown in `tab` if it is open in one.
+    pub(crate) fn new(
+        documents: &'a Documents,
+        ocr: &'a Ocr,
+        doc: DocumentId,
+        tab: Option<TabId>,
+    ) -> Self {
+        Self {
+            documents,
+            ocr,
+            doc,
+            tab,
+            seen: None,
+        }
+    }
+}
+
+impl ExportLink for ExportOcrLink<'_> {
+    fn check_page(&mut self, page_index: u32) -> Result<OcrPageState, IpcError> {
+        self.documents
+            .with_ocr_link(self.doc, |link| link.check_page(page_index))
+    }
+
+    fn load_language(&mut self, language: &str, data: Vec<u8>) -> Result<(), IpcError> {
+        self.documents
+            .with_ocr_link(self.doc, |link| link.load_language(language, data))
+    }
+
+    /// Pages the tab's OCR session polled count too: the worker finished them all the same, so
+    /// an export does not take a worker that goes on for a stuck one.
+    fn poll(&mut self) -> Result<(usize, u32), IpcError> {
+        let before = match self.seen {
+            Some(seen) => seen,
+            None => self.documents.ocr_pages_finished(self.doc)?,
+        };
+        let (finished, waiting) = self.documents.with_ocr_link(self.doc, |link| link.poll())?;
+        if let Some(tab) = self.tab {
+            self.ocr.deliver(tab, finished);
+        }
+        let now = self.documents.ocr_pages_finished(self.doc)?;
+        self.seen = Some(now);
+        let count = usize::try_from(now.saturating_sub(before)).unwrap_or(usize::MAX);
+        Ok((count, waiting))
+    }
+
+    fn has_turn(&mut self) -> bool {
+        self.tab.is_none_or(|tab| self.ocr.export_may_read(tab))
+    }
 }
 
 /// A summary of annotations (B3-18) as a file: plain text with the page and kind on each line,
@@ -613,6 +797,37 @@ mod tests {
 
     use super::*;
     use crate::strings;
+
+    #[test]
+    fn without_the_option_what_ocr_read_in_a_scan_is_not_written() {
+        let block = || PageBlock::Text {
+            bounds: Rect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 10.0,
+                y1: 10.0,
+            },
+            text: "RECOGNISED".to_owned(),
+            lines: 1,
+            size: 12.0,
+            size_chars: 10,
+            bold: false,
+        };
+        let page = markdown_page(2, PageBlockSource::Recognised, vec![block()], true, false);
+        assert_eq!(
+            (page.number, page.source, page.blocks.len(), page.truncated),
+            (3, PageBlockSource::Scan, 0, false)
+        );
+        let page = markdown_page(2, PageBlockSource::Recognised, vec![block()], true, true);
+        assert_eq!(
+            (page.source, page.blocks.len(), page.truncated),
+            (PageBlockSource::Recognised, 1, true)
+        );
+        for source in [PageBlockSource::Text, PageBlockSource::Scan] {
+            let page = markdown_page(0, source, Vec::new(), false, false);
+            assert_eq!(page.source, source);
+        }
+    }
 
     #[test]
     fn file_names_come_from_the_document_name() {

@@ -1054,7 +1054,8 @@ fn response_request(response: &WorkerResponse) -> Option<RequestId> {
         | WorkerResponse::ScanPageAppended { request, .. }
         | WorkerResponse::ScanPdfWritten { request, .. }
         | WorkerResponse::ScanSourceBuilt { request, .. }
-        | WorkerResponse::XfdfParsed { request, .. } => Some(*request),
+        | WorkerResponse::XfdfParsed { request, .. }
+        | WorkerResponse::PageBlocks { request, .. } => Some(*request),
         WorkerResponse::Error { request, .. } => *request,
     }
 }
@@ -1206,6 +1207,9 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         }
         WorkerRequest::ParseXfdf { .. } => {
             matches!(response, WorkerResponse::XfdfParsed { .. })
+        }
+        WorkerRequest::GetPageBlocks { .. } => {
+            matches!(response, WorkerResponse::PageBlocks { .. })
         }
         WorkerRequest::Cancel { .. } | WorkerRequest::Close { .. } | WorkerRequest::Shutdown => {
             false

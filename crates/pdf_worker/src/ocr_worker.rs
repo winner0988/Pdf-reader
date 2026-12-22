@@ -13,7 +13,7 @@ use std::time::Duration;
 use ipc_contract::limits::{MAX_OCR_QUEUE, MAX_PAGE_TEXT_CHARS};
 use ipc_contract::types::{DocumentId, PageText, Point, Quad};
 
-use crate::ocr::{OcrChar, OcrError, OcrLine, Recogniser};
+use crate::ocr::{LineStart, OcrChar, OcrError, OcrLine, Recogniser};
 use crate::text_layer::TextLayerBuilder;
 
 /// How long loading a language may take before the request that asked for it is answered with an
@@ -74,16 +74,43 @@ impl Geometry {
 /// The lines recognised in a picture as the text of a page: the cleaned lines and where each
 /// character is, as for the text a page has, marked as recognised.
 pub fn page_text(lines: &[OcrLine], geometry: Geometry) -> PageText {
+    recognised_page(lines, &[], geometry).text
+}
+
+/// What was recognised in a page's picture, as the worker keeps it: the text, and where the
+/// blocks and paragraphs Tesseract found begin, one [`LineStart`] for each line of the text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecognisedPage {
+    pub text: PageText,
+    pub starts: Vec<LineStart>,
+}
+
+/// As [`page_text`], keeping `starts` (one for each of `lines`; a line without one begins a
+/// paragraph) for the lines the text keeps: a line that is left out (nothing in it that can be
+/// copied) hands where it began to the next line kept.
+pub fn recognised_page(
+    lines: &[OcrLine],
+    starts: &[LineStart],
+    geometry: Geometry,
+) -> RecognisedPage {
     let mut builder = TextLayerBuilder::new(MAX_PAGE_TEXT_CHARS as usize);
-    for line in lines {
+    let mut kept = Vec::new();
+    let mut carried = LineStart::Continues;
+    for (index, line) in lines.iter().enumerate() {
+        carried = carried.max(starts.get(index).copied().unwrap_or(LineStart::Paragraph));
+        let before = builder.line_count();
         builder.push_line(line.iter().map(|c| (c.ch, geometry.quad(c))));
+        if builder.line_count() > before {
+            kept.push(carried);
+            carried = LineStart::Continues;
+        }
         if builder.is_full() {
             break;
         }
     }
     let mut text = builder.finish();
     text.recognised = true;
-    text
+    RecognisedPage { text, starts: kept }
 }
 
 /// A page to recognise.
@@ -105,7 +132,7 @@ pub struct Finished {
     pub doc: DocumentId,
     pub epoch: u64,
     pub page_key: i32,
-    pub outcome: Result<PageText, OcrError>,
+    pub outcome: Result<RecognisedPage, OcrError>,
 }
 
 /// A language to load, and where to say how it went.
@@ -331,15 +358,19 @@ fn recognise(
     recogniser: &mut Recogniser,
     job: &Job,
     cancel: &AtomicBool,
-) -> Result<PageText, OcrError> {
+) -> Result<RecognisedPage, OcrError> {
     let Picture {
         grey,
         width,
         height,
         ppi,
     } = &job.picture;
-    let lines = recogniser.recognise(grey, *width, *height, *ppi, job.time, cancel)?;
-    Ok(page_text(&lines, job.geometry))
+    let recognition = recogniser.recognise(grey, *width, *height, *ppi, job.time, cancel)?;
+    Ok(recognised_page(
+        &recognition.lines,
+        &recognition.starts,
+        job.geometry,
+    ))
 }
 
 #[cfg(test)]
@@ -421,6 +452,45 @@ mod tests {
     }
 
     #[test]
+    fn a_line_that_is_left_out_hands_its_start_to_the_next_line_kept() {
+        let geometry = Geometry {
+            x0: 0.0,
+            y0: 0.0,
+            pixels_per_point: 2.0,
+            transform: None,
+        };
+        let char_at = |ch, left| OcrChar {
+            ch,
+            left,
+            top: 10,
+            right: left + 8,
+            bottom: 30,
+        };
+        // The second line has only a control character: the text leaves it out.
+        let lines = vec![
+            vec![char_at('A', 0)],
+            vec![char_at('\u{7}', 0)],
+            vec![char_at('B', 0)],
+            vec![char_at('C', 0)],
+        ];
+        let starts = [
+            LineStart::Block,
+            LineStart::Paragraph,
+            LineStart::Continues,
+            LineStart::Continues,
+        ];
+        let page = recognised_page(&lines, &starts, geometry);
+        assert_eq!(lines_of(&page.text), ["A", "B", "C"]);
+        assert_eq!(
+            page.starts,
+            [LineStart::Block, LineStart::Paragraph, LineStart::Continues]
+        );
+        // Without starts, every line begins a paragraph.
+        let page = recognised_page(&lines, &[], geometry);
+        assert_eq!(page.starts, [LineStart::Paragraph; 3]);
+    }
+
+    #[test]
     fn a_page_is_recognised_in_the_background() {
         let _turn = one_at_a_time();
         let mut worker = OcrWorker::default();
@@ -435,8 +505,12 @@ mod tests {
             panic!("one page, got {}", done.len())
         };
         assert_eq!((page.doc, page.epoch, page.page_key), (DocumentId(1), 7, 5));
-        let text = page.outcome.as_ref().expect("text");
+        let recognised = page.outcome.as_ref().expect("text");
+        let text = &recognised.text;
         assert!(text.recognised);
+        // A start for every line kept, and the first begins a block.
+        assert_eq!(recognised.starts.len(), text.lines.len());
+        assert_eq!(recognised.starts.first(), Some(&LineStart::Block));
         assert!(
             lines_of(text).contains(&"Privacy-first PDF Reader"),
             "{:?}",

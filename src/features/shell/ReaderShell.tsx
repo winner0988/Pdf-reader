@@ -361,6 +361,20 @@ export function ReaderShell({
   const [layersBannerDismissed, setLayersBannerDismissed] = useState(false);
   const [layerRevision, setLayerRevision] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
+  /**
+   * The window's full-screen requests (B4-03): what was asked for last, the number of the last
+   * request and of the last one settled, the window's last answer, and the chain that sends them
+   * one at a time. `wanted` is ahead of `fullscreen` while an answer is on its way, so a second
+   * F11 pressed before the first one's answer asks to leave full screen instead of asking to
+   * enter it again (#899).
+   */
+  const fullscreenRequests = useRef({
+    wanted: false,
+    latest: 0,
+    settled: 0,
+    answered: false,
+    queue: Promise.resolve(),
+  });
   const [presentation, setPresentation] = useState<{ page: number } | null>(null);
   const wasAlreadyFullscreen = useRef(false);
   const originalPageBeforePresentation = useRef(1);
@@ -790,29 +804,50 @@ export function ReaderShell({
     if (document_) action();
   };
 
+  /**
+   * Asks for the window to be full screen or not: at once when no request is on its way, else once
+   * the one before it has its answer, so the window ends as asked last. Each answer is shown as it
+   * comes (#899).
+   */
+  const requestFullscreen = useCallback(
+    (on: boolean) => {
+      const requests = fullscreenRequests.current;
+      const idle = requests.settled === requests.latest;
+      const request = ++requests.latest;
+      requests.wanted = on;
+      const send = () =>
+        windowApi.setFullscreen(on).then(
+          (result) => {
+            requests.settled = request;
+            requests.answered = result;
+            if (request === requests.latest) requests.wanted = result;
+            setFullscreen(result);
+          },
+          () => {
+            requests.settled = request;
+            if (request === requests.latest) requests.wanted = requests.answered;
+          },
+        );
+      requests.queue = idle ? send() : requests.queue.then(send);
+    },
+    [windowApi],
+  );
+
   const toggleFullscreen = useCallback(() => {
-    const next = !fullscreen;
-    windowApi.setFullscreen(next).then(
-      (result) => setFullscreen(result),
-      () => {},
-    );
-  }, [fullscreen, windowApi]);
+    requestFullscreen(!fullscreenRequests.current.wanted);
+  }, [requestFullscreen]);
 
   const startPresentation = useCallback(
     (fromCurrentPage: boolean) => {
       if (!document_) return;
       const startPage = fromCurrentPage ? currentPage : 1;
-      wasAlreadyFullscreen.current = fullscreen;
+      const alreadyFullscreen = fullscreenRequests.current.wanted;
+      wasAlreadyFullscreen.current = alreadyFullscreen;
       originalPageBeforePresentation.current = currentPage;
-      if (!fullscreen) {
-        windowApi.setFullscreen(true).then(
-          (result) => setFullscreen(result),
-          () => {},
-        );
-      }
+      if (!alreadyFullscreen) requestFullscreen(true);
       setPresentation({ page: startPage });
     },
-    [document_, currentPage, fullscreen, windowApi],
+    [document_, currentPage, requestFullscreen],
   );
 
   const closePresentation = useCallback(() => {
@@ -820,13 +855,8 @@ export function ReaderShell({
     const orig = originalPageBeforePresentation.current;
     setCurrentPage(orig);
     viewRef.current?.scrollToPage(orig);
-    if (!wasAlreadyFullscreen.current) {
-      windowApi.setFullscreen(false).then(
-        (result) => setFullscreen(result),
-        () => {},
-      );
-    }
-  }, [windowApi]);
+    if (!wasAlreadyFullscreen.current) requestFullscreen(false);
+  }, [requestFullscreen]);
 
   const closeSearch = () => {
     search.clear();
@@ -1621,10 +1651,7 @@ export function ReaderShell({
         return;
       }
       event.preventDefault();
-      windowApi.setFullscreen(false).then(
-        (result) => setFullscreen(result),
-        () => {},
-      );
+      requestFullscreen(false);
     };
     window.addEventListener("keydown", onEscape);
     return () => window.removeEventListener("keydown", onEscape);
@@ -1642,7 +1669,7 @@ export function ReaderShell({
     correctRecognisedTextMode,
     editTextMode,
     annotations.textBox,
-    windowApi,
+    requestFullscreen,
   ]);
   // Changes an earlier run of the app left for the file (B2-13): made again or discarded. The tab's
   // new state comes on the open-events channel.
@@ -3303,6 +3330,7 @@ export function ReaderShell({
           preset={exportPreset}
           api={exportApi}
           onFinished={showHint}
+          ocrProgress={ocrView.progress}
         />
       )}
       {summaryApi && document_?.doc !== undefined && (

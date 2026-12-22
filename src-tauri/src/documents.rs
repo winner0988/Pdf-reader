@@ -39,9 +39,9 @@ use ipc_contract::validate::{
 };
 use ipc_contract::worker::{
     ExportedAnnotations, FontData, InsertedTextBox, InspectedFont, NewSignature, OcrFinished,
-    OcrOutcome, OcrPageState, ParsedXfdfAnnotation, ParsedXfdfOutcome, PasswordKey,
-    PreparedTextBoxModel, PreparedXfdfAnnotation, SourceTextBox, TextBoxModel, UnknownFile,
-    WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse,
+    OcrOutcome, OcrPageState, PageBlock, PageBlockSource, ParsedXfdfAnnotation, ParsedXfdfOutcome,
+    PasswordKey, PreparedTextBoxModel, PreparedXfdfAnnotation, SourceTextBox, TextBoxModel,
+    UnknownFile, WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse,
 };
 use worker_host::{HostConfig, HostError, MAX_DOCUMENT_BYTES, WorkerHost};
 
@@ -165,6 +165,10 @@ struct OpenDocument {
     history: History,
     /// How many edits or OCR recognitions have changed this document's content since opening.
     edit_count: u64,
+    /// How many pages the worker reported finished recognising (recognised or given up on) since
+    /// opening, whoever polled them: a Markdown export waiting for a page sees in it that the
+    /// worker goes on, even when the tab's OCR session took the pages (ADR 0040, #855).
+    ocr_pages_finished: u64,
     /// The file has a form (B2-09); `info.has_form` is that, unless the form is flattened.
     form_in_file: bool,
     /// The file has an outline in its original state (B3-17).
@@ -430,6 +434,7 @@ impl Documents {
                 identity,
                 history: History::default(),
                 edit_count: 0,
+                ocr_pages_finished: 0,
                 form_in_file: info_has_form,
                 outline_in_file: info_has_outline,
                 journal: None,
@@ -2303,6 +2308,35 @@ impl Documents {
                     ..
                 } if answered == page_index => Ok(text),
                 _ => Err(unexpected_on(document, "GetPageText")),
+            }
+        })
+    }
+
+    /// The blocks of one page for a Markdown export (ADR 0040, #855), as the worker reported them
+    /// (checked by the worker host): where they come from, the blocks, and whether some were left
+    /// out.
+    pub fn page_blocks(
+        &self,
+        doc: DocumentId,
+        page_index: u32,
+    ) -> Result<(PageBlockSource, Vec<PageBlock>, bool), IpcError> {
+        self.with_document(doc, |document| {
+            let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+            check_page_index(page_index, page_count).map_err(invalid_argument)?;
+            let response = request(document, |request, doc| WorkerRequest::GetPageBlocks {
+                request,
+                doc,
+                page_index,
+            })?;
+            match response {
+                WorkerResponse::PageBlocks {
+                    page_index: answered,
+                    source,
+                    blocks,
+                    truncated,
+                    ..
+                } if answered == page_index => Ok((source, blocks, truncated)),
+                _ => Err(unexpected_on(document, "GetPageBlocks")),
             }
         })
     }
@@ -4910,6 +4944,23 @@ fn document_info(
 }
 
 impl Documents {
+    /// Runs `work` on the open document `doc` as recognising uses it (B2-10), holding the
+    /// document's lock only while `work` lasts: for a Markdown export that has its scans
+    /// recognised first (ADR 0040, #855). A lost worker is never replaced by this.
+    pub fn with_ocr_link<T>(
+        &self,
+        doc: DocumentId,
+        work: impl FnOnce(&mut dyn OcrLink) -> Result<T, IpcError>,
+    ) -> Result<T, IpcError> {
+        self.with_document(doc, |document| work(&mut Link { document }))
+    }
+
+    /// How many pages `doc`'s worker has reported finished recognising since the document was
+    /// opened, whoever polled them (ADR 0040, #855).
+    pub fn ocr_pages_finished(&self, doc: DocumentId) -> Result<u64, IpcError> {
+        self.with_document(doc, |document| Ok(document.ocr_pages_finished))
+    }
+
     /// The tab whose document the page knows as `doc` (B2-10).
     pub fn tab_of(&self, doc: DocumentId) -> Option<TabId> {
         let tabs = self.lock().tabs.clone();
@@ -5030,6 +5081,10 @@ impl OcrLink for Link<'_> {
                         self.document.edit_count += 1;
                     }
                 }
+                self.document.ocr_pages_finished = self
+                    .document
+                    .ocr_pages_finished
+                    .saturating_add(u64::try_from(finished.len()).unwrap_or(u64::MAX));
                 Ok((finished, waiting))
             }
             _ => Err(unexpected_on(self.document, "OcrPoll")),
@@ -14441,6 +14496,31 @@ mod with_worker {
             ocr.start_tab(tab_of(&documents, info.doc));
             run(&documents, &ocr, &settings, done);
             assert!(documents.page_text(info.doc, 0).unwrap().recognised);
+        }
+
+        /// A Markdown export waiting for a page sees that the worker goes on from the pages it
+        /// finished, also those the tab's OCR session polled before the export did, so it does
+        /// not take a busy worker for a stuck one (ADR 0040, #855).
+        #[test]
+        fn an_export_counts_the_pages_the_tabs_ocr_session_polled() {
+            use crate::ocr::ExportLink;
+
+            let documents = Documents::new(worker());
+            let info = open_in(&documents, &corpus("benign/scanned-text.pdf"));
+            let ocr = ocr();
+            let tab = tab_of(&documents, info.doc);
+            assert_eq!(documents.ocr_pages_finished(info.doc), Ok(0));
+            let mut link = crate::export::ExportOcrLink::new(&documents, &ocr, info.doc, Some(tab));
+            assert_eq!(link.poll().map(|(finished, _)| finished), Ok(0));
+
+            run(&documents, &ocr, &english(), done);
+            assert!(documents.page_text(info.doc, 0).unwrap().recognised);
+            let finished = documents.ocr_pages_finished(info.doc).unwrap();
+            assert!(finished >= 1);
+            // The session took the page, so the worker has nothing more to hand the export, and
+            // still the export counts it, once.
+            assert_eq!(link.poll().map(|(counted, _)| counted as u64), Ok(finished));
+            assert_eq!(link.poll().map(|(counted, _)| counted), Ok(0));
         }
     }
 

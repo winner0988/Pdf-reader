@@ -13,7 +13,7 @@ sequenceDiagram
   M->>M: 驗證；作者禁止複製時拒絕
   M->>M: 系統的另存（純文字）或資料夾（圖片）對話框
   alt 使用者取消
-    M-->>F: false
+    M-->>F: null
   else 選好位置
     loop 每一頁（背景工作，畫面的渲染優先）
       M->>W: GetPageText／RenderPng／RenderJpeg
@@ -21,7 +21,7 @@ sequenceDiagram
       M->>M: 寫檔（圖片逐頁；文字最後一次寫出）
       M-->>F: 頻道：Progress { pagesDone, total }
     end
-    M-->>F: true
+    M-->>F: { scansNotRecognised }（Markdown 以外都是 0）
   end
 ```
 
@@ -74,6 +74,12 @@ sequenceDiagram
 ## Word（B3-02）
 
 匯出對話框的「Word 文件（.docx）」把選的頁面存成一個 `.docx`：文字（段落與字型樣式）與圖片，不保留版面。做法、限制與測試見 [docx-export.md](docx-export.md)。與純文字的差異：頁面不是一頁一頁取回再由主行程寫出，而是 worker 直接把這些頁面寫成檔案（只能寫入的 handle，與 PDF 拆分相同）；進度只有開始與結束。
+
+## Markdown（#855）
+
+匯出對話框的「Markdown（.md，標題、段落與清單）」把選的頁面存成一個 `.md`：依閱讀順序寫出標題、段落與項目清單，圖片寫一行「（圖片）」，文件的字一律跳脫。worker 只回傳每一頁的區塊（`GetPageBlocks`），Markdown 由主行程寫出，最後一次寫出（與純文字相同）。
+
+「辨識掃描頁的文字」（只有 Markdown 有）：勾選時，選的頁面中還沒辨識過的掃描頁先以 OCR 辨識，寫出辨識的字並註明可能有誤；不勾選時掃描頁只寫一行說明。預設勾選，除非這份文件的每一頁都已檢查過而且沒有掃描頁（OCR 的進度說的）。`export_pages` 寫完回傳 `{ scansNotRecognised }`（其他格式都是 0），前端在完成訊息中說幾頁是沒有辨識出文字的掃描頁。做法、限制與測試見 [markdown-export.md](markdown-export.md)。
 
 ## 尚未處理
 

@@ -2,7 +2,16 @@
 // shows the system's save or folder dialog (answered here through UI Automation) and writes the
 // files.
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -93,6 +102,84 @@ the folder holds: ${readdirSync(folder).join(", ")}`).toBe(true);
     expect(report.problems).toEqual([]);
     expect(report.paragraphs).toEqual(["Privacy-first PDF Reader", "隱私優先的 PDF 閱讀器"]);
     expect(report.sections).toBe(1);
+  });
+
+  test("Markdown goes to the file chosen: each page's words as text, after a comment saying which page (#855)", async ({
+    launch,
+  }) => {
+    const page = await launch(corpus("benign/mixed-text-zh-en.pdf"));
+    const dialog = await openExport(page);
+    await dialog.getByRole("radio", { name: t.markdown }).check();
+    await expect(dialog).toContainText(t.markdownNote);
+    await dialog.getByRole("button", { name: t.start }).click();
+
+    const file = path.join(folder, "exported.md");
+    const dialogReport = await answerFileDialog(page, { path: file });
+    await expect(page.getByRole("contentinfo")).toContainText(t.done(1));
+    expect(existsSync(file), `${dialogReport}\nthe folder holds: ${readdirSync(folder).join(", ")}`).toBe(true);
+    // Written whole: no temporary file is left behind.
+    expect(readdirSync(folder)).toEqual(["exported.md"]);
+
+    const bytes = readFileSync(file);
+    // UTF-8 without a byte order mark, \n line ends, ending in one.
+    expect([...bytes.subarray(0, 3)]).not.toEqual([0xef, 0xbb, 0xbf]);
+    const text = bytes.toString("utf8");
+    expect(text).not.toContain("\r");
+    expect(text.endsWith("\n") && !text.endsWith("\n\n")).toBe(true);
+    expect(text.startsWith("<!-- 第 1 頁 -->\n\n")).toBe(true);
+    // Each block is a paragraph or a heading of its own, in reading order; "-" needs no escape
+    // inside a line.
+    const blocks = text.trimEnd().split("\n\n").slice(1);
+    expect(blocks.map((block) => block.replace(/^#{1,3} /, ""))).toEqual([
+      "Privacy-first PDF Reader",
+      "隱私優先的 PDF 閱讀器",
+    ]);
+  });
+
+  /** A data folder whose settings choose English for OCR and leave recognising to the user. */
+  function manualOcr(): string {
+    const data = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-export-ocr-"));
+    const settings = { version: 1, theme: "system", recordRecentFiles: true, ocrAuto: false, ocrLanguage: "eng" };
+    writeFileSync(path.join(data, "settings.json"), JSON.stringify(settings));
+    return data;
+  }
+
+  test("Markdown of a scan has its text recognised first, even with OCR left to the user, and says it may be wrong (#855)", async ({
+    launch,
+  }) => {
+    const page = await launch(corpus("benign/scanned-text.pdf"), { dataDir: manualOcr() });
+    const dialog = await openExport(page);
+    await dialog.getByRole("radio", { name: t.markdown }).check();
+    await expect(dialog.getByRole("checkbox", { name: t.recogniseScans })).toBeChecked();
+    await dialog.getByRole("button", { name: t.start }).click();
+
+    const file = path.join(folder, "scan.md");
+    const dialogReport = await answerFileDialog(page, { path: file });
+    await expect(page.getByRole("contentinfo")).toContainText(t.done(1), { timeout: 120_000 });
+    expect(existsSync(file), `${dialogReport}\nthe folder holds: ${readdirSync(folder).join(", ")}`).toBe(true);
+    expect(readdirSync(folder)).toEqual(["scan.md"]);
+    const text = readFileSync(file, "utf8");
+    expect(text.startsWith("<!-- 第 1 頁：OCR 辨識，可能有誤 -->\n\n"), text).toBe(true);
+    expect(text).toContain("PRIVACY FIRST");
+    expect(text).toContain("SECRET PAPER");
+    // The tab heard of the page as if it had recognised it itself.
+    await expect(page.getByTestId("ocr-note")).toHaveText(strings.ocr.pageNote, { timeout: 15_000 });
+  });
+
+  test("Markdown of a scan, told not to recognise it, has a line saying so and the user is told (#855)", async ({
+    launch,
+  }) => {
+    const page = await launch(corpus("benign/scanned-text.pdf"), { dataDir: manualOcr() });
+    const dialog = await openExport(page);
+    await dialog.getByRole("radio", { name: t.markdown }).check();
+    await dialog.getByRole("checkbox", { name: t.recogniseScans }).uncheck();
+    await dialog.getByRole("button", { name: t.start }).click();
+
+    const file = path.join(folder, "scan.md");
+    await answerFileDialog(page, { path: file });
+    await expect(page.getByRole("contentinfo")).toContainText(t.doneWithScans(1, 1));
+    expect(readFileSync(file, "utf8")).toBe("<!-- 第 1 頁 -->\n\n（第 1 頁是掃描頁，沒有辨識出文字）\n");
+    await expect(page.getByTestId("ocr-note")).toHaveCount(0);
   });
 
   test("page images go to the chosen folder, one PNG per page at the chosen resolution", async ({ launch }) => {

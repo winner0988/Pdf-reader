@@ -147,6 +147,17 @@
       "sha256": "e001a33c80593d3f9b2040dab29ef584468364fa4017242c54e0d3c04aeb0fd2"
     },
     {
+      "path": "benign/scanned-two-columns.pdf",
+      "category": "benign",
+      "purpose": "A scan in two columns under a title (FIFTY CITIES), two paragraphs of four lines in each column, with no text layer.",
+      "expected": "Once recognised (OCR, B2-10), the Markdown export (ADR 0040, #855) writes the title as a heading, then the left column's two paragraphs, then the right column's.",
+      "pages": 1,
+      "findings": [],
+      "text": [],
+      "bytes": 40400,
+      "sha256": "30bd30cca442992d24ae598a66355aceb2b726bd83ddbd4df6f0e36772eaba54"
+    },
+    {
       "path": "benign/scanned-skew-2.pdf",
       "category": "benign",
       "purpose": "A scan: two lines of text (PRIVACY FIRST, SECRET PAPER) skewed by 2 degrees clockwise.",

@@ -113,7 +113,18 @@ pub struct Strings {
 
     pub export_text_dialog_title: &'static str,
     pub export_annotations_dialog_title: &'static str,
+    pub export_markdown_dialog_title: &'static str,
     pub markdown_filter_name: &'static str,
+    /// What a picture is in a Markdown export (ADR 0040): a line of its own.
+    pub markdown_picture: &'static str,
+    markdown_no_text_open: &'static str,
+    markdown_no_text_close: &'static str,
+    markdown_scan_open: &'static str,
+    markdown_scan_close: &'static str,
+    /// After the page in the comment that starts a scan whose text OCR recognised (ADR 0040).
+    markdown_recognised_note: &'static str,
+    /// The line after a page of a Markdown export that had more text than the limits.
+    pub markdown_page_truncated: &'static str,
     annotation_summary_file_suffix: &'static str,
     pub annotation_summary_colon: &'static str,
     pub annotation_summary_pipe: &'static str,
@@ -399,6 +410,44 @@ impl Strings {
         format!(
             "{}{page}{}",
             self.page_number_parts.page_before, self.page_number_parts.page_after
+        )
+    }
+
+    /// The line of a Markdown export (ADR 0040) that says page `page` (counted from 1) has no
+    /// text to write.
+    pub fn markdown_no_text_page(&self, page: u32) -> String {
+        format!(
+            "{}{}{}",
+            self.markdown_no_text_open,
+            self.annotation_summary_page(page),
+            self.markdown_no_text_close
+        )
+    }
+
+    /// The line of a Markdown export (ADR 0040) that says page `page` (counted from 1) is a scan
+    /// in which no text was recognised.
+    pub fn markdown_scan_page(&self, page: u32) -> String {
+        format!(
+            "{}{}{}",
+            self.markdown_scan_open,
+            self.annotation_summary_page(page),
+            self.markdown_scan_close
+        )
+    }
+
+    /// The HTML comment that starts page `page` (counted from 1) of a Markdown export (ADR 0040):
+    /// it does not show in a viewer.
+    pub fn markdown_page_comment(&self, page: u32) -> String {
+        format!("<!-- {} -->", self.annotation_summary_page(page))
+    }
+
+    /// As [`markdown_page_comment`](Self::markdown_page_comment), for a scan whose text OCR
+    /// recognised: it says the text may be wrong (ADR 0040, "頁").
+    pub fn markdown_recognised_page_comment(&self, page: u32) -> String {
+        format!(
+            "<!-- {}{} -->",
+            self.annotation_summary_page(page),
+            self.markdown_recognised_note
         )
     }
 
@@ -738,7 +787,15 @@ pub static ZH_TW: Strings = Strings {
 
     export_text_dialog_title: "匯出純文字",
     export_annotations_dialog_title: "匯出註解摘要",
+    export_markdown_dialog_title: "匯出 Markdown",
     markdown_filter_name: "Markdown 文件（.md）",
+    markdown_picture: "（圖片）",
+    markdown_no_text_open: "（",
+    markdown_no_text_close: "沒有文字層）",
+    markdown_scan_open: "（",
+    markdown_scan_close: "是掃描頁，沒有辨識出文字）",
+    markdown_recognised_note: "：OCR 辨識，可能有誤",
+    markdown_page_truncated: "（這一頁的文字太多，其餘沒有匯出。）",
     annotation_summary_file_suffix: "（註解摘要）",
     annotation_summary_colon: "：",
     annotation_summary_pipe: "｜",
@@ -974,7 +1031,15 @@ pub static EN: Strings = Strings {
 
     export_text_dialog_title: "Export Plain Text",
     export_annotations_dialog_title: "Export Annotation Summary",
+    export_markdown_dialog_title: "Export Markdown",
     markdown_filter_name: "Markdown documents (.md)",
+    markdown_picture: "(Picture)",
+    markdown_no_text_open: "(",
+    markdown_no_text_close: " has no text layer)",
+    markdown_scan_open: "(",
+    markdown_scan_close: " is a scan; no text was recognised in it)",
+    markdown_recognised_note: ": recognised by OCR, may be wrong",
+    markdown_page_truncated: "(This page has too much text; the rest was not exported.)",
     annotation_summary_file_suffix: " (annotation summary)",
     annotation_summary_colon: ": ",
     annotation_summary_pipe: " | ",
@@ -1461,6 +1526,17 @@ mod tests {
             ("overwrite_many_prefix", s.overwrite_many_prefix),
             ("overwrite_many_suffix", s.overwrite_many_suffix),
             ("no_text_layer_page", s.no_text_layer_page),
+            (
+                "export_markdown_dialog_title",
+                s.export_markdown_dialog_title,
+            ),
+            ("markdown_picture", s.markdown_picture),
+            ("markdown_no_text_open", s.markdown_no_text_open),
+            ("markdown_no_text_close", s.markdown_no_text_close),
+            ("markdown_scan_open", s.markdown_scan_open),
+            ("markdown_scan_close", s.markdown_scan_close),
+            ("markdown_recognised_note", s.markdown_recognised_note),
+            ("markdown_page_truncated", s.markdown_page_truncated),
             ("webview2_missing_title", s.webview2_missing_title),
             ("webview2_missing_message", s.webview2_missing_message),
         ];
@@ -1542,6 +1618,10 @@ mod tests {
             s.split_part_name("report", &[0, 2], 1, 5),
             s.overwrite_message(1),
             s.overwrite_message(3),
+            s.markdown_no_text_page(3),
+            s.markdown_scan_page(3),
+            s.markdown_page_comment(3),
+            s.markdown_recognised_page_comment(3),
         ] {
             check_en_text("method output", &sample, false);
         }

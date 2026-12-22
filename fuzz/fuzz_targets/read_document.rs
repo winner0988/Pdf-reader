@@ -1,11 +1,13 @@
-//! Reading an untrusted PDF with MuPDF: annotations, form fields, text boxes, page text,
-//! personal data scan, redactions, attachments, signature fields, and opening with passwords
+//! Reading an untrusted PDF with MuPDF: annotations, form fields, text boxes, page text, page
+//! blocks for a Markdown export (each answer must pass the host's checks), personal data scan, redactions, attachments, signature fields, and opening with passwords
 //! (QA-03, #426). Split from `open_document` to keep both fast.
 #![no_main]
 
 use std::io::Write;
 
-use ipc_contract::types::{FindPersonalDataQuery, PersonalDataCategory};
+use ipc_contract::types::{FindPersonalDataQuery, PersonalDataCategory, RequestId};
+use ipc_contract::validate::Validate;
+use ipc_contract::worker::WorkerResponse;
 use libfuzzer_sys::fuzz_target;
 use pdf_worker::engine::{EngineError, PdfDocument};
 
@@ -45,6 +47,17 @@ fn exercise_document(document: &PdfDocument) {
         }
         let _ = document.page_fields(index);
         let _ = document.page_text(index, 100_000);
+        if let Ok(found) = document.page_blocks(index, 2_000, 100_000) {
+            // What the worker would send for any document is what the host takes.
+            let response = WorkerResponse::PageBlocks {
+                request: RequestId(1),
+                page_index: index,
+                source: found.source,
+                blocks: found.blocks,
+                truncated: found.truncated,
+            };
+            assert!(response.validate().is_ok(), "{response:?}");
+        }
     }
     let _ = document.annotation_summary();
     let query = FindPersonalDataQuery {

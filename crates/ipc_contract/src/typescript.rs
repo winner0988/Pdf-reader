@@ -113,6 +113,7 @@ pub fn bindings() -> String {
         RemoveLanguageArgs,
         ExportFormat,
         ExportArgs,
+        ExportDone,
         ExportEvent,
         Shape,
         LineEnds,

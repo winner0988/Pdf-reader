@@ -309,9 +309,16 @@ describe("ScanDialog", () => {
     expect(api.rotatePage).toHaveBeenCalledWith(1, "cw90");
 
     // Move page 2 up via keyboard Alt+ArrowUp
-    items[1]!.focus();
+    const moved = items[1]!;
+    moved.focus();
     await user.keyboard("{Alt>}{ArrowUp}{/Alt}");
     expect(api.movePage).toHaveBeenCalledWith(2, 0);
+    // The moved page takes the focus back in the next frame (handleMove). Let that frame pass:
+    // on a slow machine it otherwise lands between the focus on page 3 and the Delete below,
+    // and page 2 is deleted instead (#895). Once the order shows, that frame is asked for.
+    await waitFor(() => expect(within(dialog).getAllByRole("listitem")[0]).toBe(moved));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    expect(moved).toHaveFocus();
 
     // Delete page 3 via keyboard Delete
     items = within(dialog).getAllByRole("listitem");

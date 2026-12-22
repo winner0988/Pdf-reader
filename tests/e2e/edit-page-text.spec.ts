@@ -90,8 +90,9 @@ test.describe("editing page text (#750, B7-13)", () => {
     const copy = path.join(folder, "edited-text.pdf");
     await page.keyboard.press("Control+Shift+S");
     const report = await answerFileDialog(page, { path: copy });
+    // The dialog is answered before the copy is written: read it only once 已儲存 shows (#893).
+    await expect(page.getByRole("contentinfo"), report).toContainText(strings.saving.saved);
     expect(readFileSync(copy).subarray(0, 5).toString(), report).toBe("%PDF-");
-    await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
 
     await quit(page);
 
@@ -148,8 +149,9 @@ test.describe("editing page text (#750, B7-13)", () => {
     const copy = path.join(folder, "edited-scanned-text.pdf");
     await page.keyboard.press("Control+Shift+S");
     const report = await answerFileDialog(page, { path: copy });
+    // The dialog is answered before the copy is written: read it only once 已儲存 shows (#893).
+    await expect(page.getByRole("contentinfo"), report).toContainText(strings.saving.saved);
     expect(readFileSync(copy).subarray(0, 5).toString(), report).toBe("%PDF-");
-    await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
 
     await quit(page);
 
@@ -215,8 +217,9 @@ test.describe("editing page text (#750, B7-13)", () => {
     const copy = path.join(folder, "edited-ocr-scan.pdf");
     await page.keyboard.press("Control+Shift+S");
     const report = await answerFileDialog(page, { path: copy });
+    // The dialog is answered before the copy is written: read it only once 已儲存 shows (#893).
+    await expect(page.getByRole("contentinfo"), report).toContainText(strings.saving.saved);
     expect(readFileSync(copy).subarray(0, 5).toString(), report).toBe("%PDF-");
-    await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
 
     await quit(page);
 

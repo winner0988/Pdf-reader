@@ -16,23 +16,23 @@ use ipc_contract::types::{
     CompareTextArgs, CompareTextResult, CompressArgs, CompressResult, CreateKind, CreateResult,
     DecryptArgs, DocumentFonts, DocumentId, DocumentInfo, DocumentProperties, EditArgs,
     EncryptArgs, ErrorCode, ExplorerCreateStatus, ExportAnnotationSummaryArgs, ExportArgs,
-    ExportCompareTextArgs, ExportCompareTextOutcome, ExportEvent, ExportFormat, ExportXfdfArgs,
-    FileRecordingArgs, FindPersonalDataQuery, FontImport, FontInfo, FormField, ImportXfdfArgs,
-    IndexSearchArgs, IndexSearchEvent, IpcError, LanguageImport, LayersResult, LinkArgs,
-    LinkPreview, MarkCheck, MergeAddOutcome, MergeProgressEvent, MergeRemoveArgs, MergeResult,
-    MergeRunArgs, MergeUnlockArgs, OcrArgs, OcrFocusArgs, OcrLanguages, OpenEvent, OpenIndexedArgs,
-    OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksCopyArgs, PageText,
-    PagesSource, Password, PersonalDataMatches, PrepareSignatureStampArgs, PrepareTextBoxArgs,
-    PreparedTextBox, RecentFile, RecentId, RedactionSummary, RememberedPasswords,
-    RemoteAddressArgs, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, RequestId, Rotation,
-    SanitizeArgs, SanitizeResult, SaveAttachmentResult, SaveResult, ScanCreateResult, ScanEvent,
-    ScanListResult, ScanPageMoveArgs, ScanPageRemoveArgs, ScanPageRotateArgs, ScanStartArgs,
-    SearchArgs, SearchEvent, SearchableCopyArgs, SearchableCopyResult, SensitiveArgs,
-    SensitiveFile, SensitiveId, Settings, SignArgs, SignCheck, SignResult, SignatureImage,
-    SignatureImageArgs, SignatureReport, SigningFile, SigningFileKey, SigningKey, SigningStoreKey,
-    SpeakArgs, SpeechEvent, SpeechVoice, StampImageInfo, StoreCertificate, TabId, TextBoxInfo,
-    TextIndexStatus, ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockOutcome, UnlockSourceArgs,
-    UpdateCheck, WatermarkContent, XfdfImportOutcome, XfdfOutcome,
+    ExportCompareTextArgs, ExportCompareTextOutcome, ExportDone, ExportEvent, ExportFormat,
+    ExportXfdfArgs, FileRecordingArgs, FindPersonalDataQuery, FontImport, FontInfo, FormField,
+    ImportXfdfArgs, IndexSearchArgs, IndexSearchEvent, IpcError, LanguageImport, LayersResult,
+    LinkArgs, LinkPreview, MarkCheck, MergeAddOutcome, MergeProgressEvent, MergeRemoveArgs,
+    MergeResult, MergeRunArgs, MergeUnlockArgs, OcrArgs, OcrFocusArgs, OcrLanguages, OpenEvent,
+    OpenIndexedArgs, OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksCopyArgs,
+    PageText, PagesSource, Password, PersonalDataMatches, PrepareSignatureStampArgs,
+    PrepareTextBoxArgs, PreparedTextBox, RecentFile, RecentId, RedactionSummary,
+    RememberedPasswords, RemoteAddressArgs, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs,
+    RequestId, Rotation, SanitizeArgs, SanitizeResult, SaveAttachmentResult, SaveResult,
+    ScanCreateResult, ScanEvent, ScanListResult, ScanPageMoveArgs, ScanPageRemoveArgs,
+    ScanPageRotateArgs, ScanStartArgs, SearchArgs, SearchEvent, SearchableCopyArgs,
+    SearchableCopyResult, SensitiveArgs, SensitiveFile, SensitiveId, Settings, SignArgs, SignCheck,
+    SignResult, SignatureImage, SignatureImageArgs, SignatureReport, SigningFile, SigningFileKey,
+    SigningKey, SigningStoreKey, SpeakArgs, SpeechEvent, SpeechVoice, StampImageInfo,
+    StoreCertificate, TabId, TextBoxInfo, TextIndexStatus, ToggleLayerArgs, UndoArgs, UnlockArgs,
+    UnlockOutcome, UnlockSourceArgs, UpdateCheck, WatermarkContent, XfdfImportOutcome, XfdfOutcome,
 };
 use ipc_contract::validate::{Validate, check_clipboard_text, check_page_index};
 use tauri::ipc::{Channel, Response};
@@ -1296,17 +1296,18 @@ impl text_index::Source for IndexSource {
     }
 }
 
-/// Exports pages of an open document as text or PNG files (B2-04). The WebView says what to
+/// Exports pages of an open document as text, Markdown, Word, image or PDF files (B2-04). The WebView says what to
 /// export; the main process asks where, in the system's dialogs, and writes the files. Returns
-/// false if the user cancelled a dialog; progress arrives on `on_event`; `cancel(args.request)`
-/// stops it.
+/// `None` if the user cancelled a dialog, otherwise what the export has to tell (for Markdown,
+/// how many scans had nothing recognised, ADR 0040); progress arrives on `on_event`;
+/// `cancel(args.request)` stops it.
 #[tauri::command]
 pub async fn export_pages(
     app: AppHandle,
     window: WebviewWindow,
     args: ExportArgs,
     on_event: Channel<ExportEvent>,
-) -> Result<bool, IpcError> {
+) -> Result<Option<ExportDone>, IpcError> {
     args.validate().map_err(|error| IpcError {
         code: ErrorCode::InvalidArgument,
         message: error.to_string(),
@@ -1358,7 +1359,7 @@ pub async fn export_pages(
                 let Some(path) =
                     file_dialog::save_text_file(&window, format!("{stem}.txt")).await?
                 else {
-                    return Ok(false);
+                    return Ok(None);
                 };
                 if !app.state::<Documents>().is_document_file(doc, &path) {
                     break path;
@@ -1370,12 +1371,40 @@ pub async fn export_pages(
             })
             .await?;
         }
+        ExportFormat::Markdown { recognise } => {
+            let destination = loop {
+                let Some(path) =
+                    file_dialog::save_markdown_file(&window, format!("{stem}.md")).await?
+                else {
+                    return Ok(None);
+                };
+                if !app.state::<Documents>().is_document_file(doc, &path) {
+                    break path;
+                }
+                tell_same_file(&window).await;
+            };
+            let scans_not_recognised = blocking(move || {
+                export::write_markdown(
+                    &app,
+                    request,
+                    doc,
+                    &pages,
+                    recognise,
+                    &destination,
+                    &on_event,
+                )
+            })
+            .await?;
+            return Ok(Some(ExportDone {
+                scans_not_recognised,
+            }));
+        }
         ExportFormat::Docx => {
             let destination = loop {
                 let Some(path) =
                     file_dialog::save_docx_file(&window, format!("{stem}.docx")).await?
                 else {
-                    return Ok(false);
+                    return Ok(None);
                 };
                 if !app.state::<Documents>().is_document_file(doc, &path) {
                     break path;
@@ -1396,12 +1425,12 @@ pub async fn export_pages(
             let Some(folder) =
                 file_dialog::pick_folder(&window, ui_strings.export_images_dialog_title).await?
             else {
-                return Ok(false);
+                return Ok(None);
             };
             let targets = export::image_targets(&folder, &stem, &pages, kind);
             let existing = targets.iter().filter(|target| target.exists()).count();
             if existing > 0 && !confirm_overwrite(&window, existing).await {
-                return Ok(false);
+                return Ok(None);
             }
             blocking(move || {
                 export::write_images(&app, request, doc, &pages, dpi, kind, &targets, &on_event)
@@ -1412,7 +1441,7 @@ pub async fn export_pages(
             let destination = loop {
                 let name = ui_strings.split_file_name(&stem, &pages);
                 let Some(path) = file_dialog::split_pdf_file(&window, name).await? else {
-                    return Ok(false);
+                    return Ok(None);
                 };
                 if !app.state::<Documents>().is_document_file(doc, &path) {
                     break path;
@@ -1429,7 +1458,7 @@ pub async fn export_pages(
             let Some(folder) =
                 file_dialog::pick_folder(&window, ui_strings.split_folder_dialog_title).await?
             else {
-                return Ok(false);
+                return Ok(None);
             };
             let files = export::split_targets(&folder, &stem, &pages, count as usize, ui_strings);
             let documents = app.state::<Documents>();
@@ -1438,16 +1467,16 @@ pub async fn export_pages(
                 .any(|file| documents.is_document_file(doc, &file.path))
             {
                 tell_same_file(&window).await;
-                return Ok(false);
+                return Ok(None);
             }
             let existing = files.iter().filter(|file| file.path.exists()).count();
             if existing > 0 && !confirm_overwrite(&window, existing).await {
-                return Ok(false);
+                return Ok(None);
             }
             blocking(move || export::write_pdfs(&app, request, doc, &files, &on_event)).await?;
         }
     }
-    Ok(true)
+    Ok(Some(ExportDone::default()))
 }
 
 /// Says, in a native message box, that the pages cannot replace the document's own file.

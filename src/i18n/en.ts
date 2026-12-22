@@ -1040,7 +1040,7 @@ export const strings: Strings = {
       "Only clears image metadata: camera model, timestamp, GPS position, thumbnails, and descriptions written by other programs. Images are not re-encoded and look identical. Document metadata (author, title, etc.) is untouched; use \"Clear metadata\" separately.",
     notes: (limit: number) => [
       `At most ${limit} files at a time, processed sequentially; one failure does not affect the others.`,
-      "Password-protected PDFs are skipped: batch processing does not prompt for passwords.",
+      "Password-protected PDFs are not processed and count as failed: batch processing does not prompt for passwords.",
       "The window can be closed while processing: batch processing continues in the system tray, displays results upon completion, saves a report in folder, and exits.",
     ],
     start: "Choose files and start…",
@@ -1315,6 +1315,12 @@ export const strings: Strings = {
     docx: "Word document (.docx, text and images, flow layout)",
     docxNote:
       "Exports page text (preserving font, size, bold, italic, and color) and images in reading order as sections per page; columns, tables, and exact coordinates are not preserved. To preserve exact layout, save as PDF.",
+    markdown: "Markdown (.md, headings, paragraphs and lists)",
+    markdownNote:
+      "Writes each page's text in reading order as headings, paragraphs and bulleted lists, and each picture as a \"(Picture)\" line; tables, columns and layout are not kept. Symbols in the document stay plain text and never become pictures, web code or links that lead somewhere else (only text that looks like a web or email address may be shown as a clickable link by some viewers; nothing loads automatically). A page without text gets a line saying so.",
+    recogniseScans: "Recognise the text of scanned pages",
+    recogniseScansNote:
+      "Scanned pages are recognised first with OCR (on this computer; it may take a while). The recognised text may be wrong, and the file says so. Unchecked, a scanned page gets only a line saying so.",
     png: "Page images (PNG, one file per page)",
     jpg: "Page images (JPG, smaller files, one per page)",
     pdf: "PDF document (save selected pages as a new file)",
@@ -1332,6 +1338,10 @@ export const strings: Strings = {
     stop: "Stop",
     progress: (done: number, total: number) => `Exporting… (${done} / ${total} pages)`,
     done: (pages: number) => (pages === 1 ? "Exported 1 page." : `Exported ${pages} pages.`),
+    doneWithScans: (pages: number, scans: number) =>
+      `Exported ${pages === 1 ? "1 page" : `${pages} pages`}; ${
+        scans === 1 ? "1 of them is a scanned page" : `${scans} of them are scanned pages`
+      } with no recognised text.`,
     splitDone: (files: number, pages: number) =>
       `Saved ${pages === 1 ? "1 page" : `${pages} pages`} into ${files === 1 ? "1 file" : `${files} files`}.`,
     stopped: (pages: number) => `Stopped. Exported ${pages === 1 ? "1 page" : `${pages} pages`}.`,

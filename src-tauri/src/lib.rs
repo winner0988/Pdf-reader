@@ -30,6 +30,7 @@ mod index_crypto;
 mod language;
 mod links;
 mod local_data;
+mod markdown;
 mod merge_pdfs;
 mod navigation;
 mod ocr;

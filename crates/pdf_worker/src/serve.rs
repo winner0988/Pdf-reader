@@ -11,10 +11,10 @@ use std::time::Duration;
 use ipc_contract::frame::{self, FrameError};
 use ipc_contract::limits::{
     MAX_CREATE_SOURCES, MAX_DOCUMENT_BYTES, MAX_ERROR_MESSAGE_BYTES, MAX_LINKS_PER_PAGE,
-    MAX_MERGE_SOURCES, MAX_OCR_PAGE_MILLIS, MAX_OUTLINE_DEPTH, MAX_OUTLINE_ITEMS, MAX_PAGE_COUNT,
-    MAX_PAGE_SIDE_PT, MAX_PAGE_TEXT_CHARS, MAX_SCAN_PAGE_BYTES, MAX_SEARCH_HITS, MAX_SOURCE_BYTES,
-    MAX_SOURCE_TEXT_BOXES, MAX_SOURCES_BYTES, MAX_STAMP_PNG_BYTES, MAX_STAMP_SOURCE_BYTES,
-    MAX_TEXT_BYTES, MAX_UNDO_EDITS,
+    MAX_MERGE_SOURCES, MAX_OCR_PAGE_MILLIS, MAX_OUTLINE_DEPTH, MAX_OUTLINE_ITEMS, MAX_PAGE_BLOCKS,
+    MAX_PAGE_COUNT, MAX_PAGE_SIDE_PT, MAX_PAGE_TEXT_CHARS, MAX_SCAN_PAGE_BYTES, MAX_SEARCH_HITS,
+    MAX_SOURCE_BYTES, MAX_SOURCE_TEXT_BOXES, MAX_SOURCES_BYTES, MAX_STAMP_PNG_BYTES,
+    MAX_STAMP_SOURCE_BYTES, MAX_TEXT_BYTES, MAX_UNDO_EDITS,
 };
 use ipc_contract::ocr::{check_language_data, is_language_name};
 use ipc_contract::text::clean_display_text;
@@ -247,6 +247,31 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     Ok(annotations) => WorkerResponse::AnnotationExport {
                         request,
                         annotations,
+                    },
+                    Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                },
+            }),
+            WorkerRequest::GetPageBlocks {
+                request,
+                doc,
+                page_index,
+            } => Some(match documents.get(&doc) {
+                None => error(
+                    request,
+                    WorkerErrorCode::UnknownDocument,
+                    "unknown document",
+                ),
+                Some(document) => match document.page_blocks(
+                    page_index,
+                    MAX_PAGE_BLOCKS as usize,
+                    MAX_PAGE_TEXT_CHARS as usize,
+                ) {
+                    Ok(found) => WorkerResponse::PageBlocks {
+                        request,
+                        page_index,
+                        source: found.source,
+                        blocks: found.blocks,
+                        truncated: found.truncated,
                     },
                     Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
                 },
@@ -2549,22 +2574,23 @@ fn ocr_poll(
         let Some(document) = documents.get_mut(&item.doc) else {
             continue;
         };
-        let (text, outcome) = match item.outcome {
-            Ok(text) => {
-                let chars = text
+        let (page, outcome) = match item.outcome {
+            Ok(page) => {
+                let chars = page
+                    .text
                     .lines
                     .iter()
                     .map(|line| line.edges.len().saturating_sub(1))
                     .sum::<usize>();
                 let chars = u32::try_from(chars).unwrap_or(u32::MAX);
-                (Some(text), OcrOutcome::Recognised { chars })
+                (Some(page), OcrOutcome::Recognised { chars })
             }
             Err(OcrError::Stopped) => (None, OcrOutcome::TimedOut),
             Err(_) => (None, OcrOutcome::Failed),
         };
         let timed_out = matches!(outcome, OcrOutcome::TimedOut);
         if let Some(page_index) =
-            document.ocr_finish_with_reason(item.page_key, item.epoch, text, timed_out)
+            document.ocr_finish_with_reason(item.page_key, item.epoch, page, timed_out)
         {
             finished.push(OcrFinished {
                 doc: item.doc,

@@ -13,7 +13,7 @@ import type { ExportApi, ExportJob } from "@/features/export/api";
 import { formatPageList, pagesInRange, type PrintRange } from "@/features/print/range";
 import { errorCodeOf } from "@/features/viewer/renderer";
 import { strings } from "@/i18n";
-import { LIMITS, type DocumentId, type ExportFormat } from "@/ipc/generated/contract";
+import { LIMITS, type DocumentId, type ExportFormat, type OcrProgress } from "@/ipc/generated/contract";
 
 type ExportDialogProps = {
   open: boolean;
@@ -28,7 +28,17 @@ type ExportDialogProps = {
   api: ExportApi;
   /** The export ended: what to tell the user (how many pages were written). */
   onFinished: (message: string) => void;
+  /**
+   * What recognising the document's scanned pages (OCR) has found so far: a Markdown export
+   * recognises scans by default unless it is known that the document has none (ADR 0040, #855).
+   */
+  ocrProgress?: OcrProgress | null;
 };
+
+/** Whether the pages were all looked at for scans and none was found. */
+function knownToHaveNoScans(progress: OcrProgress | null | undefined): boolean {
+  return progress != null && progress.pages > 0 && progress.checked >= progress.pages && progress.scans === 0;
+}
 
 type Problem = "invalid" | "tooMany" | "perFile" | "tooManyFiles" | "failed";
 
@@ -49,9 +59,12 @@ export function ExportDialog({
   preset = null,
   api,
   onFinished,
+  ocrProgress = null,
 }: ExportDialogProps) {
   const t = strings.export;
   const [kind, setKind] = useState<ExportFormat["kind"]>("text");
+  const [recognise, setRecognise] = useState(() => !knownToHaveNoScans(ocrProgress));
+  const recogniseId = useId();
   const [dpi, setDpi] = useState(150);
   const [perFile, setPerFile] = useState("10");
   const perFileLabelId = useId();
@@ -79,6 +92,7 @@ export function ExportDialog({
       if (preset) setKind("pdf");
       setProblem(null);
       setProgress(null);
+      setRecognise(!knownToHaveNoScans(ocrProgress));
     }
   }
   useEffect(
@@ -117,6 +131,8 @@ export function ExportDialog({
       format = { kind: "pdfEvery", count };
     } else if (kind === "png" || kind === "jpg") {
       format = { kind, dpi };
+    } else if (kind === "markdown") {
+      format = { kind, recognise };
     } else {
       format = { kind };
     }
@@ -134,10 +150,18 @@ export function ExportDialog({
         running.current = null;
         setActive(false);
         setProgress(null);
-        // False: the user closed the system's dialog; this one stays for another try.
+        // Null: the user closed the system's dialog; this one stays for another try.
         if (exported) {
           onOpenChange(false);
-          onFinished(format.kind === "pdfEvery" ? t.splitDone(files, result.pages.length) : t.done(result.pages.length));
+          const pages = result.pages.length;
+          const scans = exported.scansNotRecognised;
+          onFinished(
+            format.kind === "pdfEvery"
+              ? t.splitDone(files, pages)
+              : scans > 0
+                ? t.doneWithScans(pages, scans)
+                : t.done(pages),
+          );
         }
       },
       (error: unknown) => {
@@ -146,7 +170,9 @@ export function ExportDialog({
         setProgress(null);
         if (errorCodeOf(error) === "cancelled") {
           onOpenChange(false);
-          onFinished(t.stopped(kind === "text" || kind === "docx" ? 0 : written.current));
+          // One file, written whole or not at all.
+          const oneFile = kind === "text" || kind === "docx" || kind === "markdown";
+          onFinished(t.stopped(oneFile ? 0 : written.current));
         } else {
           setProblem("failed");
         }
@@ -188,6 +214,27 @@ export function ExportDialog({
               {t.docx}
             </label>
             {kind === "docx" && <p className="pl-6 text-xs text-muted-foreground">{t.docxNote}</p>}
+            <label className="flex items-center gap-2">
+              <input type="radio" name="format" checked={kind === "markdown"} onChange={() => setKind("markdown")} />
+              {t.markdown}
+            </label>
+            {kind === "markdown" && (
+              <>
+                <p className="pl-6 text-xs text-muted-foreground">{t.markdownNote}</p>
+                <label className="flex items-center gap-2 pl-6">
+                  <input
+                    type="checkbox"
+                    aria-describedby={recogniseId}
+                    checked={recognise}
+                    onChange={(event) => setRecognise(event.target.checked)}
+                  />
+                  {t.recogniseScans}
+                </label>
+                <p id={recogniseId} className="pl-12 text-xs text-muted-foreground">
+                  {t.recogniseScansNote}
+                </p>
+              </>
+            )}
             <label className="flex items-center gap-2">
               <input type="radio" name="format" checked={kind === "png"} onChange={() => setKind("png")} />
               {t.png}
