@@ -2925,6 +2925,8 @@ pub struct StoreCertificate {
     pub expires: CertificateDate,
     /// Why it cannot sign; none: it can.
     pub problem: Option<CertificateProblem>,
+    /// Whether this certificate was the one used last to sign (B9-04, ADR 0020).
+    pub last_used: bool,
 }
 
 /// A day of a certificate's validity (B3-06), in UTC.

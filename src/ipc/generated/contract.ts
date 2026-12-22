@@ -1513,7 +1513,11 @@ expires: CertificateDate,
 /**
  * Why it cannot sign; none: it can.
  */
-problem: CertificateProblem | null, };
+problem: CertificateProblem | null, 
+/**
+ * Whether this certificate was the one used last to sign (B9-04, ADR 0020).
+ */
+lastUsed: boolean, };
 
 /**
  * A day of a certificate's validity (B3-06), in UTC.
