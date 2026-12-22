@@ -92,8 +92,11 @@ impl PdfDocument {
                     FieldKind::Checkbox | FieldKind::Radio => listed.value,
                     FieldKind::Text | FieldKind::Combo | FieldKind::List => {
                         let raw = widget.value()?.unwrap_or_default();
-                        let (cleaned, was_cut) =
-                            clean_field_text(&raw, MAX_FIELD_VALUE_BYTES as usize, listed.multiline);
+                        let (cleaned, was_cut) = clean_field_text(
+                            &raw,
+                            MAX_FIELD_VALUE_BYTES as usize,
+                            listed.multiline,
+                        );
                         if was_cut {
                             truncated = true;
                         }

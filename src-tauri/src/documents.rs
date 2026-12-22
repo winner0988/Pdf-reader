@@ -39,10 +39,9 @@ use ipc_contract::validate::{
 };
 use ipc_contract::worker::{
     ExportedAnnotations, ExportedFormData, FontData, InsertedTextBox, InspectedFont, NewSignature,
-    OcrFinished,
-    OcrOutcome, OcrPageState, PageBlock, PageBlockSource, ParsedXfdfAnnotation, ParsedXfdfOutcome,
-    PasswordKey, PreparedTextBoxModel, PreparedXfdfAnnotation, SourceTextBox, TextBoxModel,
-    UnknownFile, WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse,
+    OcrFinished, OcrOutcome, OcrPageState, PageBlock, PageBlockSource, ParsedXfdfAnnotation,
+    ParsedXfdfOutcome, PasswordKey, PreparedTextBoxModel, PreparedXfdfAnnotation, SourceTextBox,
+    TextBoxModel, UnknownFile, WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse,
 };
 use worker_host::{HostConfig, HostError, MAX_DOCUMENT_BYTES, WorkerHost};
 
@@ -3328,8 +3327,9 @@ impl Documents {
                     message: "the document's author does not allow copying its content".to_owned(),
                 });
             }
-            let response = request_long(document, |request, doc| {
-                WorkerRequest::FormDataExport { request, doc }
+            let response = request_long(document, |request, doc| WorkerRequest::FormDataExport {
+                request,
+                doc,
             })?;
             let WorkerResponse::FormDataExport { data, .. } = response else {
                 return Err(unexpected_on(document, "FormDataExport"));
@@ -15414,10 +15414,8 @@ mod with_worker {
             assert!(csv.starts_with(&[0xEF, 0xBB, 0xBF]));
 
             // Encrypted copy forbidding copying must be refused (MVP-19).
-            let dir = std::env::temp_dir().join(format!(
-                "pdf-reader-b905-perm-{}",
-                std::process::id()
-            ));
+            let dir =
+                std::env::temp_dir().join(format!("pdf-reader-b905-perm-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let restricted_path = dir.join("restricted-form.pdf");

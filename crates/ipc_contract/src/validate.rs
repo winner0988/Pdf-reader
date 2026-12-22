@@ -38,12 +38,11 @@ use crate::types::{
 };
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedFormData,
-    ExportedFormField, ExportedTextStyle,
-    InsertedTextBox, InspectedFont, OcrOutcome, OpenedDocument, PageBlock, PageBlockSource,
-    ParsedXfdf, ParsedXfdfAnnotation, ParsedXfdfOutcome, PreparedTextBoxModel,
-    PreparedXfdfAnnotation, Raster, SourceTextBox, TextBoxModel, WorkerAttachment,
-    WorkerDocumentProperties, WorkerError, WorkerErrorCode, WorkerPageMarks,
-    WorkerPageNumberFormat, WorkerResponse,
+    ExportedFormField, ExportedTextStyle, InsertedTextBox, InspectedFont, OcrOutcome,
+    OpenedDocument, PageBlock, PageBlockSource, ParsedXfdf, ParsedXfdfAnnotation,
+    ParsedXfdfOutcome, PreparedTextBoxModel, PreparedXfdfAnnotation, Raster, SourceTextBox,
+    TextBoxModel, WorkerAttachment, WorkerDocumentProperties, WorkerError, WorkerErrorCode,
+    WorkerPageMarks, WorkerPageNumberFormat, WorkerResponse,
 };
 
 /// Maximum length of the worker version string in `Hello`.

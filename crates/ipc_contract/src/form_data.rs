@@ -92,7 +92,10 @@ fn build_tree(data: &ExportedFormData) -> Vec<FieldNode<'_>> {
     roots
 }
 
-fn find_or_insert<'a, 'b>(nodes: &'b mut Vec<FieldNode<'a>>, segment: &'a str) -> &'b mut FieldNode<'a> {
+fn find_or_insert<'a, 'b>(
+    nodes: &'b mut Vec<FieldNode<'a>>,
+    segment: &'a str,
+) -> &'b mut FieldNode<'a> {
     if let Some(pos) = nodes.iter().position(|n| n.segment == segment) {
         return &mut nodes[pos];
     }
@@ -640,7 +643,11 @@ mod tests {
         assert!(text.contains(
             "<field name=\"name\"><value>林小明 &lt;\"A\" &amp; 'B'&gt; )\\</value></field>"
         ));
-        assert!(text.contains("<field name=\"notes\"><value>line 1\nline 2, \"quoted\"</value></field>"));
+        assert!(
+            text.contains(
+                "<field name=\"notes\"><value>line 1\nline 2, \"quoted\"</value></field>"
+            )
+        );
         assert!(text.contains("<field name=\"person\">\n<field name=\"中文欄位\"><value>臺北市</value></field>\n<field name=\"1st addr/zip\"><value>TW</value></field>\n</field>"));
         assert!(!text.contains("SecretUser"));
         assert!(!text.contains("<ids"));
@@ -655,14 +662,8 @@ mod tests {
             xml_element_name("1st addr/zip"),
             ("_1st_addr_zip".to_owned(), true)
         );
-        assert_eq!(
-            xml_element_name("xmlField"),
-            ("_xmlField".to_owned(), true)
-        );
-        assert_eq!(
-            xml_element_name("a:b<c>&d"),
-            ("a_b_c__d".to_owned(), true)
-        );
+        assert_eq!(xml_element_name("xmlField"), ("_xmlField".to_owned(), true));
+        assert_eq!(xml_element_name("a:b<c>&d"), ("a_b_c__d".to_owned(), true));
         assert_eq!(xml_element_name("-dash"), ("_-dash".to_owned(), true));
 
         let data = sample_data();

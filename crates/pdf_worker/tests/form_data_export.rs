@@ -51,7 +51,9 @@ fn read_fdf_with_mupdf(bytes: &[u8]) -> (Option<String>, BTreeMap<String, String
         "FDF must not contain /ID"
     );
     assert!(
-        fdf.get_dict("JavaScript").expect("get /JavaScript").is_none(),
+        fdf.get_dict("JavaScript")
+            .expect("get /JavaScript")
+            .is_none(),
         "FDF must not contain /JavaScript"
     );
 
@@ -64,11 +66,7 @@ fn read_fdf_with_mupdf(bytes: &[u8]) -> (Option<String>, BTreeMap<String, String
     (file_ref, map)
 }
 
-fn collect_fdf_fields(
-    array: &PdfObject,
-    prefix: Option<&str>,
-    out: &mut BTreeMap<String, String>,
-) {
+fn collect_fdf_fields(array: &PdfObject, prefix: Option<&str>, out: &mut BTreeMap<String, String>) {
     let len = array.len().expect("array len");
     for i in 0..len {
         let dict = array
@@ -133,7 +131,9 @@ fn read_xfdf_with_quick_xml(bytes: &[u8]) -> (Option<String>, BTreeMap<String, S
                         in_value = true;
                         current_value.clear();
                     }
-                    "ids" | "annots" => panic!("unexpected element <{}> in form XFDF", tag.as_ref()),
+                    "ids" | "annots" => {
+                        panic!("unexpected element <{}> in form XFDF", tag.as_ref())
+                    }
                     _ => {}
                 }
             }
@@ -536,7 +536,7 @@ fn truncates_overlong_values_and_excludes_inherited_password_fields() {
     let overlong = "x".repeat(MAX_FIELD_VALUE_BYTES as usize + 128);
     let mut out = Vec::new();
     out.extend_from_slice(b"%PDF-1.7\n");
-    let objs = vec![
+    let objs = [
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 6 0 R] >>".to_owned(),
@@ -572,5 +572,8 @@ fn truncates_overlong_values_and_excludes_inherited_password_fields() {
     assert!(exported.truncated);
     assert_eq!(exported.fields.len(), 1);
     assert_eq!(exported.fields[0].name, "huge");
-    assert_eq!(exported.fields[0].value.len(), MAX_FIELD_VALUE_BYTES as usize);
+    assert_eq!(
+        exported.fields[0].value.len(),
+        MAX_FIELD_VALUE_BYTES as usize
+    );
 }
