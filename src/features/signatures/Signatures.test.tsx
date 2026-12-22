@@ -35,7 +35,7 @@ function renderShell(view: SignatureView, document: Partial<ShellDocument> = {})
 
 const ready = (...signatures: SignatureInfo[]): SignatureView => ({
   status: "ready",
-  report: { signatures, truncated: false },
+  report: { signatures, truncated: false, hasDocMdp: false },
 });
 const banner = () => screen.queryByRole("region", { name: t.label });
 
@@ -108,7 +108,10 @@ describe("the signatures' details", () => {
   });
 
   it("say when only some of the signature fields were looked at", async () => {
-    const { user } = renderShell({ status: "ready", report: { signatures: [signature()], truncated: true } });
+    const { user } = renderShell({
+      status: "ready",
+      report: { signatures: [signature()], truncated: true, hasDocMdp: false },
+    });
     await user.click(within(banner()!).getByRole("button", { name: t.details }));
     expect(screen.getByRole("complementary", { name: t.detailsTitle })).toHaveTextContent(t.truncated(1));
   });

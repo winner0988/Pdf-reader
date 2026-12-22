@@ -5,6 +5,7 @@ import { strings } from "@/i18n";
 import {
   LIMITS,
   type CertificateDate,
+  type Certification,
   type DocumentId,
   type ErrorCode,
   type PageCorner,
@@ -20,6 +21,13 @@ const t = strings.signing;
 /** The corners offered, in reading order; the last is where a signature usually goes. */
 export const CORNERS: readonly PageCorner[] = ["topLeft", "topRight", "bottomLeft", "bottomRight"];
 
+/** The DocMDP certification levels offered, from strictest (`/P 1`) to most permissive (`/P 3`). */
+export const CERTIFICATION_LEVELS: readonly Certification[] = [
+  "noChanges",
+  "fillForms",
+  "fillFormsAndAnnotate",
+];
+
 export type SignForm = {
   /** On the page shown, in a corner; `null`: seen on no page. */
   corner: PageCorner | null;
@@ -28,6 +36,10 @@ export type SignForm = {
   withPicture: boolean;
   /** Chosen saved signature picture, or `null` when none is selected. */
   signatureImage: SignatureImageId | null;
+  /** Whether to certify the document with DocMDP (B9-03). */
+  certify: boolean;
+  /** DocMDP permission level when `certify` is true; defaults to `fillForms` (`/P 2`). */
+  certifyLevel: Certification;
 };
 
 /** What is chosen when the dialog opens: a box in the bottom right corner of the page shown. */
@@ -36,6 +48,8 @@ export const DEFAULT_FORM: SignForm = {
   reason: "",
   withPicture: false,
   signatureImage: null,
+  certify: false,
+  certifyLevel: "fillForms",
 };
 
 /** Where the certificate is: in this computer's store (on a smart card, too), or in a file. */
@@ -52,7 +66,7 @@ export function dateOf({ year, month, day }: CertificateDate): string {
 }
 
 /** Why the document cannot be signed, said when the dialog opens; nothing for one that can be. */
-export const REFUSALS: Partial<Record<SignCheck, string>> = {
+export const REFUSALS: Partial<Record<SignCheck["kind"], string>> = {
   encrypted: t.encrypted,
   unsaved: t.unsaved,
   certified: t.certified,
@@ -87,6 +101,7 @@ export function argsOf(
           : { pageIndex: page - 1, corner: form.corner, signatureImage },
     reason: reason === "" ? null : reason,
     utcOffsetMinutes: -now.getTimezoneOffset(),
+    certify: form.certify ? form.certifyLevel : null,
   };
 }
 

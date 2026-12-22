@@ -22,6 +22,7 @@ import { useSignaturePreviews } from "@/features/annotations/useSignaturePreview
 import type { SigningApi } from "@/features/signing/api";
 import {
   argsOf,
+  CERTIFICATION_LEVELS,
   CORNERS,
   dateOf,
   DEFAULT_FORM,
@@ -102,6 +103,9 @@ export function SignDialog({ open, onOpenChange, doc, page, api, signaturesApi }
     picture: useId(),
     source: useId(),
     certificate: useId(),
+    certify: useId(),
+    certifyLevel: useId(),
+    certifyReason: useId(),
     error: useId(),
     file: useId(),
   };
@@ -188,8 +192,9 @@ export function SignDialog({ open, onOpenChange, doc, page, api, signaturesApi }
   }, [open, createOpen, chosenPicture]);
 
   const check = checked.kind === "checked" ? checked.check : null;
-  const refusal = check === null ? null : (REFUSALS[check] ?? null);
-  const ready = check === "ready";
+  const refusal = check === null ? null : (REFUSALS[check.kind] ?? null);
+  const ready = check?.kind === "ready";
+  const cannotCertify = check?.kind === "ready" ? check.cannotCertify : null;
   const reasonOk = reasonFits(form.reason);
   const certificates = listed.kind === "listed" ? listed.certificates : [];
   const signers = usable(certificates);
@@ -254,7 +259,16 @@ export function SignDialog({ open, onOpenChange, doc, page, api, signaturesApi }
     if (!canSign || key === null) return;
     setRunning(true);
     setError(null);
-    api.sign(argsOf(doc, key, { ...form, signatureImage: chosenPicture }, page)).then(
+    api
+      .sign(
+        argsOf(
+          doc,
+          key,
+          { ...form, signatureImage: chosenPicture, certify: cannotCertify === null && form.certify },
+          page,
+        ),
+      )
+      .then(
       (done) => {
         setRunning(false);
         // Null: the user closed the system's save dialog; this one stays for another try.
@@ -583,6 +597,53 @@ export function SignDialog({ open, onOpenChange, doc, page, api, signaturesApi }
                     {t.invisible}
                   </label>
                 </fieldset>
+                <div className="grid gap-1 text-sm">
+                  <label className="flex items-center gap-2 font-medium">
+                    <input
+                      id={ids.certify}
+                      type="checkbox"
+                      checked={cannotCertify === null && form.certify}
+                      disabled={running || cannotCertify !== null}
+                      aria-describedby={cannotCertify !== null ? ids.certifyReason : undefined}
+                      onChange={(event) => setForm((now) => ({ ...now, certify: event.target.checked }))}
+                    />
+                    {t.certifyLabel}
+                  </label>
+                  {cannotCertify !== null && (
+                    <p id={ids.certifyReason} className="pl-6 text-xs text-muted-foreground">
+                      {t.cannotCertify[cannotCertify]}
+                    </p>
+                  )}
+                  {cannotCertify === null && form.certify && (
+                    <fieldset className="grid gap-2 pt-1 pl-6">
+                      <legend className="mb-1 font-medium">{t.certifyLevelTitle}</legend>
+                      {CERTIFICATION_LEVELS.map((level) => {
+                        const input = `${ids.certifyLevel}-${level}`;
+                        const detail = `${input}-detail`;
+                        return (
+                          <div key={level} className="flex items-start gap-2">
+                            <input
+                              id={input}
+                              type="radio"
+                              className="mt-1"
+                              name={ids.certifyLevel}
+                              aria-describedby={detail}
+                              disabled={running}
+                              checked={form.certifyLevel === level}
+                              onChange={() => setForm((now) => ({ ...now, certifyLevel: level }))}
+                            />
+                            <span className="grid min-w-0">
+                              <label htmlFor={input}>{t.certifyLevels[level].label}</label>
+                              <span id={detail} className="text-xs text-muted-foreground">
+                                {t.certifyLevels[level].description}
+                              </span>
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </fieldset>
+                  )}
+                </div>
                 <div className="grid gap-1 text-sm">
                   <label htmlFor={ids.reason} className="font-medium">
                     {t.reasonLabel}

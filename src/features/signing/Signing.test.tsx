@@ -39,8 +39,10 @@ const EXPIRED: StoreCertificate = {
   problem: "expired",
 };
 
+const READY: SignCheck = { kind: "ready", cannotCertify: null };
+
 /** The main process, with no certificate on this computer unless `listed` says so. */
-function fakeApi(check: SignCheck = "ready", sign?: SigningApi["sign"], listed: StoreCertificate[] = []) {
+function fakeApi(check: SignCheck = READY, sign?: SigningApi["sign"], listed: StoreCertificate[] = []) {
   return {
     check: vi.fn<SigningApi["check"]>(() => Promise.resolve(check)),
     chooseFile: vi.fn<SigningApi["chooseFile"]>(() => Promise.resolve({ file: 3, name: "我的憑證.pfx" })),
@@ -112,18 +114,40 @@ describe("what is sent to sign (B3-06)", () => {
       place: { pageIndex: 1, corner: "bottomRight" },
       reason: null,
       utcOffsetMinutes: -now.getTimezoneOffset(),
+      certify: null,
     });
     expect(
-      argsOf(5, file, { corner: null, reason: "  同意  ", withPicture: true, signatureImage: 3 }, 2, now),
+      argsOf(
+        5,
+        file,
+        {
+          corner: null,
+          reason: "  同意  ",
+          withPicture: true,
+          signatureImage: 3,
+          certify: true,
+          certifyLevel: "noChanges",
+        },
+        2,
+        now,
+      ),
     ).toMatchObject({
       place: null,
       reason: "同意",
+      certify: "noChanges",
     });
     expect(
       argsOf(
         5,
         { kind: "store", certificate: 7 },
-        { corner: "topLeft", reason: "   ", withPicture: false, signatureImage: null },
+        {
+          corner: "topLeft",
+          reason: "   ",
+          withPicture: false,
+          signatureImage: null,
+          certify: false,
+          certifyLevel: "fillFormsAndAnnotate",
+        },
         1,
         now,
       ),
@@ -131,17 +155,26 @@ describe("what is sent to sign (B3-06)", () => {
       key: { kind: "store", certificate: 7 },
       place: { pageIndex: 0, corner: "topLeft" },
       reason: null,
+      certify: null,
     });
     expect(
       argsOf(
         5,
         file,
-        { corner: "bottomLeft", reason: "", withPicture: true, signatureImage: 4 },
+        {
+          corner: "bottomLeft",
+          reason: "",
+          withPicture: true,
+          signatureImage: 4,
+          certify: true,
+          certifyLevel: "fillForms",
+        },
         1,
         now,
       ),
     ).toMatchObject({
       place: { pageIndex: 0, corner: "bottomLeft", signatureImage: 4 },
+      certify: "fillForms",
     });
   });
 
@@ -187,10 +220,10 @@ describe("the signing dialog (B3-06)", () => {
   });
 
   it.each([
-    ["unsaved", t.unsaved],
-    ["certified", t.certified],
-    ["encrypted", t.encrypted],
-  ] as const)("says why a %s document cannot be signed, and asks nothing", async (check, message) => {
+    [{ kind: "unsaved" }, t.unsaved],
+    [{ kind: "certified" }, t.certified],
+    [{ kind: "encrypted" }, t.encrypted],
+  ] as const)("says why a %o document cannot be signed, and asks nothing", async (check, message) => {
     const api = fakeApi(check);
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
@@ -220,7 +253,8 @@ describe("the signing dialog (B3-06)", () => {
       place: { pageIndex: 0, corner: "bottomRight" },
       reason: "同意本合約",
     });
-    expect(Object.keys(args).sort()).toEqual(["doc", "key", "place", "reason", "utcOffsetMinutes"]);
+    expect(Object.keys(args).sort()).toEqual(["certify", "doc", "key", "place", "reason", "utcOffsetMinutes"]);
+    expect(args.certify).toBeNull();
     expect(await within(dialog).findByRole("status")).toHaveTextContent(t.result("報告（已簽署）.pdf"));
     expect(screen.getByRole("dialog", { name: t.resultTitle })).toBeInTheDocument();
     // Its own name: the dialog's corner button is the one called "關閉".
@@ -250,7 +284,7 @@ describe("the signing dialog (B3-06)", () => {
   });
 
   it("forgets the password when signing fails, and never shows it", async () => {
-    const api = fakeApi("ready", () => Promise.reject({ code: "certificateUnreadable", message: "" }));
+    const api = fakeApi(READY, () => Promise.reject({ code: "certificateUnreadable", message: "" }));
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
     await fillIn(user, dialog);
@@ -267,7 +301,7 @@ describe("the signing dialog (B3-06)", () => {
   });
 
   it("stays as it was when the user closes the save dialog", async () => {
-    const api = fakeApi("ready", () => Promise.resolve(null as SignResult | null));
+    const api = fakeApi(READY, () => Promise.resolve(null as SignResult | null));
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
     await fillIn(user, dialog);
@@ -306,7 +340,7 @@ describe("the signing dialog (B3-06)", () => {
 
 describe("signing with a certificate of this computer (B3-06)", () => {
   it("signs with the certificate on a card by its number alone, and asks for no password", async () => {
-    const api = fakeApi("ready", undefined, [CARD, EXPIRED]);
+    const api = fakeApi(READY, undefined, [CARD, EXPIRED]);
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
     // This computer's certificates come first when one can sign, and it is chosen.
@@ -324,7 +358,7 @@ describe("signing with a certificate of this computer (B3-06)", () => {
   });
 
   it("shows why a certificate cannot sign, and does not let it be chosen", async () => {
-    const api = fakeApi("ready", undefined, [CARD, EXPIRED]);
+    const api = fakeApi(READY, undefined, [CARD, EXPIRED]);
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
     const expired = await within(dialog).findByRole("radio", { name: EXPIRED.subject });
@@ -335,7 +369,7 @@ describe("signing with a certificate of this computer (B3-06)", () => {
   });
 
   it("turns to a certificate file when this computer has no certificate that signs", async () => {
-    const api = fakeApi("ready", undefined, [EXPIRED]);
+    const api = fakeApi(READY, undefined, [EXPIRED]);
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
     expect(await within(dialog).findByRole("button", { name: t.chooseFile })).toBeInTheDocument();
@@ -348,7 +382,7 @@ describe("signing with a certificate of this computer (B3-06)", () => {
   });
 
   it("lists the certificates again when asked, after a card is put in", async () => {
-    const api = fakeApi("ready");
+    const api = fakeApi(READY);
     api.listCertificates.mockResolvedValueOnce([]).mockResolvedValueOnce([CARD]);
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
@@ -360,7 +394,7 @@ describe("signing with a certificate of this computer (B3-06)", () => {
   });
 
   it("says nothing when the PIN was not given, and says so when the card was taken out", async () => {
-    const api = fakeApi("ready", () => Promise.reject({ code: "cancelled", message: "" }), [CARD]);
+    const api = fakeApi(READY, () => Promise.reject({ code: "cancelled", message: "" }), [CARD]);
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
     const start = await within(dialog).findByRole("button", { name: t.start });
@@ -378,7 +412,7 @@ describe("signing with a certificate of this computer (B3-06)", () => {
   });
 
   it("reads the certificates once more, and says so, when that failed", async () => {
-    const api = fakeApi("ready");
+    const api = fakeApi(READY);
     api.listCertificates.mockRejectedValueOnce({ code: "internal", message: "" });
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
@@ -391,7 +425,7 @@ describe("signing with a certificate of this computer (B3-06)", () => {
 
 describe("visible signature with saved picture (#744)", () => {
   it("lists saved signature pictures with thumbnails and sends the selected id", async () => {
-    const api = fakeApi("ready", undefined, [CARD]);
+    const api = fakeApi(READY, undefined, [CARD]);
     const sigApi = fakeSignaturesApi([
       { id: 7, width: 120, height: 60 },
       { id: 9, width: 140, height: 60 },
@@ -421,7 +455,7 @@ describe("visible signature with saved picture (#744)", () => {
   });
 
   it("opens the #587 creation dialog when none exist, auto-selects the created signature, and enables signing", async () => {
-    const api = fakeApi("ready", undefined, [CARD]);
+    const api = fakeApi(READY, undefined, [CARD]);
     const sigApi = fakeSignaturesApi([]);
     const { user } = renderShell(api, false, sigApi);
     const dialog = await openDialog(user);
@@ -455,7 +489,7 @@ describe("visible signature with saved picture (#744)", () => {
   });
 
   it("disables picture controls and omits signatureImage when invisible is selected", async () => {
-    const api = fakeApi("ready", undefined, [CARD]);
+    const api = fakeApi(READY, undefined, [CARD]);
     const sigApi = fakeSignaturesApi([{ id: 7, width: 120, height: 60 }]);
     const { user } = renderShell(api, false, sigApi);
     const dialog = await openDialog(user);
@@ -476,7 +510,7 @@ describe("visible signature with saved picture (#744)", () => {
   });
 
   it("supports keyboard toggling, selection, and error display for unavailable picture", async () => {
-    const api = fakeApi("ready", () => Promise.reject({ code: "signatureImageUnavailable", message: "" }), [CARD]);
+    const api = fakeApi(READY, () => Promise.reject({ code: "signatureImageUnavailable", message: "" }), [CARD]);
     const sigApi = fakeSignaturesApi([
       { id: 3, width: 120, height: 60 },
       { id: 4, width: 120, height: 60 },
@@ -508,5 +542,77 @@ describe("visible signature with saved picture (#744)", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       strings.error.messages.signatureImageUnavailable,
     );
+  });
+});
+
+describe("certifying a document with DocMDP (B9-03, #903)", () => {
+  it("leaves certification unchecked by default, defaults to fillForms when checked, and shows descriptions for all three levels", async () => {
+    const api = fakeApi(READY, undefined, [CARD]);
+    const { user } = renderShell(api);
+    const dialog = await openDialog(user);
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: t.start })).toBeEnabled());
+
+    const certify = within(dialog).getByRole("checkbox", { name: t.certifyLabel });
+    expect(certify).toBeEnabled();
+    expect(certify).not.toBeChecked();
+    expect(within(dialog).queryByText(t.certifyLevelTitle)).toBeNull();
+
+    await user.click(certify);
+    expect(certify).toBeChecked();
+    expect(within(dialog).getByText(t.certifyLevelTitle)).toBeInTheDocument();
+
+    const noChanges = within(dialog).getByRole("radio", { name: t.certifyLevels.noChanges.label });
+    const fillForms = within(dialog).getByRole("radio", { name: t.certifyLevels.fillForms.label });
+    const annotate = within(dialog).getByRole("radio", { name: t.certifyLevels.fillFormsAndAnnotate.label });
+    expect(fillForms).toBeChecked();
+    expect(noChanges).not.toBeChecked();
+    expect(annotate).not.toBeChecked();
+    expect(noChanges).toHaveAccessibleDescription(t.certifyLevels.noChanges.description);
+    expect(fillForms).toHaveAccessibleDescription(t.certifyLevels.fillForms.description);
+    expect(annotate).toHaveAccessibleDescription(t.certifyLevels.fillFormsAndAnnotate.description);
+
+    await user.click(annotate);
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(sent(api).certify).toBe("fillFormsAndAnnotate");
+  });
+
+  it("can certify an invisible signature with noChanges (/P 1) and resets on reopen", async () => {
+    const api = fakeApi(READY, undefined, [CARD]);
+    const { user } = renderShell(api);
+    let dialog = await openDialog(user);
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: t.start })).toBeEnabled());
+
+    await user.click(within(dialog).getByRole("radio", { name: t.invisible }));
+    await user.click(within(dialog).getByRole("checkbox", { name: t.certifyLabel }));
+    await user.click(within(dialog).getByRole("radio", { name: t.certifyLevels.noChanges.label }));
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(sent(api)).toMatchObject({ place: null, certify: "noChanges" });
+
+    await user.click(await within(dialog).findByRole("button", { name: t.done }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    dialog = await openDialog(user);
+    const certify = await within(dialog).findByRole("checkbox", { name: t.certifyLabel });
+    expect(certify).not.toBeChecked();
+  });
+
+  it.each([
+    ["alreadySigned", t.cannotCertify.alreadySigned],
+    ["alreadyCertified", t.cannotCertify.alreadyCertified],
+  ] as const)("disables certification and explains why when %s", async (reason, message) => {
+    const api = fakeApi({ kind: "ready", cannotCertify: reason }, undefined, [CARD]);
+    const { user } = renderShell(api);
+    const dialog = await openDialog(user);
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: t.start })).toBeEnabled());
+
+    const certify = within(dialog).getByRole("checkbox", { name: t.certifyLabel });
+    expect(certify).toBeDisabled();
+    expect(certify).not.toBeChecked();
+    expect(certify).toHaveAccessibleDescription(message);
+    expect(within(dialog).getByText(message)).toBeInTheDocument();
+
+    // Ordinary signing is still allowed and sends certify: null.
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(sent(api).certify).toBeNull();
   });
 });

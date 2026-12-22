@@ -209,7 +209,7 @@ describe("encrypting a copy (B2-15)", () => {
     const api = fakeSavingApi(() => Promise.resolve(true));
     const signatures: SignatureView = {
       status: "ready",
-      report: { signatures: [], truncated: false },
+      report: { signatures: [], truncated: false, hasDocMdp: false },
     };
     const { user } = renderShell(api, false, signatures);
     const item = await menuItem(user);
