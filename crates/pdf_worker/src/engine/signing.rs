@@ -11,7 +11,9 @@ use ipc_contract::limits::{
 };
 use ipc_contract::types::{PageCorner, Rgb};
 use ipc_contract::validate::{check_signing_text, stamp_png_size};
-use ipc_contract::worker::{NewSignature, SigningTime, VisibleSignature};
+use ipc_contract::worker::{
+    ExistingFieldSignature, NewSignature, SignatureTarget, SigningTime, VisibleSignature,
+};
 use mupdf::pdf::{PdfObject, PdfWriteOptions};
 use mupdf::{Buffer, Image};
 
@@ -32,6 +34,7 @@ const BOX_HEIGHT_PT: f32 = 54.0;
 const BOX_PIC_WIDTH_PT: f32 = 252.0;
 const BOX_PIC_HEIGHT_PT: f32 = 72.0;
 const BOX_PIC_STACKED_WIDTH_THRESHOLD_PT: f32 = 180.0;
+const BOX_PIC_STACKED_WIDTH_PT: f32 = 144.0;
 const BOX_PIC_STACKED_HEIGHT_PT: f32 = 108.0;
 const PIC_GAP_PT: f32 = 6.0;
 const MARGIN_PT: f32 = 36.0;
@@ -94,7 +97,7 @@ pub fn prepare_signature(
     if !document.doc.can_be_saved_incrementally() {
         return Err(EngineError::NotAppendable);
     }
-    document.add_signature_field(signature)?;
+    document.place_signature(signature)?;
 
     let mut options = PdfWriteOptions::default();
     options.set_incremental(true);
@@ -131,19 +134,32 @@ fn check(signature: &NewSignature) -> Result<(), EngineError> {
     {
         return Err(EngineError::InvalidEdit("the time of the signature"));
     }
-    if let Some(visible) = &signature.visible {
-        if visible.lines.is_empty() || visible.lines.len() > MAX_LINES {
-            return Err(EngineError::InvalidEdit("the lines of a visible signature"));
-        }
-        if let Some(png) = &visible.picture {
-            stamp_png_size(png)
-                .map_err(|_| EngineError::InvalidPicture("not a usable signature picture"))?;
-            if !png_is_whole(png) {
-                return Err(EngineError::InvalidPicture("the PNG is cut short"));
+    let (lines, picture): (&[String], Option<&[u8]>) = match &signature.target {
+        SignatureTarget::Invisible => (&[], None),
+        SignatureTarget::Corner(visible) => {
+            if visible.lines.is_empty() || visible.lines.len() > MAX_LINES {
+                return Err(EngineError::InvalidEdit("the lines of a visible signature"));
             }
+            (&visible.lines, visible.picture.as_deref())
+        }
+        SignatureTarget::ExistingField(existing) => {
+            if existing.field == 0 {
+                return Err(EngineError::InvalidEdit("the signature field"));
+            }
+            if existing.lines.is_empty() || existing.lines.len() > MAX_LINES {
+                return Err(EngineError::InvalidEdit("the lines of a visible signature"));
+            }
+            (&existing.lines, existing.picture.as_deref())
+        }
+    };
+    if let Some(png) = picture {
+        stamp_png_size(png)
+            .map_err(|_| EngineError::InvalidPicture("not a usable signature picture"))?;
+        if !png_is_whole(png) {
+            return Err(EngineError::InvalidPicture("the PNG is cut short"));
         }
     }
-    for line in signature.visible.iter().flat_map(|visible| &visible.lines) {
+    for line in lines {
         check_signing_text("signature line", line, MAX_LINE_BYTES).map_err(invalid)?;
     }
     Ok(())
@@ -167,8 +183,21 @@ fn pdf_date(time: &SigningTime) -> String {
 }
 
 impl PdfDocument {
-    /// Adds the signature field of `signature`, with its widget and its signature dictionary.
-    fn add_signature_field(&mut self, signature: &NewSignature) -> Result<(), EngineError> {
+    /// Places `signature` either in a new signature field or into an existing empty signature
+    /// field (B3-06, B9-02).
+    fn place_signature(&mut self, signature: &NewSignature) -> Result<(), EngineError> {
+        match &signature.target {
+            SignatureTarget::Invisible => self.add_signature_field(signature, None),
+            SignatureTarget::Corner(visible) => self.add_signature_field(signature, Some(visible)),
+            SignatureTarget::ExistingField(existing) => {
+                self.sign_existing_field(signature, existing)
+            }
+        }
+    }
+
+    /// Creates and adds the `/Type /Sig` indirect signature dictionary with placeholder
+    /// `/ByteRange` and `/Contents`.
+    fn create_signature_value(&mut self, signature: &NewSignature) -> Result<PdfObject, EngineError> {
         let reason = signature
             .reason
             .as_deref()
@@ -183,17 +212,70 @@ impl PdfDocument {
             pdf_date(&signature.time),
             "0".repeat(2 * SIGNATURE_RESERVE_BYTES as usize),
         ))?;
-        let value = self.doc.add_object(&value)?;
+        Ok(self.doc.add_object(&value)?)
+    }
 
-        let page_index = signature
-            .visible
-            .as_ref()
-            .map_or(0, |visible| visible.page_index);
+    /// Signs into an existing empty signature field already in the document (B9-02, #902).
+    /// Re-validates `existing.field` from the file before mutating anything; modifies only that
+    /// field's `/V`, its widget's `/AP` (when visible), and `/AcroForm /SigFlags`.
+    fn sign_existing_field(
+        &mut self,
+        signature: &NewSignature,
+        existing: &ExistingFieldSignature,
+    ) -> Result<(), EngineError> {
+        let mut target = self
+            .find_usable_empty_signature_field(existing.field)?
+            .ok_or(EngineError::InvalidEdit(
+                "the signature field is not available",
+            ))?;
+        let appearance = if target.visible {
+            let pdf_rect = target.pdf_rect.ok_or(EngineError::NoArea)?;
+            let form = self.existing_field_appearance(
+                target.page_index,
+                pdf_rect,
+                &existing.lines,
+                existing.picture.as_deref(),
+            )?;
+            Some(
+                self.doc
+                    .new_object_from_str(&format!("<< /N {} 0 R >>", form.as_indirect()?))?,
+            )
+        } else {
+            None
+        };
+        let value = self.create_signature_value(signature)?;
+        target.field_obj.dict_put("V", value)?;
+        if let Some(ap) = appearance {
+            target.widget_obj.dict_put("AP", ap)?;
+        }
+        let mut form = self
+            .doc
+            .catalog()?
+            .get_dict("AcroForm")?
+            .filter(|form| form.is_dict().unwrap_or(false))
+            .ok_or(EngineError::InvalidEdit("the document's form"))?;
+        let flags = match form.get_dict("SigFlags")? {
+            Some(flags) if flags.is_int()? => flags.as_int()?,
+            _ => 0,
+        };
+        form.dict_put("SigFlags", self.doc.new_int(flags | 3)?)?;
+        Ok(())
+    }
+
+    /// Adds a new signature field of `signature`, with its widget and its signature dictionary.
+    fn add_signature_field(
+        &mut self,
+        signature: &NewSignature,
+        visible: Option<&VisibleSignature>,
+    ) -> Result<(), EngineError> {
+        let value = self.create_signature_value(signature)?;
+
+        let page_index = visible.map_or(0, |visible| visible.page_index);
         if page_index >= self.page_count()? {
             return Err(EngineError::PageOutOfRange(page_index));
         }
         let (mut page, inverse) = self.page_to_pdf(page_index)?;
-        let (rect, appearance) = match &signature.visible {
+        let (rect, appearance) = match visible {
             Some(visible) => {
                 let (rect, form) = self.signature_box(visible, inverse)?;
                 (rect, format!(" /AP << /N {} 0 R >>", form.as_indirect()?))
@@ -323,8 +405,79 @@ impl PdfDocument {
         .transform(&inverse);
         let mut turn = mupdf::Matrix::new(1.0, 0.0, 0.0, -1.0, 0.0, 0.0);
         turn.concat(inverse);
+        let (content, resources) = self.build_signature_content(
+            width,
+            height,
+            &visible.lines,
+            visible.picture.as_deref(),
+        )?;
+        let form = self.doc.new_object_from_str(&format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 {width:.3} {height:.3}] \
+             /Matrix [{:.5} {:.5} {:.5} {:.5} 0 0] /Resources << /XObject <<{resources} >> >> >>",
+            turn.a, turn.b, turn.c, turn.d,
+        ))?;
+        let form =
+            self.doc
+                .add_stream(&Buffer::from_bytes(content.as_bytes())?, Some(&form), false)?;
+        Ok(([at.x0, at.y0, at.x1, at.y1], form))
+    }
 
-        let decoded_picture = if let Some(png) = &visible.picture {
+    /// Builds an appearance stream Form XObject for an existing signature widget's `pdf_rect` on
+    /// `page_index`: scales the signature box proportionally into the widget's display bounds and
+    /// orients it upright according to the page's rotation (B9-02, #902).
+    fn existing_field_appearance(
+        &mut self,
+        page_index: u32,
+        pdf_rect: mupdf::Rect,
+        lines: &[String],
+        picture: Option<&[u8]>,
+    ) -> Result<PdfObject, EngineError> {
+        let (page, inverse) = self.page_to_pdf(page_index)?;
+        let ctm = page.page_ctm()?;
+        let display = pdf_rect.transform(&ctm);
+        let rect_w = (display.x1 - display.x0).abs();
+        let rect_h = (display.y1 - display.y0).abs();
+        if !(rect_w > 0.0 && rect_h > 0.0 && rect_w.is_finite() && rect_h.is_finite()) {
+            return Err(EngineError::NoArea);
+        }
+        let (box_w, box_h) = if picture.is_some() {
+            if rect_w < rect_h * 2.0 {
+                (BOX_PIC_STACKED_WIDTH_PT, BOX_PIC_STACKED_HEIGHT_PT)
+            } else {
+                (BOX_PIC_WIDTH_PT, BOX_PIC_HEIGHT_PT)
+            }
+        } else {
+            (BOX_WIDTH_PT, BOX_HEIGHT_PT)
+        };
+        let (inner_content, resources) =
+            self.build_signature_content(box_w, box_h, lines, picture)?;
+        let scale = (rect_w / box_w).min(rect_h / box_h);
+        let tx = (rect_w - box_w * scale) / 2.0;
+        let ty = (rect_h - box_h * scale) / 2.0;
+        let content = format!("q {scale:.5} 0 0 {scale:.5} {tx:.3} {ty:.3} cm\n{inner_content}Q\n");
+        let mut turn = mupdf::Matrix::new(1.0, 0.0, 0.0, -1.0, 0.0, 0.0);
+        turn.concat(inverse);
+        let form = self.doc.new_object_from_str(&format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 {rect_w:.3} {rect_h:.3}] \
+             /Matrix [{:.5} {:.5} {:.5} {:.5} 0 0] /Resources << /XObject <<{resources} >> >> >>",
+            turn.a, turn.b, turn.c, turn.d,
+        ))?;
+        let form =
+            self.doc
+                .add_stream(&Buffer::from_bytes(content.as_bytes())?, Some(&form), false)?;
+        Ok(form)
+    }
+
+    /// Builds the PDF content stream commands and `/XObject` resources dictionary entries for a
+    /// signature box of size `width` × `height` (in points, bottom-left origin).
+    fn build_signature_content(
+        &mut self,
+        width: f32,
+        height: f32,
+        text_lines: &[String],
+        picture: Option<&[u8]>,
+    ) -> Result<(String, String), EngineError> {
+        let decoded_picture = if let Some(png) = picture {
             stamp_png_size(png)
                 .map_err(|_| EngineError::InvalidPicture("not a usable signature picture"))?;
             let pixmap = Image::from_bytes(png)
@@ -402,7 +555,7 @@ impl PdfDocument {
             name: FONT_NAME,
         };
         let mut lines = Vec::new();
-        for line in &visible.lines {
+        for line in text_lines {
             let (form, line_width, line_height) =
                 line_form(&mut self.doc, &font, line, TEXT_SIZE_PT, BLACK)?;
             let scale = (text_w / line_width).min(1.0);
@@ -434,15 +587,7 @@ impl PdfDocument {
             ));
             resources.push_str(&format!(" /L{index} {} 0 R", form.as_indirect()?));
         }
-        let form = self.doc.new_object_from_str(&format!(
-            "<< /Type /XObject /Subtype /Form /BBox [0 0 {width:.3} {height:.3}] \
-             /Matrix [{:.5} {:.5} {:.5} {:.5} 0 0] /Resources << /XObject <<{resources} >> >> >>",
-            turn.a, turn.b, turn.c, turn.d,
-        ))?;
-        let form =
-            self.doc
-                .add_stream(&Buffer::from_bytes(content.as_bytes())?, Some(&form), false)?;
-        Ok(([at.x0, at.y0, at.x1, at.y1], form))
+        Ok((content, resources))
     }
 }
 
@@ -520,13 +665,13 @@ mod tests {
             signer: "王小明 Test Signer".to_owned(),
             reason: Some("同意本文件".to_owned()),
             time: TIME,
-            visible: None,
+            target: SignatureTarget::Invisible,
         }
     }
 
     fn visible(page_index: u32, corner: PageCorner) -> NewSignature {
         NewSignature {
-            visible: Some(VisibleSignature {
+            target: SignatureTarget::Corner(VisibleSignature {
                 page_index,
                 corner,
                 lines: vec![
@@ -537,6 +682,14 @@ mod tests {
                 picture: None,
             }),
             ..invisible()
+        }
+    }
+
+    fn visible_picture_mut(signature: &mut NewSignature) -> &mut Option<Vec<u8>> {
+        match &mut signature.target {
+            SignatureTarget::Corner(visible) => &mut visible.picture,
+            SignatureTarget::ExistingField(existing) => &mut existing.picture,
+            SignatureTarget::Invisible => panic!("invisible signature has no picture"),
         }
     }
 
@@ -737,7 +890,7 @@ mod tests {
             (
                 "benign/single-page.pdf",
                 NewSignature {
-                    visible: Some(VisibleSignature {
+                    target: SignatureTarget::Corner(VisibleSignature {
                         page_index: 0,
                         corner: PageCorner::TopLeft,
                         lines: Vec::new(),
@@ -815,7 +968,7 @@ mod tests {
         ] {
             let original = corpus(name);
             let mut signature = visible(page, corner);
-            signature.visible.as_mut().unwrap().picture = Some(png.clone());
+            *visible_picture_mut(&mut signature) = Some(png.clone());
             let (copy, _) = prepare(&original, &signature);
             assert!(copy.starts_with(&original), "{name} {corner:?}");
 
@@ -917,7 +1070,7 @@ mod tests {
             "test fixture has eXIf"
         );
         let mut signature = visible(0, PageCorner::BottomRight);
-        signature.visible.as_mut().unwrap().picture = Some(meta_png);
+        *visible_picture_mut(&mut signature) = Some(meta_png);
         let (copy, _) = prepare(&original, &signature);
         let appended = &copy[original.len()..];
         assert!(
@@ -958,7 +1111,7 @@ mod tests {
     fn a_visible_signature_on_a_narrow_page_places_the_picture_above_the_text() {
         let original = narrow_single_page(150.0, 500.0);
         let mut signature = visible(0, PageCorner::BottomRight);
-        signature.visible.as_mut().unwrap().picture = Some(two_tone_png());
+        *visible_picture_mut(&mut signature) = Some(two_tone_png());
         let (copy, _) = prepare(&original, &signature);
 
         let before = PdfDocument::from_bytes(&original)
@@ -1033,7 +1186,7 @@ mod tests {
 
         for bad in [b"not a png".to_vec(), oversized, wide, zero_dim, truncated] {
             let mut signature = visible(0, PageCorner::BottomRight);
-            signature.visible.as_mut().unwrap().picture = Some(bad);
+            *visible_picture_mut(&mut signature) = Some(bad);
             let mut out = Vec::new();
             assert!(prepare_signature(&original, &signature, &mut out).is_err());
             assert!(out.is_empty());
