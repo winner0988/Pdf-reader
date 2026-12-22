@@ -4,6 +4,10 @@ PDF Reader 的每個版本。格式依 [Keep a Changelog](https://keepachangelog
 
 ## [Unreleased]
 
+### 新增
+
+- 填寫與簽署符號：「新增印章」選單新增「符號」分組（勾號、叉號、圓點），預設 16 × 16 pt 並採用畫筆目前的顏色（黑、紅、藍、綠），支援滑鼠點擊與鍵盤 `Enter` 置中放下、`Esc` 取消、四角等比縮放、移動、刪除與註解清單篩選；worker 直接寫出無字型資源的向量外觀串流（`/Subtype /Stamp`、`/Name` 為 `PdfReaderSymbolCheck`／`PdfReaderSymbolCross`／`PdfReaderSymbolDot`），其他 PDF 閱讀器皆可正常顯示，並支援頁面合併／插入攜帶與 XFDF 匯出（#901）。
+
 ## [1.3.0] - 2026-12-20
 
 PDF Reader 是注重隱私、完全離線的 Windows 桌面 PDF 閱讀器，也能編輯、簽署與轉檔。這個版本可以從掃描器建立 PDF 或插入掃描的頁面，把頁面匯出成 Markdown（掃描頁先在本機辨識文字），匯入 XFDF 註解，看與回覆註解的回覆，檢查 PDF 的無障礙項目，在批次處理裡把掃描檔另存成可以搜尋的 PDF，也能清除表單、切換圖層、關掉連續捲動一次看一頁；遮蔽時一併拿掉替代文字，存檔後的檢查也讀替代文字與隱藏圖層裡的字。

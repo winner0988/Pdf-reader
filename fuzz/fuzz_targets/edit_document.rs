@@ -14,8 +14,8 @@ use ipc_contract::types::{
     EditableLinesPage, FieldId, HighlightColor, HighlightMark, InkColor, InkWidth, LinkId,
     NewLinkTarget, PageCorner, PageMarkPages, PageMarkPosition, PageMarks, PageNumberFormat,
     PageNumberMark, Point, Quad, Rect, Restrictions, Rgb, Rotation, SanitizeOptions, Shape,
-    SourceId, StampImageId, StampName, TextAlign, TextBoxModelId, TextBoxStyle, TextMarkKind,
-    Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
+    SourceId, StampImageId, StampName, SymbolKind, TextAlign, TextBoxModelId, TextBoxStyle,
+    TextMarkKind, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
 };
 use ipc_contract::validate::Validate;
 use ipc_contract::worker::{
@@ -164,7 +164,7 @@ fuzz_target!(|data: &[u8]| {
     let mut applied_edits = Vec::new();
 
     for _ in 0..num_edits {
-        let kind = u.int_in_range(0..=42).unwrap_or(0);
+        let kind = u.int_in_range(0..=43).unwrap_or(0);
         let p = (u.int_in_range(0..=255).unwrap_or(0) as u32) % page_count;
 
         let edit = match kind {
@@ -704,6 +704,26 @@ fuzz_target!(|data: &[u8]| {
                 }
             }
             41 => Edit::ResetForm,
+            42 => {
+                let symbol = match u.int_in_range(0..=2).unwrap_or(0) {
+                    0 => SymbolKind::Check,
+                    1 => SymbolKind::Cross,
+                    _ => SymbolKind::Dot,
+                };
+                let color = sample_ink_color(&mut u);
+                Edit::AddSymbol {
+                    page: p,
+                    rect: Rect {
+                        x0: 100.0,
+                        y0: 100.0,
+                        x1: 116.0,
+                        y1: 116.0,
+                    },
+                    symbol,
+                    color,
+                    author: None,
+                }
+            }
             _ => Edit::ImportAnnotations {
                 import: AnnotationImportId(1),
             },

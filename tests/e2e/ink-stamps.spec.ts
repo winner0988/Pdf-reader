@@ -15,6 +15,7 @@ const t = strings.annotations;
 const firstPage = (page: Page) => page.getByRole("img", { name: strings.canvas.page(1) });
 const inks = (page: Page) => page.locator("[data-page-annotations] [data-annotation=ink]");
 const stamps = (page: Page) => page.locator("[data-page-annotations] [data-annotation=stamp]");
+const symbols = (page: Page) => page.locator("[data-page-annotations] [data-annotation=symbol]");
 /** The layer the pen and the stamps are used on: there while a tool is on. */
 const drawing = (page: Page) => page.locator("[data-page-drawing]");
 
@@ -330,6 +331,63 @@ test("a picture of the user's own is a stamp: the copy has its pixels and nothin
     await expect(firstPage(reopened)).toHaveAttribute("data-state", "ready");
     await expect(stamps(reopened)).toHaveCount(1);
     await expect.poll(() => pixelsIn(reopened, stamps(reopened), "red")).toBeGreaterThan(100);
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("a fill-and-sign checkmark symbol is placed, saved, and reopens with its color and name (B9-01)", async ({
+  launch,
+}) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-symbol-"));
+  try {
+    const file = path.join(folder, "original.pdf");
+    copyFileSync(corpus("benign/mixed-text-zh-en.pdf"), file);
+    const page = await launch(file);
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+    await expect(symbols(page)).toHaveCount(0);
+    await page.keyboard.press("Control+0");
+    await expect.poll(async () => (await firstPage(page).boundingBox())?.height ?? Infinity).toBeLessThan(700);
+    const sheet = await boxOf(firstPage(page));
+
+    // Set pen color to red so the placed symbol inherits red.
+    await page.getByRole("button", { name: t.penStyle }).click();
+    await page.getByRole("menuitemradio", { name: t.inkColors.red }).click();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+
+    await page.getByRole("button", { name: t.stamp }).click();
+    await page.getByRole("menuitem", { name: t.symbols.check }).click();
+    await expect(page.getByRole("contentinfo")).toContainText(t.symbols.check);
+    const [symX, symY] = [sheet.x + sheet.width * 0.5, sheet.y + sheet.height * 0.65];
+    await page.mouse.click(symX, symY);
+
+    await expect(symbols(page)).toHaveCount(1);
+    await expect(symbols(page).first()).toHaveAccessibleName(t.symbols.check);
+    await expect(drawing(page)).toHaveCount(0);
+    const symBox = await boxOf(symbols(page).first());
+    expect(Math.abs(symBox.x + symBox.width / 2 - symX)).toBeLessThan(3);
+    expect(Math.abs(symBox.y + symBox.height / 2 - symY)).toBeLessThan(3);
+    await expect.poll(() => pixelsOf(page, symBox, "red")).toBeGreaterThan(20);
+
+    const copy = path.join(folder, "symbol.pdf");
+    await page.keyboard.press("Control+Shift+S");
+    await answerFileDialog(page, { path: copy });
+    await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
+    await quit(page);
+
+    const saved = readFileSync(copy).toString("latin1");
+    expect(saved).toMatch(/\/Subtype\s*\/Stamp\b/);
+    expect(saved).toMatch(/\/Name\s*\/PdfReaderSymbolCheck\b/);
+    expect(saved).not.toMatch(/\/T\s*[(<]/);
+    expect(saved).not.toMatch(/\/M\s*[(<]/);
+    expect(saved).not.toMatch(/\/(NM|CreationDate)\b/);
+
+    const reopened = await launch(copy);
+    await expect(firstPage(reopened)).toHaveAttribute("data-state", "ready");
+    await expect(symbols(reopened)).toHaveCount(1);
+    await expect(symbols(reopened).first()).toHaveAccessibleName(t.symbols.check);
+    await expect.poll(() => pixelsIn(reopened, symbols(reopened).first(), "red")).toBeGreaterThan(20);
   } finally {
     rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
