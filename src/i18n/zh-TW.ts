@@ -973,6 +973,17 @@ export const strings = {
     chooseFile: "選擇憑證檔…",
     noFile: "尚未選擇（.pfx 或 .p12）",
     passwordLabel: "憑證檔的密碼",
+    whereTitle: "簽在哪裡",
+    newSignature: "新的簽章",
+    unnamedField: "未命名簽章欄位",
+    fieldLabel: (name: string, page: number) => `${name}（第 ${page} 頁）`,
+    hiddenFieldDetail: "隱藏欄位，將簽成看不見的簽章",
+    hiddenFieldNote: "這個欄位在頁面上是隱藏的，將簽成看不見的簽章。",
+    fieldProblems: {
+      fieldLock: "會鎖住其他欄位，目前不支援",
+      seedValue: "有簽署條件限制，目前不支援",
+      multipleWidgets: "欄位有多個位置，目前不支援",
+    },
     appearanceTitle: "簽章的外觀",
     /** The box with the signer, the date and the reason, on the page shown. */
     visible: (page: number) => `顯示在目前這一頁（第 ${page} 頁）的角落`,

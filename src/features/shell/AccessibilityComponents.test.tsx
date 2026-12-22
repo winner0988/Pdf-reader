@@ -391,7 +391,7 @@ describe("dialogs", () => {
 
   it("signing a document: ready, with its error, and refused (B3-06)", async () => {
     const api = {
-      check: vi.fn(() => Promise.resolve("ready" as const)),
+      check: vi.fn(() => Promise.resolve({ kind: "ready" as const, fields: [] })),
       chooseFile: vi.fn(() => Promise.resolve({ file: 1, name: "憑證.pfx" })),
       listCertificates: vi.fn(() =>
         Promise.resolve([
@@ -445,7 +445,27 @@ describe("dialogs", () => {
     await expectAccessible(everything());
     withPicture.unmount();
 
-    const refused = { ...api, check: vi.fn(() => Promise.resolve("unsaved" as const)) };
+    const withFields = {
+      ...api,
+      check: vi.fn(() =>
+        Promise.resolve({
+          kind: "ready" as const,
+          fields: [
+            { field: 10, name: "Approval", pageIndex: 0, visible: true, problem: null },
+            { field: 11, name: "Locked", pageIndex: 1, visible: true, problem: "fieldLock" as const },
+            { field: 12, name: "Hidden", pageIndex: 1, visible: false, problem: null },
+          ],
+        }),
+      ),
+    };
+    const fieldsDialog = render(
+      <SignDialog open onOpenChange={vi.fn()} doc={5} page={1} api={withFields} signaturesApi={signaturesApi} />,
+    );
+    await screen.findByText(strings.signing.whereTitle);
+    await expectAccessible(everything());
+    fieldsDialog.unmount();
+
+    const refused = { ...api, check: vi.fn(() => Promise.resolve({ kind: "unsaved" as const })) };
     render(<SignDialog open onOpenChange={vi.fn()} doc={5} page={1} api={refused} />);
     await screen.findByText(strings.signing.unsaved);
     await expectAccessible(everything());
