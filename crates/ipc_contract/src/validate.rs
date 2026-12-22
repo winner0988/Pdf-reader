@@ -21,21 +21,20 @@ use crate::types::{
     AnnotationSummaryKind, AttachmentInfo, AttachmentSource, BatchArgs, BatchOperation,
     CalloutLine, CompareTextArgs, CompareTextResult, CompressArgs, CropMargins, DecryptArgs,
     DocumentFontEntry, DocumentFonts, DocumentInfo, DocumentProperties, Edit, EditArgs,
-    EmptySignatureField, EncryptArgs, ExportArgs, ExportCompareTextArgs, ExportFormat, FindPersonalDataQuery,
-    FindingKind, FontImport, FontInfo, FormField, IndexSearchArgs, IndexSearchEvent, IndexSnippet,
-    IpcError, LayerEntry, LayerEntryKind, LayersResult, LineEnds, LinkTarget, NewLinkTarget,
-    OcrLanguages, OcrProgress, OpenEvent, OutlineItem, OutlineResult, PageAnnotation, PageLink,
-    PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize,
-    PageText, Password, PdfDate, PersonalDataMatch, PersonalDataMatches, Point,
-    PrepareSignatureStampArgs, PrepareTextBoxArgs, Quad, RasterRegion, RecentFile, Rect,
-    RedactionSummary, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, Restrictions, Rotation,
-    SanitizeArgs, SanitizeOptions, SanitizeReport, SanitizeResult, SaveAttachmentResult,
-    SearchArgs, SearchHit, SearchableCopyArgs, SecurityReport, SensitiveArgs, SensitiveFile,
-    Settings, Shape, SignArgs, SignatureImageArgs, SignatureInfo, SignaturePlace, SignatureReport,
-    SignatureStatus,
-    SigningFileKey, SigningKey, SpeakArgs, TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine,
-    ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockSourceArgs, Watermark, WatermarkContent,
-    WatermarkPages,
+    EmptySignatureField, EncryptArgs, ExportArgs, ExportCompareTextArgs, ExportFormat,
+    FindPersonalDataQuery, FindingKind, FontImport, FontInfo, FormField, IndexSearchArgs,
+    IndexSearchEvent, IndexSnippet, IpcError, LayerEntry, LayerEntryKind, LayersResult, LineEnds,
+    LinkTarget, NewLinkTarget, OcrLanguages, OcrProgress, OpenEvent, OutlineItem, OutlineResult,
+    PageAnnotation, PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs,
+    PageNumberFormat, PageSize, PageText, Password, PdfDate, PersonalDataMatch,
+    PersonalDataMatches, Point, PrepareSignatureStampArgs, PrepareTextBoxArgs, Quad, RasterRegion,
+    RecentFile, Rect, RedactionSummary, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs,
+    Restrictions, Rotation, SanitizeArgs, SanitizeOptions, SanitizeReport, SanitizeResult,
+    SaveAttachmentResult, SearchArgs, SearchHit, SearchableCopyArgs, SecurityReport, SensitiveArgs,
+    SensitiveFile, Settings, Shape, SignArgs, SignatureImageArgs, SignatureInfo, SignaturePlace,
+    SignatureReport, SignatureStatus, SigningFileKey, SigningKey, SpeakArgs, TextBoxInfo,
+    TextBoxStyle, TextDiffItem, TextLine, ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockSourceArgs,
+    Watermark, WatermarkContent, WatermarkPages,
 };
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedTextStyle,
@@ -9173,7 +9172,9 @@ mod tests {
         let with_null_pic_json = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":{"kind":"corner","pageIndex":0,"corner":"bottomRight","signatureImage":null},"reason":null,"utcOffsetMinutes":0}"#;
         let with_null_pic = serde_json::from_str::<SignArgs>(with_null_pic_json).unwrap();
         assert_eq!(
-            with_null_pic.place.and_then(|place| place.signature_image()),
+            with_null_pic
+                .place
+                .and_then(|place| place.signature_image()),
             None
         );
         let invisible_with_pic_json = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":null,"signatureImage":3,"reason":null,"utcOffsetMinutes":0}"#;
@@ -9191,7 +9192,12 @@ mod tests {
             })
         );
         let field_zero = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":{"kind":"field","field":0},"reason":null,"utcOffsetMinutes":0}"#;
-        assert!(serde_json::from_str::<SignArgs>(field_zero).unwrap().validate().is_err());
+        assert!(
+            serde_json::from_str::<SignArgs>(field_zero)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
         let field_extra = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":{"kind":"field","field":12,"rect":[0,0,10,10]},"reason":null,"utcOffsetMinutes":0}"#;
         assert!(serde_json::from_str::<SignArgs>(field_extra).is_err());
     }
@@ -9209,7 +9215,11 @@ mod tests {
             request: RequestId(1),
             fields,
         };
-        assert!(response(vec![field(5, "Section1.Sig1", 0)]).validate().is_ok());
+        assert!(
+            response(vec![field(5, "Section1.Sig1", 0)])
+                .validate()
+                .is_ok()
+        );
         assert!(response(vec![field(5, "", 0)]).validate().is_ok());
         assert!(response(vec![field(0, "Sig1", 0)]).validate().is_err());
         assert!(
@@ -9218,20 +9228,20 @@ mod tests {
                 .is_err()
         );
         assert!(
-            response(vec![field(5, &"a".repeat(MAX_SIGNATURE_TEXT_BYTES as usize + 1), 0)])
-                .validate()
-                .is_err()
+            response(vec![field(
+                5,
+                &"a".repeat(MAX_SIGNATURE_TEXT_BYTES as usize + 1),
+                0
+            )])
+            .validate()
+            .is_err()
         );
         assert!(
             response(vec![field(5, "Sig\u{202E}1", 0)])
                 .validate()
                 .is_err()
         );
-        assert!(
-            response(vec![field(5, "Sig\n1", 0)])
-                .validate()
-                .is_err()
-        );
+        assert!(response(vec![field(5, "Sig\n1", 0)]).validate().is_err());
         assert!(
             response(vec![field(5, "A", 0), field(5, "B", 1)])
                 .validate()

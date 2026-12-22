@@ -1729,6 +1729,122 @@ def benign_signed_docmdp() -> bytes:
     return signed_sample("signed-docmdp-p1", CERTIFIED_TEXT, certify=True)
 
 
+def benign_signature_field_unsigned() -> bytes:
+    """One page with one visible empty signature field (#902)."""
+    doc = Document("signature-field-unsigned")
+    doc.reserve_pages(1)
+    field = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (ApplicantSig)"
+        f" /Rect [72 100 320 172] /F 4 /P {doc.page_nums[0]} 0 R >>"
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{field} 0 R] >>"
+    doc.set_page(0, Page(lines=[(72, 720, 18, "Empty signature field sample")], annots=[field]))
+    return doc.build()
+
+
+def benign_signature_fields_two_pages() -> bytes:
+    """Two pages with one visible empty signature field on each page (#902)."""
+    doc = Document("signature-fields-two-pages")
+    doc.reserve_pages(2)
+    f1 = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Page1Sig)"
+        f" /Rect [72 120 300 190] /F 4 /P {doc.page_nums[0]} 0 R >>"
+    )
+    f2 = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Page2Sig)"
+        f" /Rect [72 120 300 190] /F 4 /P {doc.page_nums[1]} 0 R >>"
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{f1} 0 R {f2} 0 R] >>"
+    doc.set_page(0, Page(lines=[(72, 720, 18, "Two-page signature form - Page 1")], annots=[f1]))
+    doc.set_page(1, Page(lines=[(72, 720, 18, "Two-page signature form - Page 2")], annots=[f2]))
+    return doc.build()
+
+
+def benign_signature_field_hidden() -> bytes:
+    """One page with a hidden empty signature field (/F 2, #902)."""
+    doc = Document("signature-field-hidden")
+    doc.reserve_pages(1)
+    field = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (HiddenSig)"
+        f" /Rect [72 100 300 172] /F 2 /P {doc.page_nums[0]} 0 R >>"
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{field} 0 R] >>"
+    doc.set_page(0, Page(lines=[(72, 720, 18, "Hidden signature field sample")], annots=[field]))
+    return doc.build()
+
+
+def benign_signature_field_locked() -> bytes:
+    """One page with an empty signature field carrying /Lock (FieldMDP, #902)."""
+    doc = Document("signature-field-locked")
+    doc.reserve_pages(1)
+    lock = doc.pdf.add("<< /Type /SigFieldLock /Action /All >>")
+    field = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (LockedSig)"
+        f" /Rect [72 100 320 172] /F 4 /Lock {lock} 0 R /P {doc.page_nums[0]} 0 R >>"
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{field} 0 R] >>"
+    doc.set_page(0, Page(lines=[(72, 720, 18, "Locked signature field sample")], annots=[field]))
+    return doc.build()
+
+
+def benign_signature_field_seed_value() -> bytes:
+    """One page with an empty signature field carrying /SV (seed value, #902)."""
+    doc = Document("signature-field-seed-value")
+    doc.reserve_pages(1)
+    sv = doc.pdf.add("<< /Type /SV /Filter /Adobe.PPKLite /Ff 1 >>")
+    field = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (SeedValueSig)"
+        f" /Rect [72 100 320 172] /F 4 /SV {sv} 0 R /P {doc.page_nums[0]} 0 R >>"
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{field} 0 R] >>"
+    doc.set_page(0, Page(lines=[(72, 720, 18, "Seed value signature field sample")], annots=[field]))
+    return doc.build()
+
+
+def benign_signature_fields_one_signed_one_unsigned() -> bytes:
+    """One page with one already-signed field and one empty signature field (#902)."""
+    doc = Document("signature-fields-one-signed-one-unsigned")
+    doc.reserve_pages(1)
+    signed_field = doc.pdf.reserve()
+    signature = doc.pdf.reserve()
+    empty_field = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Countersignature)"
+        f" /Rect [320 100 540 172] /F 4 /P {doc.page_nums[0]} 0 R >>"
+    )
+    doc.pdf.set(
+        signature,
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached"
+        f" /Name {pdf_string(SIGNER_NAME)} /Reason (Test corpus sample; the certificate is not trusted)"
+        " /M (D:20260101000000Z)"
+        f" /ByteRange {BYTE_RANGE_PLACEHOLDER} /Contents <{'0' * SIGNATURE_HEX_DIGITS}> >>",
+    )
+    doc.pdf.set(
+        signed_field,
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /V {signature} 0 R"
+        f" /Rect [72 100 280 172] /F 132 /P {doc.page_nums[0]} 0 R >>",
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{signed_field} 0 R {empty_field} 0 R] /SigFlags 3 >>"
+    doc.set_page(
+        0,
+        Page(
+            lines=[(72, 720, 18, "One signed and one empty signature field")],
+            annots=[signed_field, empty_field],
+        ),
+    )
+    data = bytearray(doc.build())
+
+    start = data.index(b"<" + b"0" * SIGNATURE_HEX_DIGITS + b">")
+    end = start + SIGNATURE_HEX_DIGITS + 2
+    byte_range = f"[0 {start} {end} {len(data) - end}]".ljust(len(BYTE_RANGE_PLACEHOLDER)).encode("ascii")
+    at = data.index(BYTE_RANGE_PLACEHOLDER.encode("ascii"))
+    data[at:at + len(byte_range)] = byte_range
+    cms = cms_detached_signature(bytes(data[:start] + data[end:])).hex().upper()
+    if len(cms) > SIGNATURE_HEX_DIGITS:
+        raise AssertionError("the CMS signature does not fit in /Contents")
+    data[start + 1:end - 1] = cms.ljust(SIGNATURE_HEX_DIGITS, "0").encode("ascii")
+    return bytes(data)
+
+
 # --------------------------------------------------------------------------- malicious
 
 
@@ -3919,6 +4035,31 @@ SAMPLES = [
            "Certification signature with DocMDP P=1 (no changes allowed), same test certificate.",
            "Opens; the app must never write to it: a document identifier would break the certification "
            "(ADR 0010).", 1, text=[CERTIFIED_TEXT]),
+    Sample("benign/signature-field-unsigned.pdf", benign_signature_field_unsigned,
+           "One page with one visible empty signature field 'ApplicantSig' (#902).",
+           "Opens; signing lists 'ApplicantSig' on page 1 as usable and signs into it without adding Signature1.",
+           1, text=["Empty signature field sample"]),
+    Sample("benign/signature-fields-two-pages.pdf", benign_signature_fields_two_pages,
+           "Two pages with one visible empty signature field on each page ('Page1Sig', 'Page2Sig', #902).",
+           "Opens; signing lists both fields ordered by page and defaults to 'Page1Sig'.",
+           2, text=["Two-page signature form - Page 1", "Two-page signature form - Page 2"]),
+    Sample("benign/signature-field-hidden.pdf", benign_signature_field_hidden,
+           "One page with a hidden empty signature field 'HiddenSig' (/F 2, #902).",
+           "Opens; signing lists 'HiddenSig' as invisible and signs it without an appearance stream.",
+           1, text=["Hidden signature field sample"]),
+    Sample("benign/signature-field-locked.pdf", benign_signature_field_locked,
+           "One page with an empty signature field 'LockedSig' carrying /Lock (FieldMDP, #902).",
+           "Opens; signing lists 'LockedSig' as disabled with FieldLock and refuses to sign into it.",
+           1, text=["Locked signature field sample"]),
+    Sample("benign/signature-field-seed-value.pdf", benign_signature_field_seed_value,
+           "One page with an empty signature field 'SeedValueSig' carrying /SV (seed value, #902).",
+           "Opens; signing lists 'SeedValueSig' as disabled with SeedValue and refuses to sign into it.",
+           1, text=["Seed value signature field sample"]),
+    Sample("benign/signature-fields-one-signed-one-unsigned.pdf", benign_signature_fields_one_signed_one_unsigned,
+           "One page with one already-signed field ('Signature1', test certificate) and one empty field "
+           "('Countersignature', #902).",
+           "Opens; 'Signature1' verifies as valid (untrusted) and signing lists only 'Countersignature'.",
+           1, text=["One signed and one empty signature field"]),
     Sample("benign/redaction-sample.pdf", benign_redaction_sample,
            f"A page with '{REDACTION_SECRET}' in visible text, a sticky note, a text field, a link, a bookmark and the "
            "document title; an image and a vector rectangle reach into the area (ADR 0016, B2-22).",

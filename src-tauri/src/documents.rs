@@ -7056,6 +7056,157 @@ mod with_worker {
     }
 
     #[test]
+    fn sign_check_lists_empty_signature_fields_and_problems() {
+        use ipc_contract::types::SignatureFieldProblem;
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign");
+
+        let (documents, info, path) = open_bytes(
+            "sign-check-empty-field",
+            &std::fs::read(corpus.join("signature-field-unsigned.pdf")).unwrap(),
+        );
+        let SignCheck::Ready { fields } = documents.sign_check(info.doc).unwrap() else {
+            panic!("expected ready");
+        };
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, "ApplicantSig");
+        assert_eq!(fields[0].page_index, 0);
+        assert!(fields[0].visible);
+        assert_eq!(fields[0].problem, None);
+        std::fs::remove_file(path).ok();
+
+        let (documents, info, path) = open_bytes(
+            "sign-check-two-pages",
+            &std::fs::read(corpus.join("signature-fields-two-pages.pdf")).unwrap(),
+        );
+        let SignCheck::Ready { fields } = documents.sign_check(info.doc).unwrap() else {
+            panic!("expected ready");
+        };
+        assert_eq!(fields.len(), 2);
+        assert_eq!(
+            (fields[0].name.as_str(), fields[0].page_index),
+            ("Page1Sig", 0)
+        );
+        assert_eq!(
+            (fields[1].name.as_str(), fields[1].page_index),
+            ("Page2Sig", 1)
+        );
+        std::fs::remove_file(path).ok();
+
+        let (documents, info, path) = open_bytes(
+            "sign-check-locked",
+            &std::fs::read(corpus.join("signature-field-locked.pdf")).unwrap(),
+        );
+        let SignCheck::Ready { fields } = documents.sign_check(info.doc).unwrap() else {
+            panic!("expected ready");
+        };
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].problem, Some(SignatureFieldProblem::FieldLock));
+        std::fs::remove_file(path).ok();
+
+        let (documents, info, path) = open_bytes(
+            "sign-check-sv",
+            &std::fs::read(corpus.join("signature-field-seed-value.pdf")).unwrap(),
+        );
+        let SignCheck::Ready { fields } = documents.sign_check(info.doc).unwrap() else {
+            panic!("expected ready");
+        };
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].problem, Some(SignatureFieldProblem::SeedValue));
+        std::fs::remove_file(path).ok();
+
+        let (documents, info, path) = open_bytes(
+            "sign-check-one-signed",
+            &std::fs::read(corpus.join("signature-fields-one-signed-one-unsigned.pdf")).unwrap(),
+        );
+        let SignCheck::Ready { fields } = documents.sign_check(info.doc).unwrap() else {
+            panic!("expected ready");
+        };
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, "Countersignature");
+        assert_eq!(fields[0].problem, None);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_signed_existing_field_verifies_and_keeps_original_bytes() {
+        let Some(signer) = test_signer() else {
+            return;
+        };
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign");
+        let time = crate::signing::local_time(1_792_631_107, 480).unwrap();
+
+        for (sample_name, expected_field, expected_total_sigs) in [
+            ("signature-field-unsigned.pdf", "ApplicantSig", 1usize),
+            ("signature-field-hidden.pdf", "HiddenSig", 1usize),
+            (
+                "signature-fields-one-signed-one-unsigned.pdf",
+                "Countersignature",
+                2usize,
+            ),
+        ] {
+            let original = std::fs::read(corpus.join(sample_name)).unwrap();
+            let (documents, info, path) = open_bytes("sign-existing", &original);
+            let SignCheck::Ready { fields } = documents.sign_check(info.doc).unwrap() else {
+                panic!("expected ready for {sample_name}");
+            };
+            assert_eq!(fields.len(), 1, "{sample_name}");
+            let field_num = fields[0].field;
+
+            let copy = path.with_file_name(format!(
+                "sign-existing-{}-{expected_field}（已簽署）.pdf",
+                std::process::id()
+            ));
+            std::fs::remove_file(&copy).ok();
+            let signature = NewSignature {
+                signer: "PDF Reader test corpus signer (NOT TRUSTED)".to_owned(),
+                reason: Some("測試".to_owned()),
+                time,
+                target: ipc_contract::worker::SignatureTarget::ExistingField(
+                    ipc_contract::worker::ExistingFieldSignature {
+                        field: field_num,
+                        lines: crate::strings::ZH_TW.signature_lines(
+                            "測試簽署人",
+                            &time,
+                            Some("測試"),
+                        ),
+                        picture: None,
+                    },
+                ),
+            };
+            documents
+                .sign_copy(info.doc, &copy, &signer, signature, 1_792_631_107)
+                .unwrap();
+
+            let written = std::fs::read(&copy).unwrap();
+            assert!(written.starts_with(&original), "{sample_name}");
+            check_qpdf(&copy);
+
+            let reader = Documents::new(worker());
+            let opened = open_in(&reader, &copy);
+            let report = reader.signatures(opened.doc).unwrap();
+            assert_eq!(
+                report.signatures.len(),
+                expected_total_sigs,
+                "{sample_name}"
+            );
+            let signed_one = report
+                .signatures
+                .iter()
+                .find(|s| s.field_name.as_deref() == Some(expected_field))
+                .expect("signed existing field present");
+            assert_eq!(signed_one.status, SignatureStatus::Valid, "{sample_name}");
+            assert!(!signed_one.signer_trusted);
+            assert_eq!(
+                reader.sign_check(opened.doc).unwrap(),
+                SignCheck::Ready { fields: Vec::new() }
+            );
+            drop(reader);
+            std::fs::remove_file(&copy).ok();
+            std::fs::remove_file(path).ok();
+        }
+    }
+
+    #[test]
     fn a_saved_signature_picture_is_decrypted_for_visible_and_refused_when_missing() {
         let dir = std::env::temp_dir().join(format!("test-doc-sign-pic-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

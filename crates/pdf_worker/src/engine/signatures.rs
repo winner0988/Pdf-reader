@@ -177,7 +177,9 @@ impl PdfDocument {
     /// Walks `/AcroForm /Fields` to gather unsigned `/FT /Sig` fields whose widget(s) appear on a
     /// page, sorted by `(page_index, top_y, left_x, field)` and capped at
     /// `MAX_EMPTY_SIGNATURE_FIELDS`.
-    fn collect_empty_signature_fields(&self) -> Result<Vec<ListedEmptySignatureField>, EngineError> {
+    fn collect_empty_signature_fields(
+        &self,
+    ) -> Result<Vec<ListedEmptySignatureField>, EngineError> {
         let Some(form) = self.doc.catalog()?.get_dict("AcroForm")? else {
             return Ok(Vec::new());
         };
@@ -189,13 +191,7 @@ impl PdfDocument {
         let mut fields_seen = HashSet::new();
         let mut visited = 0usize;
         let mut stack: Vec<EmptyFieldWalk> = Vec::new();
-        push_empty_kids(
-            &mut stack,
-            &top,
-            InheritedFieldState::default(),
-            0,
-            visited,
-        );
+        push_empty_kids(&mut stack, &top, InheritedFieldState::default(), 0, visited);
 
         while let Some(item) = stack.pop() {
             visited += 1;
@@ -396,8 +392,7 @@ impl PdfDocument {
                 None => (f32::INFINITY, f32::INFINITY),
             };
 
-            let name =
-                clean_display_text(&candidate.full_name, MAX_SIGNATURE_TEXT_BYTES as usize);
+            let name = clean_display_text(&candidate.full_name, MAX_SIGNATURE_TEXT_BYTES as usize);
             listed.push(ListedEmptySignatureField {
                 info: EmptySignatureField {
                     field: candidate.field_number,
