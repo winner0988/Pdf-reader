@@ -491,7 +491,8 @@ pub(super) fn extract_source_annotations(
                                 x1: r.x1,
                                 y1: r.y1,
                             };
-                            let Some(color) = annot.color().ok().flatten().and_then(parse_ink_color)
+                            let Some(color) =
+                                annot.color().ok().flatten().and_then(parse_ink_color)
                             else {
                                 continue;
                             };

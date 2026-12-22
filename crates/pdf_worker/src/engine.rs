@@ -5241,7 +5241,8 @@ endstream",
                 resources.get_dict("XObject").unwrap().is_none(),
                 "no /XObject"
             );
-            let content = String::from_utf8_lossy(&form.read_stream().expect("stream")).into_owned();
+            let content =
+                String::from_utf8_lossy(&form.read_stream().expect("stream")).into_owned();
             assert!(!content.contains("BT"), "{name}: {content}");
             assert!(!content.contains("Tf"), "{name}: {content}");
             assert!(!content.contains("Do"), "{name}: {content}");

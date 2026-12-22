@@ -4766,8 +4766,8 @@ mod tests {
         FontId, HeaderFooterMarks, HighlightColor, HighlightMark, ImageQuality, IndexEntryId,
         IndexPageHits, InkColor, InkWidth, LinkId, NewLinkTarget, PageNumberMark, PictureView,
         RecentId, Recovery, RequestId, Restrictions, Rgb, Rotation, SecurityFinding, SourceId,
-        StampImageId, StampName, SymbolKind, TabId, TextAlign, TextBoxInfo, TextBoxModelId, TextMarkKind,
-        UnverifiableReason, WatermarkPages, WatermarkPlace,
+        StampImageId, StampName, SymbolKind, TabId, TextAlign, TextBoxInfo, TextBoxModelId,
+        TextMarkKind, UnverifiableReason, WatermarkPages, WatermarkPlace,
     };
     use crate::worker::{ModelGlyph, WorkerErrorCode};
 

@@ -21,8 +21,7 @@ use crate::types::{
     SanitizeOptions, SanitizeReport, SearchHit, SearchableSkippedPage, SecurityReport, Shape,
     SignatureReport, SourceId, StampImageId, StampName, SymbolKind, TextBoxInfo, TextBoxModelId,
     TextBoxStyle, TextLine, TextMarkKind, Watermark, WatermarkContent, WatermarkPages,
-    WatermarkPlace,
-    XfdfRefusalReason, XfdfSkipCounts, format_bates_value, resolve_marked_pages,
+    WatermarkPlace, XfdfRefusalReason, XfdfSkipCounts, format_bates_value, resolve_marked_pages,
 };
 
 /// A block of a page, in the order MuPDF reads them, as the Markdown export takes it (ADR 0040,

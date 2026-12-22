@@ -22,15 +22,14 @@ use ipc_contract::types::{
     SymbolKind, TextMarkKind,
 };
 use ipc_contract::validate::{
-    annotation_summary_item_bytes, check_annotation_rect, check_note_text,
-    check_stored_author_name,
+    annotation_summary_item_bytes, check_annotation_rect, check_note_text, check_stored_author_name,
 };
-use mupdf::{Buffer, Error};
 use mupdf::color::AnnotationColor;
 use mupdf::pdf::{
     AnnotationBorderEffect, AnnotationBorderStyle, LineEndingStyle, PdfAnnotation,
     PdfAnnotationType, PdfPage,
 };
+use mupdf::{Buffer, Error};
 
 use super::{EngineError, PdfDocument};
 
@@ -150,7 +149,8 @@ fn stamp_symbol_kind(annotation: &PdfAnnotation) -> Option<SymbolKind> {
 }
 
 fn check_symbol_rect_on_page(page: &PdfPage, rect: Rect) -> Result<(), EngineError> {
-    check_annotation_rect(&rect).map_err(|_| EngineError::InvalidEdit("invalid symbol rectangle"))?;
+    check_annotation_rect(&rect)
+        .map_err(|_| EngineError::InvalidEdit("invalid symbol rectangle"))?;
     let bounds = page.bounds()?;
     let min_x = bounds.x0.min(bounds.x1);
     let max_x = bounds.x0.max(bounds.x1);
