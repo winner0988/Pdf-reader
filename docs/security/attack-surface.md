@@ -186,10 +186,10 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 命令 | 做什麼 | 主行程的檢查與上限 | 對話框、寫入、行程 | 測試 |
 |---|---|---|---|---|
-| `check_signing` | 文件能不能簽 | 文件代號 | — | `signing.spec.ts`；`documents.rs`（`what_cannot_be_signed_is_said_before_the_user_is_asked_anything`） |
+| `check_signing` | 文件能不能簽，並列出文件中尚未簽署的空白簽章欄位（B9-02、#902） | 文件代號；worker 回傳的空白欄位清單過 `WorkerResponse::EmptySignatureFields`（≤ 100 個、編號 > 0 不重複、名稱清理 ≤ 256 bytes）且主行程再檢查頁碼在文件頁數內 | `VerifySignatures`（檢查 DocMDP `/P 1`）、`ListEmptySignatureFields` | `signing.spec.ts`；`documents.rs`（`what_cannot_be_signed_is_said_before_the_user_is_asked_anything`、`sign_check_lists_empty_signature_fields_and_problems`） |
 | `choose_signing_file` | 選一個 PKCS #12 檔（B3-06） | 檔案 ≤ `MAX_CERTIFICATE_FILE_BYTES`（1 MiB） | 開啟對話框（`*.pfx;*.p12`）；位元組留在主行程的記憶體，前端只拿到編號與檔名 | `signing.spec.ts` |
 | `list_signing_certificates` | 使用者「個人」存放區裡有私密金鑰的憑證（唯讀，ADR 0020） | ≤ `MAX_STORE_CERTIFICATES`（100） | 不開啟金鑰 | `signing.spec.ts` |
-| `sign_document` | 做一份簽章的副本 | `SignArgs`：憑證檔的密碼過 `check_password`；理由 ≤ 256 bytes、只有一行；時區在 ±14 小時內；`place.signatureImage` 只能帶在可見簽章（結構上拒絕不可見帶圖）；憑證檔必須是上次選的那個，存放區的憑證必須是上次列出的 | 另存對話框，擋文件自己的檔案；若帶簽名圖片，主行程解密進 `Zeroizing<Vec<u8>>`、在記憶體交給 worker（不寫暫存 PNG）並於丟棄後清除，缺失回 `SignatureImageUnavailable`。PFX 由 Windows 匯入（§3）；worker 加上簽章欄位（`PrepareSignature`）；主行程寫入 CMS；新的 worker 驗證這份副本（`VerifySignatures`），再開成新分頁。智慧卡由 Windows 問 PIN | `signing.spec.ts`；`signing.rs` 12 個；`documents.rs`（`a_signed_copy_verifies_and_one_changed_byte_breaks_it`、`a_saved_signature_picture_is_decrypted_for_visible_and_refused_when_missing` 等） |
+| `sign_document` | 做一份簽章的副本（新建簽章欄位或簽在既有空白簽章欄位，B3-06、B9-02） | `SignArgs`：憑證檔的密碼過 `check_password`；理由 ≤ 256 bytes、只有一行；時區在 ±14 小時內；`place` 為 `corner` 或 `field`（欄位編號 > 0）時才可帶 `signatureImage`（結構上拒絕不可見帶圖）；憑證檔必須是上次選的那個，存放區的憑證必須是上次列出的 | 另存對話框，擋文件自己的檔案；若帶簽名圖片，主行程解密進 `Zeroizing<Vec<u8>>`、在記憶體交給 worker（不寫暫存 PNG）並於丟棄後清除，缺失回 `SignatureImageUnavailable`。PFX 由 Windows 匯入（§3）；worker 以增量更新準備簽章（`PrepareSignature`，簽在既有欄位時先從檔案再驗證號碼）；主行程寫入 CMS；新的 worker 驗證這份副本（`VerifySignatures`），再開成新分頁。智慧卡由 Windows 問 PIN | `signing.spec.ts`；`signing.rs` 12 個；`documents.rs`（`a_signed_copy_verifies_and_one_changed_byte_breaks_it`、`a_signed_existing_field_verifies_and_keeps_original_bytes`、`a_saved_signature_picture_is_decrypted_for_visible_and_refused_when_missing` 等） |
 
 ### 1.11 字型與文字方塊（7 個）
 
@@ -290,7 +290,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | Windows CryptoAPI（`crypt.rs`） | 簽章的 CMS 與憑證；憑證鏈只用本機的快取 | Windows | 沒有：Linux 的 fuzz 跑不到（#426 只 fuzz 讀簽章欄位） |
 | jpeg-encoder 0.7.1 | 只編碼 worker 自己渲染的像素，不解析輸入 | 純 Rust（不開 `simd`） | 不需要 |
 
-### 2.4 worker 的請求（68 個）
+### 2.4 worker 的請求（69 個）
 
 除了另外註明的，請求都送到那個分頁自己的 worker（ADR 0012）。用新的 worker 的有：驗證剛簽好的副本、批次的每個檔案、`CreatePdf`、`InspectFont`、批次的浮水印圖片、多份合併專用 worker（`MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite`），以及掃描專用 worker（`ScanAddPage`、`ScanAppendPage`、`ScanWritePdf`、`ScanBuildSource`）。
 
@@ -305,6 +305,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `GetPageAnnotations` | 註解 | `engine/annotations.rs` | worker `merge.rs`、`stamp_image.rs`、`text_box_worker.rs`；`annotations.spec.ts` | `read_document`（前兩頁，#426） |
 | `GetPageFields` | 表單欄位 | `engine/forms.rs`（沒有單元測試） | `forms.spec.ts` | `read_document`（前兩頁，#426） |
 | `VerifySignatures` | 簽章欄位、簽章字典、CMS | `engine/signatures.rs`、`signatures.rs`、`crypt.rs` | worker `signatures.rs`、`signature_poc.rs`；`signatures.spec.ts` | `read_document`（簽章欄位部分，#426） |
+| `ListEmptySignatureFields` | 文件中尚未簽署的 `/FT /Sig` 欄位（無 `/V`、Widget 位於頁面上，最多 `MAX_EMPTY_SIGNATURE_FIELDS` 100 個；清理完整名稱 ≤ 256 bytes，標出 `/Lock`、`/SV`、多個 Widget，依頁碼與由上而下排序；B9-02、#902） | `engine/signatures.rs` | worker `signatures.rs`、`engine/signing.rs`；`documents.rs`（`sign_check_lists_empty_signature_fields_and_problems`）；`signing.spec.ts` | `read_document`（斷言通過驗證）、`worker_messages` |
 | `SummariseRedactions` | 遮蔽標記會蓋到的東西 | `engine/redaction.rs` | `redaction.rs` 的單元測試；`redaction.spec.ts` | `read_document`（#426） |
 | `CheckAccessibility` | 十項唯讀 PDF 無障礙檢查（結構樹走訪受深度／節點／項目與時間上限保護，防循環，不回傳文件文字；B8-04、#834） | `engine/accessibility.rs` | `engine/accessibility.rs` 單元測試；worker `accessibility.rs`；`accessibility-check.spec.ts` | `read_document`、`worker_messages` |
 | `FindPersonalData` | 頁面文字 | `engine/personal_data.rs` | worker `personal_data.rs` | `read_document`（#426） |
@@ -339,7 +340,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `WatermarkCopy` | 加上文字或圖片浮水印的副本 | `engine/watermark.rs` | worker `watermark.rs` | `edit_document` |
 | `PageMarksCopy` | 加上頁面標記的副本 | `engine/page_marks.rs` | worker `page_marks.rs` | `edit_document` |
 | `WriteIdentifier` | 以增量更新寫入或拿掉 app 的文件識別碼（ADR 0010） | `engine/identifier.rs` | worker `sensitive.rs` | `edit_document` |
-| `PrepareSignature` | 以增量更新加上簽章欄位，留空位給 CMS（可見簽章帶圖時驗證 PNG 並重解碼像素為 `/I` XObject） | `engine/signing.rs` | `documents.rs`（`a_prepared_copy_is_signed_in_its_room_and_nowhere_else`、`a_saved_signature_picture_is_decrypted_for_visible_and_refused_when_missing`）；`signing.spec.ts` | `edit_document` |
+| `PrepareSignature` | 以增量更新加上簽章欄位或簽進既有的空白簽章欄位（只認號碼並先從檔案再檢查一次），留空位給 CMS（可見簽章帶圖時驗證 PNG 並重解碼像素為 `/I` XObject） | `engine/signing.rs`、`engine/signatures.rs` | worker `engine/signing.rs`；`documents.rs`（`a_prepared_copy_is_signed_in_its_room_and_nowhere_else`、`a_signed_existing_field_verifies_and_keeps_original_bytes`、`a_saved_signature_picture_is_decrypted_for_visible_and_refused_when_missing`）；`signing.spec.ts` | `edit_document` |
 | `PrepareSource` | 另一個 PDF（唯讀代號、可能的密碼）做成乾淨的副本 | `engine.rs` | worker `merge.rs` | `edit_document` |
 | `MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite` | 多份合併專用 worker：唯讀代號準備乾淨副本與目錄留在記憶體（合計 ≤ 128 MiB）、移除副本、逐份放入頁面與註解、重建純標題與頁碼目錄並完整重寫到只能寫的代號（B5-03、ADR 0032） | `serve.rs`、`engine.rs`、`engine/outline.rs` | worker `merge_many.rs`；`merge_pdfs.rs` | `merge_pdfs` |
 | `PrepareStampImage` | PNG 或 JPEG（≤ 16 MiB） | `engine/stamp_image.rs` | worker `stamp_image.rs`、`watermark.rs` | `stamp_image`（#428） |

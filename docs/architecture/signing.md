@@ -7,15 +7,15 @@
 - 用使用者的憑證簽署目前的文件，存成**另一個檔案**（建議檔名 `<原檔名>（已簽署）.pdf`），並在新分頁開啟。目前的文件與它的檔案不會改變。憑證有兩種來源：
   - **這台電腦的憑證**：Windows 憑證存放區（目前使用者的「個人」存放區）裡有私鑰的憑證，包含讀卡機裡的自然人憑證、工商憑證等智慧卡。私鑰留在 Windows 或卡片裡，PIN 由 Windows 或卡片的程式詢問；
   - **憑證檔**：`.pfx`／`.p12`（PKCS #12），有密碼。
-- 簽章可以顯示在目前這一頁的一個角落（簽署者、日期與原因的方框），或不顯示在任何頁面上。原因可以不填。
+- 簽章可以簽在文件裡既有的空白簽章欄位（B9-02、#902），或建立新的簽章顯示在目前這一頁的一個角落（簽署者、日期與原因的方框，可選搭簽名圖片）或不顯示在任何頁面上。原因可以不填。
 - 簽章是 `adbe.pkcs7.detached`：CMS、SHA-256，帶簽署時間屬性與憑證鏈。時間是這台電腦的時間，**沒有時間戳記**。
 - **完全離線**：不查 OCSP／CRL、不下載中繼憑證。組憑證鏈時要 Windows 只用快取、不自動更新根憑證（`CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL`、`CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE`）。
 - **不做**：
   - 記住上次用哪一張憑證（ADR 0020 允許記住憑證指紋，之後再做）；
   - 時間戳記（RFC 3161）、內嵌撤銷資訊（DSS／LTV）、PAdES 的基準等級；
-  - 認證簽章（DocMDP），以及簽署文件裡既有的空白簽章欄位：一律加一個新的欄位；
-  - 已加密的文件、還沒儲存的變更；
-  - 自訂外觀（圖片、手寫簽名）。
+  - 認證簽章（DocMDP）；
+  - FieldMDP（`/Lock`）、種子值（`/SV`）或有多個 Widget 的既有空白簽章欄位（對話框會列出並停用、說明原因）；
+  - 已加密的文件、還沒儲存的變更。
 
 ## 流程
 
@@ -26,7 +26,9 @@ sequenceDiagram
   participant W as 這份文件的 pdf_worker
   participant V as 新的 pdf_worker
   F->>M: check_signing { doc }
-  M-->>F: SignCheck（ready、encrypted、unsaved、certified）
+  M->>W: ListEmptySignatureFields { doc }（檔案可簽時）
+  W-->>M: EmptySignatureFields { fields }（最多 100 個）
+  M-->>F: SignCheck（ready + fields、encrypted、unsaved、certified）
   F->>M: list_signing_certificates
   M->>M: 讀「個人」存放區（不開金鑰、不碰卡片）
   M-->>F: StoreCertificate[]（號碼、主旨、簽發者、到期日、不能用的原因）
@@ -54,10 +56,10 @@ sequenceDiagram
   M-->>F: SignResult { name }（使用者關閉另存對話框則 null）；副本在新分頁開啟
 ```
 
-1. 對話框一開啟就呼叫 `check_signing`，不能簽的文件在問使用者任何事之前就說明原因（見下方「拒絕的文件」）。
+1. 對話框一開啟就呼叫 `check_signing`，不能簽的文件在問使用者任何事之前就說明原因（見下方「拒絕的文件」）；可以簽時由這份文件的 worker 列出尚未簽署的空白簽章欄位（最多 100 個，依頁碼與由上而下排序，並標記 `/Lock`、`/SV` 或多個 Widget 等停用原因）。
 2. 對話框同時呼叫 `list_signing_certificates`，列出這台電腦的憑證；有可以簽署的，就預設用這台電腦的憑證，否則預設用憑證檔。
 3. 選憑證檔時，`choose_signing_file`：主行程顯示開啟對話框，讀進憑證檔的位元組，回給頁面一個號碼與檔名，**沒有路徑**。
-4. `sign_document` 的參數是 `SignArgs`（見 [ipc-contract.md](ipc-contract.md)）：文件代號、`key`（憑證檔的號碼與密碼，或這台電腦的憑證的號碼）、位置（頁碼與角落及選用的已存簽名圖片代號 `signatureImage`，或 `null`）、原因與這台電腦的時區。若有選簽名圖片，主行程會在問憑證與開啟另存對話框前先確認可解密，已刪除或讀不到時回報 `signatureImageUnavailable`（不寫任何檔案）；接著取得憑證與私鑰，密碼不對或憑證不能用時，也在另存對話框出現**之前**就說，什麼都沒寫。
+4. `sign_document` 的參數是 `SignArgs`（見 [ipc-contract.md](ipc-contract.md)）：文件代號、`key`（憑證檔的號碼與密碼，或這台電腦的憑證的號碼）、位置（既有空白欄位 `{ kind: "field", field, signatureImage? }`、新簽章角落 `{ kind: "corner", pageIndex, corner, signatureImage? }`，或 `null` 表示新的不可見簽章）、原因與這台電腦的時區。若有選簽名圖片，主行程會在問憑證與開啟另存對話框前先確認可解密，已刪除或讀不到時回報 `signatureImageUnavailable`（不寫任何檔案）；接著取得憑證與私鑰，密碼不對或憑證不能用時，也在另存對話框出現**之前**就說，什麼都沒寫。
 5. 主行程顯示另存對話框。不能選文件自己的檔案：以訊息方塊說明（`SIGNED_COPY_SAME_FILE_MESSAGE`）後再問一次。
 6. 文件自己的 worker 準備副本（`PrepareSignature`），主行程簽署並填入簽章，**另一個新的 worker** 驗證副本，有效才取代目的檔，副本在新分頁開啟。任何一步失敗都只留下原本的目的檔（如果有的話），暫存檔刪除。
 
@@ -70,9 +72,11 @@ sequenceDiagram
   - 加密的文件（`NotAllowed`；要密碼才能開的是 `Encrypted`）；
   - 認證簽章不允許任何變更（DocMDP `/P 1`）的文件（`NotAllowed`）；
   - MuPDF 修復過才開得起來的檔案（`NotAppendable`，回 `Corrupted`）：原本的位元組不能原樣保留，沒有東西可以接在後面。
-- 加上一個簽章欄位：
+- 加上一個簽章欄位，或簽進既有的空白簽章欄位（B9-02、#902）：
+  - **列出空白欄位**（`ListEmptySignatureFields`、`engine/signatures.rs`）：從 `/AcroForm /Fields` 走訪尚未簽署（沒有 `/V`）且為 `/FT /Sig`、Widget 位於某頁 `/Annots` 上的欄位，最多 100 個，依頁碼與頁面顯示座標由上而下排序。回傳欄位字典物件編號、清理過控制字元的完整名稱（最多 256 bytes）、頁碼、是否可見（非隱藏／不可見／不顯示且 `/Rect` 有面積），以及不能用的原因（`/Lock`、`/SV`、多個 Widget）。
+  - **簽進既有欄位**：worker 準備時**只認物件編號並再檢查一次**該欄位確實仍是可用的空白簽章欄位，否則拒絕且什麼都不寫。只修改該欄位的 `/V` 與 Widget 的 `/AP`（可見時依 Widget 的 `/Rect` 等比例縮放簽章框並依頁面旋轉擺正；隱藏或沒有面積時不寫 `/AP`，簽成看不見的簽章），把 AcroForm 的 `/SigFlags` 設為 3；欄位名稱、`/F` 與其他欄位都不動，不新增 `SignatureN`。
   - **簽章字典**：`/Type /Sig`、`/Filter /Adobe.PPKLite`、`/SubFilter /adbe.pkcs7.detached`、`/Name`（簽署者，UTF-16）、`/M`（簽署時間，帶時區）、`/Reason`（有填才有）、`/ByteRange`，以及 `/Contents`：32 KiB 的十六進位 0（`SIGNATURE_RESERVE_BYTES`）。
-  - **Widget**：`/FT /Sig`；名稱是 `SignatureN`，N 是還沒用過的最小數字；`/F 132`（列印、鎖定）。放進頁面的 `/Annots` 與 AcroForm 的 `/Fields`，`/SigFlags` 設為 3。
+  - **新簽章的 Widget**：`/FT /Sig`；名稱是 `SignatureN`，N 是還沒用過的最小數字；`/F 132`（列印、鎖定）。放進頁面的 `/Annots` 與 AcroForm 的 `/Fields`，`/SigFlags` 設為 3。
   - **看得見的簽章**：純文字時在頁面角落畫一個 216 × 54 pt 的方框（若附已存簽名圖片則擴大為 252 × 72 pt，圖片等比例置左、文字在右；若頁面可用寬度 `< 180` pt 則改為圖片在上、文字在下，高度上限 108 pt，均限制在頁面 0.9 倍以內），離邊 36 pt，依頁面的旋轉放在使用者看到的那個角落；字是 9 pt 的內建 Droid Sans Fallback，內容由主行程給（`strings::signature_lines`：「數位簽署：…」「日期：…（UTC+08:00）」「原因：…」）。帶圖時 worker 會先以 `stamp_png_size` 與 `png_is_whole` 檢查 PNG，再經 `Image::from_bytes` → `to_pixmap` → `Image::from_pixmap` 僅保留像素建立 `/I` 圖片 XObject，清除 EXIF/tEXt 等中繼資料。**看不見的簽章**在第一頁，沒有面積且不帶圖片。
 - 以**增量更新**寫出：原本的位元組在前，一個都不變。再填入 `/ByteRange` `[0 a b c]`：`/Contents` 的 `<…>` 以外的每一個位元組；回報 `/Contents` 的位置（`contents_start`、`contents_end`）。
 - 逾時 5 分鐘（`SAVE_TIMEOUT`），handle 與 `Save` 一樣只能寫入，worker 看不到路徑。
@@ -175,6 +179,7 @@ sequenceDiagram
   - **只在 CI 上做**（`E2E_SIGNING=1` 才在本機做）：用 `tests/corpus/certificates/signer.pfx` 簽署（含純文字與在簽署對話框手繪建立並套用簽名圖片），副本在新分頁開啟、簽章有效但無法確認簽署者，原檔的雜湊不變、副本以原檔的位元組開頭，檔案與頁面裡都沒有密碼；密碼不對與過期的憑證各說一句，沒有寫出檔案。
 - **手動，由負責人做**：
   - 以 Adobe Acrobat Reader 開啟簽好的副本（含純文字與帶簽名圖片），確認簽章有效、看到圖片與文字且只是不信任簽署者（ADR 0020 POC 第 2 項）；
+  - **既有空白簽章欄位**（#902）：簽署 `tests/corpus/benign/signature-field-unsigned.pdf`（簽在 `ApplicantSig`），以 Adobe Acrobat Reader 開啟簽好的副本，確認 `ApplicantSig` 欄位顯示已簽署、外觀擺正於欄位框內，且沒有多出 `Signature1`；
   - **智慧卡**：插入自然人憑證（或其他卡片），在對話框的「這台電腦的憑證」選它，PIN 由卡片的程式詢問，簽好的副本簽章有效；拔出卡片後再簽，說明找不到憑證或私鑰；在 PIN 視窗按取消，對話框不顯示錯誤。
 
 測試用的憑證在 `tests/corpus/certificates/`，見 [tests/corpus/README.md](../../tests/corpus/README.md)「測試用的簽章金鑰」。
