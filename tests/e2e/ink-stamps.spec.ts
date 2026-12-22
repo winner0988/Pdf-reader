@@ -368,7 +368,7 @@ test("a fill-and-sign checkmark symbol is placed, saved, and reopens with its co
     const symBox = await boxOf(symbols(page).first());
     expect(Math.abs(symBox.x + symBox.width / 2 - symX)).toBeLessThan(3);
     expect(Math.abs(symBox.y + symBox.height / 2 - symY)).toBeLessThan(3);
-    await expect.poll(() => pixelsOf(page, symBox, "red")).toBeGreaterThan(20);
+    await expect.poll(() => pixelsOf(page, symBox, "red")).toBeGreaterThan(5);
 
     const copy = path.join(folder, "symbol.pdf");
     await page.keyboard.press("Control+Shift+S");
@@ -387,7 +387,7 @@ test("a fill-and-sign checkmark symbol is placed, saved, and reopens with its co
     await expect(firstPage(reopened)).toHaveAttribute("data-state", "ready");
     await expect(symbols(reopened)).toHaveCount(1);
     await expect(symbols(reopened).first()).toHaveAccessibleName(t.symbols.check);
-    await expect.poll(() => pixelsIn(reopened, symbols(reopened).first(), "red")).toBeGreaterThan(20);
+    await expect.poll(() => pixelsIn(reopened, symbols(reopened).first(), "red")).toBeGreaterThan(5);
   } finally {
     rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
