@@ -37,7 +37,8 @@ use crate::types::{
     WatermarkPages,
 };
 use crate::worker::{
-    ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedTextStyle,
+    ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedFormData,
+    ExportedFormField, ExportedTextStyle,
     InsertedTextBox, InspectedFont, OcrOutcome, OpenedDocument, PageBlock, PageBlockSource,
     ParsedXfdf, ParsedXfdfAnnotation, ParsedXfdfOutcome, PreparedTextBoxModel,
     PreparedXfdfAnnotation, Raster, SourceTextBox, TextBoxModel, WorkerAttachment,
@@ -770,6 +771,7 @@ impl Validate for WorkerResponse {
             WorkerResponse::AccessibilityReport { report, .. } => report.validate(),
             WorkerResponse::AnnotationSummary { summary, .. } => summary.validate(),
             WorkerResponse::AnnotationExport { annotations, .. } => annotations.validate(),
+            WorkerResponse::FormDataExport { data, .. } => data.validate(),
             WorkerResponse::PersonalDataMatches { matches, .. } => matches.validate(),
             WorkerResponse::TextBoxPrepared { model, .. } => model.validate(),
             WorkerResponse::TextBoxesPrepared { models, .. } => {
@@ -2866,6 +2868,69 @@ impl Validate for ExportedAnnotations {
             bytes,
             MAX_ANNOTATION_SUMMARY_TOTAL_BYTES,
         )
+    }
+}
+
+impl Validate for ExportedFormField {
+    fn validate(&self) -> Result<(), ValidationError> {
+        if self.name.is_empty() {
+            return Err(ValidationError::Invalid {
+                what: "exported form field name",
+                reason: "empty",
+            });
+        }
+        check_text("exported form field name", &self.name, MAX_TEXT_BYTES)?;
+        check_field_text_line("exported form field name", &self.name)?;
+        if self.name.split('.').any(str::is_empty) {
+            return Err(ValidationError::Invalid {
+                what: "exported form field name",
+                reason: "contains an empty hierarchy segment",
+            });
+        }
+        check_field_value(&self.value)?;
+        if matches!(
+            self.kind,
+            crate::types::FieldKind::Checkbox | crate::types::FieldKind::Radio
+        ) {
+            if self.value.is_empty() {
+                return Err(ValidationError::Invalid {
+                    what: "exported form button value",
+                    reason: "empty",
+                });
+            }
+            check_field_text_line("exported form button value", &self.value)?;
+        }
+        Ok(())
+    }
+}
+
+impl Validate for ExportedFormData {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_count(
+            "exported form fields",
+            self.fields.len(),
+            MAX_FORM_DATA_FIELDS,
+        )?;
+        let mut names = HashSet::with_capacity(self.fields.len());
+        let mut total_bytes = 0usize;
+        for field in &self.fields {
+            field.validate()?;
+            if !names.insert(field.name.as_str()) {
+                return Err(ValidationError::Invalid {
+                    what: "exported form field name",
+                    reason: "duplicate field name",
+                });
+            }
+            total_bytes = total_bytes
+                .saturating_add(field.name.len())
+                .saturating_add(field.value.len());
+            check_count(
+                "exported form data bytes",
+                total_bytes,
+                MAX_FORM_DATA_TOTAL_BYTES as u32,
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -10485,5 +10550,169 @@ mod tests {
         let mut big = vec![b' '; MAX_SOURCE_BYTES + 1];
         big[..5].copy_from_slice(b"%PDF-");
         assert!(make(big, 1).validate().is_err());
+    }
+
+    #[test]
+    fn exported_form_data_validation_checks_names_values_duplicates_and_limits() {
+        use crate::types::FieldKind;
+
+        let ok = ExportedFormData {
+            fields: vec![
+                ExportedFormField {
+                    name: "person.name".to_owned(),
+                    kind: FieldKind::Text,
+                    value: "line 1\nline 2".to_owned(),
+                },
+                ExportedFormField {
+                    name: "agree".to_owned(),
+                    kind: FieldKind::Checkbox,
+                    value: "Yes".to_owned(),
+                },
+            ],
+            truncated: false,
+        };
+        assert!(
+            WorkerResponse::FormDataExport {
+                request: RequestId(1),
+                data: ok.clone(),
+            }
+            .validate()
+            .is_ok()
+        );
+
+        // Empty name rejected.
+        assert!(
+            ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: String::new(),
+                    kind: FieldKind::Text,
+                    value: "v".to_owned(),
+                }],
+                truncated: false,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // Empty hierarchy segment rejected.
+        for bad_name in [".name", "name.", "a..b"] {
+            assert!(
+                ExportedFormData {
+                    fields: vec![ExportedFormField {
+                        name: bad_name.to_owned(),
+                        kind: FieldKind::Text,
+                        value: "v".to_owned(),
+                    }],
+                    truncated: false,
+                }
+                .validate()
+                .is_err(),
+                "expected {bad_name:?} to fail validation"
+            );
+        }
+
+        // Control or invisible chars in name or value rejected.
+        assert!(
+            ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: "bad\nname".to_owned(),
+                    kind: FieldKind::Text,
+                    value: "v".to_owned(),
+                }],
+                truncated: false,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: "ok".to_owned(),
+                    kind: FieldKind::Text,
+                    value: "bad\u{202E}value".to_owned(),
+                }],
+                truncated: false,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // Duplicate field names rejected.
+        assert!(
+            ExportedFormData {
+                fields: vec![
+                    ExportedFormField {
+                        name: "dup".to_owned(),
+                        kind: FieldKind::Text,
+                        value: "1".to_owned(),
+                    },
+                    ExportedFormField {
+                        name: "dup".to_owned(),
+                        kind: FieldKind::Text,
+                        value: "2".to_owned(),
+                    },
+                ],
+                truncated: false,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // Button with empty or multiline value rejected.
+        assert!(
+            ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: "cb".to_owned(),
+                    kind: FieldKind::Checkbox,
+                    value: String::new(),
+                }],
+                truncated: false,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: "rb".to_owned(),
+                    kind: FieldKind::Radio,
+                    value: "a\nb".to_owned(),
+                }],
+                truncated: false,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // Value over MAX_FIELD_VALUE_BYTES rejected.
+        assert!(
+            ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: "big".to_owned(),
+                    kind: FieldKind::Text,
+                    value: "a".repeat(MAX_FIELD_VALUE_BYTES as usize + 1),
+                }],
+                truncated: false,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // Over MAX_FORM_DATA_FIELDS rejected.
+        let too_many = (0..=MAX_FORM_DATA_FIELDS)
+            .map(|i| ExportedFormField {
+                name: format!("f{i}"),
+                kind: FieldKind::Text,
+                value: String::new(),
+            })
+            .collect();
+        assert!(
+            ExportedFormData {
+                fields: too_many,
+                truncated: false,
+            }
+            .validate()
+            .is_err()
+        );
     }
 }

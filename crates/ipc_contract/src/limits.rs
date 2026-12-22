@@ -333,6 +333,13 @@ pub const MAX_FIELD_VALUE_BYTES: u32 = 16 * 1024;
 /// Most choices of a combo box or list box (B2-09).
 pub const MAX_FIELD_OPTIONS: u32 = 1_000;
 
+/// Most form fields exported in one form-data export (B9-05, #905, ADR 0042).
+pub const MAX_FORM_DATA_FIELDS: u32 = 10_000;
+
+/// Maximum combined UTF-8 bytes of all exported form field names and values (B9-05, #905, ADR 0042).
+/// Matches `MAX_XFDF_BYTES` (16 MiB) and stays well below `MAX_FRAME_BYTES` (80 MiB).
+pub const MAX_FORM_DATA_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+
 /// Most signature fields one document has verified (B2-14, ADR 0014); the rest are not looked at,
 /// and the report says so.
 pub const MAX_SIGNATURES: u32 = 100;

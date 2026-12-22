@@ -1987,6 +1987,16 @@ export type ExportXfdfArgs = { doc: DocumentId, };
 export type XfdfOutcome = { "kind": "empty", skipped: number, } | { "kind": "cancelled" } | { "kind": "written", count: number, skipped: number, truncated: boolean, };
 
 /**
+ * Arguments for exporting form field values as FDF, XFDF, XML, or CSV (B9-05, #905, ADR 0042).
+ */
+export type ExportFormDataArgs = { doc: DocumentId, };
+
+/**
+ * What came of exporting form field values (B9-05, #905, ADR 0042).
+ */
+export type FormDataExportOutcome = { "kind": "empty" } | { "kind": "cancelled" } | { "kind": "written", count: number, truncated: boolean, };
+
+/**
  * An opaque id of a prepared XFDF annotation import kept by the main process (B5-10, #447, ADR 0033).
  */
 export type AnnotationImportId = number;
@@ -2696,6 +2706,7 @@ export const LIMITS = {
   maxXfdfBytes: 16777216,
   maxXfdfDepth: 32,
   maxXfdfImportBytes: 3145728,
+  maxFormDataFields: 10000,
   protocolVersion: 0,
 } as const;
 

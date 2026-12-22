@@ -4196,6 +4196,26 @@ pub enum XfdfOutcome {
     },
 }
 
+/// Arguments for exporting form field values as FDF, XFDF, XML, or CSV (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportFormDataArgs {
+    pub doc: DocumentId,
+}
+
+/// What came of exporting form field values (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FormDataExportOutcome {
+    /// The document has no exportable form fields: nothing was asked or written.
+    Empty,
+    /// The user closed the save dialog: nothing was written.
+    Cancelled,
+    /// The file lists `count` fields; `truncated`: the document has more fields or longer values
+    /// than the limits allow.
+    Written { count: u32, truncated: bool },
+}
+
 /// An opaque id of a prepared XFDF annotation import kept by the main process (B5-10, #447, ADR 0033).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub struct AnnotationImportId(pub u32);
