@@ -6,7 +6,7 @@ import { PageDrawing } from "@/features/annotations/PageDrawing";
 import { type AnnotationsApi } from "@/features/annotations/source";
 import type { SignaturesApi } from "@/features/annotations/signaturesApi";
 import type { LinksApi } from "@/features/links/source";
-import { STAMP_HEIGHT_PT, STAMP_WIDTH_PT, type Tool } from "@/features/annotations/tools";
+import { STAMP_HEIGHT_PT, STAMP_WIDTH_PT, SYMBOL_SIZE_PT, type Tool } from "@/features/annotations/tools";
 import { ALL_PERMISSIONS } from "@/features/permissions/permissions";
 import { demoDocument } from "@/features/shell/demo";
 import type { DocumentPermissions } from "@/features/shell/model";
@@ -901,3 +901,118 @@ describe("the shape tool (B4-05)", () => {
     });
   });
 });
+
+describe("fill-and-sign symbols in the stamp menu (B9-01)", () => {
+    const chooseSymbol = async (
+      user: ReturnType<typeof userEvent.setup>,
+      stampButton: () => HTMLElement,
+      label: string,
+    ) => {
+      await user.click(stampButton());
+      await user.click(await screen.findByRole("menuitem", { name: label }));
+    };
+
+    it("places check, cross, and dot at 16x16 pt on click, following the pen's current color", async () => {
+      const { editing, layer, stampButton, user } = await setup();
+
+      // Default pen color is black.
+      await chooseSymbol(user, stampButton, t.symbols.check);
+      expect(screen.getByRole("contentinfo")).toHaveTextContent(t.placeSymbol(t.symbols.check));
+      expect(layer()!.dataset.tool).toBe("symbol");
+
+      fireEvent.pointerDown(layer()!, pointer(200, 150));
+      fireEvent.pointerUp(layer()!, pointer(200, 150));
+      const checkEdit = lastEdit(editing);
+      expect(checkEdit).toMatchObject({ kind: "addSymbol", page: 0, symbol: "check", color: "black" });
+      if (checkEdit.kind !== "addSymbol") throw new Error("expected addSymbol");
+      expect(checkEdit.rect.x1 - checkEdit.rect.x0).toBeCloseTo(SYMBOL_SIZE_PT);
+      expect(checkEdit.rect.y1 - checkEdit.rect.y0).toBeCloseTo(SYMBOL_SIZE_PT);
+      expect((checkEdit.rect.x0 + checkEdit.rect.x1) / 2).toBeCloseTo(200);
+      expect((checkEdit.rect.y0 + checkEdit.rect.y1) / 2).toBeCloseTo(150);
+      expect(layer()).toBeNull();
+
+      // Switch pen color to red, then choose cross.
+      await user.click(screen.getByRole("button", { name: t.penStyle }));
+      await user.click(await screen.findByRole("menuitemradio", { name: t.inkColors.red }));
+      await user.keyboard("{Escape}");
+
+      await chooseSymbol(user, stampButton, t.symbols.cross);
+      fireEvent.pointerDown(layer()!, pointer(250, 220));
+      fireEvent.pointerUp(layer()!, pointer(250, 220));
+      expect(lastEdit(editing)).toMatchObject({ kind: "addSymbol", page: 0, symbol: "cross", color: "red" });
+
+      // Changing pen color while symbol tool is already active also updates the placed color.
+      await chooseSymbol(user, stampButton, t.symbols.dot);
+      await user.click(screen.getByRole("button", { name: t.penStyle }));
+      await user.click(await screen.findByRole("menuitemradio", { name: t.inkColors.blue }));
+      await user.keyboard("{Escape}");
+      fireEvent.pointerDown(layer()!, pointer(300, 300));
+      fireEvent.pointerUp(layer()!, pointer(300, 300));
+      expect(lastEdit(editing)).toMatchObject({ kind: "addSymbol", page: 0, symbol: "dot", color: "blue" });
+    });
+
+    it("cancels with Esc and places at page center with Enter", async () => {
+      const { editing, layer, stampButton, user } = await setup();
+
+      await chooseSymbol(user, stampButton, t.symbols.check);
+      await user.keyboard("{Escape}");
+      expect(layer()).toBeNull();
+      expect(editing.applyEdit).not.toHaveBeenCalled();
+
+      await chooseSymbol(user, stampButton, t.symbols.dot);
+      await user.keyboard("{Enter}");
+      const edit = lastEdit(editing);
+      expect(edit).toMatchObject({ kind: "addSymbol", page: 0, symbol: "dot", color: "black" });
+      if (edit.kind !== "addSymbol") throw new Error("expected addSymbol");
+      expect((edit.rect.x0 + edit.rect.x1) / 2).toBeCloseTo(306);
+      expect((edit.rect.y0 + edit.rect.y1) / 2).toBeCloseTo(396);
+      expect(layer()).toBeNull();
+    });
+
+    it("supports selecting, moving, corner-resizing, and deleting a placed symbol", async () => {
+      const placedSymbol: PageAnnotation = {
+        id: 21,
+        kind: "symbol",
+        rect: { x0: 100, y0: 100, x1: 116, y1: 116 },
+        color: null,
+        text: null,
+        picture: null,
+        symbol: "check",
+        symbolColor: "green",
+        lineEnds: null,
+        vertices: null,
+        shapeCloudy: false,
+        shapeColor: null,
+        shapeWidth: null,
+        replies: [],
+      };
+      const { editing } = await setup(ALL_PERMISSIONS, [placedSymbol]);
+      const outline = await screen.findByRole("button", { name: t.symbols.check });
+      act(() => outline.focus());
+
+      const body = document.querySelector<HTMLElement>('[data-move-resize="21"]')!;
+      expect([...body.querySelectorAll("[data-handle]")].map((h) => h.getAttribute("data-handle")).sort()).toEqual([
+        "ne",
+        "nw",
+        "se",
+        "sw",
+      ]);
+
+      fireEvent.keyDown(outline, { key: "ArrowRight", shiftKey: true });
+      const moveEdit = lastEdit(editing);
+      expect(moveEdit).toMatchObject({ kind: "setAnnotationRect", page: 0, annotation: 21 });
+      if (moveEdit.kind !== "setAnnotationRect") throw new Error("expected setAnnotationRect");
+      expect(moveEdit.rect.x0).toBeCloseTo(110);
+      expect(moveEdit.rect.y0).toBeCloseTo(100);
+      expect(moveEdit.rect.x1).toBeCloseTo(126);
+      expect(moveEdit.rect.y1).toBeCloseTo(116);
+
+      fireEvent.keyDown(outline, { key: "Delete" });
+      expect(lastEdit(editing)).toMatchObject({
+        kind: "deleteAnnotation",
+        page: 0,
+        annotation: 21,
+      });
+    });
+  });
+

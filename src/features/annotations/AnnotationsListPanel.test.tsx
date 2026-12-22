@@ -359,4 +359,32 @@ describe("AnnotationsListPanel", () => {
     expect(screen.getAllByTestId("annotation-list-item")).toHaveLength(1);
     expect(screen.getByText("Callout pointing to figure")).toBeInTheDocument();
   });
+
+  it("lists and filters symbol annotations (B9-01)", async () => {
+    const user = userEvent.setup();
+    const items = [
+      ...sampleItems,
+      {
+        id: 112 as AnnotationId,
+        pageIndex: 0,
+        kind: "symbol",
+        rect: dummyRect,
+        text: "",
+        replies: [],
+      },
+    ] as AnnotationSummaryItem[];
+    const api = makeApi({ items, truncated: false });
+    render(<AnnotationsListPanel doc={1 as DocumentId} api={api} delayMs={0} />);
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId("annotation-list-item")).toHaveLength(9);
+    });
+
+    const rendered = screen.getAllByTestId("annotation-list-item");
+    expect(rendered[8]).toHaveTextContent("符號");
+
+    await user.selectOptions(screen.getByTestId("annotation-filter-select"), "symbol");
+    expect(screen.getAllByTestId("annotation-list-item")).toHaveLength(1);
+    expect(screen.getByTestId("annotation-list-item")).toHaveTextContent("符號");
+  });
 });

@@ -93,6 +93,16 @@ describe("annotations on a page", () => {
     expect(annotationLabel({ ...note, kind: "other", text: null })).toBe(strings.annotations.kind.other);
     expect(annotationLabel({ ...note, kind: "ink", text: null })).toBe(strings.annotations.kind.ink);
     expect(annotationLabel({ ...note, kind: "stamp", text: null })).toBe(strings.annotations.kind.stamp);
+    expect(annotationLabel({ ...note, kind: "symbol", symbol: "check", text: null })).toBe(
+      strings.annotations.symbols.check,
+    );
+    expect(annotationLabel({ ...note, kind: "symbol", symbol: "cross", text: null })).toBe(
+      strings.annotations.symbols.cross,
+    );
+    expect(annotationLabel({ ...note, kind: "symbol", symbol: "dot", text: null })).toBe(
+      strings.annotations.symbols.dot,
+    );
+    expect(annotationLabel({ ...note, kind: "symbol", text: null })).toBe(strings.annotations.kind.symbol);
     expect(annotationLabel({ ...note, kind: "rectangle", text: null })).toBe(strings.annotations.kind.rectangle);
     expect(annotationLabel({ ...note, kind: "ellipse", text: null })).toBe(strings.annotations.kind.ellipse);
     expect(annotationLabel({ ...note, kind: "line", text: null })).toBe(strings.annotations.kind.line);
