@@ -3909,6 +3909,7 @@ fn pages_after(
         | Edit::SetNoteText { page, .. }
         | Edit::AddInk { page, .. }
         | Edit::AddStamp { page, .. }
+        | Edit::AddSymbol { page, .. }
         | Edit::AddImageStamp { page, .. }
         | Edit::AddTextBox { page, .. }
         | Edit::SetTextBox { page, .. }
@@ -4121,6 +4122,7 @@ fn pages_after(
         | Edit::SetNoteText { .. }
         | Edit::AddInk { .. }
         | Edit::AddStamp { .. }
+        | Edit::AddSymbol { .. }
         | Edit::AddImageStamp { .. }
         | Edit::AddTextBox { .. }
         | Edit::SetTextBox { .. }
@@ -5388,7 +5390,7 @@ mod with_worker {
     use ipc_contract::types::{
         AnnotationId, AnnotationKind, CropMargins, FieldId, HighlightColor, HighlightMark,
         InkColor, InkWidth, Point, Quad, Rect, RequestId, Rgb, Rotation, Shape, StampImageId,
-        StampName, TextAlign, TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark,
+        StampName, SymbolKind, TextAlign, TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark,
         WatermarkContent, WatermarkPages, WatermarkPlace,
     };
 
@@ -9595,6 +9597,66 @@ mod with_worker {
     }
 
     #[test]
+    fn symbols_are_added_resized_removed_and_undone_like_stamps() {
+        let (documents, info, path) = open("symbols", 2);
+        let mut doc = info.doc;
+        let edit = |doc: &mut DocumentId, edit: Edit| {
+            *doc = opened_info(documents.apply_edit(&EditArgs { doc: *doc, edit }).unwrap()).doc;
+        };
+        let initial = Rect {
+            x0: 100.0,
+            y0: 100.0,
+            x1: 116.0,
+            y1: 116.0,
+        };
+        edit(
+            &mut doc,
+            Edit::AddSymbol {
+                page: 0,
+                rect: initial,
+                symbol: SymbolKind::Check,
+                color: InkColor::Blue,
+                author: None,
+            },
+        );
+        let [sym] = &documents.page_annotations(doc, 0).unwrap()[..] else {
+            panic!("one symbol");
+        };
+        assert_eq!(sym.kind, AnnotationKind::Symbol);
+        assert_eq!(sym.symbol, Some(SymbolKind::Check));
+        assert_eq!(sym.symbol_color, Some(InkColor::Blue));
+        let sym_id = sym.id;
+
+        let moved = Rect {
+            x0: 150.0,
+            y0: 150.0,
+            x1: 182.0,
+            y1: 182.0,
+        };
+        edit(
+            &mut doc,
+            Edit::SetAnnotationRect {
+                page: 0,
+                annotation: sym_id,
+                rect: moved,
+            },
+        );
+        let resized = &documents.page_annotations(doc, 0).unwrap()[0];
+        assert!((resized.rect.x0 - 150.0).abs() < 0.6 && (resized.rect.x1 - 182.0).abs() < 0.6);
+
+        // Undo resize -> back to 16x16; undo add -> empty.
+        doc = opened_info(documents.undo(doc, None).unwrap()).doc;
+        let back = &documents.page_annotations(doc, 0).unwrap()[0];
+        assert_eq!(back.id, sym_id);
+        assert!((back.rect.x1 - 116.0).abs() < 0.6);
+
+        doc = opened_info(documents.undo(doc, None).unwrap()).doc;
+        assert!(documents.page_annotations(doc, 0).unwrap().is_empty());
+
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
     fn polygons_polylines_and_cloudy_shapes_undo_redo_and_save() {
         let (documents, info, path) = open("shapes-undo-save", 1);
         let mut doc = info.doc;
@@ -9930,6 +9992,13 @@ mod with_worker {
                 page: 0,
                 rect,
                 stamp: StampName::Approved,
+                author: None,
+            },
+            Edit::AddSymbol {
+                page: 0,
+                rect,
+                symbol: SymbolKind::Check,
+                color: InkColor::Black,
                 author: None,
             },
             Edit::SetAnnotationRect {
