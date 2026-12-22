@@ -91,53 +91,51 @@ fn audit_written_pdf(bytes: &[u8], allow_keys: &[&str]) {
 }
 
 fn audit_object(obj: &PdfObject, allow_keys: &[&str], visited: &mut HashSet<i32>) {
-    if obj.is_indirect().unwrap_or(false) {
-        if let Ok(indir) = obj.as_indirect() {
-            if indir > 0 && !visited.insert(indir) {
-                return;
-            }
-        }
+    if obj.is_indirect().unwrap_or(false)
+        && let Ok(indir) = obj.as_indirect()
+        && indir > 0
+        && !visited.insert(indir)
+    {
+        return;
     }
     if obj.is_dict().unwrap_or(false) {
         let len = obj.dict_len().unwrap_or(0);
         for idx in 0..len {
-            if let Ok(Some(k)) = obj.get_dict_key(idx as i32) {
-                if let Ok(name) = k.as_name() {
-                    let key_str = String::from_utf8_lossy(&name);
-                    let forbidden = [
-                        "A",
-                        "AA",
-                        "JS",
-                        "JavaScript",
-                        "CO",
-                        "XFA",
-                        "NeedAppearances",
-                        "RV",
-                        "DS",
-                    ];
-                    if forbidden.contains(&key_str.as_ref())
-                        && !allow_keys.contains(&key_str.as_ref())
-                    {
-                        panic!("forbidden key /{key_str} found in written PDF");
-                    }
-                    if key_str == "FT" {
-                        if let Ok(Some(val)) = obj.get_dict_val(idx as i32) {
-                            if val.as_name().ok().as_deref() == Some(b"Sig") {
-                                assert!(
-                                    obj.get_dict("V").ok().flatten().is_none(),
-                                    "signature field must not have /V"
-                                );
-                                assert!(
-                                    obj.get_dict("Lock").ok().flatten().is_none(),
-                                    "signature field must not have /Lock"
-                                );
-                                assert!(
-                                    obj.get_dict("SV").ok().flatten().is_none(),
-                                    "signature field must not have /SV"
-                                );
-                            }
-                        }
-                    }
+            if let Ok(Some(k)) = obj.get_dict_key(idx as i32)
+                && let Ok(name) = k.as_name()
+            {
+                let key_str = String::from_utf8_lossy(&name);
+                let forbidden = [
+                    "A",
+                    "AA",
+                    "JS",
+                    "JavaScript",
+                    "CO",
+                    "XFA",
+                    "NeedAppearances",
+                    "RV",
+                    "DS",
+                ];
+                if forbidden.contains(&key_str.as_ref()) && !allow_keys.contains(&key_str.as_ref())
+                {
+                    panic!("forbidden key /{key_str} found in written PDF");
+                }
+                if key_str == "FT"
+                    && let Ok(Some(val)) = obj.get_dict_val(idx as i32)
+                    && val.as_name().ok().as_deref() == Some(b"Sig")
+                {
+                    assert!(
+                        obj.get_dict("V").ok().flatten().is_none(),
+                        "signature field must not have /V"
+                    );
+                    assert!(
+                        obj.get_dict("Lock").ok().flatten().is_none(),
+                        "signature field must not have /Lock"
+                    );
+                    assert!(
+                        obj.get_dict("SV").ok().flatten().is_none(),
+                        "signature field must not have /SV"
+                    );
                 }
             }
             if let Ok(Some(v)) = obj.get_dict_val(idx as i32) {
