@@ -15,7 +15,7 @@
 | 檔案或資料夾 | 內容 | 誰寫入 | 說明 |
 |---|---|---|---|
 | `recent.json` | 最近開啟的檔案的**完整路徑**（最多 20 筆）；「不記錄此檔案」的加鹽雜湊值 | 主行程 | [recent-files.md](recent-files.md) |
-| `settings.json` | 外觀、介面語言、顯示名稱（選填，預設空白）、是否記錄最近開啟的檔案、掃描頁的文字辨識（自動或手動、語言）、本機全文索引、朗讀語音與速度 | 主行程 | 本頁「設定」 |
+| `settings.json` | 外觀、介面語言、顯示名稱（選填，預設空白）、是否記錄最近開啟的檔案、掃描頁的文字辨識（自動或手動、語言）、本機全文索引、朗讀語音與速度、上次使用的這台電腦簽署憑證指紋（SHA-256，64 個小寫十六進位字元；選填，只存於主行程） | 主行程 | 本頁「設定」 |
 | `sensitive.json` | 在這台電腦上標記為機敏的檔案：文件識別碼與**檔名**（沒有路徑），最多 1,000 筆。標記本身寫在每個檔案裡，這份清單只給設定頁顯示 | 主行程 | [sensitive-files.md](sensitive-files.md) |
 | `tessdata\` | 使用者匯入的 OCR 語言資料（`<代碼>.traineddata`，每個最多 64 MiB，最多 20 個）。內附的 `eng`、`chi_tra` 不在這裡，在安裝資料夾的 `tessdata\` | 主行程 | [ocr.md](ocr.md) |
 | `fonts\` | 使用者匯入的自訂字型檔（`<雜湊值>.ttf` 或 `.ttc`，每個最多 64 MiB，最多 50 個）與其名稱索引 `metadata.json` | 主行程 | [text-boxes.md](text-boxes.md) |
@@ -44,9 +44,10 @@
 | `ocrLanguage` | `null` | 辨識用的語言代碼；`null` 表示 app 決定（繁體中文的資料，也認得英文與數字）。沒有安裝的語言當成 `null` |
 | `textIndex` | `false` | 本機全文索引（B3-21，ADR 0026）。`recordRecentFiles` 也開著時才有效；關閉時刪除整個索引 |
 | `authorName` | `""` | 註解與回覆的顯示名稱（B5-08，ADR 0035）。預設空白（不寫入作者）；最多 64 字元、單行，不含控制字元與隱藏格式字元，只有空白視同未填。填了之後新加的註解與回覆會由主行程寫入 `/T`（時間一律不寫） |
+| `lastSigningCertificate` | `null` | 上次以「這台電腦的憑證」簽署成功後記住的憑證 DER SHA-256 指紋（64 個小寫十六進位字元；B9-04、ADR 0020）。**不送給前端**（只透過 `StoreCertificate.lastUsed` 與 `has_last_signing_certificate` 的布林值反映），只存指紋、不存主旨、簽發者、到期日或密碼；讀入時不是 64 個小寫十六進位字元就當成 `null`，不影響其他設定。憑證檔（`.pfx`／`.p12`）與密碼一律不記；可於設定頁「忘記上次用的憑證」清除 |
 
 - 啟動時就讀取，因為視窗一開始就需要外觀。
-- 前端送回**完整的一組設定**（`Settings`，`deny_unknown_fields`；`ocrLanguage` 要像語言代碼，`authorName` 過長度與字元檢查）。有新項目之前寫的檔案沒有 `ocrAuto`、`ocrLanguage`、`textIndex` 或 `authorName`，用預設值。
+- 前端送回**完整的一組設定**（`Settings`，`deny_unknown_fields`；`ocrLanguage` 要像語言代碼，`authorName` 過長度與字元檢查）。`lastSigningCertificate` 不在 `Settings` 內：前端呼叫 `set_settings` 時會保留主行程已記住的指紋，只能透過 `forget_signing_certificate` 清除。有新項目之前寫的檔案沒有 `ocrAuto`、`ocrLanguage`、`textIndex`、`authorName` 或 `lastSigningCertificate`，用預設值。
 - 變更立即套用；檔案寫不進去時仍然套用，畫面說明「重新啟動後會回到之前的設定」。
 - 所有分頁共用同一組設定（前端的 `SettingsProvider`）。
 
@@ -61,5 +62,5 @@ WebView2 在 `EBWebView\` 保存它自己的資料（快取等）。
 
 - 設定頁可以清除最近開啟的檔案，以及「不記錄此檔案」的選擇；機敏文件的清單可以逐筆移除（檔案的標記不變，見 [sensitive-files.md](sensitive-files.md)）。清除最近開啟的檔案（或關閉記錄）時，一併刪除目前沒有分頁使用的復原日誌與整個本機全文索引。
 - 本機全文索引可以在設定頁單獨清除；先刪金鑰，刪不掉的檔案沒有金鑰也讀不出來（[text-index.md](text-index.md)）。
-- 簽名圖片可以在簽名對話框逐個刪除，或在設定頁「全部刪除」清空整個目錄（[signature-images.md](signature-images.md)）。
+- 簽名圖片可以在簽名對話框逐個刪除，或在設定頁「全部刪除」清空整個目錄（[signature-images.md](signature-images.md)）；上次記住的簽署憑證指紋可以在設定頁按「忘記上次用的憑證」清除（[signing.md](signing.md)）。
 - 關閉 app 後，可以直接刪除整個資料夾：下次啟動時一切回到預設值。
