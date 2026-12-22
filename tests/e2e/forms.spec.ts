@@ -2,7 +2,7 @@
 // the document saved as a copy; the copy opens again with the values. A field with scripts says
 // that they do not run. Flattening turns the fields into page content, which is saved as another
 // file, and the values are still on its page.
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -215,6 +215,66 @@ test("flattening turns the fields into page content, saved as another file (B2-0
     await input.fill("Flattened Name");
     await input.press("Enter");
     await expect(reopened.locator("[data-highlights] polygon")).not.toHaveCount(0);
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("fills two fields and exports form data as XFDF without private data (B9-05)", async ({ launch }) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-form-export-"));
+  try {
+    const file = path.join(folder, "form.pdf");
+    copyFileSync(corpus("benign/form-fields.pdf"), file);
+    const page = await launch(file);
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+
+    await box(page, "Your name").fill("林 小明");
+    await box(page, "Your name").press("Enter");
+    await expect(unsaved(page, "form\\.pdf")).toBeVisible();
+    await box(page, "Country").selectOption("JP");
+    await expect(box(page, "Country")).toHaveValue("JP");
+
+    const xfdfFile = path.join(folder, "exported.xfdf");
+    const dialogReport = answerFileDialog(page, { path: xfdfFile });
+
+    await page.getByRole("button", { name: strings.toolbar.more }).click();
+    await page.getByRole("menuitem", { name: new RegExp(t.exportData.replace("…", "")) }).click();
+
+    await dialogReport;
+    await expect(page.getByRole("contentinfo")).toContainText(t.exportDone(9));
+    expect(existsSync(xfdfFile)).toBe(true);
+
+    const xml = readFileSync(xfdfFile, "utf8");
+    const parsed = await page.evaluate((content) => {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(content, "application/xml");
+      const errorNode = doc.querySelector("parsererror");
+      if (errorNode) return { error: errorNode.textContent };
+      const root = doc.documentElement;
+      const f = root.querySelector("f");
+      const values: Record<string, string> = {};
+      for (const field of Array.from(root.querySelectorAll("fields > field"))) {
+        const name = field.getAttribute("name");
+        const val = field.querySelector(":scope > value")?.textContent ?? "";
+        if (name) values[name] = val;
+      }
+      return {
+        rootTag: root.tagName,
+        xmlns: root.getAttribute("xmlns"),
+        href: f?.getAttribute("href"),
+        values,
+      };
+    }, xml);
+
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.rootTag).toBe("xfdf");
+    expect(parsed.xmlns).toBe("http://ns.adobe.com/xfdf/");
+    expect(parsed.href).toBe("form.pdf");
+    expect(parsed.values?.name).toBe("林 小明");
+    expect(parsed.values?.country).toBe("JP");
+    expect(xml).not.toContain("<ids");
+    expect(xml).not.toContain(folder);
+    expect(readdirSync(folder).sort()).toEqual(["exported.xfdf", "form.pdf"]);
   } finally {
     rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

@@ -393,6 +393,12 @@ export const strings = {
       confirm: "清除表單",
       cancel: "取消",
     },
+    exportData: "匯出表單資料…",
+    exportDone: (count: number) => `已匯出 ${count} 個表單欄位。`,
+    exportTruncated: "（欄位太多或內容過長，其餘未匯出）",
+    exportEmpty: "這份文件沒有可以匯出的表單欄位。",
+    exportNoFields: "沒有可匯出的欄位",
+    exportFailed: "無法匯出表單資料，請再試一次。",
   },
   /** Highlighter marks and notes (B2-07). */
   annotations: {
@@ -2371,6 +2377,15 @@ export const strings = {
       ],
       flatten: ["扁平化表單", "壓平表單", "flatten form"],
       resetForm: ["清除表單", "重設表單", "清空表單", "clear form", "reset form"],
+      exportFormData: [
+        "匯出表單資料",
+        "匯出表單",
+        "FDF",
+        "XFDF",
+        "XML",
+        "CSV",
+        "export form data",
+      ],
       insertFileAfterCurrent: ["合併", "合併檔案", "插入頁面", "insert pages", "merge"],
       insertScanAfterCurrent: ["掃描", "掃描器", "從掃描器插入頁面", "插入掃描", "WIA", "scan", "scanner", "insert from scanner"],
       replaceCurrentPage: ["取代", "取代頁面", "替換", "replace pages"],

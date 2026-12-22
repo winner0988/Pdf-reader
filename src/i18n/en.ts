@@ -392,6 +392,13 @@ export const strings: Strings = {
       confirm: "Clear Form",
       cancel: "Cancel",
     },
+    exportData: "Export form data…",
+    exportDone: (count: number) =>
+      count === 1 ? "Exported 1 form field." : `Exported ${count} form fields.`,
+    exportTruncated: " (too many fields or values too long; remaining omitted)",
+    exportEmpty: "This document has no exportable form fields.",
+    exportNoFields: "No exportable fields",
+    exportFailed: "Could not export form data. Please try again.",
   },
   annotations: {
     highlight: "Highlight",
@@ -2351,6 +2358,7 @@ export const strings: Strings = {
       ],
       flatten: ["flatten form", "flatten fields"],
       resetForm: ["clear form", "reset form", "reset fields", "clear fields"],
+      exportFormData: ["export form data", "export form", "fdf", "xfdf", "xml", "csv"],
       insertFileAfterCurrent: ["insert pages", "merge", "append file"],
       insertScanAfterCurrent: ["scan", "scanner", "insert from scanner", "insert scanned pages", "wia"],
       replaceCurrentPage: ["replace pages", "replace page"],
