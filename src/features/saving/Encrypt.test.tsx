@@ -195,6 +195,7 @@ describe("encrypting a copy (B2-15)", () => {
           },
         ],
         truncated: false,
+        hasDocMdp: false,
       },
     };
     const { user } = renderShell(api, false, signatures);
