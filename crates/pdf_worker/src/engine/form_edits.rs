@@ -192,15 +192,16 @@ impl PdfDocument {
             .get_dict("Fields")?
             .ok_or(EngineError::InvalidEdit("missing AcroForm /Fields"))?;
 
-        let page_ref = self
-            .doc
-            .find_page(i32::try_from(page_index).map_err(|_| EngineError::PageOutOfRange(page_index))?)?;
+        let page_ref = self.doc.find_page(
+            i32::try_from(page_index).map_err(|_| EngineError::PageOutOfRange(page_index))?,
+        )?;
 
         let mut annot = page.create_annotation(PdfAnnotationType::Widget)?;
         let widget_xref = annot.xref()?;
-        let widget_id = FieldId(u32::try_from(widget_xref).map_err(|_| {
-            EngineError::InvalidEdit("unexpected negative widget object number")
-        })?);
+        let widget_id =
+            FieldId(u32::try_from(widget_xref).map_err(|_| {
+                EngineError::InvalidEdit("unexpected negative widget object number")
+            })?);
         let mut widget_obj = annot.object();
         if widget_obj.get_dict("P")?.is_none() {
             widget_obj.dict_put("P", page_ref)?;
@@ -320,10 +321,7 @@ impl PdfDocument {
                             .ok_or(EngineError::InvalidEdit("radio group disappeared"))?;
                         p.dict_put("V", PdfObject::new_name(export)?)?;
                         p.dict_put("DV", PdfObject::new_name(export)?)?;
-                        let w = self
-                            .doc
-                            .xref_object(widget_xref)?
-                            .ok_or(EngineError::InvalidEdit("widget disappeared"))?;
+                        let w = self.doc.new_indirect(widget_xref, 0)?;
                         set_button_state(&w, export)?;
                     }
                 } else {
@@ -961,9 +959,9 @@ impl PdfDocument {
         let deleted_on_state = on_state(&widget_obj)?;
 
         // 1. Remove widget from its page's `/Annots`.
-        let mut page_obj = self
-            .doc
-            .find_page(i32::try_from(page_index).map_err(|_| EngineError::PageOutOfRange(page_index))?)?;
+        let mut page_obj = self.doc.find_page(
+            i32::try_from(page_index).map_err(|_| EngineError::PageOutOfRange(page_index))?,
+        )?;
         if let Some(mut annots) = page_obj.get_dict("Annots")?
             && annots.is_array()?
         {
@@ -1058,7 +1056,11 @@ impl PdfDocument {
     /// - Absent -> do not write `/Tabs`.
     /// - `/R` or `/C` -> delete `/Tabs` (do not write PDF 2.0 `/A` or `/W`).
     /// - `/S` (or any other value) -> leave unchanged.
-    pub fn set_tab_order(&mut self, page_index: u32, fields: &[FieldId]) -> Result<(), EngineError> {
+    pub fn set_tab_order(
+        &mut self,
+        page_index: u32,
+        fields: &[FieldId],
+    ) -> Result<(), EngineError> {
         self.ensure_form_editable()?;
         if fields.is_empty() || fields.len() > MAX_FIELDS_PER_PAGE as usize {
             return Err(EngineError::InvalidEdit("invalid tab order field list"));
@@ -1075,9 +1077,9 @@ impl PdfDocument {
         if page_index >= page_count {
             return Err(EngineError::PageOutOfRange(page_index));
         }
-        let mut page_obj = self
-            .doc
-            .find_page(i32::try_from(page_index).map_err(|_| EngineError::PageOutOfRange(page_index))?)?;
+        let mut page_obj = self.doc.find_page(
+            i32::try_from(page_index).map_err(|_| EngineError::PageOutOfRange(page_index))?,
+        )?;
         let Some(mut annots) = page_obj.get_dict("Annots")? else {
             return Err(EngineError::InvalidEdit("page has no annotations"));
         };
@@ -1159,9 +1161,7 @@ impl PdfDocument {
                 && !fields.is_null()?
                 && !fields.is_array()?
             {
-                return Err(EngineError::InvalidEdit(
-                    "AcroForm /Fields is not an array",
-                ));
+                return Err(EngineError::InvalidEdit("AcroForm /Fields is not an array"));
             }
         }
         Ok(())
@@ -1184,13 +1184,16 @@ impl PdfDocument {
     fn resolve_existing_radio_group(&self, group_id: FieldId) -> Result<i32, EngineError> {
         let raw_xref = i32::try_from(group_id.0)
             .map_err(|_| EngineError::InvalidEdit("no such radio group"))?;
-        let obj = self
+        let resolved = self
             .doc
             .xref_object(raw_xref)?
             .ok_or(EngineError::InvalidEdit("no such radio group"))?;
-        if !obj.is_dict()? {
+        if !resolved.is_dict()? {
             return Err(EngineError::InvalidEdit("no such radio group"));
         }
+        // Keep an indirect reference so `resolve_field_head_strict` knows `raw_xref` and
+        // `try_clone()` never detaches a copy from the document's xref table.
+        let obj = self.doc.new_indirect(raw_xref, 0)?;
         let (head, head_xref, _) = resolve_field_head_strict(&obj)?;
         if head_xref <= 0 {
             return Err(EngineError::InvalidEdit("radio group must be indirect"));
@@ -1198,13 +1201,17 @@ impl PdfDocument {
         let is_btn = read_inheritable_name(&head, "FT")?.as_deref() == Some(b"Btn");
         let ff = read_inheritable_int(&head, "Ff")?.unwrap_or(0);
         if !is_btn || (ff & FF_RADIO == 0) || (ff & FF_PUSH_BUTTON != 0) {
-            return Err(EngineError::InvalidEdit("target field is not a radio group"));
+            return Err(EngineError::InvalidEdit(
+                "target field is not a radio group",
+            ));
         }
         let Some(kids) = head.get_dict("Kids")? else {
             return Err(EngineError::InvalidEdit("radio group has no /Kids array"));
         };
         if !kids.is_array()? {
-            return Err(EngineError::InvalidEdit("radio group /Kids is not an array"));
+            return Err(EngineError::InvalidEdit(
+                "radio group /Kids is not an array",
+            ));
         }
         if kids.len()? >= MAX_FIELDS_PER_PAGE as usize {
             return Err(EngineError::InvalidEdit(
@@ -1229,12 +1236,17 @@ impl PdfDocument {
         if wanted <= 0 {
             return Err(EngineError::InvalidEdit("no such form field"));
         }
-        let Some(obj) = self.doc.xref_object(wanted)? else {
+        let Some(resolved) = self.doc.xref_object(wanted)? else {
             return Err(EngineError::InvalidEdit("no such form field"));
         };
-        if !is_widget_dict(&obj)? {
-            return Err(EngineError::InvalidEdit("object is not a form field widget"));
+        if !is_widget_dict(&resolved)? {
+            return Err(EngineError::InvalidEdit(
+                "object is not a form field widget",
+            ));
         }
+        // Return an indirect reference so `try_clone()` and `resolve_field_head_strict` always
+        // reference and mutate the real xref object in `self.doc` (never a detached dict copy).
+        let obj = self.doc.new_indirect(wanted, 0)?;
 
         let page_count = self.page_count()?;
         // Fast path: check the page referenced by `/P` first.
@@ -1296,10 +1308,7 @@ impl PdfDocument {
 
     fn read_widget_value(&self, page_index: u32, xref: i32) -> Result<String, EngineError> {
         let page = self.pdf_page(page_index)?;
-        let Some(widget) = page
-            .widgets()
-            .find(|w| w.xref().is_ok_and(|x| x == xref))
-        else {
+        let Some(widget) = page.widgets().find(|w| w.xref().is_ok_and(|x| x == xref)) else {
             return Ok(String::new());
         };
         Ok(widget.value()?.unwrap_or_default())
@@ -1311,9 +1320,7 @@ impl PdfDocument {
         xref: i32,
     ) -> Result<(FieldFont, f32, Rgb), EngineError> {
         let page = self.pdf_page(page_index)?;
-        if let Some(widget) = page
-            .widgets()
-            .find(|w| w.xref().is_ok_and(|x| x == xref))
+        if let Some(widget) = page.widgets().find(|w| w.xref().is_ok_and(|x| x == xref))
             && let Ok(Some(da)) = widget.annotation().default_appearance()
         {
             let font = match da.font_name.as_str() {
@@ -1321,13 +1328,12 @@ impl PdfDocument {
                 "Cour" | "Courier" => FieldFont::Courier,
                 _ => FieldFont::Helvetica,
             };
-            let size = if da.size.is_finite()
-                && (da.size == 0.0 || (4.0..=144.0).contains(&da.size))
-            {
-                da.size
-            } else {
-                12.0
-            };
+            let size =
+                if da.size.is_finite() && (da.size == 0.0 || (4.0..=144.0).contains(&da.size)) {
+                    da.size
+                } else {
+                    12.0
+                };
             let color = match da.color {
                 Some(AnnotationColor::Gray(g)) => {
                     let b = float_to_u8(g);
@@ -1363,10 +1369,16 @@ impl PdfDocument {
         value: &str,
     ) -> Result<(), EngineError> {
         let page = self.pdf_page(page_index)?;
-        let Some(mut widget) = page
-            .widgets()
-            .find(|w| w.xref().is_ok_and(|x| x == xref))
-        else {
+        let Some(widget) = page.widgets().find(|w| w.xref().is_ok_and(|x| x == xref)) else {
+            return Err(EngineError::InvalidEdit("no such form field on the page"));
+        };
+        // Reloading the page resets MuPDF's in-memory `annot->changed` flag; touch `/F` with its
+        // current value so `widget.update()` synthesizes `/AP /N` unconditionally.
+        let mut annot = widget.into_annotation();
+        let flags = annot.flags()?;
+        annot.set_flags(flags)?;
+        drop(annot);
+        let Some(mut widget) = page.widgets().find(|w| w.xref().is_ok_and(|x| x == xref)) else {
             return Err(EngineError::InvalidEdit("no such form field on the page"));
         };
         self.update_text_or_choice_appearance(&mut widget, value)
@@ -1383,15 +1395,15 @@ impl PdfDocument {
         final_as: &str,
     ) -> Result<(), EngineError> {
         let page = self.pdf_page(page_index)?;
-        let Some(mut widget) = page
-            .widgets()
-            .find(|w| w.xref().is_ok_and(|x| x == xref))
-        else {
+        let Some(widget) = page.widgets().find(|w| w.xref().is_ok_and(|x| x == xref)) else {
             return Err(EngineError::InvalidEdit("no such form field on the page"));
         };
-        let mut obj = widget.annotation().object();
+        let mut annot = widget.into_annotation();
+        let mut obj = annot.object();
         obj.dict_put("AS", PdfObject::new_name(on_state_name)?)?;
-        widget.update()?;
+        let flags = annot.flags()?;
+        annot.set_flags(flags)?;
+        annot.update()?;
         strip_zapf_dingbats_encoding(&self.doc, &obj)?;
         obj.dict_put("AS", PdfObject::new_name(final_as)?)?;
         Ok(())
@@ -1431,9 +1443,7 @@ fn collect_existing_full_names(
         return Ok(out);
     }
     if !fields.is_array()? {
-        return Err(EngineError::InvalidEdit(
-            "AcroForm /Fields is not an array",
-        ));
+        return Err(EngineError::InvalidEdit("AcroForm /Fields is not an array"));
     }
 
     let mut budget = MAX_GROUP_WIDGETS;
@@ -1530,9 +1540,7 @@ fn ensure_acroform(
     match acroform.get_dict("Fields")? {
         Some(f) if !f.is_null()? => {
             if !f.is_array()? {
-                return Err(EngineError::InvalidEdit(
-                    "AcroForm /Fields is not an array",
-                ));
+                return Err(EngineError::InvalidEdit("AcroForm /Fields is not an array"));
             }
         }
         _ => {
@@ -2055,10 +2063,22 @@ fn read_pdf_rect_size(widget_obj: &PdfObject) -> Result<(f32, f32), EngineError>
     if !rect.is_array()? || rect.len()? < 4 {
         return Ok((0.0, 0.0));
     }
-    let x0 = rect.get_array(0)?.and_then(|v| v.as_float().ok()).unwrap_or(0.0);
-    let y0 = rect.get_array(1)?.and_then(|v| v.as_float().ok()).unwrap_or(0.0);
-    let x1 = rect.get_array(2)?.and_then(|v| v.as_float().ok()).unwrap_or(0.0);
-    let y1 = rect.get_array(3)?.and_then(|v| v.as_float().ok()).unwrap_or(0.0);
+    let x0 = rect
+        .get_array(0)?
+        .and_then(|v| v.as_float().ok())
+        .unwrap_or(0.0);
+    let y0 = rect
+        .get_array(1)?
+        .and_then(|v| v.as_float().ok())
+        .unwrap_or(0.0);
+    let x1 = rect
+        .get_array(2)?
+        .and_then(|v| v.as_float().ok())
+        .unwrap_or(0.0);
+    let y1 = rect
+        .get_array(3)?
+        .and_then(|v| v.as_float().ok())
+        .unwrap_or(0.0);
     let w = (x1 - x0).abs();
     let h = (y1 - y0).abs();
     if !w.is_finite() || !h.is_finite() {
@@ -2077,8 +2097,13 @@ fn check_rect_in_page(page: &mupdf::pdf::PdfPage, rect: Rect) -> Result<(), Engi
     Ok(())
 }
 
-fn count_page_widgets(doc: &mupdf::pdf::PdfDocument, page_index: u32) -> Result<usize, EngineError> {
-    let page_obj = doc.find_page(i32::try_from(page_index).map_err(|_| EngineError::PageOutOfRange(page_index))?)?;
+fn count_page_widgets(
+    doc: &mupdf::pdf::PdfDocument,
+    page_index: u32,
+) -> Result<usize, EngineError> {
+    let page_obj = doc.find_page(
+        i32::try_from(page_index).map_err(|_| EngineError::PageOutOfRange(page_index))?,
+    )?;
     let Some(annots) = page_obj.get_dict("Annots")? else {
         return Ok(0);
     };
@@ -2135,9 +2160,7 @@ fn has_normal_appearance(widget_obj: &PdfObject) -> Result<bool, EngineError> {
 
 /// Strictly resolves the field head (first ancestor with `/T`) and ancestor `/T` prefix,
 /// rejecting any `/Parent` cycle or depth overflow.
-fn resolve_field_head_strict(
-    start: &PdfObject,
-) -> Result<(PdfObject, i32, String), EngineError> {
+fn resolve_field_head_strict(start: &PdfObject) -> Result<(PdfObject, i32, String), EngineError> {
     let mut visited = HashSet::new();
     let mut chain: Vec<(PdfObject, i32, Option<String>)> = Vec::new();
     let mut node = start.try_clone()?;
@@ -2167,10 +2190,7 @@ fn resolve_field_head_strict(
         }
     }
 
-    let head_idx = chain
-        .iter()
-        .position(|(_, _, t)| t.is_some())
-        .unwrap_or(0);
+    let head_idx = chain.iter().position(|(_, _, t)| t.is_some()).unwrap_or(0);
     let (head_obj, head_xref, _) = &chain[head_idx];
     let prefix_parts: Vec<&str> = chain[head_idx + 1..]
         .iter()
@@ -2181,7 +2201,10 @@ fn resolve_field_head_strict(
 }
 
 /// Collects all widget xrefs beneath `head` (cycle-safe, bounded).
-fn collect_head_widget_xrefs(head: &PdfObject, fallback_xref: i32) -> Result<Vec<i32>, EngineError> {
+fn collect_head_widget_xrefs(
+    head: &PdfObject,
+    fallback_xref: i32,
+) -> Result<Vec<i32>, EngineError> {
     let mut out = Vec::new();
     let mut visited = HashSet::new();
     let mut budget = MAX_GROUP_WIDGETS;
@@ -2238,7 +2261,9 @@ fn classify_editable_kind(widget_obj: &PdfObject) -> Result<EditableKind, Engine
         b"Tx" => Ok(EditableKind::Text),
         b"Btn" => {
             if ff & FF_PUSH_BUTTON != 0 {
-                Err(EngineError::InvalidEdit("push button fields cannot be edited"))
+                Err(EngineError::InvalidEdit(
+                    "push button fields cannot be edited",
+                ))
             } else if ff & FF_RADIO != 0 {
                 Ok(EditableKind::Radio)
             } else {

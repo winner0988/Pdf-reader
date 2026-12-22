@@ -25,18 +25,17 @@ use crate::types::{
     FieldOption, FieldPropertiesPatch, FindPersonalDataQuery, FindingKind, FontImport, FontInfo,
     FormField, IndexSearchArgs, IndexSearchEvent, IndexSnippet, IpcError, LayerEntry,
     LayerEntryKind, LayersResult, LineEnds, LinkTarget, NewFieldKind, NewFieldProperties,
-    NewLinkTarget,
-    OcrLanguages, OcrProgress, OpenEvent, OutlineItem, OutlineResult, PageAnnotation, PageLink,
-    PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize,
-    PageText, Password, PdfDate, PersonalDataMatch, PersonalDataMatches, Point,
-    PrepareSignatureStampArgs, PrepareTextBoxArgs, Quad, RasterRegion, RecentFile, Rect,
-    RedactionSummary, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, Restrictions, Rotation,
-    SanitizeArgs, SanitizeOptions, SanitizeReport, SanitizeResult, SaveAttachmentResult,
-    SearchArgs, SearchHit, SearchableCopyArgs, SecurityReport, SensitiveArgs, SensitiveFile,
-    Settings, Shape, SignArgs, SignatureImageArgs, SignatureInfo, SignatureReport, SignatureStatus,
-    SigningFileKey, SigningKey, SpeakArgs, TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine,
-    ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockSourceArgs, Watermark, WatermarkContent,
-    WatermarkPages,
+    NewLinkTarget, OcrLanguages, OcrProgress, OpenEvent, OutlineItem, OutlineResult,
+    PageAnnotation, PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs,
+    PageNumberFormat, PageSize, PageText, Password, PdfDate, PersonalDataMatch,
+    PersonalDataMatches, Point, PrepareSignatureStampArgs, PrepareTextBoxArgs, Quad, RasterRegion,
+    RecentFile, Rect, RedactionSummary, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs,
+    Restrictions, Rotation, SanitizeArgs, SanitizeOptions, SanitizeReport, SanitizeResult,
+    SaveAttachmentResult, SearchArgs, SearchHit, SearchableCopyArgs, SecurityReport, SensitiveArgs,
+    SensitiveFile, Settings, Shape, SignArgs, SignatureImageArgs, SignatureInfo, SignatureReport,
+    SignatureStatus, SigningFileKey, SigningKey, SpeakArgs, TextBoxInfo, TextBoxStyle,
+    TextDiffItem, TextLine, ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockSourceArgs, Watermark,
+    WatermarkContent, WatermarkPages,
 };
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedTextStyle,
@@ -10863,7 +10862,11 @@ mod tests {
                 border_style: FieldBorderStyle::Dashed,
                 font: FieldFont::Times,
                 font_size: 0.0,
-                text_color: Rgb { r: 10, g: 20, b: 30 },
+                text_color: Rgb {
+                    r: 10,
+                    g: 20,
+                    b: 30,
+                },
                 default_value: Some("王小明".to_owned()),
                 max_len: Some(10),
                 comb: true,
@@ -10923,7 +10926,13 @@ mod tests {
 
         // Invalid cases
         // 1. Name with '.' or control char or too long
-        for bad_name in ["a.b", "bad\x07name", "line\nbreak", "   ", &*"a".repeat(MAX_FIELD_NAME_BYTES as usize + 1)] {
+        for bad_name in [
+            "a.b",
+            "bad\x07name",
+            "line\nbreak",
+            "   ",
+            &*"a".repeat(MAX_FIELD_NAME_BYTES as usize + 1),
+        ] {
             let e = Edit::AddField {
                 page: 0,
                 field_kind: NewFieldKind::Text,
