@@ -195,6 +195,7 @@ pub fn bindings() -> String {
         SignatureStatus,
         UnverifiableReason,
         Certification,
+        CertifyRefusal,
         SignCheck,
         PageCorner,
         SignaturePlace,

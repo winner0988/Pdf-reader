@@ -2791,6 +2791,9 @@ pub struct SignatureReport {
     pub signatures: Vec<SignatureInfo>,
     /// The document has more signature fields than were looked at (`MAX_SIGNATURES`).
     pub truncated: bool,
+    /// The document's Catalog has `/Perms /DocMDP`, even when no form field points to it (B9-03).
+    #[serde(default)]
+    pub has_doc_mdp: bool,
 }
 
 /// What verifying one signature of an open document found (B2-14, ADR 0014). It is checked
@@ -2848,7 +2851,7 @@ pub enum UnverifiableReason {
     NotAvailable,
 }
 
-/// What a certifying signature allows to be changed after it (DocMDP, B2-14).
+/// What a certifying signature allows to be changed after it (DocMDP, B2-14, B9-03).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum Certification {
@@ -2860,13 +2863,41 @@ pub enum Certification {
     FillFormsAndAnnotate,
 }
 
-/// Whether the document shown can be signed (B3-06, ADR 0020, docs/architecture/signing.md):
-/// asked when the dialog opens. The first reason it cannot be, or that it can.
+impl Certification {
+    /// The DocMDP `/TransformParams /P` integer (ISO 32000-2 §12.8.2.2): 1, 2 or 3.
+    pub const fn pdf_permission(self) -> u8 {
+        match self {
+            Self::NoChanges => 1,
+            Self::FillForms => 2,
+            Self::FillFormsAndAnnotate => 3,
+        }
+    }
+}
+
+/// Why a document that can be signed cannot be certified (DocMDP, B9-03, ISO 32000-2 §12.8.2.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+pub enum CertifyRefusal {
+    /// The document already has at least one signed signature field (`/V`): a certifying signature
+    /// must be the first signature in the document.
+    AlreadySigned,
+    /// The document's Catalog already has `/Perms /DocMDP`: the document is already certified.
+    AlreadyCertified,
+}
+
+/// Whether the document shown can be signed (B3-06, B9-03, ADR 0020, docs/architecture/signing.md):
+/// asked when the dialog opens. The first reason it cannot be, or that it can (with whether it
+/// can also be certified).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SignCheck {
-    /// It can be: the signed copy is a file of its own.
-    Ready,
+    /// It can be: the signed copy is a file of its own. `cannot_certify` is `None` when the
+    /// document can also be certified (no signed fields and no `/Perms /DocMDP`), or explains why
+    /// the "certify document" option is disabled.
+    #[serde(rename_all = "camelCase")]
+    Ready {
+        cannot_certify: Option<CertifyRefusal>,
+    },
     /// The document is encrypted: not signed in this version.
     Encrypted,
     /// The document has changes not saved yet, or an earlier run left some (B2-13): what is
@@ -2972,7 +3003,7 @@ pub struct SigningStoreKey {
     pub certificate: u32,
 }
 
-/// Arguments of `sign_document` (B3-06, ADR 0020).
+/// Arguments of `sign_document` (B3-06, B9-03, ADR 0020).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SignArgs {
@@ -2984,6 +3015,10 @@ pub struct SignArgs {
     pub reason: Option<String>,
     /// The computer's time zone, in minutes east of UTC, for the time the signature gives.
     pub utc_offset_minutes: i16,
+    /// Certify the document with this DocMDP permission level (`/P` 1, 2 or 3; B9-03,
+    /// ISO 32000-2 §12.8.2.2); none: an ordinary approval signature.
+    #[serde(default)]
+    pub certify: Option<Certification>,
 }
 
 /// What `sign_document` did (B3-06): the name of the signed copy, which opens in a tab of its own.

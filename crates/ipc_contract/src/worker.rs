@@ -11,7 +11,8 @@ use zeroize::Zeroize;
 use crate::PROTOCOL_VERSION;
 use crate::types::{
     AccessibilityReport, AnnotationId, AnnotationImportId, AnnotationSummary, AttachmentId,
-    AttachmentSource, BatesMark, BookmarkId, CalloutLine, CreateKind, CropMargins, DocumentFonts,
+    AttachmentSource, BatesMark, BookmarkId, CalloutLine, Certification, CreateKind, CropMargins,
+    DocumentFonts,
     DocumentId, DocumentPermissions, Edit, ErrorCode, FieldId, FindPersonalDataQuery, FontRefusal,
     FormField, HeaderFooterMarks, HighlightColor, HighlightMark, ImageQuality, InkColor, InkWidth,
     LayersResult, LinkId, MergeSourceId, NewLinkTarget, OutlineResult, PageAnnotation, PageCorner,
@@ -462,7 +463,7 @@ mod hex_when_text {
     }
 }
 
-/// What a signed copy says of its signature, besides the room for it (B3-06, ADR 0020).
+/// What a signed copy says of its signature, besides the room for it (B3-06, B9-03, ADR 0020).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewSignature {
     /// Who signs, as their certificate names them (its common name): `/Name`.
@@ -473,6 +474,9 @@ pub struct NewSignature {
     pub time: SigningTime,
     /// A box on a page that shows the signature; none: it is seen on no page.
     pub visible: Option<VisibleSignature>,
+    /// Certify the document with this DocMDP level (`/Perms /DocMDP` and `/Reference`,
+    /// B9-03, ISO 32000-2 §12.8.2.2); none: an ordinary approval signature.
+    pub certify: Option<Certification>,
 }
 
 /// A time on the computer's clock, in its time zone (B3-06): what a signature's `/M` says.
@@ -3512,6 +3516,7 @@ mod tests {
                     lines: vec!["Jane Doe".to_owned()],
                     picture: Some(secret),
                 }),
+                certify: Some(Certification::FillForms),
             },
         };
         let debug = format!("{request:?}");
@@ -3525,6 +3530,42 @@ mod tests {
             postcard::from_bytes::<WorkerRequest>(&bytes).unwrap(),
             request
         );
+    }
+
+    #[test]
+    fn prepare_signature_certify_levels_round_trip() {
+        for certify in [
+            None,
+            Some(Certification::NoChanges),
+            Some(Certification::FillForms),
+            Some(Certification::FillFormsAndAnnotate),
+        ] {
+            let request = WorkerRequest::PrepareSignature {
+                request: RequestId(10),
+                doc: DocumentId(4),
+                file: FileHandle(0x124),
+                signature: NewSignature {
+                    signer: "Jane Doe".to_owned(),
+                    reason: None,
+                    time: SigningTime {
+                        year: 2026,
+                        month: 12,
+                        day: 22,
+                        hour: 12,
+                        minute: 0,
+                        second: 0,
+                        utc_offset_minutes: 480,
+                    },
+                    visible: None,
+                    certify,
+                },
+            };
+            let bytes = postcard::to_stdvec(&request).unwrap();
+            assert_eq!(
+                postcard::from_bytes::<WorkerRequest>(&bytes).unwrap(),
+                request
+            );
+        }
     }
 
     #[test]
