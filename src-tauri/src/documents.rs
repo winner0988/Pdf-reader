@@ -1491,24 +1491,43 @@ impl Documents {
         })
     }
 
-    /// Whether `doc` can be signed (B3-06, ADR 0020): asked when the dialog opens. The first
-    /// reason it cannot be, or that it can. A certifying signature that allows no change is
-    /// found by the worker's check of the signatures (B2-14).
+    /// Whether `doc` can be signed (B3-06, B9-02, ADR 0020): asked when the dialog opens. The
+    /// first reason it cannot be, or that it can, together with any empty signature fields
+    /// already in the document. A certifying signature that allows no change is found by the
+    /// worker's check of the signatures (B2-14).
     pub fn sign_check(&self, doc: DocumentId) -> Result<SignCheck, IpcError> {
-        let check = self.with_document(doc, |document| Ok(sign_check_of(document)))?;
-        if check != SignCheck::Ready {
-            return Ok(check);
+        if let Some(refusal) = self.with_document(doc, |document| Ok(sign_block_of(document)))? {
+            return Ok(refusal);
         }
         let certified = self
             .signatures(doc)?
             .signatures
             .iter()
             .any(|signature| signature.certification == Some(Certification::NoChanges));
-        Ok(if certified {
-            SignCheck::Certified
-        } else {
-            SignCheck::Ready
-        })
+        if certified {
+            return Ok(SignCheck::Certified);
+        }
+        let fields = self.with_document(doc, |document| {
+            let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+            let worker_doc = live_worker(document)?;
+            let response = document
+                .host
+                .request(|request| WorkerRequest::ListEmptySignatureFields {
+                    request,
+                    doc: worker_doc,
+                })
+                .map_err(|error| lost_on(document, &error))?;
+            let WorkerResponse::EmptySignatureFields { fields, .. } = response else {
+                return Err(unexpected_on(document, "ListEmptySignatureFields"));
+            };
+            for field in &fields {
+                if check_page_index(field.page_index, page_count).is_err() {
+                    return Err(unexpected_on(document, "ListEmptySignatureFields"));
+                }
+            }
+            Ok(fields)
+        })?;
+        Ok(SignCheck::Ready { fields })
     }
 
     /// Writes to `destination` a signed copy of the file of `doc` (B3-06, ADR 0020,
@@ -1531,7 +1550,7 @@ impl Documents {
     ) -> Result<(), IpcError> {
         let (mut temporary, bytes, contents_start, contents_end) =
             self.with_document(doc, |document| {
-                if sign_check_of(document) != SignCheck::Ready {
+                if sign_block_of(document).is_some() {
                     return Err(IpcError {
                         code: ErrorCode::InvalidArgument,
                         message: "the document cannot be signed as it is".to_owned(),
@@ -4360,15 +4379,16 @@ fn unchanged_on_disk(document: &OpenDocument) -> bool {
     )
 }
 
-/// Whether `document` can be signed, as far as the main process knows (B3-06): not encrypted, and
-/// with no change that is not in its file.
-fn sign_check_of(document: &OpenDocument) -> SignCheck {
+/// Why `document` cannot be signed, as far as the main process knows (B3-06): encrypted, or
+/// with changes that are not in its file. `None` means it may be signed (pending certification
+/// check).
+fn sign_block_of(document: &OpenDocument) -> Option<SignCheck> {
     if document.info.encrypted {
-        SignCheck::Encrypted
+        Some(SignCheck::Encrypted)
     } else if unsaved_anywhere(document) {
-        SignCheck::Unsaved
+        Some(SignCheck::Unsaved)
     } else {
-        SignCheck::Ready
+        None
     }
 }
 
@@ -6849,7 +6869,10 @@ mod with_worker {
             "sign-check-ready",
             &std::fs::read(corpus.join("single-page.pdf")).unwrap(),
         );
-        assert_eq!(documents.sign_check(info.doc).unwrap(), SignCheck::Ready);
+        assert_eq!(
+            documents.sign_check(info.doc).unwrap(),
+            SignCheck::Ready { fields: Vec::new() }
+        );
         // An edit not saved: what is signed is the file, which does not have it.
         let edited = opened_info(documents.apply_edit(&rotate(info.doc, vec![0])).unwrap());
         assert_eq!(
@@ -6872,7 +6895,10 @@ mod with_worker {
             "sign-check-signed",
             &std::fs::read(corpus.join("signed.pdf")).unwrap(),
         );
-        assert_eq!(documents.sign_check(info.doc).unwrap(), SignCheck::Ready);
+        assert_eq!(
+            documents.sign_check(info.doc).unwrap(),
+            SignCheck::Ready { fields: Vec::new() }
+        );
         std::fs::remove_file(path).ok();
 
         let documents = Documents::new(worker());
@@ -6915,12 +6941,22 @@ mod with_worker {
         NewSignature {
             signer: "PDF Reader test corpus signer (NOT TRUSTED)".to_owned(),
             reason: Some("測試".to_owned()),
-            visible: visible.then(|| ipc_contract::worker::VisibleSignature {
-                page_index: 0,
-                corner: ipc_contract::types::PageCorner::BottomRight,
-                lines: crate::strings::ZH_TW.signature_lines("測試簽署人", &time, Some("測試")),
-                picture: None,
-            }),
+            target: if visible {
+                ipc_contract::worker::SignatureTarget::Corner(
+                    ipc_contract::worker::VisibleSignature {
+                        page_index: 0,
+                        corner: ipc_contract::types::PageCorner::BottomRight,
+                        lines: crate::strings::ZH_TW.signature_lines(
+                            "測試簽署人",
+                            &time,
+                            Some("測試"),
+                        ),
+                        picture: None,
+                    },
+                )
+            } else {
+                ipc_contract::worker::SignatureTarget::Invisible
+            },
             time,
         }
     }
@@ -6965,7 +7001,10 @@ mod with_worker {
                 signature.claimed_time.as_deref(),
                 Some("2026-10-22 09:05:07 UTC+08:00")
             );
-            assert_eq!(reader.sign_check(opened.doc).unwrap(), SignCheck::Ready);
+            assert_eq!(
+                reader.sign_check(opened.doc).unwrap(),
+                SignCheck::Ready { fields: Vec::new() }
+            );
             drop(reader);
 
             // One byte of the signed part changed: the signature no longer holds.
@@ -7035,7 +7074,7 @@ mod with_worker {
         let out_path = dir.join("prepared.pdf");
 
         let time = crate::signing::local_time(1_792_631_107, 480).unwrap();
-        let place = ipc_contract::types::SignaturePlace {
+        let place = ipc_contract::types::SignaturePlace::Corner {
             page_index: 0,
             corner: ipc_contract::types::PageCorner::BottomRight,
             signature_image: Some(id),
@@ -7123,7 +7162,7 @@ mod with_worker {
         let copy = dir.join("signed-with-picture.pdf");
 
         let time = crate::signing::local_time(1_792_631_107, 480).unwrap();
-        let place = ipc_contract::types::SignaturePlace {
+        let place = ipc_contract::types::SignaturePlace::Corner {
             page_index: 0,
             corner: ipc_contract::types::PageCorner::BottomRight,
             signature_image: Some(id),
