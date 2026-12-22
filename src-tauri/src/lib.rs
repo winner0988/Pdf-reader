@@ -232,6 +232,8 @@ pub fn run() {
             commands::check_signing,
             commands::choose_signing_file,
             commands::list_signing_certificates,
+            commands::has_last_signing_certificate,
+            commands::forget_signing_certificate,
             commands::sign_document,
             commands::get_ocr_languages,
             commands::get_fonts,

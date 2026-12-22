@@ -2043,14 +2043,16 @@ pub async fn choose_signing_file(
 /// is asked. Their numbers replace those of the list before.
 #[tauri::command]
 pub async fn list_signing_certificates(app: AppHandle) -> Result<Vec<StoreCertificate>, IpcError> {
-    let found = blocking(|| Ok(signing::store_certificates())).await?;
+    let last_fingerprint = app.state::<SettingsStore>().last_signing_certificate();
+    let found =
+        blocking(move || Ok(signing::store_certificates(last_fingerprint.as_deref()))).await?;
     let numbers = app.state::<ListedCertificates>().list(
         found
             .iter()
             .map(|certificate| certificate.encoded.clone())
             .collect(),
     );
-    Ok(found
+    let certificates: Vec<StoreCertificate> = found
         .into_iter()
         .zip(numbers)
         .map(|(found, certificate)| StoreCertificate {
@@ -2059,8 +2061,41 @@ pub async fn list_signing_certificates(app: AppHandle) -> Result<Vec<StoreCertif
             issuer: found.issuer,
             expires: found.expires,
             problem: found.problem,
+            last_used: found.last_used,
         })
-        .collect())
+        .collect();
+    certificates.validate().map_err(|error| IpcError {
+        code: ErrorCode::Internal,
+        message: error.to_string(),
+    })?;
+    Ok(certificates)
+}
+
+/// Whether a signing certificate from this computer's store is remembered (B9-04, ADR 0020):
+/// answers only yes or no, never the fingerprint or any certificate details.
+#[tauri::command]
+pub async fn has_last_signing_certificate(app: AppHandle) -> Result<bool, IpcError> {
+    blocking(move || {
+        Ok(app
+            .state::<SettingsStore>()
+            .last_signing_certificate()
+            .is_some())
+    })
+    .await
+}
+
+/// Forgets the signing certificate remembered from this computer's store (B9-04, ADR 0020).
+#[tauri::command]
+pub async fn forget_signing_certificate(app: AppHandle) -> Result<(), IpcError> {
+    blocking(move || {
+        app.state::<SettingsStore>()
+            .set_last_signing_certificate(None)
+            .map_err(|_| IpcError {
+                code: ErrorCode::Unreadable,
+                message: "the settings could not be saved".to_owned(),
+            })
+    })
+    .await
 }
 
 /// Signs the document's file (B3-06, ADR 0020, docs/architecture/signing.md) and writes the
@@ -2104,7 +2139,7 @@ pub async fn sign_document(
             id,
         )?);
     }
-    let signer = match key {
+    let (signer, store_fingerprint) = match key {
         SigningKey::File(SigningFileKey { file, password }) => {
             let pfx = app
                 .state::<ChosenCertificate>()
@@ -2113,12 +2148,13 @@ pub async fn sign_document(
                     code: ErrorCode::InvalidArgument,
                     message: "the certificate file is not the one chosen last".to_owned(),
                 })?;
-            blocking(move || {
+            let signer = blocking(move || {
                 let signer = Signer::from_pfx(&pfx, password.as_str());
                 drop(password);
                 signer.map_err(IpcError::from)
             })
-            .await?
+            .await?;
+            (signer, None)
         }
         SigningKey::Store(SigningStoreKey { certificate }) => {
             let encoded = app
@@ -2128,6 +2164,7 @@ pub async fn sign_document(
                     code: ErrorCode::InvalidArgument,
                     message: "the certificate is not one listed last".to_owned(),
                 })?;
+            let fingerprint = signing::certificate_fingerprint(&encoded);
             // A window handle is only a number to another thread; the window outlives signing.
             let owner = window
                 .hwnd()
@@ -2136,7 +2173,10 @@ pub async fn sign_document(
                     message: "the window has no handle".to_owned(),
                 })?
                 .0 as isize;
-            blocking(move || Signer::from_store(&encoded, owner).map_err(IpcError::from)).await?
+            let signer =
+                blocking(move || Signer::from_store(&encoded, owner).map_err(IpcError::from))
+                    .await?;
+            (signer, Some(fingerprint))
         }
     };
     let unix_seconds = std::time::SystemTime::now()
@@ -2197,6 +2237,7 @@ pub async fn sign_document(
         })
         .await?;
     }
+    signing::remember_signed_certificate(&app.state::<SettingsStore>(), store_fingerprint, true);
     open_paths(&app, vec![destination]);
     Ok(Some(SignResult { name }))
 }
