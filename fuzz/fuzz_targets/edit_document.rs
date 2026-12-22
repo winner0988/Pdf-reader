@@ -10,7 +10,7 @@ use std::io::sink;
 use std::sync::OnceLock;
 
 use ipc_contract::types::{
-    AnnotationId, AnnotationImportId, BookmarkId, CalloutLine, CropMargins, Edit,
+    AnnotationId, AnnotationImportId, BookmarkId, CalloutLine, Certification, CropMargins, Edit,
     EditableLinesPage, FieldId, HighlightColor, HighlightMark, InkColor, InkWidth, LinkId,
     NewLinkTarget, PageCorner, PageMarkPages, PageMarkPosition, PageMarks, PageNumberFormat,
     PageNumberMark, Point, Quad, Rect, Restrictions, Rgb, Rotation, SanitizeOptions, Shape,
@@ -866,6 +866,12 @@ fuzz_target!(|data: &[u8]| {
                     lines: vec!["Digitally signed".to_string()],
                     picture: (header[1] & 1 == 1).then(|| stamp_png.to_vec()),
                 }),
+                certify: match (header[1] >> 1) & 3 {
+                    1 => Some(Certification::NoChanges),
+                    2 => Some(Certification::FillForms),
+                    3 => Some(Certification::FillFormsAndAnnotate),
+                    _ => None,
+                },
             };
             let _ = prepare_signature(pdf_bytes, &signature, &mut sink());
         }

@@ -67,6 +67,8 @@ pub struct PreparedSignature {
 /// - for an encrypted document (`NotAllowed`, or `Encrypted` when it needs a password to open);
 /// - for one certified to allow no change, not even another signature (DocMDP `/P` 1:
 ///   `NotAllowed`);
+/// - when certifying (`signature.certify.is_some()`), for a document that already has any signed
+///   signature field or `/Perms /DocMDP` (`NotAllowed`, ISO 32000-2 §12.8.2.2);
 /// - for a file MuPDF had to repair to open it (`NotAppendable`): its own bytes cannot be kept as
 ///   they are.
 pub fn prepare_signature(
@@ -81,8 +83,8 @@ pub fn prepare_signature(
             "an encrypted document is not signed",
         ));
     }
-    if document
-        .signature_fields()?
+    let existing = document.signature_fields()?;
+    if existing
         .fields
         .iter()
         .any(|field| field.certification == Some(1))
@@ -90,6 +92,23 @@ pub fn prepare_signature(
         return Err(EngineError::NotAllowed(
             "the document is certified to allow no change",
         ));
+    }
+    if signature.certify.is_some() {
+        if existing.has_doc_mdp
+            || existing
+                .fields
+                .iter()
+                .any(|field| field.certification.is_some())
+        {
+            return Err(EngineError::NotAllowed(
+                "the document is already certified",
+            ));
+        }
+        if !existing.fields.is_empty() || existing.truncated {
+            return Err(EngineError::NotAllowed(
+                "a certified signature must be the first signature in the document",
+            ));
+        }
     }
     if !document.doc.can_be_saved_incrementally() {
         return Err(EngineError::NotAppendable);
@@ -174,9 +193,20 @@ impl PdfDocument {
             .as_deref()
             .map(|reason| format!(" /Reason {}", utf16_hex(reason)))
             .unwrap_or_default();
+        // DocMDP signature reference dictionary (ISO 32000-2 §12.8.2.2) when certifying.
+        let reference = signature
+            .certify
+            .map(|level| {
+                format!(
+                    " /Reference [<< /Type /SigRef /TransformMethod /DocMDP \
+                     /TransformParams << /Type /TransformParams /P {} /V /1.2 >> >>]",
+                    level.pdf_permission()
+                )
+            })
+            .unwrap_or_default();
         let value = self.doc.new_object_from_str(&format!(
             "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
-             /Name {} /M ({}){reason} \
+             /Name {} /M ({}){reason}{reference} \
              /ByteRange [0 {BYTE_RANGE_PLACEHOLDER} {BYTE_RANGE_PLACEHOLDER} {BYTE_RANGE_PLACEHOLDER}] \
              /Contents <{}> >>",
             utf16_hex(&signature.signer),
@@ -247,6 +277,28 @@ impl PdfDocument {
             _ => 0,
         };
         form.dict_put("SigFlags", self.doc.new_int(flags | 3)?)?;
+        if signature.certify.is_some() {
+            match catalog.get_dict("Perms")? {
+                Some(mut perms) if perms.is_dict()? => {
+                    if perms.get_dict("DocMDP")?.is_some() {
+                        return Err(EngineError::NotAllowed(
+                            "the document is already certified",
+                        ));
+                    }
+                    perms.dict_put("DocMDP", value.try_clone()?)?;
+                    if !perms.is_indirect()? {
+                        // A direct /Perms dictionary lives inside the Catalog: writing it back
+                        // marks the Catalog dirty so incremental save emits the updated Catalog.
+                        catalog.dict_put("Perms", perms)?;
+                    }
+                }
+                _ => {
+                    let mut perms = self.doc.new_dict()?;
+                    perms.dict_put("DocMDP", value.try_clone()?)?;
+                    catalog.dict_put("Perms", perms)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -495,6 +547,8 @@ fn find_once(haystack: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use ipc_contract::types::Certification;
+
     use super::*;
     use crate::engine::RenderedPage;
 
@@ -521,6 +575,7 @@ mod tests {
             reason: Some("同意本文件".to_owned()),
             time: TIME,
             visible: None,
+            certify: None,
         }
     }
 
@@ -1038,5 +1093,185 @@ mod tests {
             assert!(prepare_signature(&original, &signature, &mut out).is_err());
             assert!(out.is_empty());
         }
+    }
+
+    #[test]
+    fn certifying_writes_docmdp_reference_and_catalog_perms_for_all_three_levels() {
+        let original = corpus("benign/single-page.pdf");
+        for (level, expected_p) in [
+            (Certification::NoChanges, 1),
+            (Certification::FillForms, 2),
+            (Certification::FillFormsAndAnnotate, 3),
+        ] {
+            for make_visible in [false, true] {
+                let mut signature = if make_visible {
+                    visible(0, PageCorner::BottomRight)
+                } else {
+                    invisible()
+                };
+                signature.certify = Some(level);
+                let (copy, prepared) = prepare(&original, &signature);
+                assert!(
+                    copy.starts_with(&original),
+                    "original bytes untouched for {level:?}"
+                );
+                let (start, end) = (
+                    prepared.contents_start as usize,
+                    prepared.contents_end as usize,
+                );
+                assert_eq!(
+                    byte_range(&copy),
+                    [0, start as u64, end as u64, (copy.len() - end) as u64]
+                );
+
+                let signed = PdfDocument::from_bytes(&copy).expect("opens");
+                assert!(signed.has_doc_mdp().unwrap());
+                let fields = signed.signature_fields().unwrap();
+                assert!(fields.has_doc_mdp);
+                assert_eq!(fields.fields.len(), 1);
+                assert_eq!(fields.fields[0].certification, Some(expected_p));
+
+                let appended = &copy[original.len()..];
+                assert!(
+                    appended
+                        .windows(b"/TransformMethod".len())
+                        .any(|w| w == b"/TransformMethod"),
+                    "DocMDP TransformMethod written"
+                );
+                assert!(
+                    appended.windows(b"/DocMDP".len()).any(|w| w == b"/DocMDP"),
+                    "DocMDP entry written"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn certifying_preserves_other_catalog_perms_entries_direct_and_indirect() {
+        // Test both direct `/Perms << /UR3 ... >>` (with an indirect `/AcroForm` so Catalog is
+        // only dirtied through `/Perms`) and indirect `/Perms N 0 R`.
+        for indirect_perms in [false, true] {
+            let mut base = PdfDocument::from_bytes(&corpus("benign/single-page.pdf")).unwrap();
+            let ur3 = base
+                .doc
+                .new_object_from_str(
+                    "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
+                     /Reference [<< /Type /SigRef /TransformMethod /UR3 \
+                     /TransformParams << /Type /TransformParams /V /2.2 /Document [/FullSave] >> >>] >>",
+                )
+                .unwrap();
+            let ur3 = base.doc.add_object(&ur3).unwrap();
+            let mut perms = base.doc.new_dict().unwrap();
+            perms.dict_put("UR3", ur3).unwrap();
+            let perms_value = if indirect_perms {
+                base.doc.add_object(&perms).unwrap()
+            } else {
+                perms
+            };
+            let mut catalog = base.doc.catalog().unwrap();
+            catalog.dict_put("Perms", perms_value).unwrap();
+            // Put an indirect empty AcroForm on the Catalog so updating AcroForm alone does not
+            // dirty the Catalog object.
+            let form = base.doc.new_object_from_str("<< /Fields [] >>").unwrap();
+            let form = base.doc.add_object(&form).unwrap();
+            catalog.dict_put("AcroForm", form).unwrap();
+
+            let mut original = Vec::new();
+            base.save(&mut original).unwrap();
+
+            let mut signature = invisible();
+            signature.certify = Some(Certification::FillForms);
+            let (copy, _) = prepare(&original, &signature);
+            assert!(copy.starts_with(&original));
+
+            let signed = PdfDocument::from_bytes(&copy).unwrap();
+            let fields = signed.signature_fields().unwrap();
+            assert!(fields.has_doc_mdp);
+            assert_eq!(fields.fields.len(), 1);
+            assert_eq!(fields.fields[0].certification, Some(2));
+            let perms = signed
+                .doc
+                .catalog()
+                .unwrap()
+                .get_dict("Perms")
+                .unwrap()
+                .expect("/Perms exists");
+            assert!(
+                perms.get_dict("UR3").unwrap().is_some(),
+                "existing /UR3 preserved (indirect_perms={indirect_perms})"
+            );
+            assert!(
+                perms.get_dict("DocMDP").unwrap().is_some(),
+                "/DocMDP added (indirect_perms={indirect_perms})"
+            );
+        }
+    }
+
+    #[test]
+    fn certifying_refuses_signed_or_already_certified_documents_and_writes_nothing() {
+        let mut certify_p2 = invisible();
+        certify_p2.certify = Some(Certification::FillForms);
+
+        // Already has an ordinary signature.
+        let mut out = Vec::new();
+        assert!(matches!(
+            prepare_signature(&corpus("benign/signed.pdf"), &certify_p2, &mut out),
+            Err(EngineError::NotAllowed(_))
+        ));
+        assert!(out.is_empty());
+
+        // Already certified with /P 1.
+        assert!(matches!(
+            prepare_signature(
+                &corpus("benign/signed-docmdp-p1.pdf"),
+                &certify_p2,
+                &mut out
+            ),
+            Err(EngineError::NotAllowed(_))
+        ));
+        assert!(out.is_empty());
+
+        // Already certified with /P 2: cannot certify again, CAN add an ordinary approval
+        // signature, while /P 1 still refuses any further signature.
+        let (p2_copy, _) = prepare(&corpus("benign/single-page.pdf"), &certify_p2);
+        assert!(matches!(
+            prepare_signature(&p2_copy, &certify_p2, &mut out),
+            Err(EngineError::NotAllowed(_))
+        ));
+        assert!(out.is_empty());
+
+        let (p2_then_approval, _) = prepare(&p2_copy, &invisible());
+        assert!(p2_then_approval.starts_with(&p2_copy));
+        let fields = PdfDocument::from_bytes(&p2_then_approval)
+            .unwrap()
+            .signature_fields()
+            .unwrap();
+        assert_eq!(fields.fields.len(), 2);
+        assert_eq!(fields.fields[0].certification, Some(2));
+        assert_eq!(fields.fields[1].certification, None);
+
+        let mut certify_p1 = invisible();
+        certify_p1.certify = Some(Certification::NoChanges);
+        let (p1_copy, _) = prepare(&corpus("benign/single-page.pdf"), &certify_p1);
+        assert!(matches!(
+            prepare_signature(&p1_copy, &invisible(), &mut out),
+            Err(EngineError::NotAllowed(_))
+        ));
+        assert!(out.is_empty());
+
+        // Catalog already has /Perms /DocMDP even with no AcroForm signature fields.
+        let mut base = PdfDocument::from_bytes(&corpus("benign/single-page.pdf")).unwrap();
+        let dummy = base.doc.new_object_from_str("<< /Type /Sig >>").unwrap();
+        let dummy = base.doc.add_object(&dummy).unwrap();
+        let mut perms = base.doc.new_dict().unwrap();
+        perms.dict_put("DocMDP", dummy).unwrap();
+        base.doc.catalog().unwrap().dict_put("Perms", perms).unwrap();
+        let mut orphan_docmdp = Vec::new();
+        base.save(&mut orphan_docmdp).unwrap();
+        assert!(matches!(
+            prepare_signature(&orphan_docmdp, &certify_p2, &mut out),
+            Err(EngineError::NotAllowed(_))
+        ));
+        assert!(out.is_empty());
     }
 }

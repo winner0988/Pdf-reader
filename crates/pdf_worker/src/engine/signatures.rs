@@ -19,6 +19,8 @@ pub struct SignatureFields {
     pub fields: Vec<SignatureField>,
     /// There are more than `MAX_SIGNATURES`, or the form has more fields than are looked at.
     pub truncated: bool,
+    /// The document's Catalog already has `/Perms /DocMDP` (even if no form field points to it).
+    pub has_doc_mdp: bool,
 }
 
 /// A signature field with a signature in it, as the file has it. Every part is optional: a
@@ -55,7 +57,10 @@ impl PdfDocument {
     /// The signature fields that have a signature, at most `MAX_SIGNATURES`. A field that cannot
     /// be read is skipped.
     pub fn signature_fields(&self) -> Result<SignatureFields, EngineError> {
-        let mut found = SignatureFields::default();
+        let mut found = SignatureFields {
+            has_doc_mdp: self.has_doc_mdp()?,
+            ..SignatureFields::default()
+        };
         let Some(form) = self.doc.catalog()?.get_dict("AcroForm")? else {
             return Ok(found);
         };
@@ -116,6 +121,17 @@ impl PdfDocument {
             }
         }
         Ok(found)
+    }
+
+    /// Whether the document's Catalog already has `/Perms /DocMDP` (direct or indirect).
+    pub fn has_doc_mdp(&self) -> Result<bool, EngineError> {
+        let Some(perms) = self.doc.catalog()?.get_dict("Perms")? else {
+            return Ok(false);
+        };
+        if !perms.is_dict()? {
+            return Ok(false);
+        }
+        Ok(perms.get_dict("DocMDP")?.is_some())
     }
 
     /// The object number of the signature that certifies the document, if the form names one
