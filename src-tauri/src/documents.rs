@@ -21,7 +21,8 @@ use ipc_contract::raster::{check_region, encode_raster, fit_scale};
 use ipc_contract::text::{clean_display_text, is_web_address};
 use ipc_contract::types::{
     AccessibilityReport, AnnotationId, AnnotationSummary, AttachmentId, AttachmentInfo,
-    AttachmentSource, BatchOperation, BlockedAction, Certification, CompressResult, CreateKind,
+    AttachmentSource, BatchOperation, BlockedAction, Certification, CertifyRefusal, CompressResult,
+    CreateKind,
     CreateResult, DocumentFonts, DocumentId, DocumentInfo, DocumentPermissions, DocumentProperties,
     Edit, EditArgs, ErrorCode, FindPersonalDataQuery, FontInfo, FormField, ImageQuality, IpcError,
     LayersResult, LinkArgs, LinkPreview, LinkTarget, MarkCheck, NewLinkTarget, NotRemembered,
@@ -1491,36 +1492,49 @@ impl Documents {
         })
     }
 
-    /// Whether `doc` can be signed (B3-06, ADR 0020): asked when the dialog opens. The first
-    /// reason it cannot be, or that it can. A certifying signature that allows no change is
-    /// found by the worker's check of the signatures (B2-14).
+    /// Whether `doc` can be signed (B3-06, B9-03, ADR 0020): asked when the dialog opens. The
+    /// first reason it cannot be, or that it can (along with whether it can also be certified). A
+    /// certifying signature that allows no change, existing signatures, and Catalog `/Perms
+    /// /DocMDP` are found by the worker's check of the signatures (B2-14).
     pub fn sign_check(&self, doc: DocumentId) -> Result<SignCheck, IpcError> {
         let check = self.with_document(doc, |document| Ok(sign_check_of(document)))?;
-        if check != SignCheck::Ready {
+        if !matches!(check, SignCheck::Ready { .. }) {
             return Ok(check);
         }
-        let certified = self
-            .signatures(doc)?
+        let report = self.signatures(doc)?;
+        if report
             .signatures
             .iter()
-            .any(|signature| signature.certification == Some(Certification::NoChanges));
-        Ok(if certified {
-            SignCheck::Certified
+            .any(|signature| signature.certification == Some(Certification::NoChanges))
+        {
+            return Ok(SignCheck::Certified);
+        }
+        let cannot_certify = if report.has_doc_mdp
+            || report
+                .signatures
+                .iter()
+                .any(|signature| signature.certification.is_some())
+        {
+            Some(CertifyRefusal::AlreadyCertified)
+        } else if !report.signatures.is_empty() || report.truncated {
+            Some(CertifyRefusal::AlreadySigned)
         } else {
-            SignCheck::Ready
-        })
+            None
+        };
+        Ok(SignCheck::Ready { cannot_certify })
     }
 
-    /// Writes to `destination` a signed copy of the file of `doc` (B3-06, ADR 0020,
+    /// Writes to `destination` a signed copy of the file of `doc` (B3-06, B9-03, ADR 0020,
     /// docs/architecture/signing.md). The document's worker appends to the file it was opened
     /// from or last saved to a signature field that says `signature` and keeps room for the
     /// signature, in a temporary file next to `destination`; the room is checked, `signer` signs
     /// every other byte at `unix_seconds` (with the document free: a smart card's PIN may take
-    /// the user a while), and the signature is written into the room. A new
-    /// worker then opens the copy and verifies it (ADR 0014): it takes `destination`'s place only
-    /// if its new signature is valid and covers the whole file. The document, its edits and its
-    /// file are not changed. Refused for what [`sign_check`](Self::sign_check) refuses but a
-    /// certifying signature (the worker refuses that one), and for the document's own file.
+    /// the user a while), and the signature is written into the room. A new worker then opens the
+    /// copy and verifies it (ADR 0014): it takes `destination`'s place only if its new signature
+    /// is valid and covers the whole file, and—when certifying—DocMDP points to that signature
+    /// with the requested `/P` level. The document, its edits and its file are not changed.
+    /// Refused for what [`sign_check`](Self::sign_check) refuses but a certifying signature (the
+    /// worker refuses that one), and for the document's own file.
     pub fn sign_copy(
         &self,
         doc: DocumentId,
@@ -1529,9 +1543,10 @@ impl Documents {
         signature: NewSignature,
         unix_seconds: i64,
     ) -> Result<(), IpcError> {
+        let expected_certify = signature.certify;
         let (mut temporary, bytes, contents_start, contents_end) =
             self.with_document(doc, |document| {
-                if sign_check_of(document) != SignCheck::Ready {
+                if !matches!(sign_check_of(document), SignCheck::Ready { .. }) {
                     return Err(IpcError {
                         code: ErrorCode::InvalidArgument,
                         message: "the document cannot be signed as it is".to_owned(),
@@ -1571,11 +1586,7 @@ impl Documents {
             |parts| signer.sign(parts, unix_seconds),
         )?;
         let report = self.verify_file(temporary.path())?;
-        if !report
-            .signatures
-            .iter()
-            .any(|signature| signature.status == SignatureStatus::Valid)
-        {
+        if !verified_copy(&report, expected_certify) {
             return Err(IpcError {
                 code: ErrorCode::SignatureNotValid,
                 message: "the signed copy did not verify".to_owned(),
@@ -4368,7 +4379,29 @@ fn sign_check_of(document: &OpenDocument) -> SignCheck {
     } else if unsaved_anywhere(document) {
         SignCheck::Unsaved
     } else {
-        SignCheck::Ready
+        SignCheck::Ready {
+            cannot_certify: None,
+        }
+    }
+}
+
+/// Whether the fresh worker's signature report confirms the copy just signed (B3-06, B9-03):
+/// a signature must be `Valid` (holds and covers the whole file), and when certifying with
+/// DocMDP, that very signature must also be the document's `/Perms /DocMDP` certifying signature
+/// with the requested `/P` level (and no other signature may be present).
+fn verified_copy(report: &SignatureReport, expected_certify: Option<Certification>) -> bool {
+    match expected_certify {
+        Some(level) => {
+            report.has_doc_mdp
+                && report.signatures.len() == 1
+                && !report.truncated
+                && report.signatures[0].status == SignatureStatus::Valid
+                && report.signatures[0].certification == Some(level)
+        }
+        None => report
+            .signatures
+            .iter()
+            .any(|signature| signature.status == SignatureStatus::Valid),
     }
 }
 
@@ -6849,7 +6882,12 @@ mod with_worker {
             "sign-check-ready",
             &std::fs::read(corpus.join("single-page.pdf")).unwrap(),
         );
-        assert_eq!(documents.sign_check(info.doc).unwrap(), SignCheck::Ready);
+        assert_eq!(
+            documents.sign_check(info.doc).unwrap(),
+            SignCheck::Ready {
+                cannot_certify: None
+            }
+        );
         // An edit not saved: what is signed is the file, which does not have it.
         let edited = opened_info(documents.apply_edit(&rotate(info.doc, vec![0])).unwrap());
         assert_eq!(
@@ -6867,12 +6905,52 @@ mod with_worker {
             SignCheck::Certified
         );
         std::fs::remove_file(path).ok();
-        // A signed document that allows another signature can be signed again.
+        // A signed document that allows another signature can be signed again, but not certified.
         let (documents, info, path) = open_bytes(
             "sign-check-signed",
             &std::fs::read(corpus.join("signed.pdf")).unwrap(),
         );
-        assert_eq!(documents.sign_check(info.doc).unwrap(), SignCheck::Ready);
+        assert_eq!(
+            documents.sign_check(info.doc).unwrap(),
+            SignCheck::Ready {
+                cannot_certify: Some(CertifyRefusal::AlreadySigned)
+            }
+        );
+        std::fs::remove_file(path).ok();
+
+        // A document whose Catalog already has /Perms /DocMDP (not /P 1) can be signed, not
+        // certified.
+        let (documents, _info, path) = open_bytes(
+            "sign-check-docmdp-p2",
+            &std::fs::read(corpus.join("single-page.pdf")).unwrap(),
+        );
+        let prepared_p2 = path.with_file_name(format!("sign-check-p2-{}.pdf", std::process::id()));
+        {
+            let mut host = WorkerHost::new(worker(), HostConfig::default());
+            let (worker_doc, _) = host.open(&path).unwrap();
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .read(true)
+                .open(&prepared_p2)
+                .unwrap();
+            let mut sig = new_signature(false);
+            sig.certify = Some(Certification::FillForms);
+            host.prepare_signature(worker_doc, &file, sig).unwrap();
+            host.stop();
+        }
+        let reader = Documents::new(worker());
+        let opened = open_in(&reader, &prepared_p2);
+        assert_eq!(
+            reader.sign_check(opened.doc).unwrap(),
+            SignCheck::Ready {
+                cannot_certify: Some(CertifyRefusal::AlreadyCertified)
+            }
+        );
+        drop(reader);
+        drop(documents);
+        std::fs::remove_file(prepared_p2).ok();
         std::fs::remove_file(path).ok();
 
         let documents = Documents::new(worker());
@@ -6922,7 +7000,102 @@ mod with_worker {
                 picture: None,
             }),
             time,
+            certify: None,
         }
+    }
+
+    #[test]
+    fn verified_copy_checks_docmdp_level_and_rejects_mismatch() {
+        let sig = |status, certification| ipc_contract::types::SignatureInfo {
+            status,
+            signer_trusted: false,
+            reason: None,
+            field_name: Some("Signature1".to_owned()),
+            signer: (matches!(
+                status,
+                SignatureStatus::Valid | SignatureStatus::ChangedAfterSigning
+            ))
+            .then(|| "Signer".to_owned()),
+            claimed_time: None,
+            certification,
+        };
+        for level in [
+            Certification::NoChanges,
+            Certification::FillForms,
+            Certification::FillFormsAndAnnotate,
+        ] {
+            let matching = SignatureReport {
+                signatures: vec![sig(SignatureStatus::Valid, Some(level))],
+                truncated: false,
+                has_doc_mdp: true,
+            };
+            assert!(verified_copy(&matching, Some(level)));
+
+            // Wrong level, missing certification, missing /Perms /DocMDP, non-whole-file,
+            // invalid, truncated, or extra signatures must all fail.
+            let other_level = match level {
+                Certification::NoChanges => Certification::FillForms,
+                Certification::FillForms => Certification::FillFormsAndAnnotate,
+                Certification::FillFormsAndAnnotate => Certification::NoChanges,
+            };
+            assert!(!verified_copy(&matching, Some(other_level)));
+            assert!(!verified_copy(
+                &SignatureReport {
+                    signatures: vec![sig(SignatureStatus::Valid, None)],
+                    truncated: false,
+                    has_doc_mdp: true,
+                },
+                Some(level)
+            ));
+            assert!(!verified_copy(
+                &SignatureReport {
+                    has_doc_mdp: false,
+                    ..matching.clone()
+                },
+                Some(level)
+            ));
+            assert!(!verified_copy(
+                &SignatureReport {
+                    signatures: vec![sig(SignatureStatus::ChangedAfterSigning, Some(level))],
+                    truncated: false,
+                    has_doc_mdp: true,
+                },
+                Some(level)
+            ));
+            assert!(!verified_copy(
+                &SignatureReport {
+                    signatures: vec![sig(SignatureStatus::Invalid, Some(level))],
+                    truncated: false,
+                    has_doc_mdp: true,
+                },
+                Some(level)
+            ));
+            assert!(!verified_copy(
+                &SignatureReport {
+                    signatures: vec![
+                        sig(SignatureStatus::ChangedAfterSigning, Some(level)),
+                        sig(SignatureStatus::Valid, None),
+                    ],
+                    truncated: false,
+                    has_doc_mdp: true,
+                },
+                Some(level)
+            ));
+        }
+
+        // An ordinary approval signature added on top of a /P 2 certified document verifies.
+        let follow_up = SignatureReport {
+            signatures: vec![
+                sig(
+                    SignatureStatus::ChangedAfterSigning,
+                    Some(Certification::FillForms),
+                ),
+                sig(SignatureStatus::Valid, None),
+            ],
+            truncated: false,
+            has_doc_mdp: true,
+        };
+        assert!(verified_copy(&follow_up, None));
     }
 
     #[test]
@@ -6965,7 +7138,12 @@ mod with_worker {
                 signature.claimed_time.as_deref(),
                 Some("2026-10-22 09:05:07 UTC+08:00")
             );
-            assert_eq!(reader.sign_check(opened.doc).unwrap(), SignCheck::Ready);
+            assert_eq!(
+                reader.sign_check(opened.doc).unwrap(),
+                SignCheck::Ready {
+                    cannot_certify: Some(CertifyRefusal::AlreadySigned)
+                }
+            );
             drop(reader);
 
             // One byte of the signed part changed: the signature no longer holds.
@@ -7017,6 +7195,156 @@ mod with_worker {
     }
 
     #[test]
+    fn a_certified_copy_verifies_every_level_and_allows_follow_up_signatures_per_level() {
+        let Some(signer) = test_signer() else {
+            return;
+        };
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign");
+        let original = std::fs::read(corpus.join("single-page.pdf")).unwrap();
+        let (documents, info, path) = open_bytes("certify-copy", &original);
+
+        let mut p1_copy = None;
+        let mut p2_copy = None;
+        for (idx, level) in [
+            Certification::NoChanges,
+            Certification::FillForms,
+            Certification::FillFormsAndAnnotate,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let copy = path.with_file_name(format!(
+                "certify-copy-p{}-{}.pdf",
+                idx + 1,
+                std::process::id()
+            ));
+            std::fs::remove_file(&copy).ok();
+            let mut sig = new_signature(idx == 1);
+            sig.certify = Some(level);
+            documents
+                .sign_copy(info.doc, &copy, &signer, sig, 1_792_631_107)
+                .unwrap();
+            let written = std::fs::read(&copy).unwrap();
+            assert!(written.starts_with(&original), "appended for {level:?}");
+            check_qpdf(&copy);
+
+            let reader = Documents::new(worker());
+            let opened = open_in(&reader, &copy);
+            let report = reader.signatures(opened.doc).unwrap();
+            assert!(report.has_doc_mdp);
+            assert_eq!(report.signatures.len(), 1);
+            let signature = &report.signatures[0];
+            assert_eq!(signature.status, SignatureStatus::Valid);
+            assert_eq!(signature.certification, Some(level));
+            assert!(!signature.signer_trusted);
+            assert_eq!(
+                reader.sign_check(opened.doc).unwrap(),
+                if level == Certification::NoChanges {
+                    SignCheck::Certified
+                } else {
+                    SignCheck::Ready {
+                        cannot_certify: Some(CertifyRefusal::AlreadyCertified),
+                    }
+                }
+            );
+            drop(reader);
+
+            match level {
+                Certification::NoChanges => p1_copy = Some(copy),
+                Certification::FillForms => p2_copy = Some(copy),
+                Certification::FillFormsAndAnnotate => {
+                    std::fs::remove_file(&copy).ok();
+                }
+            }
+        }
+
+        // /P 2 certified document accepts an ordinary approval signature: both hold and
+        // certification stays intact; re-certifying it is refused without writing anything.
+        let p2_path = p2_copy.unwrap();
+        let p2_reader = Documents::new(worker());
+        let p2_doc = open_in(&p2_reader, &p2_path);
+        let p2_plus = path.with_file_name(format!("certify-p2-plus-{}.pdf", std::process::id()));
+        std::fs::remove_file(&p2_plus).ok();
+        p2_reader
+            .sign_copy(
+                p2_doc.doc,
+                &p2_plus,
+                &signer,
+                new_signature(false),
+                1_792_631_108,
+            )
+            .unwrap();
+        check_qpdf(&p2_plus);
+        let check_reader = Documents::new(worker());
+        let check_doc = open_in(&check_reader, &p2_plus);
+        let report = check_reader.signatures(check_doc.doc).unwrap();
+        assert!(report.has_doc_mdp);
+        assert_eq!(report.signatures.len(), 2);
+        assert_eq!(
+            report.signatures[0].status,
+            SignatureStatus::ChangedAfterSigning
+        );
+        assert_eq!(
+            report.signatures[0].certification,
+            Some(Certification::FillForms)
+        );
+        assert_eq!(report.signatures[1].status, SignatureStatus::Valid);
+        assert_eq!(report.signatures[1].certification, None);
+        drop(check_reader);
+        std::fs::remove_file(&p2_plus).ok();
+
+        let recert = path.with_file_name(format!("certify-recert-{}.pdf", std::process::id()));
+        std::fs::remove_file(&recert).ok();
+        let mut sig = new_signature(false);
+        sig.certify = Some(Certification::FillForms);
+        assert!(
+            p2_reader
+                .sign_copy(p2_doc.doc, &recert, &signer, sig, 1_792_631_109)
+                .is_err()
+        );
+        assert!(!recert.exists());
+        drop(p2_reader);
+        std::fs::remove_file(&p2_path).ok();
+
+        // /P 1 certified document refuses any further signature.
+        let p1_path = p1_copy.unwrap();
+        let p1_reader = Documents::new(worker());
+        let p1_doc = open_in(&p1_reader, &p1_path);
+        assert!(
+            p1_reader
+                .sign_copy(
+                    p1_doc.doc,
+                    &recert,
+                    &signer,
+                    new_signature(false),
+                    1_792_631_109
+                )
+                .is_err()
+        );
+        assert!(!recert.exists());
+        drop(p1_reader);
+        std::fs::remove_file(&p1_path).ok();
+
+        // Already signed ordinary document refuses certification.
+        let (signed_docs, signed_info, signed_path) = open_bytes(
+            "certify-already-signed",
+            &std::fs::read(corpus.join("signed.pdf")).unwrap(),
+        );
+        let mut sig = new_signature(false);
+        sig.certify = Some(Certification::FillForms);
+        assert!(
+            signed_docs
+                .sign_copy(signed_info.doc, &recert, &signer, sig, 1_792_631_109)
+                .is_err()
+        );
+        assert!(!recert.exists());
+        drop(signed_docs);
+        std::fs::remove_file(&signed_path).ok();
+        drop(documents);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
     fn a_saved_signature_picture_is_decrypted_for_visible_and_refused_when_missing() {
         let dir = std::env::temp_dir().join(format!("test-doc-sign-pic-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -7046,6 +7374,7 @@ mod with_worker {
             Some("測試".to_owned()),
             time,
             crate::strings::ZH_TW.signature_lines("測試簽署人", &time, Some("測試")),
+            None,
             &signatures,
         )
         .unwrap();
@@ -7092,6 +7421,7 @@ mod with_worker {
             Some("測試".to_owned()),
             time,
             crate::strings::ZH_TW.signature_lines("測試簽署人", &time, Some("測試")),
+            None,
             &signatures,
         )
         .unwrap_err();
@@ -7138,6 +7468,7 @@ mod with_worker {
                 &time,
                 Some("測試"),
             ),
+            None,
             &signatures,
         )
         .unwrap();

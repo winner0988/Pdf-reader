@@ -29,7 +29,8 @@ use ipc_contract::limits::{
 };
 use ipc_contract::text::clean_display_text;
 use ipc_contract::types::{
-    CertificateDate, CertificateProblem, ErrorCode, IpcError, SignatureImageId, SignaturePlace,
+    CertificateDate, CertificateProblem, Certification, ErrorCode, IpcError, SignatureImageId,
+    SignaturePlace,
 };
 use ipc_contract::worker::{NewSignature, SigningTime, VisibleSignature};
 use windows_sys::Win32::Foundation::{
@@ -969,6 +970,7 @@ pub fn build_new_signature(
     reason: Option<String>,
     time: SigningTime,
     lines: Vec<String>,
+    certify: Option<Certification>,
     signatures: &crate::signature_images::SignatureImages,
 ) -> Result<NewSignature, IpcError> {
     let visible = match place {
@@ -994,6 +996,7 @@ pub fn build_new_signature(
         reason,
         time,
         visible,
+        certify,
     })
 }
 
@@ -1594,6 +1597,7 @@ mod tests {
             None,
             time,
             vec!["Signer".to_owned()],
+            Some(Certification::FillForms),
             &signatures,
         )
         .unwrap();
@@ -1601,6 +1605,7 @@ mod tests {
             built.visible.as_ref().and_then(|v| v.picture.as_deref()),
             Some(png.as_slice())
         );
+        assert_eq!(built.certify, Some(Certification::FillForms));
 
         let invisible = build_new_signature(
             None,
@@ -1608,10 +1613,12 @@ mod tests {
             None,
             time,
             Vec::new(),
+            None,
             &signatures,
         )
         .unwrap();
         assert!(invisible.visible.is_none());
+        assert_eq!(invisible.certify, None);
 
         signatures.remove(id).unwrap();
         let err = load_signature_picture(&signatures, id).unwrap_err();
@@ -1622,6 +1629,7 @@ mod tests {
             None,
             time,
             vec!["Signer".to_owned()],
+            None,
             &signatures,
         )
         .unwrap_err();
