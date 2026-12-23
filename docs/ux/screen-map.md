@@ -867,6 +867,12 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | links.uriLabel | 網址或郵件位址 |
 | links.uriPlaceholder | https://example.com 或 mailto:user@example.com |
 | links.uriError | 網址必須以 http://、https:// 或 mailto: 開頭，且不可包含空白 |
+| links.uriEmptyHost | 網址沒有網站名稱，請在 http:// 或 https:// 後面輸入網站名稱 |
+| links.uriEmptyRecipient | 電子郵件網址沒有收件人，請在 mailto: 後面輸入收件人 |
+| links.uriHiddenChars | 網址不能包含控制字元或看不見的格式字元 |
+| links.uriTooLong | 網址太長了，請縮短一些 |
+| links.addFailed | 無法加入連結，請檢查輸入後再試一次。 |
+| links.editFailed | 無法修改連結，請檢查輸入後再試一次。 |
 | links.save | 儲存 |
 | links.add | 新增 |
 | links.delete | 刪除 |
