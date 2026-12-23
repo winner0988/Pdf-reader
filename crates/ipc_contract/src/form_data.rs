@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -410,9 +411,50 @@ fn write_xml_node(out: &mut String, node: &FieldNode<'_>) {
     out.push_str(">\n");
 }
 
+/// Leading characters that spreadsheets interpret as formula or command starters (ADR 0043).
+const CSV_FORMULA_TRIGGERS: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
+
+/// Returns `true` when `cell` starts with a spreadsheet formula trigger character, or with one or
+/// more `'` characters followed by a trigger character (ADR 0043).
+fn needs_csv_formula_guard(cell: &str) -> bool {
+    cell.trim_start_matches('\'')
+        .starts_with(CSV_FORMULA_TRIGGERS)
+}
+
+/// Guards a CSV cell against spreadsheet formula injection by prepending a single `'` when it
+/// starts with `=`, `+`, `-`, `@`, Tab (`\t`), or CR (`\r`), or when it starts with one or more
+/// `'` followed by one of those trigger characters so the guard is reversible (ADR 0043).
+///
+/// Applied to both header names and field values before RFC 4180 quoting.
+pub fn guard_csv_cell(cell: &str) -> Cow<'_, str> {
+    if needs_csv_formula_guard(cell) {
+        let mut guarded = String::with_capacity(cell.len() + 1);
+        guarded.push('\'');
+        guarded.push_str(cell);
+        Cow::Owned(guarded)
+    } else {
+        Cow::Borrowed(cell)
+    }
+}
+
+/// Reverses [`guard_csv_cell`] by stripping one leading `'` from cells that start with one or more
+/// `'` followed by a spreadsheet formula trigger (`=`, `+`, `-`, `@`, Tab, or CR), leaving all
+/// other cells unchanged (ADR 0043).
+///
+/// Used by CSV form-data import (the second PR for #905).
+pub fn unguard_csv_cell(cell: &str) -> &str {
+    if cell.starts_with('\'') && needs_csv_formula_guard(cell) {
+        &cell[1..]
+    } else {
+        cell
+    }
+}
+
 /// Formats `data` as RFC 4180 CSV in UTF-8 with BOM (so Excel displays CJK correctly, ADR 0042).
 ///
-/// Row 1 holds the fully qualified field names; row 2 holds their values.
+/// Row 1 holds the fully qualified field names; row 2 holds their values. Every cell passes
+/// through [`guard_csv_cell`] before RFC 4180 quoting so spreadsheets do not treat exported cells
+/// as formulas (ADR 0043).
 pub fn to_csv(data: &ExportedFormData) -> Vec<u8> {
     let mut out = String::from("\u{FEFF}");
     for (idx, field) in data.fields.iter().enumerate() {
@@ -433,13 +475,14 @@ pub fn to_csv(data: &ExportedFormData) -> Vec<u8> {
 }
 
 fn write_csv_cell(out: &mut String, value: &str) {
-    let needs_quotes = value.contains([',', '"', '\r', '\n']);
+    let guarded = guard_csv_cell(value);
+    let needs_quotes = guarded.contains([',', '"', '\r', '\n']);
     if !needs_quotes {
-        out.push_str(value);
+        out.push_str(&guarded);
         return;
     }
     out.push('"');
-    for c in value.chars() {
+    for c in guarded.chars() {
         if c == '"' {
             out.push_str("\"\"");
         } else {
@@ -688,5 +731,156 @@ mod tests {
         let expected_values: Vec<String> = data.fields.iter().map(|f| f.value.clone()).collect();
         assert_eq!(rows[0], expected_names);
         assert_eq!(rows[1], expected_values);
+    }
+
+    #[test]
+    fn csv_guards_every_formula_trigger_in_names_and_values() {
+        // Explicit trigger list independent of production constant so negative control fails if
+        // any trigger is removed from CSV_FORMULA_TRIGGERS (ADR 0043).
+        const TRIGGERS: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
+        for ch in TRIGGERS {
+            let name = format!("{ch}name");
+            let value = format!("{ch}1+1");
+            let data = ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: name.clone(),
+                    kind: FieldKind::Text,
+                    value: value.clone(),
+                }],
+                truncated: false,
+            };
+            let bytes = to_csv(&data);
+            let rows = parse_rfc4180_csv(&bytes).expect("valid RFC 4180 CSV");
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0], vec![format!("'{name}")]);
+            assert_eq!(rows[1], vec![format!("'{value}")]);
+            assert_eq!(unguard_csv_cell(&rows[0][0]), name);
+            assert_eq!(unguard_csv_cell(&rows[1][0]), value);
+        }
+    }
+
+    #[test]
+    fn csv_leaves_non_triggers_unchanged_and_guards_apostrophe_prefixed_triggers() {
+        let unchanged = [
+            "", "a=b", "'Tis", "1-2", "中文", "\n=1", "\nhello", "＝1", "|cmd", "%foo", "'", "'''",
+            "''Tis",
+        ];
+        for s in unchanged {
+            assert!(
+                matches!(guard_csv_cell(s), Cow::Borrowed(b) if b == s),
+                "expected {s:?} to remain borrowed unchanged"
+            );
+            assert_eq!(unguard_csv_cell(s), s);
+
+            let as_val = ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: "f".to_owned(),
+                    kind: FieldKind::Text,
+                    value: s.to_owned(),
+                }],
+                truncated: false,
+            };
+            let rows = parse_rfc4180_csv(&to_csv(&as_val)).expect("valid CSV");
+            assert_eq!(rows, vec![vec!["f"], vec![s]]);
+
+            let as_name = ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: s.to_owned(),
+                    kind: FieldKind::Text,
+                    value: "v".to_owned(),
+                }],
+                truncated: false,
+            };
+            let rows = parse_rfc4180_csv(&to_csv(&as_name)).expect("valid CSV");
+            assert_eq!(rows, vec![vec![s], vec!["v"]]);
+        }
+
+        let apostrophe_cases = [("'=1", "''=1"), ("''+x", "'''+x")];
+        for (input, expected) in apostrophe_cases {
+            assert_eq!(guard_csv_cell(input).as_ref(), expected);
+            assert_eq!(unguard_csv_cell(expected), input);
+
+            let data = ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: input.to_owned(),
+                    kind: FieldKind::Text,
+                    value: input.to_owned(),
+                }],
+                truncated: false,
+            };
+            let rows = parse_rfc4180_csv(&to_csv(&data)).expect("valid CSV");
+            assert_eq!(rows, vec![vec![expected], vec![expected]]);
+            assert_eq!(unguard_csv_cell(&rows[0][0]), input);
+            assert_eq!(unguard_csv_cell(&rows[1][0]), input);
+        }
+    }
+
+    #[test]
+    fn csv_formula_guard_exhaustive_up_to_length_four() {
+        const TRIGGERS: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
+        const ALPHABET: [char; 11] = ['\'', '=', '+', '-', '@', '\t', '\r', 'a', ',', '"', '\n'];
+
+        fn check_cell(raw: &str, roundtripped: &str) {
+            assert_eq!(
+                unguard_csv_cell(roundtripped),
+                raw,
+                "unguard must invert guard for {raw:?} (got {roundtripped:?})"
+            );
+            assert!(
+                !roundtripped.starts_with(TRIGGERS),
+                "guarded cell must not start with a trigger for {raw:?} (got {roundtripped:?})"
+            );
+            assert!(
+                roundtripped == raw || roundtripped.strip_prefix('\'') == Some(raw),
+                "guarded cell must equal raw or '\\'' + raw for {raw:?} (got {roundtripped:?})"
+            );
+        }
+
+        fn visit(buf: &mut String, remaining: usize, count: &mut usize) {
+            if remaining == 0 {
+                *count += 1;
+
+                let as_value = ExportedFormData {
+                    fields: vec![ExportedFormField {
+                        name: "f".to_owned(),
+                        kind: FieldKind::Text,
+                        value: buf.clone(),
+                    }],
+                    truncated: false,
+                };
+                let rows = parse_rfc4180_csv(&to_csv(&as_value)).expect("valid CSV as value");
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[0], vec!["f"]);
+                assert_eq!(rows[1].len(), 1);
+                check_cell(buf, &rows[1][0]);
+
+                let as_name = ExportedFormData {
+                    fields: vec![ExportedFormField {
+                        name: buf.clone(),
+                        kind: FieldKind::Text,
+                        value: "v".to_owned(),
+                    }],
+                    truncated: false,
+                };
+                let rows = parse_rfc4180_csv(&to_csv(&as_name)).expect("valid CSV as name");
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[0].len(), 1);
+                assert_eq!(rows[1], vec!["v"]);
+                check_cell(buf, &rows[0][0]);
+                return;
+            }
+            for ch in ALPHABET {
+                buf.push(ch);
+                visit(buf, remaining - 1, count);
+                buf.pop();
+            }
+        }
+
+        let mut buf = String::with_capacity(4);
+        let mut count = 0usize;
+        for len in 0..=4 {
+            visit(&mut buf, len, &mut count);
+        }
+        assert_eq!(count, 1 + 11 + 121 + 1_331 + 14_641);
     }
 }
