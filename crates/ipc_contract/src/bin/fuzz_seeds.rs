@@ -2163,6 +2163,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             doc,
             pages: vec![0, 2, 1],
             file: FileHandle(0x1f8),
+            keep_layout: true,
+        },
+        WorkerRequest::ExportDocx {
+            request,
+            doc,
+            pages: vec![0, 2, 1],
+            file: FileHandle(0x1f8),
+            keep_layout: false,
         },
         WorkerRequest::CreatePdf {
             request,

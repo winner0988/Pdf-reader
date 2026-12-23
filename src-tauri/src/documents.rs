@@ -1666,6 +1666,7 @@ impl Documents {
         &self,
         doc: DocumentId,
         pages: &[u32],
+        keep_layout: bool,
         destination: &Path,
     ) -> Result<(), IpcError> {
         self.with_document(doc, |document| {
@@ -1697,7 +1698,7 @@ impl Documents {
             let worker_doc = live_worker(document)?;
             let response = document
                 .host
-                .export_docx(worker_doc, pages, temporary.file())
+                .export_docx(worker_doc, pages, keep_layout, temporary.file())
                 .map_err(|error| lost_on(document, &error))?;
             let WorkerResponse::Saved { bytes, .. } = response else {
                 return Err(unexpected_on(document, "ExportDocx"));
@@ -7242,7 +7243,9 @@ mod with_worker {
         let word = path.with_file_name("docx-export-copy.docx");
         std::fs::remove_file(&word).ok();
 
-        documents.docx_export(edited.doc, &[0], &word).unwrap();
+        documents
+            .docx_export(edited.doc, &[0], true, &word)
+            .unwrap();
         let names = docx_files(&word);
         assert!(names.contains(&"word/document.xml".to_owned()), "{names:?}");
         // The page, turned, is a section of its own size.
@@ -7264,7 +7267,7 @@ mod with_worker {
         for destination in [&path, &shouted] {
             assert_eq!(
                 documents
-                    .docx_export(edited.doc, &[0], destination)
+                    .docx_export(edited.doc, &[0], true, destination)
                     .unwrap_err()
                     .code,
                 ErrorCode::InvalidArgument
@@ -7273,7 +7276,7 @@ mod with_worker {
         for pages in [&[][..], &[3][..], &[0, 0][..]] {
             assert_eq!(
                 documents
-                    .docx_export(edited.doc, pages, &word)
+                    .docx_export(edited.doc, pages, false, &word)
                     .unwrap_err()
                     .code,
                 ErrorCode::InvalidArgument,
@@ -7299,7 +7302,7 @@ mod with_worker {
         assert!(!info.permissions.copy);
         assert_eq!(
             documents
-                .docx_export(info.doc, &[0], &word)
+                .docx_export(info.doc, &[0], true, &word)
                 .unwrap_err()
                 .code,
             ErrorCode::InvalidArgument
@@ -7322,7 +7325,7 @@ mod with_worker {
             panic!("opened")
         };
         assert!(info.encrypted && info.permissions.copy);
-        documents.docx_export(info.doc, &[0], &word).unwrap();
+        documents.docx_export(info.doc, &[0], true, &word).unwrap();
         assert!(docx_files(&word).contains(&"word/document.xml".to_owned()));
         std::fs::remove_file(word).ok();
     }

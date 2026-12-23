@@ -75,14 +75,30 @@ test("adding page links and URI links, editing targets, deleting, and undo/redo 
     // Redo brings it back
     await expect(page.locator('button[data-link="uri"]')).toHaveCount(1);
 
-    // 6. Test page navigation link
+    // 6. With the link tool on, a click chooses a link and Enter edits it (#890): no new link in
+    // the middle of the page, and the tool stays on.
     const pageLinkButton = page.locator('button[data-link="page"]').first();
+    await linkToolButton.click();
+    await expect(linkToolButton).toHaveAttribute("aria-pressed", "true");
+    await pageLinkButton.click();
+    await expect(pageLinkButton).toBeFocused();
+    await page.keyboard.press("Enter");
+    const editDialog = page.getByRole("dialog", { name: strings.links.editTitle });
+    await expect(editDialog).toBeVisible();
+    await expect(addDialog).toHaveCount(0);
+    await editDialog.getByRole("button", { name: strings.links.cancel }).click();
+    await expect(editDialog).toHaveCount(0);
+    await expect(linkToolButton).toHaveAttribute("aria-pressed", "true");
+    await linkToolButton.click();
+    await expect(linkToolButton).toHaveAttribute("aria-pressed", "false");
+
+    // 7. Test page navigation link
     await expect(pageLinkButton).toBeVisible();
     await pageLinkButton.click();
     // Navigated to page 2
     await expect(page.getByRole("img", { name: strings.canvas.page(2) })).toBeVisible();
 
-    // 7. Save copy and verify PDF structure
+    // 8. Save copy and verify PDF structure
     const copyPath = path.join(folder, "with-links.pdf");
     await page.keyboard.press("Control+Shift+S");
     await answerFileDialog(page, { path: copyPath });

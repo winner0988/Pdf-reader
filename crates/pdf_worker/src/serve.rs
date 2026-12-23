@@ -714,13 +714,14 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                 doc,
                 pages,
                 file,
+                keep_layout,
             } => Some(match documents.get(&doc) {
                 None => error(
                     request,
                     WorkerErrorCode::UnknownDocument,
                     "unknown document",
                 ),
-                Some(document) => export_docx(document, request, &pages, file),
+                Some(document) => export_docx(document, request, &pages, keep_layout, file),
             }),
             WorkerRequest::CreatePdf {
                 request,
@@ -1762,6 +1763,7 @@ fn export_docx(
     document: &PdfDocument,
     request: RequestId,
     pages: &[u32],
+    keep_layout: bool,
     file: FileHandle,
 ) -> WorkerResponse {
     let Some(mut file) = handle::take_file(file) else {
@@ -1771,7 +1773,7 @@ fn export_docx(
             "invalid file handle",
         );
     };
-    match document.docx(pages, &mut file) {
+    match document.docx(pages, keep_layout, &mut file) {
         Ok(bytes) => WorkerResponse::Saved {
             request,
             bytes,

@@ -58,14 +58,18 @@ test.describe("export", () => {
     expect(readdirSync(folder)).toEqual(["exported.txt"]);
   });
 
-  test("a Word document goes to the file chosen: a package with the words of the page in well-formed XML (B3-02)", async ({
+  test("a Word document goes to the file chosen: a package with the words of the page in well-formed XML (B3-02, #877)", async ({
     launch,
   }) => {
     const page = await launch(corpus("benign/mixed-text-zh-en.pdf"));
     const dialog = await openExport(page);
     await dialog.getByRole("radio", { name: t.docx }).check();
-    // What it keeps and what it does not is said before anything is written.
+    // Both layout options and their descriptions appear; keep-layout is checked by default.
     await expect(dialog).toContainText(t.docxNote);
+    await expect(dialog.getByRole("radio", { name: t.docxKeepLayout })).toBeChecked();
+    await expect(dialog.getByRole("radio", { name: t.docxTextOnly })).not.toBeChecked();
+    await expect(dialog).toContainText(t.docxKeepLayoutNote);
+    await expect(dialog).toContainText(t.docxTextOnlyNote);
     await dialog.getByRole("button", { name: t.start }).click();
 
     const file = path.join(folder, "exported.docx");
@@ -102,6 +106,35 @@ the folder holds: ${readdirSync(folder).join(", ")}`).toBe(true);
     expect(report.problems).toEqual([]);
     expect(report.paragraphs).toEqual(["Privacy-first PDF Reader", "隱私優先的 PDF 閱讀器"]);
     expect(report.sections).toBe(1);
+  });
+
+  test("Word export keeps tables by default and drops them when text-only is selected (#877)", async ({ launch }) => {
+    const page = await launch(corpus("benign/docx-bordered-table.pdf"));
+
+    // Default: keep layout (editable) -> native Word table.
+    const dialog1 = await openExport(page);
+    await dialog1.getByRole("radio", { name: t.docx }).check();
+    await expect(dialog1.getByRole("radio", { name: t.docxKeepLayout })).toBeChecked();
+    await dialog1.getByRole("button", { name: t.start }).click();
+    const layoutFile = path.join(folder, "bordered-layout.docx");
+    await answerFileDialog(page, { path: layoutFile });
+    await expect(page.getByRole("contentinfo")).toContainText(t.done(2));
+    const layoutXml = storedFiles(readFileSync(layoutFile))["word/document.xml"]!.toString("utf8");
+    expect(layoutXml).toContain("<w:tbl>");
+    expect(layoutXml).toContain("<w:gridSpan w:val=\"3\"/>");
+    expect(layoutXml).toContain("Total Approved Budget");
+
+    // Switch to text-only -> no w:tbl, all words preserved.
+    const dialog2 = await openExport(page);
+    await dialog2.getByRole("radio", { name: t.docx }).check();
+    await dialog2.getByRole("radio", { name: t.docxTextOnly }).check();
+    await dialog2.getByRole("button", { name: t.start }).click();
+    const textOnlyFile = path.join(folder, "bordered-text-only.docx");
+    await answerFileDialog(page, { path: textOnlyFile });
+    await expect(page.getByRole("contentinfo")).toContainText(t.done(2));
+    const textOnlyXml = storedFiles(readFileSync(textOnlyFile))["word/document.xml"]!.toString("utf8");
+    expect(textOnlyXml).not.toContain("<w:tbl>");
+    expect(textOnlyXml).toContain("Total Approved Budget");
   });
 
   test("Markdown goes to the file chosen: each page's words as text, after a comment saying which page (#855)", async ({

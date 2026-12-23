@@ -63,6 +63,9 @@ export function ExportDialog({
 }: ExportDialogProps) {
   const t = strings.export;
   const [kind, setKind] = useState<ExportFormat["kind"]>("text");
+  const [keepLayout, setKeepLayout] = useState(true);
+  const keepLayoutNoteId = useId();
+  const textOnlyNoteId = useId();
   const [recognise, setRecognise] = useState(() => !knownToHaveNoScans(ocrProgress));
   const recogniseId = useId();
   const [dpi, setDpi] = useState(150);
@@ -92,6 +95,7 @@ export function ExportDialog({
       if (preset) setKind("pdf");
       setProblem(null);
       setProgress(null);
+      setKeepLayout(true);
       setRecognise(!knownToHaveNoScans(ocrProgress));
     }
   }
@@ -131,6 +135,8 @@ export function ExportDialog({
       format = { kind: "pdfEvery", count };
     } else if (kind === "png" || kind === "jpg") {
       format = { kind, dpi };
+    } else if (kind === "docx") {
+      format = { kind, keepLayout };
     } else if (kind === "markdown") {
       format = { kind, recognise };
     } else {
@@ -213,7 +219,37 @@ export function ExportDialog({
               <input type="radio" name="format" checked={kind === "docx"} onChange={() => setKind("docx")} />
               {t.docx}
             </label>
-            {kind === "docx" && <p className="pl-6 text-xs text-muted-foreground">{t.docxNote}</p>}
+            {kind === "docx" && (
+              <div className="space-y-1.5 pl-6" role="radiogroup" aria-label={t.docxLayoutLabel}>
+                <p className="text-xs text-muted-foreground">{t.docxNote}</p>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="radio"
+                    name="docxLayout"
+                    aria-describedby={keepLayoutNoteId}
+                    checked={keepLayout}
+                    onChange={() => setKeepLayout(true)}
+                  />
+                  {t.docxKeepLayout}
+                </label>
+                <p id={keepLayoutNoteId} className="pl-6 text-xs text-muted-foreground">
+                  {t.docxKeepLayoutNote}
+                </p>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="radio"
+                    name="docxLayout"
+                    aria-describedby={textOnlyNoteId}
+                    checked={!keepLayout}
+                    onChange={() => setKeepLayout(false)}
+                  />
+                  {t.docxTextOnly}
+                </label>
+                <p id={textOnlyNoteId} className="pl-6 text-xs text-muted-foreground">
+                  {t.docxTextOnlyNote}
+                </p>
+              </div>
+            )}
             <label className="flex items-center gap-2">
               <input type="radio" name="format" checked={kind === "markdown"} onChange={() => setKind("markdown")} />
               {t.markdown}
