@@ -463,14 +463,15 @@ describe("Form Edit Mode UI (#687)", () => {
       field: 10,
     });
 
-    // Re-select, then press Esc once -> deselects while staying in edit mode; press Esc again -> exits
+    // Re-select, then press Esc once on fieldBtn -> deselects while staying in edit mode;
+    // press Esc again on the still-focused deselected fieldBtn -> bubbles and exits edit mode
     await user.click(fieldBtn);
     expect(fieldBtn).toHaveAttribute("aria-pressed", "true");
     fireEvent.keyDown(fieldBtn, { key: "Escape" });
     expect(fieldBtn).toHaveAttribute("aria-pressed", "false");
     expect(document.querySelector("[data-form-edit-band]")).not.toBeNull();
 
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(fieldBtn, { key: "Escape" });
     await waitFor(() => expect(document.querySelector("[data-form-edit-band]")).toBeNull());
     // Fillable fields are back
     expect(await screen.findByRole("textbox", { name: "Name" })).toBeInTheDocument();

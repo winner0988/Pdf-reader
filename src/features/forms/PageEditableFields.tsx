@@ -261,11 +261,13 @@ export function PageEditableFields({
     setDragPreview(null);
   };
 
-  const onFieldKeyDown = (field: EditableFormField) => (event: KeyboardEvent<HTMLButtonElement>) => {
+  const onFieldKeyDown = (field: EditableFormField, isSelected: boolean) => (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      session.onSelect(null);
+      if (isSelected) {
+        event.preventDefault();
+        event.stopPropagation();
+        session.onSelect(null);
+      }
       return;
     }
     if ((event.key === "Delete" || event.key === "Backspace") && fresh) {
@@ -419,7 +421,7 @@ export function PageEditableFields({
               onPointerMove={isSelected ? onDragMove : undefined}
               onPointerUp={isSelected ? onDragEnd : undefined}
               onPointerCancel={isSelected ? onDragCancel : undefined}
-              onKeyDown={onFieldKeyDown(field)}
+              onKeyDown={onFieldKeyDown(field, isSelected)}
             >
               {session.showTabNumbers && (
                 <span

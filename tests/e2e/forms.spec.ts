@@ -251,65 +251,82 @@ test("create every form field kind, edit properties, save, reopen, fill, and fla
       await page.mouse.up();
     };
 
+    const nameInput = panel.getByLabel(em.fields.name, { exact: true });
+    const tooltipInput = panel.getByLabel(em.fields.tooltip, { exact: true });
+    const exportValueInput = panel.getByLabel(em.fields.exportValue, { exact: true });
+    const optionLabelInput = panel.getByLabel(em.fields.optionLabel, { exact: true });
+    const optionValueInput = panel.getByLabel(em.fields.optionValue, { exact: true });
+    const applyBtn = panel.getByRole("button", { name: em.applyProperties, exact: true });
+    const addOptionBtn = panel.getByRole("button", { name: em.fields.addOption, exact: true });
+
+    const commitProperties = async () => {
+      await expect(applyBtn).toBeEnabled();
+      await applyBtn.click();
+      await expect(applyBtn).toBeDisabled();
+      await expect(tooltipInput).toBeEnabled();
+    };
+
     // 1. Text field: create and edit name + tooltip
     await dragPlace("text", 40, 180, 28);
-    await expect(panel.getByLabel(em.fields.name)).toHaveValue("Text1");
-    await panel.getByLabel(em.fields.name).fill("Applicant");
-    await panel.getByLabel(em.fields.tooltip).fill("申請人姓名");
-    await panel.getByRole("button", { name: em.applyProperties }).click();
-    await expect(panel.getByLabel(em.fields.name)).toHaveValue("Applicant");
+    await expect(nameInput).toHaveValue("Text1");
+    await nameInput.fill("Applicant");
+    await tooltipInput.fill("申請人姓名");
+    await commitProperties();
+    await expect(
+      page.getByRole("button", { name: em.fieldOutlineLabel("Applicant", em.kinds.text, false) }),
+    ).toBeVisible();
 
     // 2. Checkbox: create and set tooltip
     await dragPlace("checkbox", 90, 24, 24);
-    await expect(panel.getByLabel(em.fields.name)).toHaveValue("Check1");
-    await panel.getByLabel(em.fields.tooltip).fill("確認同意");
-    await panel.getByRole("button", { name: em.applyProperties }).click();
-    await expect(panel.getByLabel(em.fields.tooltip)).toHaveValue("確認同意");
+    await expect(nameInput).toHaveValue("Check1");
+    await tooltipInput.fill("確認同意");
+    await commitProperties();
+    await expect(tooltipInput).toHaveValue("確認同意");
 
     // 3. Radio button: create, set tooltip, and add a second button to the group
     await dragPlace("radio", 135, 24, 24);
-    await expect(panel.getByLabel(em.fields.name)).toHaveValue("Radio1");
-    await panel.getByLabel(em.fields.tooltip).fill("方案");
-    await panel.getByRole("button", { name: em.applyProperties }).click();
-    await expect(panel.getByLabel(em.fields.tooltip)).toHaveValue("方案");
-    await panel.getByRole("button", { name: em.fields.addRadioToGroup }).click();
-    await expect(panel.getByLabel(em.fields.exportValue)).toHaveValue("Choice2");
+    await expect(nameInput).toHaveValue("Radio1");
+    await tooltipInput.fill("方案");
+    await commitProperties();
+    await expect(tooltipInput).toHaveValue("方案");
+    await panel.getByRole("button", { name: em.fields.addRadioToGroup, exact: true }).click();
+    await expect(exportValueInput).toHaveValue("Choice2");
 
     // 4. Combo box: create and add options
     await dragPlace("combo", 210, 160, 28);
-    await expect(panel.getByLabel(em.fields.name)).toHaveValue("Choice1");
-    await panel.getByLabel(em.fields.tooltip).fill("城市");
-    await panel.getByLabel(em.fields.optionLabel).fill("臺北");
-    await panel.getByLabel(em.fields.optionValue).fill("TPE");
-    await panel.getByRole("button", { name: em.fields.addOption }).click();
-    await panel.getByLabel(em.fields.optionLabel).fill("高雄");
-    await panel.getByLabel(em.fields.optionValue).fill("KHH");
-    await panel.getByRole("button", { name: em.fields.addOption }).click();
-    await panel.getByRole("button", { name: em.applyProperties }).click();
-    await expect(panel.getByLabel(em.fields.tooltip)).toHaveValue("城市");
+    await expect(nameInput).toHaveValue("Choice1");
+    await tooltipInput.fill("城市");
+    await optionLabelInput.fill("臺北");
+    await optionValueInput.fill("TPE");
+    await addOptionBtn.click();
+    await optionLabelInput.fill("高雄");
+    await optionValueInput.fill("KHH");
+    await addOptionBtn.click();
+    await commitProperties();
+    await expect(tooltipInput).toHaveValue("城市");
 
     // 5. List box: create and add options
     await dragPlace("list", 260, 160, 72);
-    await expect(panel.getByLabel(em.fields.name)).toHaveValue("List1");
-    await panel.getByLabel(em.fields.tooltip).fill("顏色");
-    await panel.getByLabel(em.fields.optionLabel).fill("紅");
-    await panel.getByLabel(em.fields.optionValue).fill("red");
-    await panel.getByRole("button", { name: em.fields.addOption }).click();
-    await panel.getByLabel(em.fields.optionLabel).fill("藍");
-    await panel.getByLabel(em.fields.optionValue).fill("blue");
-    await panel.getByRole("button", { name: em.fields.addOption }).click();
-    await panel.getByRole("button", { name: em.applyProperties }).click();
-    await expect(panel.getByLabel(em.fields.tooltip)).toHaveValue("顏色");
+    await expect(nameInput).toHaveValue("List1");
+    await tooltipInput.fill("顏色");
+    await optionLabelInput.fill("紅");
+    await optionValueInput.fill("red");
+    await addOptionBtn.click();
+    await optionLabelInput.fill("藍");
+    await optionValueInput.fill("blue");
+    await addOptionBtn.click();
+    await commitProperties();
+    await expect(tooltipInput).toHaveValue("顏色");
 
     // 6. Signature field: create and set tooltip
     await dragPlace("signature", 350, 180, 48);
-    await expect(panel.getByLabel(em.fields.name)).toHaveValue("Signature1");
-    await panel.getByLabel(em.fields.tooltip).fill("簽名欄");
-    await panel.getByRole("button", { name: em.applyProperties }).click();
-    await expect(panel.getByLabel(em.fields.tooltip)).toHaveValue("簽名欄");
+    await expect(nameInput).toHaveValue("Signature1");
+    await tooltipInput.fill("簽名欄");
+    await commitProperties();
+    await expect(tooltipInput).toHaveValue("簽名欄");
 
     // Exit Form Edit Mode
-    await band.getByRole("button", { name: em.exitMode }).click();
+    await band.getByRole("button", { name: em.exitMode, exact: true }).click();
     await expect(band).toHaveCount(0);
 
     // Save As, quit, reopen, and fill in the created fields
@@ -321,7 +338,7 @@ test("create every form field kind, edit properties, save, reopen, fill, and fla
 
     const reopened = await launch(saved);
     await expect(firstPage(reopened)).toHaveAttribute("data-state", "ready");
-    await box(reopened, "申請人姓名").fill("陳大文");
+    await box(reopened, "申請人姓名").fill("Applicant Chen");
     await box(reopened, "申請人姓名").press("Enter");
     await box(reopened, "確認同意").check();
     await reopened.getByRole("radio", { name: t.choice("方案", "Choice2") }).check();
@@ -343,7 +360,7 @@ test("create every form field kind, edit properties, save, reopen, fill, and fla
     await expect(flatPage.locator("[data-page-fields]")).toHaveCount(0);
     await flatPage.keyboard.press("Control+f");
     const searchInput = flatPage.getByRole("textbox", { name: strings.search.placeholder });
-    await searchInput.fill("陳大文");
+    await searchInput.fill("Applicant Chen");
     await searchInput.press("Enter");
     await expect(flatPage.locator("[data-highlights] polygon")).not.toHaveCount(0);
   } finally {
