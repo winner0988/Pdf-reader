@@ -25,9 +25,11 @@ fuzz_target!(|data: &[u8]| {
         let _ = document.page_links(index, 100);
         let _ = document.search_page(index, "a", false, 100);
     }
-    // The Word document of the same pages (B3-02): their text as XML, their pictures as PNG files.
+    // The Word document of the same pages (B3-02, ADR 0041, #877): both the plain text-and-image
+    // path and the layout-preserving paragraph-and-table path.
     let first_pages: Vec<u32> = (0..pages.min(2)).collect();
-    let _ = document.docx(&first_pages, &mut std::io::sink());
+    let _ = document.docx(&first_pages, false, &mut std::io::sink());
+    let _ = document.docx(&first_pages, true, &mut std::io::sink());
     let _ = document.outline(1_000, 64);
     let _ = document.has_outline();
     let _ = document.page_labels();

@@ -794,6 +794,52 @@
       "sha256": "d22fca337f47071f2db1d667e4fdecfd0f9d7e67e78d1db4ba0a950fc41fa287"
     },
     {
+      "path": "benign/docx-paragraphs.pdf",
+      "category": "benign",
+      "purpose": "One page with left, centered, right-aligned and justified paragraphs, left and first-line indents, paragraph spacing, and horizontal divider rules (ADR 0041, #877).",
+      "expected": "Word export with keepLayout=true preserves alignment (w:jc), indents (w:ind), spacing (w:spacing), and divider rules (w:pBdr); keepLayout=false emits plain paragraphs.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Annual Compliance Summary",
+        "Centered Caption Line",
+        "Dated: 2026-12-22"
+      ],
+      "bytes": 2279,
+      "sha256": "c846dee46df20dff8eda85319c533a2e275c65d086ba5d4e01f16b717061965c"
+    },
+    {
+      "path": "benign/docx-bordered-table.pdf",
+      "category": "benign",
+      "purpose": "Two pages with bordered tables: page 1 has shaded header, multi-line cell, right-aligned numbers and a 3-column merged total row (gridSpan); page 2 has a 2-row vertically merged APAC cell (vMerge) (ADR 0041, #877).",
+      "expected": "Word export with keepLayout=true emits native w:tbl grids with w:shd, w:tcBorders, w:gridSpan and w:vMerge; keepLayout=false emits plain paragraphs with no w:tbl.",
+      "pages": 2,
+      "findings": [],
+      "text": [
+        "Quarterly Expense Summary",
+        "Total Approved Budget",
+        "Regional Support Roster",
+        "APAC"
+      ],
+      "bytes": 3209,
+      "sha256": "4646f7889e57276800e7129f092900d9989c830316329b6f91130c581d81a1a6"
+    },
+    {
+      "path": "benign/docx-borderless-table.pdf",
+      "category": "benign",
+      "purpose": "One page with a 5x4 column-aligned server inventory table without drawn border lines (ADR 0041, #877).",
+      "expected": "Word export with keepLayout=true emits a native borderless w:tbl; keepLayout=false emits plain paragraphs with no w:tbl.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Server Inventory (No Borders)",
+        "worker-01",
+        "End of borderless table sample."
+      ],
+      "bytes": 1863,
+      "sha256": "0497cb7d700c447df6b585819cb7690c54b3fb2e219b4b194053d9cbba4a2912"
+    },
+    {
       "path": "malicious/js-document-level.pdf",
       "category": "malicious",
       "purpose": "Document-level JavaScript in the names tree.",
@@ -1402,6 +1448,50 @@
       "text": [],
       "bytes": 1031,
       "sha256": "1e60d0ca1894596bbf0df6b443aee789d8d4abc85a98de4955480fb1bef85681"
+    },
+    {
+      "path": "malformed/form-kids-parent-cycle.pdf",
+      "category": "malformed",
+      "purpose": "AcroForm where /Kids and /Parent form a cycle (B7-05, #687, ADR 0030).",
+      "expected": "Opens (1 page); form field edits reject the cycle without hanging or panicking.",
+      "pages": 1,
+      "findings": [],
+      "text": [],
+      "bytes": 1054,
+      "sha256": "701388c48a32e92108c874286627cbfae4096ef08595334ceed4f11777d3beb6"
+    },
+    {
+      "path": "malformed/form-fields-not-array.pdf",
+      "category": "malformed",
+      "purpose": "AcroForm whose /Fields entry is an integer instead of an array (B7-05, #687, ADR 0030).",
+      "expected": "Opens (1 page); form field edits reject cleanly without modifying the document.",
+      "pages": 1,
+      "findings": [],
+      "text": [],
+      "bytes": 951,
+      "sha256": "3bdf97b153d8fc367239e44612965fee48a9d5d0aec489b9b79101ce100b9f48"
+    },
+    {
+      "path": "malformed/form-orphan-widget.pdf",
+      "category": "malformed",
+      "purpose": "Widget annotation on page /Annots that is missing from /AcroForm /Fields (B7-05, #687, ADR 0030).",
+      "expected": "Opens (1 page); form field edits handle or reject the orphan widget safely.",
+      "pages": 1,
+      "findings": [],
+      "text": [],
+      "bytes": 976,
+      "sha256": "f9bcdec750ace90c9952550ed015ede2b1c0f47f2db62f4c4c38778c23690ca8"
+    },
+    {
+      "path": "malformed/form-dotted-and-duplicate-names.pdf",
+      "category": "malformed",
+      "purpose": "AcroForm with dotted (/T containing '.') and duplicate field names (B7-05, #687, ADR 0030).",
+      "expected": "Opens (1 page); adding duplicate names is rejected and existing fields do not panic.",
+      "pages": 1,
+      "findings": [],
+      "text": [],
+      "bytes": 1323,
+      "sha256": "bfd7c35daa2524eea993b01d75f0f24349010dcf23ae3755051b5f620965bed9"
     },
     {
       "path": "malformed/not-a-pdf.pdf",

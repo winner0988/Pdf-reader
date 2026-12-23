@@ -1,0 +1,2002 @@
+//! Layout reconstruction for Word export (ADR 0041, #877, Card A):
+//! paragraphs (alignment, indents, spacing, horizontal divider rules) and tables (bordered tables
+//! from `Page::drawings()` with borders, shading, `gridSpan` and `vMerge`, plus conservative
+//! borderless tables from aligned text columns).
+//!
+//! Best-effort by design: if a page exceeds any complexity limit, contains non-finite geometry,
+//! or cannot be analyzed safely, this module returns `Ok(None)` so the caller falls back to the
+//! plain paragraph-and-picture path without failing, panicking, or dropping text.
+
+use std::fmt::Write as _;
+
+use mupdf::drawing::{DrawingItem, DrawingType};
+use mupdf::text_page::TextBlockType;
+use mupdf::{ImageFormat, Page, Point, Quad, Rect, TextPageFlags, WriteMode};
+
+use super::{
+    EngineError, MAX_DOCX_BYTES, MAX_PICTURE_BYTES, MAX_PICTURE_PIXELS, MAX_PICTURES, Pictures,
+    Style, emu, is_kept, is_wide, margin, space_between, twips, write_run_xml,
+};
+
+/// Maximum raw drawing primitives (`Line`, `Rect`, `Quad`, `Curve`) inspected on a page before
+/// falling back to plain paragraphs. Protects against CAD drawings and adversarial vector PDFs.
+pub(super) const MAX_LAYOUT_DRAWING_ITEMS: usize = 20_000;
+/// Maximum axis-aligned line segments and filled background rectangles collected on a page.
+pub(super) const MAX_LAYOUT_DRAWING_SEGMENTS: usize = 4_000;
+/// Maximum text segments extracted on a page for layout analysis.
+pub(super) const MAX_LAYOUT_TEXT_SEGMENTS: usize = 4_000;
+/// Maximum rows in a single reconstructed table.
+pub(super) const MAX_TABLE_ROWS: usize = 200;
+/// Maximum columns in a single reconstructed table.
+pub(super) const MAX_TABLE_COLS: usize = 32;
+/// Maximum cells (`rows * cols`) in a single reconstructed table.
+pub(super) const MAX_TABLE_CELLS: usize = 2_000;
+/// Maximum tables (bordered + borderless) reconstructed on a single page.
+pub(super) const MAX_TABLES_PER_PAGE: usize = 16;
+
+/// Returned internally when a page exceeds a layout complexity bound and should fall back to
+/// plain paragraphs.
+struct LayoutLimitExceeded;
+
+#[derive(Clone)]
+struct StyledSpan {
+    style: Style,
+    text: String,
+}
+
+#[derive(Clone)]
+struct TextSeg {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    baseline_y: f32,
+    size_pt: f32,
+    vertical: bool,
+    spans: Vec<StyledSpan>,
+    plain: String,
+}
+
+impl TextSeg {
+    fn is_cjk_heavy(&self) -> bool {
+        let total = self.plain.chars().filter(|c| !c.is_whitespace()).count();
+        if total == 0 {
+            return false;
+        }
+        let wide = self.plain.chars().filter(|&c| is_wide(c)).count();
+        wide * 2 >= total
+    }
+}
+
+struct ImgItem {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    png_bytes: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+struct HSeg {
+    y: f32,
+    x0: f32,
+    x1: f32,
+    width_pt: f32,
+    color: u32,
+}
+
+#[derive(Clone, Copy)]
+struct VSeg {
+    x: f32,
+    y0: f32,
+    y1: f32,
+    width_pt: f32,
+    color: u32,
+}
+
+#[derive(Clone, Copy)]
+struct BgRect {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    fill_rgb: u32,
+}
+
+struct RawPage {
+    width_pt: f32,
+    height_pt: f32,
+    segs: Vec<TextSeg>,
+    imgs: Vec<ImgItem>,
+    hlines: Vec<HSeg>,
+    vlines: Vec<VSeg>,
+    bg_rects: Vec<BgRect>,
+}
+
+#[derive(Clone, Copy)]
+struct BorderEdge {
+    present: bool,
+    /// Border thickness in eighths of a point (Word's `w:sz`), clamped to `2..=48`.
+    eighths: u32,
+    /// 0xRRGGBB.
+    color: u32,
+}
+
+impl BorderEdge {
+    const NONE: Self = Self {
+        present: false,
+        eighths: 0,
+        color: 0,
+    };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Align {
+    Left,
+    Center,
+    Right,
+    Both,
+}
+
+impl Align {
+    fn as_ooxml(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Center => "center",
+            Self::Right => "right",
+            Self::Both => "both",
+        }
+    }
+}
+
+struct ParaDoc {
+    y0: f32,
+    y1: f32,
+    align: Option<Align>,
+    left_ind_twips: i64,
+    first_line_twips: i64,
+    before_twips: i64,
+    after_twips: i64,
+    border_top: Option<BorderEdge>,
+    border_bottom: Option<BorderEdge>,
+    spans: Vec<StyledSpan>,
+}
+
+impl ParaDoc {
+    fn empty() -> Self {
+        Self {
+            y0: 0.0,
+            y1: 0.0,
+            align: None,
+            left_ind_twips: 0,
+            first_line_twips: 0,
+            before_twips: 0,
+            after_twips: 0,
+            border_top: None,
+            border_bottom: None,
+            spans: Vec::new(),
+        }
+    }
+}
+
+struct TableCell {
+    col_span: usize,
+    /// `Some(true)` = `w:vMerge w:val="restart"`, `Some(false)` = `w:vMerge/` (continue).
+    v_merge: Option<bool>,
+    width_pt: f32,
+    fill_rgb: Option<u32>,
+    top: BorderEdge,
+    bottom: BorderEdge,
+    left: BorderEdge,
+    right: BorderEdge,
+    paras: Vec<ParaDoc>,
+}
+
+struct TableDoc {
+    bounds: Rect,
+    col_widths_pt: Vec<f32>,
+    rows: Vec<Vec<TableCell>>,
+    borderless: bool,
+}
+
+enum PageItem {
+    Para(ParaDoc),
+    Table(TableDoc),
+    Image(ImgItem),
+}
+
+fn rgb_from_floats(rgb: [f32; 3]) -> u32 {
+    let r = (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u32;
+    let g = (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u32;
+    let b = (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u32;
+    (r << 16) | (g << 8) | b
+}
+
+fn finite_quad_bounds(q: &Quad, ox: f32, oy: f32) -> Option<(f32, f32, f32, f32)> {
+    let xs = [q.ul.x - ox, q.ur.x - ox, q.ll.x - ox, q.lr.x - ox];
+    let ys = [q.ul.y - oy, q.ur.y - oy, q.ll.y - oy, q.lr.y - oy];
+    if !xs.iter().all(|v| v.is_finite()) || !ys.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let x0 = xs.into_iter().fold(f32::INFINITY, f32::min);
+    let x1 = xs.into_iter().fold(f32::NEG_INFINITY, f32::max);
+    let y0 = ys.into_iter().fold(f32::INFINITY, f32::min);
+    let y1 = ys.into_iter().fold(f32::NEG_INFINITY, f32::max);
+    Some((x0, y0, x1, y1))
+}
+
+fn push_axis_segment(
+    pts: (Point, Point),
+    origin: (f32, f32),
+    stroke: (f32, u32),
+    hlines: &mut Vec<HSeg>,
+    vlines: &mut Vec<VSeg>,
+) {
+    let (p0, p1) = pts;
+    let (ox, oy) = origin;
+    let (w_pt, color) = stroke;
+    let (x0, y0) = (p0.x - ox, p0.y - oy);
+    let (x1, y1) = (p1.x - ox, p1.y - oy);
+    if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+        return;
+    }
+    if (y0 - y1).abs() <= 1.2 && (x1 - x0).abs() >= 10.0 {
+        hlines.push(HSeg {
+            y: 0.5 * (y0 + y1),
+            x0: x0.min(x1),
+            x1: x0.max(x1),
+            width_pt: w_pt,
+            color,
+        });
+    } else if (x0 - x1).abs() <= 1.2 && (y1 - y0).abs() >= 10.0 {
+        vlines.push(VSeg {
+            x: 0.5 * (x0 + x1),
+            y0: y0.min(y1),
+            y1: y0.max(y1),
+            width_pt: w_pt,
+            color,
+        });
+    }
+}
+
+struct SegAccum {
+    spans: Vec<StyledSpan>,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    baseline_y: f32,
+    size_sum: f32,
+    glyph_count: usize,
+    vertical: bool,
+}
+
+impl SegAccum {
+    fn new(vertical: bool) -> Self {
+        Self {
+            spans: Vec::new(),
+            x0: f32::INFINITY,
+            y0: f32::INFINITY,
+            x1: f32::NEG_INFINITY,
+            y1: f32::NEG_INFINITY,
+            baseline_y: 0.0,
+            size_sum: 0.0,
+            glyph_count: 0,
+            vertical,
+        }
+    }
+
+    fn reset_bounds(&mut self) {
+        self.x0 = f32::INFINITY;
+        self.y0 = f32::INFINITY;
+        self.x1 = f32::NEG_INFINITY;
+        self.y1 = f32::NEG_INFINITY;
+        self.size_sum = 0.0;
+        self.glyph_count = 0;
+    }
+
+    fn flush(&mut self, out: &mut Vec<TextSeg>) {
+        while let Some(last) = self.spans.last_mut() {
+            let trimmed_len = last.text.trim_end_matches(' ').len();
+            last.text.truncate(trimmed_len);
+            if last.text.is_empty() {
+                self.spans.pop();
+            } else {
+                break;
+            }
+        }
+        while let Some(first) = self.spans.first_mut() {
+            let trimmed = first.text.trim_start_matches(' ');
+            if trimmed.is_empty() {
+                self.spans.remove(0);
+            } else {
+                if trimmed.len() != first.text.len() {
+                    first.text = trimmed.to_owned();
+                }
+                break;
+            }
+        }
+        if self.spans.is_empty() {
+            return;
+        }
+        let taken = std::mem::take(&mut self.spans);
+        let mut merged: Vec<StyledSpan> = Vec::with_capacity(taken.len());
+        for span in taken {
+            if let Some(prev) = merged.last_mut()
+                && prev.style == span.style
+            {
+                prev.text.push_str(&span.text);
+                continue;
+            }
+            merged.push(span);
+        }
+        let plain: String = merged.iter().map(|s| s.text.as_str()).collect();
+        if plain.trim().is_empty() {
+            return;
+        }
+        if !(self.x0.is_finite()
+            && self.y0.is_finite()
+            && self.x1.is_finite()
+            && self.y1.is_finite()
+            && self.baseline_y.is_finite())
+        {
+            return;
+        }
+        let avg_size = if self.glyph_count > 0 {
+            (self.size_sum / (self.glyph_count as f32)).clamp(4.0, 200.0)
+        } else {
+            11.0
+        };
+        out.push(TextSeg {
+            x0: self.x0,
+            y0: self.y0,
+            x1: self.x1,
+            y1: self.y1,
+            baseline_y: self.baseline_y,
+            size_pt: avg_size,
+            vertical: self.vertical,
+            spans: merged,
+            plain,
+        });
+    }
+}
+
+fn extract_page_raw(
+    page: &Page,
+    width_pt: f32,
+    height_pt: f32,
+    pictures_so_far: &Pictures,
+) -> Result<Option<RawPage>, EngineError> {
+    let bounds = page.bounds()?;
+    let (ox, oy) = if bounds.x0.is_finite() && bounds.y0.is_finite() {
+        (bounds.x0, bounds.y0)
+    } else {
+        (0.0, 0.0)
+    };
+
+    let flags = TextPageFlags::PRESERVE_IMAGES | TextPageFlags::COLLECT_STYLES;
+    let tp = page.to_text_page(flags)?;
+
+    let mut segs = Vec::new();
+    let mut imgs = Vec::new();
+    let mut local_pic_bytes = pictures_so_far.bytes;
+    let mut local_pic_count = pictures_so_far.files.len();
+
+    for block in tp.blocks() {
+        match block.r#type() {
+            TextBlockType::Text => {
+                for line in block.lines() {
+                    let vertical = line.wmode() == WriteMode::Vertical;
+                    let mut acc = SegAccum::new(vertical);
+                    let mut prev_char: Option<(char, f32)> = None;
+
+                    for ch in line.chars() {
+                        let Some(c) = ch.char().filter(|c| is_kept(*c)) else {
+                            continue;
+                        };
+                        let Some((gx0, gy0, gx1, gy1)) = finite_quad_bounds(&ch.quad(), ox, oy)
+                        else {
+                            return Ok(None);
+                        };
+                        let style = Style::of(&ch, c);
+                        let raw_size = ch.size();
+                        let char_size = if raw_size.is_finite() {
+                            raw_size.clamp(4.0, 200.0)
+                        } else {
+                            11.0
+                        };
+                        let origin_y = ch.origin().y - oy;
+                        let cur_y = if origin_y.is_finite() { origin_y } else { gy1 };
+
+                        if !vertical && let Some((pc, px1)) = prev_char {
+                            let gap = gx0 - px1;
+                            let split_thresh = (char_size * 1.65).max(14.0);
+                            if gap > split_thresh && !acc.spans.is_empty() {
+                                acc.flush(&mut segs);
+                                acc.reset_bounds();
+                                if segs.len() > MAX_LAYOUT_TEXT_SEGMENTS {
+                                    return Ok(None);
+                                }
+                            } else if gap > char_size * 0.18
+                                && space_between(pc, c)
+                                && let Some(last) = acc.spans.last_mut()
+                            {
+                                last.text.push(' ');
+                            }
+                        }
+
+                        acc.x0 = acc.x0.min(gx0);
+                        acc.y0 = acc.y0.min(gy0);
+                        acc.x1 = acc.x1.max(gx1);
+                        acc.y1 = acc.y1.max(gy1);
+                        acc.baseline_y = cur_y;
+                        acc.size_sum += char_size;
+                        acc.glyph_count += 1;
+
+                        if let Some(last) = acc.spans.last_mut()
+                            && last.style == style
+                        {
+                            last.text.push(c);
+                        } else {
+                            acc.spans.push(StyledSpan {
+                                style,
+                                text: c.to_string(),
+                            });
+                        }
+                        prev_char = Some((c, gx1));
+                    }
+
+                    acc.flush(&mut segs);
+                    if segs.len() > MAX_LAYOUT_TEXT_SEGMENTS {
+                        return Ok(None);
+                    }
+                }
+            }
+            TextBlockType::Image => {
+                if local_pic_count >= MAX_PICTURES {
+                    continue;
+                }
+                let b = block.bounds();
+                let (x0, y0, x1, y1) = (b.x0 - ox, b.y0 - oy, b.x1 - ox, b.y1 - oy);
+                if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+                    continue;
+                }
+                if (x1 - x0) < 2.0 || (y1 - y0) < 2.0 {
+                    continue;
+                }
+                let Some(img) = block.image() else {
+                    continue;
+                };
+                if u64::from(img.width()) * u64::from(img.height()) > MAX_PICTURE_PIXELS {
+                    continue;
+                }
+                let Ok(pix) = img.to_pixmap() else {
+                    continue;
+                };
+                let Some(cs) = pix.color_space() else {
+                    continue;
+                };
+                if !(cs.is_gray() || cs.is_rgb()) {
+                    continue;
+                }
+                let mut png = Vec::new();
+                if pix.write_to(&mut png, ImageFormat::PNG).is_err() {
+                    continue;
+                }
+                if local_pic_bytes.saturating_add(png.len()) > MAX_PICTURE_BYTES {
+                    continue;
+                }
+                local_pic_bytes += png.len();
+                local_pic_count += 1;
+                imgs.push(ImgItem {
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    png_bytes: png,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    let Ok(drawings) = page.drawings() else {
+        return Ok(None);
+    };
+
+    let mut hlines = Vec::new();
+    let mut vlines = Vec::new();
+    let mut bg_rects = Vec::new();
+    let mut item_count = 0usize;
+
+    for d in drawings {
+        let is_stroked = matches!(
+            d.drawing_type,
+            DrawingType::Stroke | DrawingType::FillStroke
+        );
+        let is_filled = matches!(d.drawing_type, DrawingType::Fill | DrawingType::FillStroke);
+        let stroke_rgb = d.color.map(rgb_from_floats).unwrap_or(0);
+        let stroke_w = d
+            .width
+            .filter(|w| w.is_finite())
+            .unwrap_or(0.75)
+            .clamp(0.25, 6.0);
+
+        for item in &d.items {
+            item_count += 1;
+            if item_count > MAX_LAYOUT_DRAWING_ITEMS {
+                return Ok(None);
+            }
+
+            if is_stroked && d.stroke_opacity.unwrap_or(1.0) > 0.05 {
+                match item {
+                    DrawingItem::Line(p0, p1) => {
+                        push_axis_segment(
+                            (*p0, *p1),
+                            (ox, oy),
+                            (stroke_w, stroke_rgb),
+                            &mut hlines,
+                            &mut vlines,
+                        );
+                    }
+                    DrawingItem::Rect { rect, .. } => {
+                        let (rx0, ry0, rx1, ry1) =
+                            (rect.x0 - ox, rect.y0 - oy, rect.x1 - ox, rect.y1 - oy);
+                        if rx0.is_finite() && ry0.is_finite() && rx1.is_finite() && ry1.is_finite()
+                        {
+                            let (ax0, ax1) = (rx0.min(rx1), rx0.max(rx1));
+                            let (ay0, ay1) = (ry0.min(ry1), ry0.max(ry1));
+                            if (ax1 - ax0) >= 10.0 {
+                                hlines.push(HSeg {
+                                    y: ay0,
+                                    x0: ax0,
+                                    x1: ax1,
+                                    width_pt: stroke_w,
+                                    color: stroke_rgb,
+                                });
+                                hlines.push(HSeg {
+                                    y: ay1,
+                                    x0: ax0,
+                                    x1: ax1,
+                                    width_pt: stroke_w,
+                                    color: stroke_rgb,
+                                });
+                            }
+                            if (ay1 - ay0) >= 10.0 {
+                                vlines.push(VSeg {
+                                    x: ax0,
+                                    y0: ay0,
+                                    y1: ay1,
+                                    width_pt: stroke_w,
+                                    color: stroke_rgb,
+                                });
+                                vlines.push(VSeg {
+                                    x: ax1,
+                                    y0: ay0,
+                                    y1: ay1,
+                                    width_pt: stroke_w,
+                                    color: stroke_rgb,
+                                });
+                            }
+                        }
+                    }
+                    DrawingItem::Quad(q) => {
+                        for (a, b) in [(q.ul, q.ur), (q.ur, q.lr), (q.lr, q.ll), (q.ll, q.ul)] {
+                            push_axis_segment(
+                                (a, b),
+                                (ox, oy),
+                                (stroke_w, stroke_rgb),
+                                &mut hlines,
+                                &mut vlines,
+                            );
+                        }
+                    }
+                    DrawingItem::Curve(..) => {}
+                }
+            }
+
+            if is_filled
+                && d.fill_opacity.unwrap_or(1.0) > 0.05
+                && let DrawingItem::Rect { rect, .. } = item
+            {
+                let fill_rgb = d.fill.map(rgb_from_floats).unwrap_or(0xFF_FFFF);
+                if fill_rgb != 0xFF_FFFF {
+                    let (rx0, ry0, rx1, ry1) =
+                        (rect.x0 - ox, rect.y0 - oy, rect.x1 - ox, rect.y1 - oy);
+                    if rx0.is_finite() && ry0.is_finite() && rx1.is_finite() && ry1.is_finite() {
+                        let (ax0, ax1) = (rx0.min(rx1), rx0.max(rx1));
+                        let (ay0, ay1) = (ry0.min(ry1), ry0.max(ry1));
+                        let (rw, rh) = (ax1 - ax0, ay1 - ay0);
+                        if rh <= 3.5 && rw >= 12.0 {
+                            hlines.push(HSeg {
+                                y: 0.5 * (ay0 + ay1),
+                                x0: ax0,
+                                x1: ax1,
+                                width_pt: rh.max(0.5),
+                                color: fill_rgb,
+                            });
+                        } else if rw <= 3.5 && rh >= 12.0 {
+                            vlines.push(VSeg {
+                                x: 0.5 * (ax0 + ax1),
+                                y0: ay0,
+                                y1: ay1,
+                                width_pt: rw.max(0.5),
+                                color: fill_rgb,
+                            });
+                        } else if rw >= 12.0
+                            && rh >= 8.0
+                            && !(rw > width_pt * 0.92 && rh > height_pt * 0.92)
+                        {
+                            bg_rects.push(BgRect {
+                                x0: ax0,
+                                y0: ay0,
+                                x1: ax1,
+                                y1: ay1,
+                                fill_rgb,
+                            });
+                        }
+                    }
+                }
+            }
+
+            if hlines.len() + vlines.len() + bg_rects.len() > MAX_LAYOUT_DRAWING_SEGMENTS {
+                return Ok(None);
+            }
+        }
+    }
+
+    Ok(Some(RawPage {
+        width_pt,
+        height_pt,
+        segs,
+        imgs,
+        hlines,
+        vlines,
+        bg_rects,
+    }))
+}
+
+fn cluster_coords(vals: &[f32], tol: f32) -> Vec<f32> {
+    let mut sorted = vals.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let mut out: Vec<f32> = Vec::new();
+    for v in sorted {
+        if let Some(&last) = out.last()
+            && (v - last).abs() <= tol
+        {
+            let n = out.len();
+            out[n - 1] = 0.5 * (last + v);
+        } else {
+            out.push(v);
+        }
+    }
+    out
+}
+
+fn nearest_idx(coords: &[f32], val: f32, tol: f32) -> Option<usize> {
+    coords
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (a.1 - val).abs().total_cmp(&(b.1 - val).abs()))
+        .and_then(|(i, &c)| {
+            if (c - val).abs() <= tol {
+                Some(i)
+            } else {
+                None
+            }
+        })
+}
+
+fn has_h_segment(hlines: &[HSeg], y: f32, x0: f32, x1: f32) -> Option<BorderEdge> {
+    let target = (x1 - x0).max(1.0);
+    let mut covered = 0.0_f32;
+    let mut best: Option<&HSeg> = None;
+    for h in hlines {
+        if (h.y - y).abs() <= 3.0 {
+            let ov = (h.x1.min(x1) - h.x0.max(x0)).max(0.0);
+            if ov > 0.0 {
+                covered += ov;
+                best = Some(h);
+            }
+        }
+    }
+    if covered >= target * 0.65
+        && let Some(h) = best
+    {
+        Some(BorderEdge {
+            present: true,
+            eighths: ((h.width_pt * 8.0).round() as u32).clamp(2, 48),
+            color: h.color,
+        })
+    } else {
+        None
+    }
+}
+
+fn has_v_segment(vlines: &[VSeg], x: f32, y0: f32, y1: f32) -> Option<BorderEdge> {
+    let target = (y1 - y0).max(1.0);
+    let mut covered = 0.0_f32;
+    let mut best: Option<&VSeg> = None;
+    for v in vlines {
+        if (v.x - x).abs() <= 3.0 {
+            let ov = (v.y1.min(y1) - v.y0.max(y0)).max(0.0);
+            if ov > 0.0 {
+                covered += ov;
+                best = Some(v);
+            }
+        }
+    }
+    if covered >= target * 0.65
+        && let Some(v) = best
+    {
+        Some(BorderEdge {
+            present: true,
+            eighths: ((v.width_pt * 8.0).round() as u32).clamp(2, 48),
+            color: v.color,
+        })
+    } else {
+        None
+    }
+}
+
+fn hv_intersect(h: &HSeg, v: &VSeg) -> bool {
+    h.x0 - 4.0 <= v.x && v.x <= h.x1 + 4.0 && v.y0 - 4.0 <= h.y && h.y <= v.y1 + 4.0
+}
+
+fn find_root(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+
+fn union_roots(parent: &mut [usize], a: usize, b: usize) {
+    let ra = find_root(parent, a);
+    let rb = find_root(parent, b);
+    if ra != rb {
+        parent[rb] = ra;
+    }
+}
+
+/// Detects bordered tables from intersecting horizontal and vertical line segments, supporting
+/// multiple separate tables per page as well as `gridSpan` and `vMerge` merged cells.
+fn detect_bordered_tables(page: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLimitExceeded> {
+    let nh = page.hlines.len();
+    let nv = page.vlines.len();
+    if nh < 3 || nv < 3 {
+        return Ok(Vec::new());
+    }
+
+    // Group intersecting H and V segments into connected components so separate tables on the
+    // same page are analyzed independently.
+    let total = nh + nv;
+    let mut parent: Vec<usize> = (0..total).collect();
+    for (hi, h) in page.hlines.iter().enumerate() {
+        for (vi, v) in page.vlines.iter().enumerate() {
+            if hv_intersect(h, v) {
+                union_roots(&mut parent, hi, nh + vi);
+            }
+        }
+    }
+
+    let mut comp_h: std::collections::BTreeMap<usize, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    let mut comp_v: std::collections::BTreeMap<usize, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for hi in 0..nh {
+        let root = find_root(&mut parent, hi);
+        comp_h.entry(root).or_default().push(hi);
+    }
+    for vi in 0..nv {
+        let root = find_root(&mut parent, nh + vi);
+        comp_v.entry(root).or_default().push(vi);
+    }
+
+    let mut candidates: Vec<(f32, Vec<HSeg>, Vec<VSeg>)> = Vec::new();
+    for (root, h_indices) in comp_h {
+        let Some(v_indices) = comp_v.get(&root) else {
+            continue;
+        };
+        if h_indices.len() < 3 || v_indices.len() < 3 {
+            continue;
+        }
+        let hs: Vec<HSeg> = h_indices.iter().map(|&i| page.hlines[i]).collect();
+        let vs: Vec<VSeg> = v_indices.iter().map(|&i| page.vlines[i]).collect();
+        let min_y = hs.iter().map(|h| h.y).fold(f32::INFINITY, f32::min);
+        candidates.push((min_y, hs, vs));
+    }
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut consumed_segs = vec![false; page.segs.len()];
+    let mut consumed_boxes: Vec<Rect> = Vec::new();
+    let mut tables = Vec::new();
+
+    for (_, hs, vs) in candidates {
+        let ys_raw: Vec<f32> = hs.iter().map(|h| h.y).collect();
+        let xs_raw: Vec<f32> = vs.iter().map(|v| v.x).collect();
+        let row_ys = cluster_coords(&ys_raw, 2.5);
+        let col_xs = cluster_coords(&xs_raw, 2.5);
+        if row_ys.len() < 3 || col_xs.len() < 3 {
+            continue;
+        }
+
+        let ys: Vec<f32> = row_ys
+            .into_iter()
+            .filter(|&y| {
+                vs.iter()
+                    .filter(|v| {
+                        v.y0 - 4.0 <= y
+                            && y <= v.y1 + 4.0
+                            && hs.iter().any(|h| {
+                                (h.y - y).abs() <= 2.5 && h.x0 - 4.0 <= v.x && v.x <= h.x1 + 4.0
+                            })
+                    })
+                    .count()
+                    >= 2
+            })
+            .collect();
+        let xs: Vec<f32> = col_xs
+            .into_iter()
+            .filter(|&x| {
+                hs.iter()
+                    .filter(|h| {
+                        h.x0 - 4.0 <= x
+                            && x <= h.x1 + 4.0
+                            && vs.iter().any(|v| {
+                                (v.x - x).abs() <= 2.5 && v.y0 - 4.0 <= h.y && h.y <= v.y1 + 4.0
+                            })
+                    })
+                    .count()
+                    >= 2
+            })
+            .collect();
+
+        if ys.len() < 3 || xs.len() < 3 {
+            continue;
+        }
+
+        let rows_n = ys.len() - 1;
+        let cols_n = xs.len() - 1;
+        if rows_n > MAX_TABLE_ROWS
+            || cols_n > MAX_TABLE_COLS
+            || rows_n.saturating_mul(cols_n) > MAX_TABLE_CELLS
+        {
+            return Err(LayoutLimitExceeded);
+        }
+
+        let gx0 = xs[0];
+        let gx1 = xs[cols_n];
+        let gy0 = ys[0];
+        let gy1 = ys[rows_n];
+
+        let has_cells_text = page.segs.iter().enumerate().any(|(si, s)| {
+            if consumed_segs[si] {
+                return false;
+            }
+            let cx = 0.5 * (s.x0 + s.x1);
+            let cy = 0.5 * (s.y0 + s.y1);
+            cx >= gx0 - 2.0 && cx <= gx1 + 2.0 && cy >= gy0 - 2.0 && cy <= gy1 + 2.0
+        });
+        if !has_cells_text {
+            continue;
+        }
+
+        if tables.len() >= MAX_TABLES_PER_PAGE {
+            return Err(LayoutLimitExceeded);
+        }
+
+        // Precompute horizontal spans for every row so vertical merges only join cells with the
+        // exact same `(start_col, col_span)`, matching OOXML's `<w:vMerge>` rules.
+        let mut row_spans: Vec<Vec<(usize, usize)>> = Vec::with_capacity(rows_n);
+        for r in 0..rows_n {
+            let mut spans = vec![(0, 1); cols_n];
+            let mut c = 0;
+            while c < cols_n {
+                let mut c_end = c;
+                while c_end + 1 < cols_n
+                    && has_v_segment(&vs, xs[c_end + 1], ys[r], ys[r + 1]).is_none()
+                {
+                    c_end += 1;
+                }
+                let span = c_end - c + 1;
+                for slot in &mut spans[c..=c_end] {
+                    *slot = (c, span);
+                }
+                c = c_end + 1;
+            }
+            row_spans.push(spans);
+        }
+
+        let mut table_rows = Vec::with_capacity(rows_n);
+        for r in 0..rows_n {
+            let mut row_cells = Vec::new();
+            let mut c = 0;
+            while c < cols_n {
+                let (_, span) = row_spans[r][c];
+                let cx0 = xs[c];
+                let cx1 = xs[c + span];
+                let cy0 = ys[r];
+                let cy1 = ys[r + 1];
+
+                let merged_above = r > 0
+                    && row_spans[r - 1][c] == (c, span)
+                    && has_h_segment(&hs, ys[r], cx0, cx1).is_none();
+
+                let mut r_end = r;
+                if !merged_above {
+                    while r_end + 1 < rows_n
+                        && row_spans[r_end + 1][c] == (c, span)
+                        && has_h_segment(&hs, ys[r_end + 1], cx0, cx1).is_none()
+                    {
+                        r_end += 1;
+                    }
+                }
+                let merged_below = !merged_above && r_end > r;
+
+                let top = has_h_segment(&hs, cy0, cx0, cx1).unwrap_or(BorderEdge::NONE);
+                let bottom = has_h_segment(&hs, cy1, cx0, cx1).unwrap_or(BorderEdge::NONE);
+                let left = has_v_segment(&vs, cx0, cy0, cy1).unwrap_or(BorderEdge::NONE);
+                let right = has_v_segment(&vs, cx1, cy0, cy1).unwrap_or(BorderEdge::NONE);
+
+                let fill_rgb = page.bg_rects.iter().find_map(|bg| {
+                    let ov_w = (bg.x1.min(cx1) - bg.x0.max(cx0)).max(0.0);
+                    let ov_h = (bg.y1.min(cy1) - bg.y0.max(cy0)).max(0.0);
+                    if ov_w >= (cx1 - cx0) * 0.5 && ov_h >= (cy1 - cy0) * 0.5 {
+                        Some(bg.fill_rgb)
+                    } else {
+                        None
+                    }
+                });
+
+                let (v_merge, paras) = if merged_above {
+                    // Continuation cell of a vertical merge: content lives in the restart cell.
+                    (Some(false), vec![ParaDoc::empty()])
+                } else {
+                    let merge_y1 = ys[r_end + 1];
+                    let mut cell_segs = Vec::new();
+                    for (si, seg) in page.segs.iter().enumerate() {
+                        if consumed_segs[si] {
+                            continue;
+                        }
+                        let sx = 0.5 * (seg.x0 + seg.x1);
+                        let sy = 0.5 * (seg.y0 + seg.y1);
+                        if sx >= cx0 - 2.0
+                            && sx <= cx1 + 2.0
+                            && sy >= cy0 - 2.0
+                            && sy <= merge_y1 + 2.0
+                        {
+                            consumed_segs[si] = true;
+                            cell_segs.push(seg.clone());
+                        }
+                    }
+                    let paras = build_flow_paragraphs(
+                        &cell_segs,
+                        cx0 + 4.0,
+                        (cx1 - 4.0).max(cx0 + 8.0),
+                        page.width_pt,
+                        true,
+                    );
+                    (merged_below.then_some(true), paras)
+                };
+
+                row_cells.push(TableCell {
+                    col_span: span,
+                    v_merge,
+                    width_pt: (cx1 - cx0).max(12.0),
+                    fill_rgb,
+                    top,
+                    bottom,
+                    left,
+                    right,
+                    paras,
+                });
+                c += span;
+            }
+            table_rows.push(row_cells);
+        }
+
+        let col_widths_pt: Vec<f32> = (0..cols_n).map(|c| (xs[c + 1] - xs[c]).max(12.0)).collect();
+        let bounds = Rect {
+            x0: gx0,
+            y0: gy0,
+            x1: gx1,
+            y1: gy1,
+        };
+        consumed_boxes.push(bounds);
+        tables.push(TableDoc {
+            bounds,
+            col_widths_pt,
+            rows: table_rows,
+            borderless: false,
+        });
+    }
+
+    if !tables.is_empty() {
+        let mut keep_segs = Vec::new();
+        for (i, seg) in page.segs.drain(..).enumerate() {
+            if !consumed_segs[i] {
+                keep_segs.push(seg);
+            }
+        }
+        page.segs = keep_segs;
+        for b in &consumed_boxes {
+            page.hlines.retain(|h| {
+                h.y < b.y0 - 3.0 || h.y > b.y1 + 3.0 || h.x1 < b.x0 - 3.0 || h.x0 > b.x1 + 3.0
+            });
+            page.vlines.retain(|v| {
+                v.x < b.x0 - 3.0 || v.x > b.x1 + 3.0 || v.y1 < b.y0 - 3.0 || v.y0 > b.y1 + 3.0
+            });
+            page.bg_rects
+                .retain(|bg| bg.x1 <= b.x0 || bg.x0 >= b.x1 || bg.y1 <= b.y0 || bg.y0 >= b.y1);
+        }
+    }
+
+    Ok(tables)
+}
+
+/// Conservatively checks whether a consecutive run of multi-segment rows forms a borderless table.
+/// Prefers returning `Ok(None)` (leave as paragraphs) whenever the structure looks like two-column
+/// prose or lacks clean column alignment.
+fn try_detect_borderless_table(
+    segs: &[TextSeg],
+    page_w: f32,
+) -> Result<Option<TableDoc>, LayoutLimitExceeded> {
+    if segs.len() < 6 {
+        return Ok(None);
+    }
+
+    let mut ordered: Vec<&TextSeg> = segs.iter().collect();
+    ordered.sort_by(|a, b| {
+        a.baseline_y
+            .total_cmp(&b.baseline_y)
+            .then(a.x0.total_cmp(&b.x0))
+    });
+    let mut y_rows: Vec<Vec<&TextSeg>> = Vec::new();
+    for seg in ordered {
+        if let Some(last_row) = y_rows.last_mut()
+            && (last_row[0].baseline_y - seg.baseline_y).abs() <= seg.size_pt * 0.55
+        {
+            last_row.push(seg);
+        } else {
+            y_rows.push(vec![seg]);
+        }
+    }
+    if y_rows.len() < 3 {
+        return Ok(None);
+    }
+    if y_rows.len() > MAX_TABLE_ROWS {
+        return Err(LayoutLimitExceeded);
+    }
+    let multi_cell_rows = y_rows.iter().filter(|r| r.len() >= 2).count();
+    if multi_cell_rows < 3 || multi_cell_rows * 2 < y_rows.len() {
+        return Ok(None);
+    }
+
+    // Detect aligned column starts from segment x0 positions.
+    let mut col_starts = cluster_coords(&segs.iter().map(|s| s.x0).collect::<Vec<_>>(), 16.0);
+    col_starts.retain(|&cx| segs.iter().filter(|s| (s.x0 - cx).abs() <= 16.0).count() >= 2);
+    if col_starts.len() < 2 {
+        return Ok(None);
+    }
+    let cols_n = col_starts.len();
+    if cols_n > MAX_TABLE_COLS || y_rows.len().saturating_mul(cols_n) > MAX_TABLE_CELLS {
+        return Err(LayoutLimitExceeded);
+    }
+
+    // Reject vertical CJK glyph columns that were not stitched together.
+    let tiny_cjk_glyphs = segs
+        .iter()
+        .all(|s| s.plain.chars().count() <= 2 && s.is_cjk_heavy());
+    if tiny_cjk_glyphs {
+        return Ok(None);
+    }
+
+    // Conservative 2-column guard: never misclassify two-column articles (English or CJK) as a
+    // borderless table.
+    if cols_n == 2 {
+        let max_chars = segs
+            .iter()
+            .map(|s| s.plain.chars().count())
+            .max()
+            .unwrap_or(0);
+        let avg_chars = segs.iter().map(|s| s.plain.chars().count()).sum::<usize>() / segs.len();
+        if max_chars > 30 || avg_chars > 20 {
+            return Ok(None);
+        }
+        let col0_segs: Vec<&TextSeg> = segs
+            .iter()
+            .filter(|s| (s.x0 - col_starts[0]).abs() <= (s.x0 - col_starts[1]).abs())
+            .collect();
+        let col1_segs: Vec<&TextSeg> = segs
+            .iter()
+            .filter(|s| (s.x0 - col_starts[1]).abs() < (s.x0 - col_starts[0]).abs())
+            .collect();
+        if !col0_segs.is_empty() && !col1_segs.is_empty() {
+            let avg_w0 =
+                col0_segs.iter().map(|s| s.x1 - s.x0).sum::<f32>() / col0_segs.len() as f32;
+            let avg_w1 =
+                col1_segs.iter().map(|s| s.x1 - s.x0).sum::<f32>() / col1_segs.len() as f32;
+            if avg_w0 > page_w * 0.28 && avg_w1 > page_w * 0.28 {
+                return Ok(None);
+            }
+            let prose_like = |col: &[&TextSeg]| {
+                let avg_words = col
+                    .iter()
+                    .map(|s| s.plain.split_whitespace().count())
+                    .sum::<usize>()
+                    / col.len();
+                let avg_cjk = col
+                    .iter()
+                    .map(|s| s.plain.chars().filter(|&c| is_wide(c)).count())
+                    .sum::<usize>()
+                    / col.len();
+                avg_words >= 4 || avg_cjk >= 10
+            };
+            if prose_like(&col0_segs) && prose_like(&col1_segs) {
+                return Ok(None);
+            }
+        }
+    }
+
+    // Verify clean column assignment and non-overlapping column bands.
+    let mut aligned_count = 0usize;
+    let mut col_max_x1 = vec![f32::NEG_INFINITY; cols_n];
+    let mut col_min_x0 = vec![f32::INFINITY; cols_n];
+    let mut row_assignments: Vec<Vec<(usize, &TextSeg)>> = Vec::with_capacity(y_rows.len());
+
+    for y_row in &y_rows {
+        let mut assigned = Vec::with_capacity(y_row.len());
+        for &seg in y_row {
+            let Some(ci) = nearest_idx(&col_starts, seg.x0, 28.0) else {
+                continue;
+            };
+            if (seg.x0 - col_starts[ci]).abs() <= 20.0 {
+                aligned_count += 1;
+            }
+            col_max_x1[ci] = col_max_x1[ci].max(seg.x1);
+            col_min_x0[ci] = col_min_x0[ci].min(seg.x0);
+            assigned.push((ci, seg));
+        }
+        if assigned.len() != y_row.len() {
+            // A segment did not fit any column cleanly: reject rather than misplacing text.
+            return Ok(None);
+        }
+        row_assignments.push(assigned);
+    }
+
+    if aligned_count * 100 < segs.len() * 85 {
+        return Ok(None);
+    }
+    for c in 0..cols_n - 1 {
+        if col_max_x1[c].is_finite()
+            && col_min_x0[c + 1].is_finite()
+            && col_max_x1[c] > col_min_x0[c + 1] + 4.0
+        {
+            return Ok(None);
+        }
+    }
+
+    let gx0 = segs.iter().map(|s| s.x0).fold(f32::INFINITY, f32::min);
+    let gx1 = segs.iter().map(|s| s.x1).fold(f32::NEG_INFINITY, f32::max);
+    let gy0 = segs.iter().map(|s| s.y0).fold(f32::INFINITY, f32::min);
+    let gy1 = segs.iter().map(|s| s.y1).fold(f32::NEG_INFINITY, f32::max);
+
+    let mut bounds_x = Vec::with_capacity(cols_n + 1);
+    bounds_x.push(col_starts[0].min(gx0));
+    bounds_x.extend_from_slice(&col_starts[1..]);
+    bounds_x.push(gx1.max(col_starts[cols_n - 1] + 48.0));
+    let col_widths_pt: Vec<f32> = (0..cols_n)
+        .map(|c| (bounds_x[c + 1] - bounds_x[c]).max(24.0))
+        .collect();
+
+    let mut rows_out = Vec::with_capacity(y_rows.len());
+    for assigned in row_assignments {
+        let mut buckets: Vec<Vec<TextSeg>> = vec![Vec::new(); cols_n];
+        for (ci, seg) in assigned {
+            buckets[ci].push(seg.clone());
+        }
+        let cells: Vec<TableCell> = buckets
+            .into_iter()
+            .enumerate()
+            .map(|(ci, csegs)| {
+                let paras =
+                    build_flow_paragraphs(&csegs, bounds_x[ci], bounds_x[ci + 1], page_w, true);
+                TableCell {
+                    col_span: 1,
+                    v_merge: None,
+                    width_pt: col_widths_pt[ci],
+                    fill_rgb: None,
+                    top: BorderEdge::NONE,
+                    bottom: BorderEdge::NONE,
+                    left: BorderEdge::NONE,
+                    right: BorderEdge::NONE,
+                    paras,
+                }
+            })
+            .collect();
+        rows_out.push(cells);
+    }
+
+    Ok(Some(TableDoc {
+        bounds: Rect {
+            x0: gx0,
+            y0: gy0,
+            x1: gx1,
+            y1: gy1,
+        },
+        col_widths_pt,
+        rows: rows_out,
+        borderless: true,
+    }))
+}
+
+fn detect_borderless_tables(
+    page: &mut RawPage,
+    existing_tables: usize,
+) -> Result<Vec<TableDoc>, LayoutLimitExceeded> {
+    if page.segs.len() < 6 {
+        return Ok(Vec::new());
+    }
+    let mut indexed: Vec<(usize, &TextSeg)> = page.segs.iter().enumerate().collect();
+    indexed.sort_by(|a, b| {
+        a.1.baseline_y
+            .total_cmp(&b.1.baseline_y)
+            .then(a.1.x0.total_cmp(&b.1.x0))
+    });
+
+    let mut y_rows: Vec<Vec<(usize, &TextSeg)>> = Vec::new();
+    for (idx, seg) in indexed {
+        if seg.vertical {
+            continue;
+        }
+        if let Some(last) = y_rows.last_mut()
+            && (last[0].1.baseline_y - seg.baseline_y).abs() <= seg.size_pt * 0.55
+        {
+            last.push((idx, seg));
+        } else {
+            y_rows.push(vec![(idx, seg)]);
+        }
+    }
+
+    let overlaps_image = |row: &[(usize, &TextSeg)]| {
+        let ry0 = row.iter().map(|(_, s)| s.y0).fold(f32::INFINITY, f32::min);
+        let ry1 = row
+            .iter()
+            .map(|(_, s)| s.y1)
+            .fold(f32::NEG_INFINITY, f32::max);
+        page.imgs.iter().any(|im| im.y0 < ry1 && ry0 < im.y1)
+    };
+
+    let mut consumed = vec![false; page.segs.len()];
+    let mut tables = Vec::new();
+    let mut r = 0usize;
+    while r < y_rows.len() {
+        if y_rows[r].len() < 2 || overlaps_image(&y_rows[r]) {
+            r += 1;
+            continue;
+        }
+        let start = r;
+        let mut end = r + 1;
+        while end < y_rows.len()
+            && y_rows[end].len() >= 2
+            && !overlaps_image(&y_rows[end])
+            && (y_rows[end][0].1.baseline_y - y_rows[end - 1][0].1.baseline_y) <= 42.0
+        {
+            end += 1;
+        }
+        if end - start >= 3 {
+            let run_segs: Vec<TextSeg> = y_rows[start..end]
+                .iter()
+                .flat_map(|row| row.iter().map(|(_, s)| (*s).clone()))
+                .collect();
+            if let Some(tbl) = try_detect_borderless_table(&run_segs, page.width_pt)? {
+                if existing_tables + tables.len() >= MAX_TABLES_PER_PAGE {
+                    return Err(LayoutLimitExceeded);
+                }
+                for row in &y_rows[start..end] {
+                    for &(idx, _) in row {
+                        consumed[idx] = true;
+                    }
+                }
+                tables.push(tbl);
+            }
+        }
+        r = end;
+    }
+
+    if !tables.is_empty() {
+        let mut keep = Vec::new();
+        for (idx, seg) in page.segs.drain(..).enumerate() {
+            if !consumed[idx] {
+                keep.push(seg);
+            }
+        }
+        page.segs = keep;
+    }
+    Ok(tables)
+}
+
+fn merge_same_line(segs: &[TextSeg]) -> Vec<TextSeg> {
+    let mut sorted = segs.to_vec();
+    if sorted.iter().any(|s| s.vertical) {
+        sorted.sort_by(|a, b| b.x1.total_cmp(&a.x1).then(a.y0.total_cmp(&b.y0)));
+        return sorted;
+    }
+    sorted.sort_by(|a, b| {
+        a.baseline_y
+            .total_cmp(&b.baseline_y)
+            .then(a.x0.total_cmp(&b.x0))
+    });
+    let mut out: Vec<TextSeg> = Vec::new();
+    for seg in sorted {
+        if let Some(prev) = out.last_mut()
+            && !prev.vertical
+            && (prev.baseline_y - seg.baseline_y).abs() <= seg.size_pt * 0.45
+            && seg.x0 >= prev.x1 - 2.0
+            && (seg.x0 - prev.x1) <= (seg.size_pt * 2.0).max(16.0)
+        {
+            let last_c = prev.plain.chars().last();
+            let first_c = seg.plain.chars().next();
+            if let (Some(lc), Some(fc)) = (last_c, first_c)
+                && space_between(lc, fc)
+                && let Some(last_span) = prev.spans.last_mut()
+            {
+                last_span.text.push(' ');
+            }
+            for sp in seg.spans {
+                if let Some(prev_s) = prev.spans.last_mut()
+                    && prev_s.style == sp.style
+                {
+                    prev_s.text.push_str(&sp.text);
+                } else {
+                    prev.spans.push(sp);
+                }
+            }
+            prev.x1 = prev.x1.max(seg.x1);
+            prev.y0 = prev.y0.min(seg.y0);
+            prev.y1 = prev.y1.max(seg.y1);
+            prev.plain = prev.spans.iter().map(|s| s.text.as_str()).collect();
+        } else {
+            out.push(seg);
+        }
+    }
+    out
+}
+
+fn build_flow_paragraphs(
+    raw_segs: &[TextSeg],
+    col_x0: f32,
+    col_x1: f32,
+    page_w: f32,
+    in_table: bool,
+) -> Vec<ParaDoc> {
+    let lines = merge_same_line(raw_segs);
+    if lines.is_empty() {
+        return vec![ParaDoc::empty()];
+    }
+
+    let col_mid = 0.5 * (col_x0 + col_x1);
+    let col_w = (col_x1 - col_x0).max(40.0);
+
+    // Group visual lines into logical paragraphs, carefully recognizing first-line indentation so
+    // an indented first line stays joined with its following body lines.
+    let mut groups: Vec<Vec<TextSeg>> = Vec::new();
+    for line in lines {
+        let starts_new_para = if let Some(prev_group) = groups.last() {
+            let prev_last = prev_group.last().expect("non-empty group");
+            let dy = line.baseline_y - prev_last.baseline_y;
+            let size_diff = (line.size_pt - prev_last.size_pt).abs() > 0.9;
+            let prev_bold = prev_last.spans.iter().all(|s| s.style.bold);
+            let cur_bold = line.spans.iter().all(|s| s.style.bold);
+            let style_break = prev_bold != cur_bold && prev_group.len() == 1;
+
+            // Body left edge of the current paragraph: if the paragraph already has >= 2 lines,
+            // line 2 sets the body edge; if only 1 line, allow a first-line indent when line 1
+            // started slightly to the right of line 2 and filled most of the column width.
+            let indent_break = if prev_group.len() == 1 {
+                let first = &prev_group[0];
+                let delta_left = first.x0 - line.x0;
+                let is_first_line_indent = !in_table
+                    && delta_left > 4.0
+                    && delta_left <= line.size_pt * 4.5
+                    && first.x1 >= col_x0 + col_w * 0.65;
+                if is_first_line_indent {
+                    false
+                } else {
+                    (line.x0 - first.x0).abs() > line.size_pt * 0.9
+                }
+            } else {
+                let body_x0 = prev_group[1].x0;
+                (line.x0 - body_x0).abs() > line.size_pt * 0.9
+            };
+
+            line.vertical
+                || prev_last.vertical
+                || dy > line.size_pt * 1.65
+                || dy < -2.0
+                || size_diff
+                || style_break
+                || indent_break
+        } else {
+            true
+        };
+        if starts_new_para {
+            groups.push(vec![line]);
+        } else if let Some(last_g) = groups.last_mut() {
+            last_g.push(line);
+        }
+    }
+
+    let printable_right = page_w - 72.0;
+    let mut paras = Vec::with_capacity(groups.len());
+    let mut prev_bottom_y: Option<f32> = None;
+
+    for g in groups {
+        let first = &g[0];
+        let last_seg = g.last().expect("non-empty");
+        let min_x0 = g.iter().map(|s| s.x0).fold(f32::INFINITY, f32::min);
+        let max_x1 = g.iter().map(|s| s.x1).fold(f32::NEG_INFINITY, f32::max);
+        let para_y0 = g.iter().map(|s| s.y0).fold(f32::INFINITY, f32::min);
+        let para_y1 = g.iter().map(|s| s.y1).fold(f32::NEG_INFINITY, f32::max);
+        let line_mid = 0.5 * (min_x0 + max_x1);
+
+        let align = if g.len() == 1 && !first.vertical {
+            let single_w = first.x1 - first.x0;
+            if in_table {
+                if (first.x0 - col_x0) > 12.0 && (col_x1 - first.x1) <= 18.0 {
+                    Some(Align::Right)
+                } else if (line_mid - col_mid).abs() <= 10.0 && single_w < col_w * 0.72 {
+                    Some(Align::Center)
+                } else {
+                    Some(Align::Left)
+                }
+            } else {
+                let near_right =
+                    (printable_right - first.x1).abs() <= 45.0 || (col_x1 - first.x1).abs() <= 24.0;
+                if (first.x0 - col_x0) > col_w * 0.35 && near_right && single_w < col_w * 0.65 {
+                    Some(Align::Right)
+                } else if (first.x0 - col_x0) > 18.0
+                    && (col_x1 - first.x1) > 18.0
+                    && (line_mid - col_mid).abs() <= 22.0
+                    && single_w < col_w * 0.85
+                {
+                    Some(Align::Center)
+                } else {
+                    Some(Align::Left)
+                }
+            }
+        } else if g.len() >= 2 && !first.vertical && !in_table {
+            let all_centered = g.iter().all(|s| {
+                let m = 0.5 * (s.x0 + s.x1);
+                (s.x0 - col_x0) > 12.0 && (col_x1 - s.x1) > 12.0 && (m - col_mid).abs() <= 12.0
+            });
+            let all_right = g
+                .iter()
+                .all(|s| (col_x1 - s.x1).abs() <= 10.0 && (s.x0 - col_x0) > 24.0);
+            if all_centered {
+                Some(Align::Center)
+            } else if all_right {
+                Some(Align::Right)
+            } else {
+                let non_last = &g[..g.len() - 1];
+                let nl_min = non_last.iter().map(|s| s.x1).fold(f32::INFINITY, f32::min);
+                let nl_max = non_last
+                    .iter()
+                    .map(|s| s.x1)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let spans_col = non_last.iter().any(|s| (s.x1 - s.x0) >= col_w * 0.72);
+                if spans_col && (nl_max - nl_min) <= 5.0 && (col_x1 - nl_max).abs() <= 14.0 {
+                    Some(Align::Both)
+                } else {
+                    Some(Align::Left)
+                }
+            }
+        } else {
+            Some(Align::Left)
+        };
+
+        let (left_ind_twips, first_line_twips) =
+            if matches!(align, Some(Align::Center | Align::Right)) || in_table || first.vertical {
+                (0, 0)
+            } else {
+                let left_pt = (min_x0 - col_x0).max(0.0);
+                let first_pt = (first.x0 - min_x0).max(0.0);
+                let left_tw = if left_pt > 6.0 {
+                    (f64::from(left_pt) * 20.0).round().clamp(0.0, 15_840.0) as i64
+                } else {
+                    0
+                };
+                let first_tw = if first_pt > 6.0 {
+                    (f64::from(first_pt) * 20.0).round().clamp(0.0, 7_200.0) as i64
+                } else {
+                    0
+                };
+                (left_tw, first_tw)
+            };
+
+        let before_twips = if let Some(py) = prev_bottom_y {
+            let gap = (para_y0 - py - 4.0).clamp(0.0, 30.0);
+            if gap > 4.0 {
+                (f64::from(gap) * 20.0).round().clamp(0.0, 600.0) as i64
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        prev_bottom_y = Some(last_seg.y1);
+
+        let mut spans: Vec<StyledSpan> = Vec::new();
+        for (idx, seg) in g.iter().enumerate() {
+            if idx > 0
+                && let Some(prev_s) = spans.last_mut()
+                && let (Some(lc), Some(fc)) = (prev_s.text.chars().last(), seg.plain.chars().next())
+                && space_between(lc, fc)
+            {
+                prev_s.text.push(' ');
+            }
+            for sp in &seg.spans {
+                if let Some(prev_s) = spans.last_mut()
+                    && prev_s.style == sp.style
+                {
+                    prev_s.text.push_str(&sp.text);
+                } else {
+                    spans.push(sp.clone());
+                }
+            }
+        }
+
+        paras.push(ParaDoc {
+            y0: para_y0,
+            y1: para_y1,
+            align,
+            left_ind_twips,
+            first_line_twips,
+            before_twips,
+            after_twips: if in_table { 40 } else { 80 },
+            border_top: None,
+            border_bottom: None,
+            spans,
+        });
+    }
+
+    paras
+}
+
+fn infer_page_margins(page: &RawPage, tables: &[TableDoc]) -> (f32, f32, f32, f32) {
+    let default = margin(page.width_pt, page.height_pt);
+    if page.segs.is_empty() && page.imgs.is_empty() && tables.is_empty() {
+        return (default, default, default, default);
+    }
+    let min_x = page
+        .segs
+        .iter()
+        .map(|s| s.x0)
+        .chain(page.imgs.iter().map(|i| i.x0))
+        .chain(tables.iter().map(|t| t.bounds.x0))
+        .fold(f32::INFINITY, f32::min);
+    let max_x = page
+        .segs
+        .iter()
+        .map(|s| s.x1)
+        .chain(page.imgs.iter().map(|i| i.x1))
+        .chain(tables.iter().map(|t| t.bounds.x1))
+        .fold(f32::NEG_INFINITY, f32::max);
+    let left = if min_x.is_finite() {
+        min_x.clamp(24.0, 80.0)
+    } else {
+        default
+    };
+    let right = if max_x.is_finite() {
+        (page.width_pt - max_x).clamp(24.0, 80.0)
+    } else {
+        default
+    };
+    let vert = 36.0_f32.max(default * 0.65);
+    (left, right, vert, vert)
+}
+
+fn attach_divider_rules(
+    paras: &mut [ParaDoc],
+    hlines: &[HSeg],
+    used_hlines: &mut [bool],
+    min_rule_width: f32,
+) {
+    for (idx, para) in paras.iter_mut().enumerate() {
+        if para.spans.is_empty() {
+            continue;
+        }
+        // Check for a horizontal rule directly below this paragraph.
+        let mut best_below: Option<(usize, f32)> = None;
+        for (hi, h) in hlines.iter().enumerate() {
+            if used_hlines[hi] || (h.x1 - h.x0) < min_rule_width {
+                continue;
+            }
+            if h.y >= para.y1 - 3.0 && h.y <= para.y1 + 20.0 {
+                let dist = (h.y - para.y1).abs();
+                if best_below.is_none_or(|(_, d)| dist < d) {
+                    best_below = Some((hi, dist));
+                }
+            }
+        }
+        if let Some((hi, _)) = best_below {
+            used_hlines[hi] = true;
+            let h = hlines[hi];
+            para.border_bottom = Some(BorderEdge {
+                present: true,
+                eighths: ((h.width_pt * 8.0).round() as u32).clamp(2, 24),
+                color: h.color,
+            });
+        }
+
+        // For the first paragraph of a band, also check for a divider rule directly above it.
+        if idx == 0 {
+            let mut best_above: Option<(usize, f32)> = None;
+            for (hi, h) in hlines.iter().enumerate() {
+                if used_hlines[hi] || (h.x1 - h.x0) < min_rule_width {
+                    continue;
+                }
+                if h.y >= para.y0 - 20.0 && h.y <= para.y0 + 3.0 {
+                    let dist = (para.y0 - h.y).abs();
+                    if best_above.is_none_or(|(_, d)| dist < d) {
+                        best_above = Some((hi, dist));
+                    }
+                }
+            }
+            if let Some((hi, _)) = best_above {
+                used_hlines[hi] = true;
+                let h = hlines[hi];
+                para.border_top = Some(BorderEdge {
+                    present: true,
+                    eighths: ((h.width_pt * 8.0).round() as u32).clamp(2, 24),
+                    color: h.color,
+                });
+            }
+        }
+    }
+}
+
+fn section_with_margins(width: f32, height: f32, margins: (f32, f32, f32, f32)) -> String {
+    let (w, h) = (twips(width), twips(height));
+    let (ml, mr, mt, mb) = (
+        twips(margins.0),
+        twips(margins.1),
+        twips(margins.2),
+        twips(margins.3),
+    );
+    let orientation = if width > height {
+        " w:orient=\"landscape\""
+    } else {
+        ""
+    };
+    format!(
+        "<w:sectPr><w:pgSz w:w=\"{w}\" w:h=\"{h}\"{orientation}/>\
+<w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\" w:header=\"{mt}\" w:footer=\"{mb}\" w:gutter=\"0\"/></w:sectPr>"
+    )
+}
+
+fn write_para(para: &ParaDoc, sect_pr: Option<&str>, out: &mut String) {
+    out.push_str("<w:p>");
+    let has_ppr = sect_pr.is_some()
+        || para.border_top.is_some()
+        || para.border_bottom.is_some()
+        || para.before_twips > 0
+        || para.after_twips != 120
+        || para.left_ind_twips > 0
+        || para.first_line_twips > 0
+        || para.align.is_some();
+
+    if has_ppr {
+        out.push_str("<w:pPr>");
+        // OOXML CT_PPr child order: pBdr, spacing, ind, jc, sectPr.
+        if para.border_top.is_some() || para.border_bottom.is_some() {
+            out.push_str("<w:pBdr>");
+            if let Some(edge) = para.border_top {
+                let _ = write!(
+                    out,
+                    "<w:top w:val=\"single\" w:sz=\"{}\" w:space=\"4\" w:color=\"{:06X}\"/>",
+                    edge.eighths, edge.color
+                );
+            }
+            if let Some(edge) = para.border_bottom {
+                let _ = write!(
+                    out,
+                    "<w:bottom w:val=\"single\" w:sz=\"{}\" w:space=\"4\" w:color=\"{:06X}\"/>",
+                    edge.eighths, edge.color
+                );
+            }
+            out.push_str("</w:pBdr>");
+        }
+        if para.before_twips > 0 || para.after_twips != 120 {
+            let _ = write!(
+                out,
+                "<w:spacing w:before=\"{}\" w:after=\"{}\"/>",
+                para.before_twips, para.after_twips
+            );
+        }
+        if para.left_ind_twips > 0 || para.first_line_twips > 0 {
+            out.push_str("<w:ind");
+            if para.left_ind_twips > 0 {
+                let _ = write!(out, " w:left=\"{}\"", para.left_ind_twips);
+            }
+            if para.first_line_twips > 0 {
+                let _ = write!(out, " w:firstLine=\"{}\"", para.first_line_twips);
+            }
+            out.push_str("/>");
+        }
+        if let Some(align) = para.align {
+            let _ = write!(out, "<w:jc w:val=\"{}\"/>", align.as_ooxml());
+        }
+        if let Some(sp) = sect_pr {
+            out.push_str(sp);
+        }
+        out.push_str("</w:pPr>");
+    }
+
+    for span in &para.spans {
+        if !span.text.is_empty() {
+            write_run_xml(span.style, &span.text, out);
+        }
+    }
+    out.push_str("</w:p>");
+}
+
+fn write_edge(tag: &str, edge: BorderEdge, out: &mut String) {
+    if edge.present {
+        let _ = write!(
+            out,
+            "<w:{tag} w:val=\"single\" w:sz=\"{}\" w:space=\"0\" w:color=\"{:06X}\"/>",
+            edge.eighths, edge.color
+        );
+    } else {
+        let _ = write!(out, "<w:{tag} w:val=\"nil\"/>");
+    }
+}
+
+fn write_table(tbl: &TableDoc, out: &mut String) {
+    let total_w_pt: f32 = tbl.col_widths_pt.iter().sum();
+    let total_tw = twips(total_w_pt);
+    out.push_str("<w:tbl><w:tblPr>");
+    let _ = write!(out, "<w:tblW w:w=\"{total_tw}\" w:type=\"dxa\"/>");
+    if tbl.borderless {
+        out.push_str(
+            "<w:tblBorders>\
+<w:top w:val=\"none\" w:sz=\"0\" w:space=\"0\" w:color=\"auto\"/>\
+<w:left w:val=\"none\" w:sz=\"0\" w:space=\"0\" w:color=\"auto\"/>\
+<w:bottom w:val=\"none\" w:sz=\"0\" w:space=\"0\" w:color=\"auto\"/>\
+<w:right w:val=\"none\" w:sz=\"0\" w:space=\"0\" w:color=\"auto\"/>\
+<w:insideH w:val=\"none\" w:sz=\"0\" w:space=\"0\" w:color=\"auto\"/>\
+<w:insideV w:val=\"none\" w:sz=\"0\" w:space=\"0\" w:color=\"auto\"/>\
+</w:tblBorders>",
+        );
+    }
+    out.push_str("<w:tblLayout w:type=\"fixed\"/>");
+    out.push_str(
+        "<w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/>\
+<w:bottom w:w=\"60\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar>",
+    );
+    out.push_str("</w:tblPr><w:tblGrid>");
+    for &cw in &tbl.col_widths_pt {
+        let _ = write!(out, "<w:gridCol w:w=\"{}\"/>", twips(cw));
+    }
+    out.push_str("</w:tblGrid>");
+
+    for row in &tbl.rows {
+        out.push_str("<w:tr>");
+        for cell in row {
+            out.push_str("<w:tc><w:tcPr>");
+            let _ = write!(
+                out,
+                "<w:tcW w:w=\"{}\" w:type=\"dxa\"/>",
+                twips(cell.width_pt)
+            );
+            if cell.col_span > 1 {
+                let _ = write!(out, "<w:gridSpan w:val=\"{}\"/>", cell.col_span);
+            }
+            if let Some(restart) = cell.v_merge {
+                if restart {
+                    out.push_str("<w:vMerge w:val=\"restart\"/>");
+                } else {
+                    out.push_str("<w:vMerge/>");
+                }
+            }
+            if !tbl.borderless {
+                out.push_str("<w:tcBorders>");
+                write_edge("top", cell.top, out);
+                write_edge("left", cell.left, out);
+                write_edge("bottom", cell.bottom, out);
+                write_edge("right", cell.right, out);
+                out.push_str("</w:tcBorders>");
+            }
+            if let Some(fill) = cell.fill_rgb {
+                let _ = write!(
+                    out,
+                    "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill:06X}\"/>"
+                );
+            }
+            out.push_str("</w:tcPr>");
+            if cell.paras.is_empty() {
+                out.push_str("<w:p/>");
+            } else {
+                for p in &cell.paras {
+                    write_para(p, None, out);
+                }
+            }
+            out.push_str("</w:tc>");
+        }
+        out.push_str("</w:tr>");
+    }
+    out.push_str("</w:tbl>");
+}
+
+fn write_inline_picture(
+    img: ImgItem,
+    limit: f32,
+    pictures: &mut Pictures,
+    sect_pr: Option<&str>,
+    out: &mut String,
+) {
+    let (mut width, mut height) = (img.x1 - img.x0, img.y1 - img.y0);
+    if width > limit && width > 0.0 {
+        height *= limit / width;
+        width = limit;
+    }
+    pictures.bytes += img.png_bytes.len();
+    pictures.files.push(img.png_bytes);
+    let number = pictures.files.len();
+    let (cx, cy) = (emu(width), emu(height));
+    let id = number + 1;
+    out.push_str("<w:p>");
+    if let Some(sp) = sect_pr {
+        let _ = write!(out, "<w:pPr>{sp}</w:pPr>");
+    }
+    let _ = write!(
+        out,
+        "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
+<wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{number}\" name=\"Picture {number}\"/>\
+<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+<pic:pic><pic:nvPicPr><pic:cNvPr id=\"{number}\" name=\"image{number}.png\"/><pic:cNvPicPr/></pic:nvPicPr>\
+<pic:blipFill><a:blip r:embed=\"rId{id}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
+<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>\
+</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+    );
+}
+
+/// Attempts to render one page with layout reconstruction (paragraphs + tables).
+/// Returns `Ok(None)` when the page exceeds complexity limits or cannot be reconstructed cleanly,
+/// signalling the caller to fall back to the plain paragraph path.
+pub(super) fn render_page(
+    page: &Page,
+    width_pt: f32,
+    height_pt: f32,
+    pictures: &mut Pictures,
+    body_bytes_so_far: usize,
+    last_page: bool,
+) -> Result<Option<String>, EngineError> {
+    let Some(mut raw) = extract_page_raw(page, width_pt, height_pt, pictures)? else {
+        return Ok(None);
+    };
+
+    let bordered = match detect_bordered_tables(&mut raw) {
+        Ok(t) => t,
+        Err(LayoutLimitExceeded) => return Ok(None),
+    };
+    let borderless = match detect_borderless_tables(&mut raw, bordered.len()) {
+        Ok(t) => t,
+        Err(LayoutLimitExceeded) => return Ok(None),
+    };
+
+    let mut tables: Vec<TableDoc> = bordered;
+    tables.extend(borderless);
+
+    let margins = infer_page_margins(&raw, &tables);
+    let col_x0 = margins.0;
+    let col_x1 = (width_pt - margins.1).max(col_x0 + 40.0);
+    let content_w = (col_x1 - col_x0).max(36.0);
+
+    // Order tables and inline images top-to-bottom as fixed vertical anchors, then group the
+    // remaining text segments into vertical bands around them so paragraphs never merge across a
+    // table or picture.
+    enum Anchor {
+        Table(TableDoc),
+        Image(ImgItem),
+    }
+    impl Anchor {
+        fn y0(&self) -> f32 {
+            match self {
+                Self::Table(t) => t.bounds.y0,
+                Self::Image(i) => i.y0,
+            }
+        }
+        fn y1(&self) -> f32 {
+            match self {
+                Self::Table(t) => t.bounds.y1,
+                Self::Image(i) => i.y1,
+            }
+        }
+    }
+
+    let mut anchors: Vec<Anchor> = Vec::with_capacity(tables.len() + raw.imgs.len());
+    for t in tables {
+        anchors.push(Anchor::Table(t));
+    }
+    for im in raw.imgs.drain(..) {
+        anchors.push(Anchor::Image(im));
+    }
+    anchors.sort_by(|a, b| a.y0().total_cmp(&b.y0()));
+
+    let mut seg_bands: Vec<Vec<TextSeg>> = vec![Vec::new(); anchors.len() + 1];
+    for seg in raw.segs.drain(..) {
+        let cy = 0.5 * (seg.y0 + seg.y1);
+        let mut target_band = anchors.len();
+        for (idx, anchor) in anchors.iter().enumerate() {
+            if cy < anchor.y0() {
+                target_band = idx;
+                break;
+            }
+            if cy <= anchor.y1() {
+                // Segment sits beside or near the anchor vertically: place it just after the
+                // anchor so nothing is dropped.
+                target_band = idx + 1;
+                break;
+            }
+        }
+        seg_bands[target_band].push(seg);
+    }
+
+    let mut used_hlines = vec![false; raw.hlines.len()];
+    let min_rule_width = content_w * 0.4;
+    let mut items: Vec<PageItem> = Vec::new();
+    let mut band_iter = seg_bands.into_iter();
+
+    if let Some(first_band) = band_iter.next()
+        && !first_band.is_empty()
+    {
+        let mut paras = build_flow_paragraphs(&first_band, col_x0, col_x1, width_pt, false);
+        attach_divider_rules(&mut paras, &raw.hlines, &mut used_hlines, min_rule_width);
+        items.extend(paras.into_iter().map(PageItem::Para));
+    }
+
+    for (anchor, band) in anchors.into_iter().zip(band_iter) {
+        match anchor {
+            Anchor::Table(t) => items.push(PageItem::Table(t)),
+            Anchor::Image(im) => items.push(PageItem::Image(im)),
+        }
+        if !band.is_empty() {
+            let mut paras = build_flow_paragraphs(&band, col_x0, col_x1, width_pt, false);
+            attach_divider_rules(&mut paras, &raw.hlines, &mut used_hlines, min_rule_width);
+            items.extend(paras.into_iter().map(PageItem::Para));
+        }
+    }
+
+    // Word requires a paragraph after a trailing table (and for an empty page) so the section
+    // break or body sectPr has a valid anchor.
+    if items.is_empty() || matches!(items.last(), Some(PageItem::Table(_))) {
+        items.push(PageItem::Para(ParaDoc::empty()));
+    }
+
+    let sect_xml = section_with_margins(width_pt, height_pt, margins);
+    let mut page_xml = String::new();
+    let last_idx = items.len() - 1;
+    for (idx, item) in items.into_iter().enumerate() {
+        let is_last_item = idx == last_idx;
+        let ends = (is_last_item && !last_page).then_some(sect_xml.as_str());
+        match item {
+            PageItem::Para(p) => write_para(&p, ends, &mut page_xml),
+            PageItem::Table(t) => write_table(&t, &mut page_xml),
+            PageItem::Image(im) => {
+                write_inline_picture(im, content_w, pictures, ends, &mut page_xml);
+            }
+        }
+        if body_bytes_so_far.saturating_add(page_xml.len()) > MAX_DOCX_BYTES {
+            return Err(EngineError::OutputTooLarge);
+        }
+    }
+    if last_page {
+        page_xml.push_str(&sect_xml);
+    }
+
+    Ok(Some(page_xml))
+}
