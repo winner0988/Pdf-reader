@@ -4076,6 +4076,267 @@ def benign_docx_borderless_table() -> bytes:
     return doc.build()
 
 
+def benign_docx_two_column() -> bytes:
+    """One page two-column article with full-width title, abstract, divider rules and conclusion (#878)."""
+    doc = Document("docx-two-column")
+    bold = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    )
+    italic = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>"
+    )
+    ops: list[str] = [
+        _docx_text_op("F2", 18, 156, 740, "Two-Column Layout Evaluation Report"),
+        _docx_text_op(
+            "F3",
+            11,
+            72,
+            712,
+            "Abstract: This synthetic article places a full-width header above two independent text columns.",
+        ),
+        "0.5 w 0.4 0.4 0.4 RG 72 698 m 540 698 l S 0 0 0 RG",
+        _docx_text_op("F2", 13, 72, 672, "1. Left Column Introduction"),
+    ]
+    left_p1 = [
+        "PDF files store glyphs at explicit page",
+        "coordinates without semantic columns.",
+        "When exported linearly, left and right",
+        "columns often interleave line by line",
+        "unless horizontal gaps are segmented.",
+    ]
+    for i, line in enumerate(left_p1):
+        ops.append(_docx_text_op("F1", 10.5, 72, 650 - i * 14, line))
+    ops.append(_docx_text_op("F2", 11, 72, 560, "1.1 Reading Order"))
+    left_p2 = [
+        "Each paragraph inside the left column",
+        "must finish completely before the first",
+        "line of the right column starts in Word.",
+        "Continuous section breaks keep edit flow.",
+    ]
+    for i, line in enumerate(left_p2):
+        ops.append(_docx_text_op("F1", 10.5, 72, 540 - i * 14, line))
+
+    ops.append(_docx_text_op("F2", 13, 324, 672, "2. Right Column Analysis"))
+    right_p1 = [
+        "Word represents multi-column layouts via",
+        "sectPr cols elements so editors can type",
+        "naturally and reflow across the gutter.",
+        "Gutter spacing should mirror the PDF",
+        "column separation of thirty-six points.",
+    ]
+    for i, line in enumerate(right_p1):
+        ops.append(_docx_text_op("F1", 10.5, 324, 650 - i * 14, line))
+    ops.append(_docx_text_op("F2", 11, 324, 560, "2.1 Mixed Width Sections"))
+    right_p2 = [
+        "A concluding full-width paragraph below",
+        "both columns verifies whether mixed",
+        "one-column and two-column bands can",
+        "coexist cleanly on a single page.",
+    ]
+    for i, line in enumerate(right_p2):
+        ops.append(_docx_text_op("F1", 10.5, 324, 540 - i * 14, line))
+
+    ops.extend([
+        "0.5 w 0.4 0.4 0.4 RG 72 468 m 540 468 l S 0 0 0 RG",
+        _docx_text_op(
+            "F1",
+            10.5,
+            72,
+            446,
+            "Conclusion: This closing paragraph spans the full page width beneath the two-column region.",
+        ),
+    ])
+    doc.add_pages([
+        Page(
+            extra_content=("\n".join(ops) + "\n").encode("latin-1"),
+            fonts=f"/F2 {bold} 0 R /F3 {italic} 0 R ",
+        )
+    ])
+    return doc.build()
+
+
+def benign_docx_header_footer() -> bytes:
+    """Three pages with repeating running header, footer, divider rules and 'Page N of 3' (#878)."""
+    doc = Document("docx-header-footer")
+    bold = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    )
+    fonts = f"/F2 {bold} 0 R "
+    bodies = [
+        (
+            "Section 1: Architecture Overview",
+            "This first page introduces the isolated worker model and sets",
+            "the repeating running header and footer across every page.",
+        ),
+        (
+            "Section 2: IPC Serialization",
+            "The second page verifies whether identical top and bottom bands",
+            "are recognized as Word page headers and footers with page numbers.",
+        ),
+        (
+            "Section 3: Verification Summary",
+            "The final page confirms consistent margins and automatic",
+            "page numbering across all three sections of the document.",
+        ),
+    ]
+    pages: list[Page] = []
+    for idx, (heading, line1, line2) in enumerate(bodies):
+        page_num = idx + 1
+        ops = [
+            "0.4 0.4 0.4 rg",
+            _docx_text_op("F1", 9, 72, 758, "Technical Specification Draft"),
+            _docx_text_op("F1", 9, 460, 758, "Doc ID: SPEC-2026"),
+            "0.5 w 0.6 0.6 0.6 RG 72 748 m 540 748 l S 0 0 0 RG 0 0 0 rg",
+            _docx_text_op("F2", 15, 72, 700, heading),
+            _docx_text_op("F1", 11.5, 72, 668, line1),
+            _docx_text_op("F1", 11.5, 72, 650, line2),
+            _docx_text_op("F1", 11.5, 72, 622, f"Unique body paragraph marker for page {page_num}."),
+            "0.5 w 0.6 0.6 0.6 RG 72 56 m 540 56 l S 0 0 0 RG 0.4 0.4 0.4 rg",
+            _docx_text_op("F1", 9, 72, 42, "Privacy-first PDF Reader"),
+            _docx_text_op("F1", 9, 488, 42, f"Page {page_num} of 3"),
+            "0 0 0 rg",
+        ]
+        pages.append(Page(extra_content=("\n".join(ops) + "\n").encode("latin-1"), fonts=fonts))
+    doc.add_pages(pages)
+    return doc.build()
+
+
+def benign_docx_header_footer_zh() -> bytes:
+    """Five pages with Chinese repeating header and '第 N 頁，共 5 頁' footer for full/partial tests (#878)."""
+    doc = Document("docx-header-footer-zh")
+    header_text = "隱私優先技術規格草案"
+    page_texts = [
+        (f"第 {n} 章節正文內容說明", f"第 {n} 頁，共 5 頁")
+        for n in range(1, 6)
+    ]
+    all_text = header_text + "".join(b + f for b, f in page_texts)
+    codes = sorted({ord(ch) for ch in all_text})
+    bfchars = "\n".join(f"<{c:04X}> <{c:04X}>" for c in codes)
+    to_unicode = (
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
+        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+        f"{len(codes)} beginbfchar\n{bfchars}\nendbfchar\n"
+        "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+    ).encode("latin-1")
+    cmap = doc.pdf.add_stream("", to_unicode)
+    descriptor = doc.pdf.add(
+        "<< /Type /FontDescriptor /FontName /MingLiU /Flags 6 /FontBBox [0 -200 1000 900]"
+        " /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >>"
+    )
+    cid_font = doc.pdf.add(
+        "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /MingLiU"
+        " /CIDSystemInfo << /Registry (Adobe) /Ordering (CNS1) /Supplement 0 >>"
+        f" /FontDescriptor {descriptor} 0 R >>"
+    )
+    cjk_font = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type0 /BaseFont /MingLiU /Encoding /UniCNS-UCS2-H"
+        f" /DescendantFonts [{cid_font} 0 R] /ToUnicode {cmap} 0 R >>"
+    )
+    fonts = f"/F2 {cjk_font} 0 R "
+    hdr_hex = header_text.encode("utf-16-be").hex().upper()
+    pages: list[Page] = []
+    for body_text, footer_text in page_texts:
+        body_hex = body_text.encode("utf-16-be").hex().upper()
+        ftr_hex = footer_text.encode("utf-16-be").hex().upper()
+        ops = (
+            f"BT /F2 9 Tf 72 758 Td <{hdr_hex}> Tj ET\n"
+            f"BT /F2 12 Tf 72 680 Td <{body_hex}> Tj ET\n"
+            f"BT /F2 9 Tf 260 42 Td <{ftr_hex}> Tj ET\n"
+        )
+        pages.append(Page(extra_content=ops.encode("latin-1"), fonts=fonts))
+    doc.add_pages(pages)
+    return doc.build()
+
+
+def benign_docx_mixed_orientation() -> bytes:
+    """Four pages mixing A4 portrait, Letter portrait (with headers/footers), A3 landscape and rotated landscape (without) (#878)."""
+    doc = Document("docx-mixed-orientation")
+    bold = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    )
+    fonts = f"/F2 {bold} 0 R "
+
+    p1 = "\n".join([
+        _docx_text_op("F1", 9, 72, 808, "Quarterly Architecture Review"),
+        _docx_text_op("F2", 15, 72, 740, "Page 1: A4 Portrait"),
+        _docx_text_op("F1", 11, 72, 710, "A4 portrait body text with running header and dashed page number."),
+        _docx_text_op("F1", 9, 286, 42, "- 1 -"),
+    ]) + "\n"
+    p2 = "\n".join([
+        _docx_text_op("F1", 9, 72, 758, "Quarterly Architecture Review"),
+        _docx_text_op("F2", 15, 72, 690, "Page 2: US Letter Portrait"),
+        _docx_text_op("F1", 11, 72, 660, "US Letter portrait body text continuing the running header."),
+        _docx_text_op("F1", 9, 294, 42, "- 2 -"),
+    ]) + "\n"
+    p3 = "\n".join([
+        _docx_text_op("F2", 16, 72, 760, "Page 3: A3 Landscape Diagram"),
+        _docx_text_op("F1", 11, 72, 728, "This wide landscape section has no header or footer and must not inherit from page 2."),
+    ]) + "\n"
+    p4 = "\n".join([
+        _docx_text_op("F2", 15, 72, 700, "Page 4: Rotated Landscape Appendix"),
+        _docx_text_op("F1", 11, 72, 668, "Rotated 90 degrees so the exported Word section is landscape without headers."),
+    ]) + "\n"
+
+    doc.add_pages([
+        Page(size=A4, extra_content=p1.encode("latin-1"), fonts=fonts),
+        Page(size=LETTER, extra_content=p2.encode("latin-1"), fonts=fonts),
+        Page(size=A3_LANDSCAPE, extra_content=p3.encode("latin-1"), fonts=fonts),
+        Page(size=LETTER, extra_content=p4.encode("latin-1"), fonts=fonts, extra=" /Rotate 90"),
+    ])
+    return doc.build()
+
+
+def benign_docx_varying_header_numbers() -> bytes:
+    """Anti-example: three pages whose top/bottom lines carry per-page invoice numbers, dates and chapters (#878)."""
+    doc = Document("docx-varying-header-numbers")
+    bold = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    )
+    fonts = f"/F2 {bold} 0 R "
+    entries = [
+        ("Invoice 1001", "Date: 2026-12-01", "Billing details for account Alpha.", "Chapter 1"),
+        ("Invoice 1002", "Date: 2026-12-02", "Billing details for account Beta.", "Chapter 2"),
+        ("Invoice 1003", "Date: 2026-12-03", "Billing details for account Gamma.", "Chapter 3"),
+    ]
+    pages: list[Page] = []
+    for inv, date_s, body_s, chap_s in entries:
+        ops = "\n".join([
+            _docx_text_op("F1", 9, 72, 758, inv),
+            _docx_text_op("F1", 9, 440, 758, date_s),
+            _docx_text_op("F2", 14, 72, 690, body_s),
+            _docx_text_op("F1", 9, 72, 42, chap_s),
+        ]) + "\n"
+        pages.append(Page(extra_content=ops.encode("latin-1"), fonts=fonts))
+    doc.add_pages(pages)
+    return doc.build()
+
+
+def benign_docx_distinct_headers() -> bytes:
+    """Anti-example: three pages with completely different top and bottom text on every page (#878)."""
+    doc = Document("docx-distinct-headers")
+    bold = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    )
+    fonts = f"/F2 {bold} 0 R "
+    entries = [
+        ("Department A - Operations", "Operations summary on page one.", "Confidential Draft A"),
+        ("Department B - Engineering", "Engineering summary on page two.", "Internal Review B"),
+        ("Department C - Compliance", "Compliance summary on page three.", "Archive Copy C"),
+    ]
+    pages: list[Page] = []
+    for hdr, body_s, ftr in entries:
+        ops = "\n".join([
+            _docx_text_op("F1", 9, 72, 758, hdr),
+            _docx_text_op("F2", 14, 72, 690, body_s),
+            _docx_text_op("F1", 9, 72, 42, ftr),
+        ]) + "\n"
+        pages.append(Page(extra_content=ops.encode("latin-1"), fonts=fonts))
+    doc.add_pages(pages)
+    return doc.build()
+
+
 @dataclass
 class Sample:
     path: str
@@ -4365,6 +4626,30 @@ SAMPLES = [
            "One page with a 5x4 column-aligned server inventory table without drawn border lines (ADR 0041, #877).",
            "Word export with keepLayout=true emits a native borderless w:tbl; keepLayout=false emits plain paragraphs with no w:tbl.",
            1, text=["Server Inventory (No Borders)", "worker-01", "End of borderless table sample."]),
+    Sample("benign/docx-two-column.pdf", benign_docx_two_column,
+           "One page two-column article with full-width title, abstract, divider rules and conclusion (ADR 0041, #878).",
+           "Word export with keepLayout=true emits continuous sections and w:cols w:num=2 with left column before right; keepLayout=false emits plain paragraphs.",
+           1, text=["Two-Column Layout Evaluation Report", "1. Left Column Introduction", "2. Right Column Analysis", "Conclusion:"]),
+    Sample("benign/docx-header-footer.pdf", benign_docx_header_footer,
+           "Three pages with repeating header, footer, divider rules and 'Page N of 3' page numbers (ADR 0041, #878).",
+           "Word export with keepLayout=true promotes repeating header/footer to header1.xml/footer1.xml with PAGE/NUMPAGES fields and strips them from body.",
+           3, text=["Technical Specification Draft", "Section 1: Architecture Overview", "Page 3 of 3"]),
+    Sample("benign/docx-header-footer-zh.pdf", benign_docx_header_footer_zh,
+           "Five pages with Chinese repeating header and '第 N 頁，共 5 頁' footer for full, partial and reversed export tests (ADR 0041, #878).",
+           "Word export with keepLayout=true promotes Chinese header/footer with PAGE/NUMPAGES on full export, uses w:pgNumType w:start with literal total on contiguous partial export, and keeps reversed export literal.",
+           5, text=["隱私優先技術規格草案", "第 1 章節正文內容說明", "第 5 頁，共 5 頁"]),
+    Sample("benign/docx-mixed-orientation.pdf", benign_docx_mixed_orientation,
+           "Four pages mixing A4 portrait and Letter portrait (with running header and '- N -' footer), A3 landscape and rotated Letter landscape (without headers/footers) (ADR 0041, #878).",
+           "Word export with keepLayout=true emits per-page paper sizes and landscape orientation, promotes header/footer on pages 1-2, and unlinks headers/footers on pages 3-4 with blank parts.",
+           4, text=["Quarterly Architecture Review", "Page 1: A4 Portrait", "Page 3: A3 Landscape Diagram", "Page 4: Rotated Landscape Appendix"]),
+    Sample("benign/docx-varying-header-numbers.pdf", benign_docx_varying_header_numbers,
+           "Anti-example: three pages whose top/bottom zones carry per-page invoice numbers (1001..1003), dates and chapter numbers (ADR 0041, #878).",
+           "Word export with keepLayout=true must never merge varying non-page numbers into headers/footers; every distinct number stays in body.",
+           3, text=["Invoice 1001", "Invoice 1002", "Invoice 1003", "Chapter 3"]),
+    Sample("benign/docx-distinct-headers.pdf", benign_docx_distinct_headers,
+           "Anti-example: three pages with completely distinct top and bottom lines on every page (ADR 0041, #878).",
+           "Word export with keepLayout=true must not promote non-repeating headers or footers; all lines stay in body.",
+           3, text=["Department A - Operations", "Department B - Engineering", "Department C - Compliance"]),
     # malicious
     Sample("malicious/js-document-level.pdf", malicious_js_document, "Document-level JavaScript in the names tree.",
            "No script runs; finding reported.", 1, ["javaScript"]),

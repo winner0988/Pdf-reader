@@ -840,6 +840,99 @@
       "sha256": "0497cb7d700c447df6b585819cb7690c54b3fb2e219b4b194053d9cbba4a2912"
     },
     {
+      "path": "benign/docx-two-column.pdf",
+      "category": "benign",
+      "purpose": "One page two-column article with full-width title, abstract, divider rules and conclusion (ADR 0041, #878).",
+      "expected": "Word export with keepLayout=true emits continuous sections and w:cols w:num=2 with left column before right; keepLayout=false emits plain paragraphs.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Two-Column Layout Evaluation Report",
+        "1. Left Column Introduction",
+        "2. Right Column Analysis",
+        "Conclusion:"
+      ],
+      "bytes": 2870,
+      "sha256": "b661771d881d703d82787fea214b94f1775229019c8dcc9b9052fada6db97ce3"
+    },
+    {
+      "path": "benign/docx-header-footer.pdf",
+      "category": "benign",
+      "purpose": "Three pages with repeating header, footer, divider rules and 'Page N of 3' page numbers (ADR 0041, #878).",
+      "expected": "Word export with keepLayout=true promotes repeating header/footer to header1.xml/footer1.xml with PAGE/NUMPAGES fields and strips them from body.",
+      "pages": 3,
+      "findings": [],
+      "text": [
+        "Technical Specification Draft",
+        "Section 1: Architecture Overview",
+        "Page 3 of 3"
+      ],
+      "bytes": 3293,
+      "sha256": "19c6e3896d10c170b69bcf9259ea9887bf12d81bf333bd7f092d73c3177824ba"
+    },
+    {
+      "path": "benign/docx-header-footer-zh.pdf",
+      "category": "benign",
+      "purpose": "Five pages with Chinese repeating header and '第 N 頁，共 5 頁' footer for full, partial and reversed export tests (ADR 0041, #878).",
+      "expected": "Word export with keepLayout=true promotes Chinese header/footer with PAGE/NUMPAGES on full export, uses w:pgNumType w:start with literal total on contiguous partial export, and keeps reversed export literal.",
+      "pages": 5,
+      "findings": [],
+      "text": [
+        "隱私優先技術規格草案",
+        "第 1 章節正文內容說明",
+        "第 5 頁，共 5 頁"
+      ],
+      "bytes": 4066,
+      "sha256": "98c9b22772b7e932e3e4c7c452ee71f72aa8eb698e6c6d204121c7e2f4a2782b"
+    },
+    {
+      "path": "benign/docx-mixed-orientation.pdf",
+      "category": "benign",
+      "purpose": "Four pages mixing A4 portrait and Letter portrait (with running header and '- N -' footer), A3 landscape and rotated Letter landscape (without headers/footers) (ADR 0041, #878).",
+      "expected": "Word export with keepLayout=true emits per-page paper sizes and landscape orientation, promotes header/footer on pages 1-2, and unlinks headers/footers on pages 3-4 with blank parts.",
+      "pages": 4,
+      "findings": [],
+      "text": [
+        "Quarterly Architecture Review",
+        "Page 1: A4 Portrait",
+        "Page 3: A3 Landscape Diagram",
+        "Page 4: Rotated Landscape Appendix"
+      ],
+      "bytes": 2351,
+      "sha256": "7b68dc1696f7f85e445e775ac558b98eb3ca0341c735a280a69938879271fc7e"
+    },
+    {
+      "path": "benign/docx-varying-header-numbers.pdf",
+      "category": "benign",
+      "purpose": "Anti-example: three pages whose top/bottom zones carry per-page invoice numbers (1001..1003), dates and chapter numbers (ADR 0041, #878).",
+      "expected": "Word export with keepLayout=true must never merge varying non-page numbers into headers/footers; every distinct number stays in body.",
+      "pages": 3,
+      "findings": [],
+      "text": [
+        "Invoice 1001",
+        "Invoice 1002",
+        "Invoice 1003",
+        "Chapter 3"
+      ],
+      "bytes": 1847,
+      "sha256": "038b09c3e4d195bcdeba2371822f9fe430718fcd2249613f61de678c9e002a43"
+    },
+    {
+      "path": "benign/docx-distinct-headers.pdf",
+      "category": "benign",
+      "purpose": "Anti-example: three pages with completely distinct top and bottom lines on every page (ADR 0041, #878).",
+      "expected": "Word export with keepLayout=true must not promote non-repeating headers or footers; all lines stay in body.",
+      "pages": 3,
+      "findings": [],
+      "text": [
+        "Department A - Operations",
+        "Department B - Engineering",
+        "Department C - Compliance"
+      ],
+      "bytes": 1762,
+      "sha256": "cdfd917312d79c89e57d7c6cfdf4cbf945925d9f1477417e4275065e63e6f45d"
+    },
+    {
       "path": "malicious/js-document-level.pdf",
       "category": "malicious",
       "purpose": "Document-level JavaScript in the names tree.",

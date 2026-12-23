@@ -2565,4 +2565,122 @@ BT /F1 11 Tf 72 680 Td (Normal body page three.) Tj ET\n";
         assert!(mix_doc.contains("rIdBlankHdr"), "{mix_doc}");
         assert!(assert_readback_accounting(&mix_pdf, &[0, 1, 2], &mix_docx).is_empty());
     }
+
+    #[test]
+    fn card_b_corpus_samples_and_anti_examples_pass_structure_and_readback_accounting() {
+        // 1. Two-column article corpus sample.
+        let two_col_pdf = corpus("benign/docx-two-column.pdf");
+        let two_col_docx = docx_with_layout(&two_col_pdf, &[0], true);
+        assert_package_invariants(&two_col_docx);
+        let two_col_xml = part(&two_col_docx, "word/document.xml");
+        assert!(two_col_xml.contains("<w:cols w:num=\"2\""), "{two_col_xml}");
+        assert_eq!(
+            two_col_xml
+                .matches("<w:type w:val=\"continuous\"/>")
+                .count(),
+            2
+        );
+        assert!(two_col_xml.contains("<w:br w:type=\"column\"/>"));
+        assert!(!two_col_xml.contains("<w:tbl>"));
+        let at = |s: &str| two_col_xml.find(s).unwrap_or_else(|| panic!("missing {s}"));
+        assert!(at("Two-Column Layout Evaluation Report") < at("1. Left Column Introduction"));
+        assert!(at("1. Left Column Introduction") < at("1.1 Reading Order"));
+        assert!(at("1.1 Reading Order") < at("2. Right Column Analysis"));
+        assert!(at("2. Right Column Analysis") < at("2.1 Mixed Width Sections"));
+        assert!(at("2.1 Mixed Width Sections") < at("Conclusion:"));
+        assert!(assert_readback_accounting(&two_col_pdf, &[0], &two_col_docx).is_empty());
+
+        // 2. English repeating header/footer with Page N of 3.
+        let hf_pdf = corpus("benign/docx-header-footer.pdf");
+        let hf_docx = docx_with_layout(&hf_pdf, &[0, 1, 2], true);
+        assert_package_invariants(&hf_docx);
+        let hf_doc = part(&hf_docx, "word/document.xml");
+        assert!(!hf_doc.contains("Technical Specification Draft"));
+        assert!(!hf_doc.contains("Privacy-first PDF Reader"));
+        let hf_hdr = part(&hf_docx, "word/header1.xml");
+        let hf_ftr = part(&hf_docx, "word/footer1.xml");
+        assert!(hf_hdr.contains("Technical Specification Draft"));
+        assert!(hf_hdr.contains("Doc ID: SPEC-2026"));
+        assert!(hf_ftr.contains("Privacy-first PDF Reader"));
+        assert!(hf_ftr.contains("w:instr=\" PAGE \""));
+        assert!(hf_ftr.contains("w:instr=\" NUMPAGES \""));
+        let hf_fields = assert_readback_accounting(&hf_pdf, &[0, 1, 2], &hf_docx);
+        assert_eq!(
+            hf_fields,
+            vec![
+                (0, "PAGE", 1),
+                (0, "NUMPAGES", 3),
+                (1, "PAGE", 2),
+                (1, "NUMPAGES", 3),
+                (2, "PAGE", 3),
+                (2, "NUMPAGES", 3),
+            ]
+        );
+
+        // 3. Chinese repeating header/footer: full, partial middle [1, 2, 3], and reversed [3, 2, 1].
+        let zh_pdf = corpus("benign/docx-header-footer-zh.pdf");
+        let zh_full = docx_with_layout(&zh_pdf, &[0, 1, 2, 3, 4], true);
+        assert_package_invariants(&zh_full);
+        let zh_full_ftr = part(&zh_full, "word/footer1.xml");
+        assert!(zh_full_ftr.contains("w:instr=\" PAGE \""));
+        assert!(zh_full_ftr.contains("w:instr=\" NUMPAGES \""));
+        let zh_full_fields = assert_readback_accounting(&zh_pdf, &[0, 1, 2, 3, 4], &zh_full);
+        assert_eq!(zh_full_fields.len(), 10);
+
+        let zh_part = docx_with_layout(&zh_pdf, &[1, 2, 3], true);
+        assert_package_invariants(&zh_part);
+        let zh_part_doc = part(&zh_part, "word/document.xml");
+        let zh_part_ftr = part(&zh_part, "word/footer1.xml");
+        assert!(zh_part_doc.contains("<w:pgNumType w:start=\"2\"/>"));
+        assert!(zh_part_ftr.contains("w:instr=\" PAGE \""));
+        assert!(!zh_part_ftr.contains("w:instr=\" NUMPAGES \""));
+        assert!(zh_part_ftr.contains('5'));
+        let zh_part_fields = assert_readback_accounting(&zh_pdf, &[1, 2, 3], &zh_part);
+        assert_eq!(
+            zh_part_fields,
+            vec![(0, "PAGE", 2), (1, "PAGE", 3), (2, "PAGE", 4)]
+        );
+
+        let zh_rev = docx_with_layout(&zh_pdf, &[3, 2, 1], true);
+        assert_package_invariants(&zh_rev);
+        let zh_rev_doc = part(&zh_rev, "word/document.xml");
+        assert!(!zh_rev_doc.contains("<w:pgNumType"));
+        assert!(zh_rev_doc.contains("第 4 頁，共 5 頁"));
+        assert!(zh_rev_doc.contains("第 3 頁，共 5 頁"));
+        assert!(zh_rev_doc.contains("第 2 頁，共 5 頁"));
+        assert!(assert_readback_accounting(&zh_pdf, &[3, 2, 1], &zh_rev).is_empty());
+
+        // 4. Mixed paper sizes + landscape + unlinked blank header/footer on landscape pages.
+        let mixed_pdf = corpus("benign/docx-mixed-orientation.pdf");
+        let mixed_docx = docx_with_layout(&mixed_pdf, &[0, 1, 2, 3], true);
+        assert_package_invariants(&mixed_docx);
+        let mixed_doc = part(&mixed_docx, "word/document.xml");
+        assert_eq!(mixed_doc.matches("w:orient=\"landscape\"").count(), 2);
+        assert!(mixed_doc.contains("rIdBlankHdr"));
+        assert!(mixed_doc.contains("rIdBlankFtr"));
+        let mixed_fields = assert_readback_accounting(&mixed_pdf, &[0, 1, 2, 3], &mixed_docx);
+        assert_eq!(mixed_fields, vec![(0, "PAGE", 1), (1, "PAGE", 2)]);
+
+        // 5. Anti-example: varying invoice/date/chapter numbers must stay in body.
+        let var_pdf = corpus("benign/docx-varying-header-numbers.pdf");
+        let var_docx = docx_with_layout(&var_pdf, &[0, 1, 2], true);
+        assert_package_invariants(&var_docx);
+        assert!(
+            !zip::read(&var_docx)
+                .iter()
+                .any(|(n, _)| n.contains("header") || n.contains("footer"))
+        );
+        assert!(assert_readback_accounting(&var_pdf, &[0, 1, 2], &var_docx).is_empty());
+
+        // 6. Anti-example: distinct headers/footers per page must stay in body.
+        let dist_pdf = corpus("benign/docx-distinct-headers.pdf");
+        let dist_docx = docx_with_layout(&dist_pdf, &[0, 1, 2], true);
+        assert_package_invariants(&dist_docx);
+        assert!(
+            !zip::read(&dist_docx)
+                .iter()
+                .any(|(n, _)| n.contains("header") || n.contains("footer"))
+        );
+        assert!(assert_readback_accounting(&dist_pdf, &[0, 1, 2], &dist_docx).is_empty());
+    }
 }
