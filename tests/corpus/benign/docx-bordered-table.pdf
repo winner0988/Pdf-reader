@@ -1,0 +1,109 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 6 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 7 0 R >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 8 0 R >>
+endobj
+7 0 obj
+<<  /Length 1358 >>
+stream
+BT /F2 16 Tf 72 740 Td (Quarterly Expense Summary) Tj ET
+BT /F1 11 Tf 72 714 Td (The table below has explicit horizontal and vertical grid borders.) Tj ET
+0.91 0.93 0.96 rg 72 654 468 26 re f 0 0 0 rg
+0.75 w 0.2 0.2 0.2 RG
+72 680 m 540 680 l S
+72 654 m 540 654 l S
+72 616 m 540 616 l S
+72 590 m 540 590 l S
+72 564 m 540 564 l S
+72 538 m 540 538 l S
+72 680 m 72 538 l S
+240 680 m 240 564 l S
+350 680 m 350 564 l S
+430 680 m 430 538 l S
+540 680 m 540 538 l S
+0 0 0 RG
+BT /F2 10.5 Tf 80 663 Td (Item) Tj ET
+BT /F2 10.5 Tf 248 663 Td (Category) Tj ET
+BT /F2 10.5 Tf 396 663 Td (Qty) Tj ET
+BT /F2 10.5 Tf 488 663 Td (Amount) Tj ET
+BT /F1 10 Tf 80 639 Td (Cloud Compute Nodes) Tj ET
+BT /F1 10 Tf 80 625 Td (\(Annual Reserve\)) Tj ET
+BT /F1 10 Tf 248 633 Td (Infrastructure) Tj ET
+BT /F1 10 Tf 410 633 Td (4) Tj ET
+BT /F1 10 Tf 492 633 Td ($3,200) Tj ET
+BT /F1 10 Tf 80 599 Td (Code Signing Cert) Tj ET
+BT /F1 10 Tf 248 599 Td (Security) Tj ET
+BT /F1 10 Tf 410 599 Td (1) Tj ET
+BT /F1 10 Tf 502 599 Td ($450) Tj ET
+BT /F1 10 Tf 80 573 Td (Hardware Test Rig) Tj ET
+BT /F1 10 Tf 248 573 Td (QA Lab) Tj ET
+BT /F1 10 Tf 410 573 Td (2) Tj ET
+BT /F1 10 Tf 492 573 Td ($1,200) Tj ET
+BT /F2 10.5 Tf 80 547 Td (Total Approved Budget) Tj ET
+BT /F2 10.5 Tf 492 547 Td ($4,850) Tj ET
+BT /F1 11 Tf 72 504 Td (Note: All figures are denominated in USD and audited offline.) Tj ET
+
+endstream
+endobj
+8 0 obj
+<<  /Length 828 >>
+stream
+BT /F2 16 Tf 72 740 Td (Regional Support Roster) Tj ET
+BT /F1 11 Tf 72 714 Td (The first column merges two APAC rows vertically.) Tj ET
+0.93 0.95 0.92 rg 72 654 468 26 re f 0 0 0 rg
+0.75 w 0.25 0.25 0.25 RG
+72 680 m 540 680 l S
+72 654 m 540 654 l S
+180 628 m 540 628 l S
+72 602 m 540 602 l S
+72 576 m 540 576 l S
+72 680 m 72 576 l S
+180 680 m 180 576 l S
+360 680 m 360 576 l S
+540 680 m 540 576 l S
+0 0 0 RG
+BT /F2 10.5 Tf 80 663 Td (Region) Tj ET
+BT /F2 10.5 Tf 188 663 Td (Site) Tj ET
+BT /F2 10.5 Tf 368 663 Td (Lead) Tj ET
+BT /F2 10 Tf 80 624 Td (APAC) Tj ET
+BT /F1 10 Tf 188 637 Td (Taipei) Tj ET
+BT /F1 10 Tf 368 637 Td (Lin) Tj ET
+BT /F1 10 Tf 188 611 Td (Tokyo) Tj ET
+BT /F1 10 Tf 368 611 Td (Sato) Tj ET
+BT /F2 10 Tf 80 585 Td (EMEA) Tj ET
+BT /F1 10 Tf 188 585 Td (Frankfurt) Tj ET
+BT /F1 10 Tf 368 585 Td (Weber) Tj ET
+
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000127 00000 n 
+0000000224 00000 n 
+0000000326 00000 n 
+0000000462 00000 n 
+0000000598 00000 n 
+0000002009 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R /ID [<70187CA8AA68AC8293AE38A979CE0FF8> <70187CA8AA68AC8293AE38A979CE0FF8>] >>
+startxref
+2889
+%%EOF

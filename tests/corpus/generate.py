@@ -2618,6 +2618,80 @@ def malformed_tiling_pattern_blend() -> bytes:
                                "/ExtGState << /G << /BM /Multiply >> >> ")
 
 
+def malformed_form_kids_parent_cycle() -> bytes:
+    """AcroForm where /Kids and /Parent form a cycle (B7-05, #687, ADR 0030)."""
+    doc = Document("form-kids-parent-cycle")
+    doc.reserve_pages(1)
+    page = doc.page_nums[0]
+    parent = doc.pdf.reserve()
+    child = doc.pdf.reserve()
+    doc.pdf.set(
+        parent,
+        f"<< /FT /Tx /T (CycleParent) /Kids [{child} 0 R] /Parent {child} 0 R >>",
+    )
+    doc.pdf.set(
+        child,
+        f"<< /Type /Annot /Subtype /Widget /Rect [72 650 240 674] /F 4 /P {page} 0 R"
+        f" /Parent {parent} 0 R /Kids [{parent} 0 R] >>",
+    )
+    doc.set_page(0, Page(lines=[(72, 740, 14, "Cyclic form field hierarchy")], annots=[child]))
+    acro = doc.pdf.add(f"<< /Fields [{parent} 0 R] /DA (/Helv 12 Tf 0 g) >>")
+    doc.catalog_extra = f" /AcroForm {acro} 0 R"
+    return doc.build()
+
+
+def malformed_form_fields_not_array() -> bytes:
+    """AcroForm whose /Fields entry is an integer instead of an array (B7-05, #687, ADR 0030)."""
+    doc = Document("form-fields-not-array")
+    doc.reserve_pages(1)
+    page = doc.page_nums[0]
+    widget = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Loose) /Rect [72 650 240 674] /F 4 /P {page} 0 R >>"
+    )
+    doc.set_page(0, Page(lines=[(72, 740, 14, "AcroForm /Fields is not an array")], annots=[widget]))
+    acro = doc.pdf.add("<< /Fields 42 /DA (/Helv 12 Tf 0 g) >>")
+    doc.catalog_extra = f" /AcroForm {acro} 0 R"
+    return doc.build()
+
+
+def malformed_form_orphan_widget() -> bytes:
+    """Widget annotation on a page that is not listed in /AcroForm /Fields (B7-05, #687, ADR 0030)."""
+    doc = Document("form-orphan-widget")
+    doc.reserve_pages(1)
+    page = doc.page_nums[0]
+    orphan = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Tx /T (OrphanField) /Rect [72 650 240 674]"
+        f" /F 4 /P {page} 0 R /DA (/Helv 12 Tf 0 g) >>"
+    )
+    doc.set_page(0, Page(lines=[(72, 740, 14, "Orphan widget outside /Fields")], annots=[orphan]))
+    acro = doc.pdf.add("<< /Fields [] /DA (/Helv 12 Tf 0 g) >>")
+    doc.catalog_extra = f" /AcroForm {acro} 0 R"
+    return doc.build()
+
+
+def malformed_form_dotted_and_duplicate_names() -> bytes:
+    """AcroForm containing field names with '.' and duplicate names (B7-05, #687, ADR 0030)."""
+    doc = Document("form-dotted-and-duplicate-names")
+    doc.reserve_pages(1)
+    page = doc.page_nums[0]
+    w1 = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Tx /T (bad.dotted) /Rect [72 650 240 674]"
+        f" /F 4 /P {page} 0 R /DA (/Helv 12 Tf 0 g) >>"
+    )
+    w2 = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Tx /T (DuplicateName) /Rect [72 610 240 634]"
+        f" /F 4 /P {page} 0 R /DA (/Helv 12 Tf 0 g) >>"
+    )
+    w3 = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Tx /T (DuplicateName) /Rect [72 570 240 594]"
+        f" /F 4 /P {page} 0 R /DA (/Helv 12 Tf 0 g) >>"
+    )
+    doc.set_page(0, Page(lines=[(72, 740, 14, "Dotted and duplicate field names")], annots=[w1, w2, w3]))
+    acro = doc.pdf.add(f"<< /Fields [{w1} 0 R {w2} 0 R {w3} 0 R] /DA (/Helv 12 Tf 0 g) >>")
+    doc.catalog_extra = f" /AcroForm {acro} 0 R"
+    return doc.build()
+
+
 # --------------------------------------------------------------------------- on demand
 
 
@@ -3784,6 +3858,239 @@ def benign_annotation_replies() -> bytes:
     return doc.build()
 
 
+def _docx_text_op(font: str, size: float, x: float, y: float, text: str, word_space: float = 0.0) -> str:
+    tw = f" {word_space:.2f} Tw" if word_space != 0.0 else ""
+    reset_tw = " 0 Tw" if word_space != 0.0 else ""
+    return f"BT /{font} {size:g} Tf{tw} {x:g} {y:g} Td {pdf_string(text)} Tj{reset_tw} ET"
+
+
+_HELVETICA_WIDTHS: dict[str, int] = {
+    " ": 278, ",": 278, "-": 333, ".": 278, ":": 278,
+    "0": 556, "1": 556, "2": 556, "3": 556, "4": 556,
+    "5": 556, "6": 556, "7": 556, "8": 556, "9": 556,
+    "A": 667, "B": 667, "C": 722, "D": 722, "E": 667, "F": 611, "G": 778,
+    "H": 722, "I": 278, "J": 500, "K": 667, "L": 556, "M": 833, "N": 722,
+    "O": 778, "P": 667, "Q": 778, "R": 722, "S": 667, "T": 611, "U": 722,
+    "V": 667, "W": 944, "X": 667, "Y": 667, "Z": 611,
+    "a": 556, "b": 556, "c": 500, "d": 556, "e": 556, "f": 278, "g": 556,
+    "h": 556, "i": 222, "j": 222, "k": 500, "l": 222, "m": 833, "n": 556,
+    "o": 556, "p": 556, "q": 556, "r": 333, "s": 500, "t": 278, "u": 556,
+    "v": 500, "w": 722, "x": 500, "y": 500, "z": 500,
+}
+
+
+def _justify_word_space(text: str, size: float, target_width_pt: float) -> float:
+    base_pt = sum(_HELVETICA_WIDTHS.get(ch, 556) for ch in text) * (size / 1000.0)
+    spaces = text.count(" ")
+    if spaces == 0:
+        return 0.0
+    return max(0.0, (target_width_pt - base_pt) / spaces)
+
+
+def benign_docx_paragraphs() -> bytes:
+    """One page exercising alignment (left, center, right, justified), indents, spacing and rules (#877)."""
+    doc = Document("docx-paragraphs")
+    bold = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    )
+    italic = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>"
+    )
+    just_line_1 = "Justified body text aligns cleanly along both the left and right margins across lines"
+    just_line_2 = "while leaving the concluding line flush left so paragraphs reflow naturally in Word"
+    ops: list[str] = [
+        # Centered heading + horizontal divider rule below it.
+        _docx_text_op("F2", 16, 198, 740, "Annual Compliance Summary"),
+        "0.75 w 0.35 0.35 0.35 RG 72 726 m 540 726 l S 0 0 0 RG",
+        # Standard left-aligned paragraph.
+        _docx_text_op("F1", 11, 72, 704, "This report documents offline verification steps performed prior to release."),
+        _docx_text_op("F1", 11, 72, 689, "Every check executes locally without network access or external templates."),
+        # First-line indented paragraph (line 1 starts at x=96, body at x=72).
+        _docx_text_op(
+            "F1",
+            11,
+            96,
+            654,
+            "Indented opening paragraphs help readers distinguish formal sections across",
+        ),
+        _docx_text_op(
+            "F1",
+            11,
+            72,
+            639,
+            "technical documents. The continuation lines align back to the main left margin",
+        ),
+        _docx_text_op("F1", 11, 72, 624, "so Word reconstructs a single editable paragraph with a first-line indent."),
+        # Left-indented quotation paragraph (all lines at x=108).
+        _docx_text_op(
+            "F3",
+            11,
+            108,
+            588,
+            "Security boundaries remain enforced in the worker regardless of mode.",
+        ),
+        _docx_text_op(
+            "F3",
+            11,
+            108,
+            573,
+            "No metadata, timestamps, or PDF font names are written to the package.",
+        ),
+        # Justified paragraph (first two lines reach x=540 exactly, last line is shorter).
+        _docx_text_op(
+            "F1",
+            11,
+            72,
+            536,
+            just_line_1,
+            word_space=_justify_word_space(just_line_1, 11.0, 468.0),
+        ),
+        _docx_text_op(
+            "F1",
+            11,
+            72,
+            521,
+            just_line_2,
+            word_space=_justify_word_space(just_line_2, 11.0, 468.0),
+        ),
+        _docx_text_op("F1", 11, 72, 506, "without relying on fixed coordinate text boxes."),
+        # Horizontal divider rule below justified paragraph.
+        "0.75 w 0.45 0.45 0.45 RG 72 492 m 540 492 l S 0 0 0 RG",
+        # Centered caption and right-aligned date.
+        _docx_text_op("F3", 10.5, 250, 462, "Centered Caption Line"),
+        _docx_text_op("F1", 10.5, 452, 434, "Dated: 2026-12-22"),
+    ]
+    doc.add_pages([
+        Page(
+            extra_content=("\n".join(ops) + "\n").encode("latin-1"),
+            fonts=f"/F2 {bold} 0 R /F3 {italic} 0 R ",
+        )
+    ])
+    return doc.build()
+
+
+def benign_docx_bordered_table() -> bytes:
+    """Two pages with bordered tables: shaded header, multi-line cell, gridSpan and vMerge (#877)."""
+    doc = Document("docx-bordered-table")
+    bold = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    )
+    fonts = f"/F2 {bold} 0 R "
+
+    # Page 1: matches POC 09-bordered-table (shaded header, multi-line cell, right-aligned numbers,
+    # bottom row merging first 3 columns with gridSpan=3).
+    p1: list[str] = [
+        _docx_text_op("F2", 16, 72, 740, "Quarterly Expense Summary"),
+        _docx_text_op("F1", 11, 72, 714, "The table below has explicit horizontal and vertical grid borders."),
+        "0.91 0.93 0.96 rg 72 654 468 26 re f 0 0 0 rg",
+        "0.75 w 0.2 0.2 0.2 RG",
+    ]
+    xs = [72, 240, 350, 430, 540]
+    ys = [680, 654, 616, 590, 564, 538]
+    for y in ys:
+        p1.append(f"{xs[0]} {y} m {xs[4]} {y} l S")
+    for idx, x in enumerate(xs):
+        y_bottom = ys[4] if idx in (1, 2) else ys[5]
+        p1.append(f"{x} {ys[0]} m {x} {y_bottom} l S")
+    p1.append("0 0 0 RG")
+    p1.extend([
+        _docx_text_op("F2", 10.5, 80, 663, "Item"),
+        _docx_text_op("F2", 10.5, 248, 663, "Category"),
+        _docx_text_op("F2", 10.5, 396, 663, "Qty"),
+        _docx_text_op("F2", 10.5, 488, 663, "Amount"),
+        _docx_text_op("F1", 10, 80, 639, "Cloud Compute Nodes"),
+        _docx_text_op("F1", 10, 80, 625, "(Annual Reserve)"),
+        _docx_text_op("F1", 10, 248, 633, "Infrastructure"),
+        _docx_text_op("F1", 10, 410, 633, "4"),
+        _docx_text_op("F1", 10, 492, 633, "$3,200"),
+        _docx_text_op("F1", 10, 80, 599, "Code Signing Cert"),
+        _docx_text_op("F1", 10, 248, 599, "Security"),
+        _docx_text_op("F1", 10, 410, 599, "1"),
+        _docx_text_op("F1", 10, 502, 599, "$450"),
+        _docx_text_op("F1", 10, 80, 573, "Hardware Test Rig"),
+        _docx_text_op("F1", 10, 248, 573, "QA Lab"),
+        _docx_text_op("F1", 10, 410, 573, "2"),
+        _docx_text_op("F1", 10, 492, 573, "$1,200"),
+        _docx_text_op("F2", 10.5, 80, 547, "Total Approved Budget"),
+        _docx_text_op("F2", 10.5, 492, 547, "$4,850"),
+        _docx_text_op("F1", 11, 72, 504, "Note: All figures are denominated in USD and audited offline."),
+    ])
+
+    # Page 2: bordered table with a vertically merged cell (APAC spanning 2 rows -> vMerge).
+    p2: list[str] = [
+        _docx_text_op("F2", 16, 72, 740, "Regional Support Roster"),
+        _docx_text_op("F1", 11, 72, 714, "The first column merges two APAC rows vertically."),
+        "0.93 0.95 0.92 rg 72 654 468 26 re f 0 0 0 rg",
+        "0.75 w 0.25 0.25 0.25 RG",
+    ]
+    xs2 = [72, 180, 360, 540]
+    ys2 = [680, 654, 628, 602, 576]
+    # Horizontal lines: ys2[2] skips column 0 (x=72..180) so rows 1-2 merge vertically.
+    for idx, y in enumerate(ys2):
+        x_start = xs2[1] if idx == 2 else xs2[0]
+        p2.append(f"{x_start} {y} m {xs2[3]} {y} l S")
+    for x in xs2:
+        p2.append(f"{x} {ys2[0]} m {x} {ys2[4]} l S")
+    p2.append("0 0 0 RG")
+    p2.extend([
+        _docx_text_op("F2", 10.5, 80, 663, "Region"),
+        _docx_text_op("F2", 10.5, 188, 663, "Site"),
+        _docx_text_op("F2", 10.5, 368, 663, "Lead"),
+        _docx_text_op("F2", 10, 80, 624, "APAC"),
+        _docx_text_op("F1", 10, 188, 637, "Taipei"),
+        _docx_text_op("F1", 10, 368, 637, "Lin"),
+        _docx_text_op("F1", 10, 188, 611, "Tokyo"),
+        _docx_text_op("F1", 10, 368, 611, "Sato"),
+        _docx_text_op("F2", 10, 80, 585, "EMEA"),
+        _docx_text_op("F1", 10, 188, 585, "Frankfurt"),
+        _docx_text_op("F1", 10, 368, 585, "Weber"),
+    ])
+
+    doc.add_pages([
+        Page(extra_content=("\n".join(p1) + "\n").encode("latin-1"), fonts=fonts),
+        Page(extra_content=("\n".join(p2) + "\n").encode("latin-1"), fonts=fonts),
+    ])
+    return doc.build()
+
+
+def benign_docx_borderless_table() -> bytes:
+    """One page with a column-aligned borderless table (matching POC 10-borderless-table, #877)."""
+    doc = Document("docx-borderless-table")
+    bold = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    )
+    ops: list[str] = [
+        _docx_text_op("F2", 16, 72, 740, "Server Inventory (No Borders)"),
+        _docx_text_op(
+            "F1",
+            11,
+            72,
+            714,
+            "The grid below relies solely on column alignment without any drawn border lines.",
+        ),
+    ]
+    cols = [72, 200, 330, 450]
+    rows = [
+        ("F2", ["Hostname", "Region", "Status", "CPU"]),
+        ("F1", ["worker-01", "ap-east-1", "Healthy", "34%"]),
+        ("F1", ["worker-02", "ap-east-1", "Healthy", "41%"]),
+        ("F1", ["archive-01", "us-west-2", "Standby", "12%"]),
+        ("F1", ["verifier-01", "eu-central-1", "Healthy", "28%"]),
+    ]
+    for r_idx, (font, cells) in enumerate(rows):
+        y = 674 - r_idx * 22
+        for c_idx, text in enumerate(cells):
+            ops.append(_docx_text_op(font, 10.5, cols[c_idx], y, text))
+    ops.append(_docx_text_op("F1", 11, 72, 544, "End of borderless table sample."))
+    doc.add_pages([
+        Page(
+            extra_content=("\n".join(ops) + "\n").encode("latin-1"),
+            fonts=f"/F2 {bold} 0 R ",
+        )
+    ])
+    return doc.build()
+
+
 @dataclass
 class Sample:
     path: str
@@ -4061,6 +4368,22 @@ SAMPLES = [
            "Opens; valid replies attach to their root parent and are hidden on the page; review states are hidden "
            "and omitted; group, dangling, cross-page, cyclic, and >64-depth notes stay standalone.",
            2, text=["Annotation replies sample page 1", "Annotation replies sample page 2"]),
+    Sample("benign/docx-paragraphs.pdf", benign_docx_paragraphs,
+           "One page with left, centered, right-aligned and justified paragraphs, left and first-line indents, "
+           "paragraph spacing, and horizontal divider rules (ADR 0041, #877).",
+           "Word export with keepLayout=true preserves alignment (w:jc), indents (w:ind), spacing (w:spacing), "
+           "and divider rules (w:pBdr); keepLayout=false emits plain paragraphs.",
+           1, text=["Annual Compliance Summary", "Centered Caption Line", "Dated: 2026-12-22"]),
+    Sample("benign/docx-bordered-table.pdf", benign_docx_bordered_table,
+           "Two pages with bordered tables: page 1 has shaded header, multi-line cell, right-aligned numbers and "
+           "a 3-column merged total row (gridSpan); page 2 has a 2-row vertically merged APAC cell (vMerge) (ADR 0041, #877).",
+           "Word export with keepLayout=true emits native w:tbl grids with w:shd, w:tcBorders, w:gridSpan and w:vMerge; "
+           "keepLayout=false emits plain paragraphs with no w:tbl.",
+           2, text=["Quarterly Expense Summary", "Total Approved Budget", "Regional Support Roster", "APAC"]),
+    Sample("benign/docx-borderless-table.pdf", benign_docx_borderless_table,
+           "One page with a 5x4 column-aligned server inventory table without drawn border lines (ADR 0041, #877).",
+           "Word export with keepLayout=true emits a native borderless w:tbl; keepLayout=false emits plain paragraphs with no w:tbl.",
+           1, text=["Server Inventory (No Borders)", "worker-01", "End of borderless table sample."]),
     # malicious
     Sample("malicious/js-document-level.pdf", malicious_js_document, "Document-level JavaScript in the names tree.",
            "No script runs; finding reported.", 1, ["javaScript"]),
@@ -4212,6 +4535,18 @@ SAMPLES = [
            "runs its content once per repeat (#550).",
            "Opens (1 page); rendering fails at once with limit exceeded instead of running into the render "
            "timeout; the worker stays running.", 1),
+    Sample("malformed/form-kids-parent-cycle.pdf", malformed_form_kids_parent_cycle,
+           "AcroForm where /Kids and /Parent form a cycle (B7-05, #687, ADR 0030).",
+           "Opens (1 page); form field edits reject the cycle without hanging or panicking.", 1),
+    Sample("malformed/form-fields-not-array.pdf", malformed_form_fields_not_array,
+           "AcroForm whose /Fields entry is an integer instead of an array (B7-05, #687, ADR 0030).",
+           "Opens (1 page); form field edits reject cleanly without modifying the document.", 1),
+    Sample("malformed/form-orphan-widget.pdf", malformed_form_orphan_widget,
+           "Widget annotation on page /Annots that is missing from /AcroForm /Fields (B7-05, #687, ADR 0030).",
+           "Opens (1 page); form field edits handle or reject the orphan widget safely.", 1),
+    Sample("malformed/form-dotted-and-duplicate-names.pdf", malformed_form_dotted_and_duplicate_names,
+           "AcroForm with dotted (/T containing '.') and duplicate field names (B7-05, #687, ADR 0030).",
+           "Opens (1 page); adding duplicate names is rejected and existing fields do not panic.", 1),
     Sample("malformed/not-a-pdf.pdf", lambda: b"This is a plain text file with a .pdf extension.\n",
            "Text file named .pdf.", "Reports not a PDF."),
     Sample("malformed/empty.pdf", lambda: b"", "Zero bytes.", "Reports not a PDF or corrupted."),

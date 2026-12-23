@@ -82,6 +82,7 @@ mod crop;
 mod deskew;
 mod docx;
 mod edit_text;
+mod form_edits;
 mod forms;
 mod identifier;
 mod layers;

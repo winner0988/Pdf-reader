@@ -347,6 +347,7 @@ pub fn write_docx(
     request: RequestId,
     doc: DocumentId,
     pages: &[u32],
+    keep_layout: bool,
     file: &Path,
     channel: &Channel<ExportEvent>,
 ) -> Result<(), IpcError> {
@@ -362,10 +363,11 @@ pub fn write_docx(
             total,
         });
         let (handle, pages, file) = (app.clone(), pages.to_vec(), file.to_path_buf());
-        block_on(
-            app.state::<Renderer>()
-                .in_background(move || handle.state::<Documents>().docx_export(doc, &pages, &file)),
-        )
+        block_on(app.state::<Renderer>().in_background(move || {
+            handle
+                .state::<Documents>()
+                .docx_export(doc, &pages, keep_layout, &file)
+        }))
         .ok_or_else(cancelled)??;
         let _ = channel.send(ExportEvent::Progress {
             pages_done: total,
