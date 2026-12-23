@@ -1719,16 +1719,28 @@ fn attach_divider_rules(
     }
 }
 
-fn render_sect_pr(
+struct SectPrSpec<'a> {
     width: f32,
     height: f32,
     margins: (f32, f32, f32, f32),
-    sect_type: Option<&str>,
-    cols: Option<(&[f32], &[f32])>,
-    hdr_rid: Option<&str>,
-    ftr_rid: Option<&str>,
+    sect_type: Option<&'static str>,
+    cols: Option<(&'a [f32], &'a [f32])>,
+    hdr_rid: Option<&'a str>,
+    ftr_rid: Option<&'a str>,
     pg_num_start: Option<u32>,
-) -> String {
+}
+
+fn render_sect_pr(spec: SectPrSpec<'_>) -> String {
+    let SectPrSpec {
+        width,
+        height,
+        margins,
+        sect_type,
+        cols,
+        hdr_rid,
+        ftr_rid,
+        pg_num_start,
+    } = spec;
     let (w, h) = (twips(width), twips(height));
     let (ml, mr, mt, mb) = (
         twips(margins.0),
@@ -2144,21 +2156,21 @@ fn assign_chunk_to_column(chunk: &VisualChunk, col_bands: &[(f32, f32)]) -> Opti
     chosen
 }
 
-fn push_flow_paras(
-    sections: &mut Vec<PageSection>,
-    segs: &[TextSeg],
+struct BandLayoutCtx<'a> {
     col_x0: f32,
     col_x1: f32,
     page_w: f32,
-    hlines: &[HSeg],
-    used_hlines: &mut [bool],
+    hlines: &'a [HSeg],
+    used_hlines: &'a mut [bool],
     min_rule_width: f32,
-) {
+}
+
+fn push_flow_paras(sections: &mut Vec<PageSection>, segs: &[TextSeg], ctx: &mut BandLayoutCtx<'_>) {
     if segs.is_empty() {
         return;
     }
-    let mut paras = build_flow_paragraphs(segs, col_x0, col_x1, page_w, false);
-    attach_divider_rules(&mut paras, hlines, used_hlines, min_rule_width);
+    let mut paras = build_flow_paragraphs(segs, ctx.col_x0, ctx.col_x1, ctx.page_w, false);
+    attach_divider_rules(&mut paras, ctx.hlines, ctx.used_hlines, ctx.min_rule_width);
     let items = paras.into_iter().map(PageItem::Para);
     if let Some(PageSection::Flow(existing)) = sections.last_mut() {
         existing.extend(items);
@@ -2170,12 +2182,7 @@ fn push_flow_paras(
 fn try_emit_column_run(
     rows: &[VisualRow],
     col_bands: &[(f32, f32)],
-    col_x0: f32,
-    col_x1: f32,
-    page_w: f32,
-    hlines: &[HSeg],
-    used_hlines: &mut [bool],
-    min_rule_width: f32,
+    ctx: &mut BandLayoutCtx<'_>,
     sections: &mut Vec<PageSection>,
 ) {
     if rows.is_empty() {
@@ -2230,25 +2237,17 @@ fn try_emit_column_run(
         break;
     }
 
-    let mut emit_rows_as_flow = |slice: &[VisualRow], sections: &mut Vec<PageSection>| {
-        let flat: Vec<TextSeg> = slice
-            .iter()
-            .flat_map(|r| r.chunks.iter().flat_map(|c| c.segs.iter().cloned()))
-            .collect();
-        push_flow_paras(
-            sections,
-            &flat,
-            col_x0,
-            col_x1,
-            page_w,
-            hlines,
-            used_hlines,
-            min_rule_width,
-        );
-    };
+    let emit_rows_as_flow =
+        |slice: &[VisualRow], ctx: &mut BandLayoutCtx<'_>, sections: &mut Vec<PageSection>| {
+            let flat: Vec<TextSeg> = slice
+                .iter()
+                .flat_map(|r| r.chunks.iter().flat_map(|c| c.segs.iter().cloned()))
+                .collect();
+            push_flow_paras(sections, &flat, ctx);
+        };
 
     if start > 0 {
-        emit_rows_as_flow(&rows[..start], sections);
+        emit_rows_as_flow(&rows[..start], ctx, sections);
     }
 
     let core = &rows[start..end];
@@ -2281,11 +2280,7 @@ fn try_emit_column_run(
         .map(|s| s.plain.chars().count())
         .sum();
     let total_segs: usize = col_segs.iter().map(Vec::len).sum();
-    let avg_chars = if total_segs > 0 {
-        total_chars / total_segs
-    } else {
-        0
-    };
+    let avg_chars = total_chars.checked_div(total_segs).unwrap_or(0);
     let vertical_overlap_ok = (0..k - 1).all(|c| {
         col_min_y[c].is_finite()
             && col_min_y[c + 1].is_finite()
@@ -2299,7 +2294,7 @@ fn try_emit_column_run(
         && col_segs.iter().all(|cs| !cs.is_empty());
 
     if valid_multi_col {
-        let body_w = (col_x1 - col_x0).max(120.0);
+        let body_w = (ctx.col_x1 - ctx.col_x0).max(120.0);
         let raw_gutters: Vec<f32> = col_bands
             .windows(2)
             .map(|w| (w[1].0 - w[0].1).clamp(12.0, body_w * 0.25))
@@ -2321,7 +2316,7 @@ fn try_emit_column_run(
             .enumerate()
             .map(|(ci, segs)| {
                 let (cx0, cx1) = col_bands[ci];
-                build_flow_paragraphs(&segs, cx0, cx1.max(cx0 + 40.0), page_w, false)
+                build_flow_paragraphs(&segs, cx0, cx1.max(cx0 + 40.0), ctx.page_w, false)
             })
             .collect();
 
@@ -2331,48 +2326,35 @@ fn try_emit_column_run(
             columns,
         });
     } else {
-        emit_rows_as_flow(core, sections);
+        emit_rows_as_flow(core, ctx, sections);
     }
 
     if end < rows.len() {
-        emit_rows_as_flow(&rows[end..], sections);
+        emit_rows_as_flow(&rows[end..], ctx, sections);
     }
 }
 
 fn segment_text_band(
     segs: Vec<TextSeg>,
-    col_x0: f32,
-    col_x1: f32,
-    page_w: f32,
-    hlines: &[HSeg],
-    used_hlines: &mut [bool],
-    min_rule_width: f32,
+    ctx: &mut BandLayoutCtx<'_>,
     sections: &mut Vec<PageSection>,
 ) {
     if segs.is_empty() {
         return;
     }
     if segs.iter().any(|s| s.vertical) {
-        push_flow_paras(
-            sections,
-            &segs,
-            col_x0,
-            col_x1,
-            page_w,
-            hlines,
-            used_hlines,
-            min_rule_width,
-        );
+        push_flow_paras(sections, &segs, ctx);
         return;
     }
 
-    let content_w = (col_x1 - col_x0).max(40.0);
+    let content_w = (ctx.col_x1 - ctx.col_x0).max(40.0);
     let rows = build_visual_rows(segs);
 
     // Split rows into sub-slices at full-width horizontal divider rules or clearly full-width
     // single-chunk lines (> 70% of content width) so distinct regions (e.g., 2-col and 3-col,
     // or full-width title/conclusion) are analyzed independently.
-    let mut rule_ys: Vec<f32> = hlines
+    let mut rule_ys: Vec<f32> = ctx
+        .hlines
         .iter()
         .filter(|h| (h.x1 - h.x0) >= content_w * 0.45)
         .map(|h| h.y)
@@ -2417,34 +2399,16 @@ fn segment_text_band(
                 .into_iter()
                 .flat_map(|r| r.chunks.into_iter().flat_map(|c| c.segs))
                 .collect();
-            push_flow_paras(
-                sections,
-                &flat,
-                col_x0,
-                col_x1,
-                page_w,
-                hlines,
-                used_hlines,
-                min_rule_width,
-            );
+            push_flow_paras(sections, &flat, ctx);
             continue;
         }
 
-        let Some(col_bands) = find_column_bands(&slice, page_w) else {
+        let Some(col_bands) = find_column_bands(&slice, ctx.page_w) else {
             let flat: Vec<TextSeg> = slice
                 .into_iter()
                 .flat_map(|r| r.chunks.into_iter().flat_map(|c| c.segs))
                 .collect();
-            push_flow_paras(
-                sections,
-                &flat,
-                col_x0,
-                col_x1,
-                page_w,
-                hlines,
-                used_hlines,
-                min_rule_width,
-            );
+            push_flow_paras(sections, &flat, ctx);
             continue;
         };
 
@@ -2464,31 +2428,12 @@ fn segment_text_band(
                         .drain(..)
                         .flat_map(|r| r.chunks.into_iter().flat_map(|c| c.segs))
                         .collect();
-                    push_flow_paras(
-                        sections,
-                        &flat,
-                        col_x0,
-                        col_x1,
-                        page_w,
-                        hlines,
-                        used_hlines,
-                        min_rule_width,
-                    );
+                    push_flow_paras(sections, &flat, ctx);
                 }
                 col_acc.push(row);
             } else {
                 if !col_acc.is_empty() {
-                    try_emit_column_run(
-                        &col_acc,
-                        &col_bands,
-                        col_x0,
-                        col_x1,
-                        page_w,
-                        hlines,
-                        used_hlines,
-                        min_rule_width,
-                        sections,
-                    );
+                    try_emit_column_run(&col_acc, &col_bands, ctx, sections);
                     col_acc.clear();
                 }
                 full_acc.push(row);
@@ -2499,29 +2444,10 @@ fn segment_text_band(
                 .into_iter()
                 .flat_map(|r| r.chunks.into_iter().flat_map(|c| c.segs))
                 .collect();
-            push_flow_paras(
-                sections,
-                &flat,
-                col_x0,
-                col_x1,
-                page_w,
-                hlines,
-                used_hlines,
-                min_rule_width,
-            );
+            push_flow_paras(sections, &flat, ctx);
         }
         if !col_acc.is_empty() {
-            try_emit_column_run(
-                &col_acc,
-                &col_bands,
-                col_x0,
-                col_x1,
-                page_w,
-                hlines,
-                used_hlines,
-                min_rule_width,
-                sections,
-            );
+            try_emit_column_run(&col_acc, &col_bands, ctx, sections);
         }
     }
 }
@@ -2635,23 +2561,21 @@ pub(super) fn render_page(
     }
 
     let mut used_hlines = vec![false; raw.hlines.len()];
-    let min_rule_width = content_w * 0.4;
+    let mut band_ctx = BandLayoutCtx {
+        col_x0,
+        col_x1,
+        page_w: width_pt,
+        hlines: &raw.hlines,
+        used_hlines: &mut used_hlines,
+        min_rule_width: content_w * 0.4,
+    };
     let mut sections: Vec<PageSection> = Vec::new();
     let mut band_iter = seg_bands.into_iter();
 
     if let Some(first_band) = band_iter.next()
         && !first_band.is_empty()
     {
-        segment_text_band(
-            first_band,
-            col_x0,
-            col_x1,
-            width_pt,
-            &raw.hlines,
-            &mut used_hlines,
-            min_rule_width,
-            &mut sections,
-        );
+        segment_text_band(first_band, &mut band_ctx, &mut sections);
     }
 
     for (anchor, band) in anchors.into_iter().zip(band_iter) {
@@ -2665,16 +2589,7 @@ pub(super) fn render_page(
             sections.push(PageSection::Flow(vec![item]));
         }
         if !band.is_empty() {
-            segment_text_band(
-                band,
-                col_x0,
-                col_x1,
-                width_pt,
-                &raw.hlines,
-                &mut used_hlines,
-                min_rule_width,
-                &mut sections,
-            );
+            segment_text_band(band, &mut band_ctx, &mut sections);
         }
     }
 
@@ -2704,16 +2619,16 @@ pub(super) fn render_page(
                 if items.is_empty() || matches!(items.last(), Some(PageItem::Table(_))) {
                     items.push(PageItem::Para(ParaDoc::empty()));
                 }
-                let sect_xml = render_sect_pr(
-                    width_pt,
-                    height_pt,
+                let sect_xml = render_sect_pr(SectPrSpec {
+                    width: width_pt,
+                    height: height_pt,
                     margins,
                     sect_type,
-                    None,
-                    meta.hdr_rid,
-                    meta.ftr_rid,
+                    cols: None,
+                    hdr_rid: meta.hdr_rid,
+                    ftr_rid: meta.ftr_rid,
                     pg_num_start,
-                );
+                });
                 let last_idx = items.len() - 1;
                 for (idx, item) in items.into_iter().enumerate() {
                     let attach = (!ends_doc && idx == last_idx).then_some(sect_xml.as_str());
@@ -2744,16 +2659,16 @@ pub(super) fn render_page(
                 gutters_pt,
                 mut columns,
             } => {
-                let sect_xml = render_sect_pr(
-                    width_pt,
-                    height_pt,
+                let sect_xml = render_sect_pr(SectPrSpec {
+                    width: width_pt,
+                    height: height_pt,
                     margins,
                     sect_type,
-                    Some((&col_widths_pt, &gutters_pt)),
-                    meta.hdr_rid,
-                    meta.ftr_rid,
+                    cols: Some((&col_widths_pt, &gutters_pt)),
+                    hdr_rid: meta.hdr_rid,
+                    ftr_rid: meta.ftr_rid,
                     pg_num_start,
-                );
+                });
                 let col_count = columns.len();
                 for (c_idx, col_paras) in columns.iter_mut().enumerate() {
                     if col_paras.is_empty() {

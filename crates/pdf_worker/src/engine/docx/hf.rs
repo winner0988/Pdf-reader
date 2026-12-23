@@ -384,7 +384,7 @@ fn parse_page_number_pattern(plain: &str) -> Option<ParsedPagePattern> {
     for (open, close) in [('-', '-'), ('–', '–'), ('—', '—'), ('[', ']'), ('(', ')')] {
         if trimmed.starts_with(open)
             && trimmed.ends_with(close)
-            && trimmed.len() >= open.len_utf8() + close.len_utf8() + 1
+            && trimmed.len() > open.len_utf8() + close.len_utf8()
         {
             let inner_start = skip_spaces(plain, trimmed_start + open.len_utf8());
             let inner_limit = trimmed_end - close.len_utf8();
@@ -931,10 +931,8 @@ fn analyze_zone(
     }
 
     // 2. Recognized page-number patterns (for unclaimed segments only).
-    let mut pn_groups: BTreeMap<
-        (i32, HSlot, PageTemplateKey),
-        Vec<(usize, usize, ParsedPagePattern)>,
-    > = BTreeMap::new();
+    type PageNumHit = (usize, usize, ParsedPagePattern);
+    let mut pn_groups: BTreeMap<(i32, HSlot, PageTemplateKey), Vec<PageNumHit>> = BTreeMap::new();
     for (pos, summary) in summaries.iter().enumerate() {
         if !zone_ok[pos] {
             continue;
@@ -1213,9 +1211,7 @@ fn build_zone_part_spec(
             let mut pieces = Vec::new();
             let mut first = true;
             for e in &group {
-                if !first {
-                    pieces.push(HfPiece::Tab);
-                } else if e.slot != HSlot::Left {
+                if !first || e.slot != HSlot::Left {
                     pieces.push(HfPiece::Tab);
                 }
                 first = false;
