@@ -13,16 +13,17 @@ use crate::types::{
     AccessibilityReport, AnnotationId, AnnotationImportId, AnnotationSummary, AttachmentId,
     AttachmentSource, BatesMark, BookmarkId, CalloutLine, CreateKind, CropMargins, DocumentFonts,
     DocumentId, DocumentPermissions, Edit, EmptySignatureField, ErrorCode, FieldId,
-    FindPersonalDataQuery, FontRefusal, FormField, HeaderFooterMarks, HighlightColor,
-    HighlightMark, ImageQuality, InkColor, InkWidth, LayersResult, LinkId, MergeSourceId,
-    NewLinkTarget, OutlineResult, PageAnnotation, PageCorner, PageLink, PageMarkPages,
-    PageMarkPosition, PageMarks, PageMarksError, PageNumberFormat, PageNumberMark, PageSize,
-    PageText, Password, PdfDate, PersonalDataMatches, Point, Quad, RasterRegion, Rect,
-    RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb, Rotation, SanitizeOptions,
-    SanitizeReport, SearchHit, SearchableSkippedPage, SecurityReport, Shape, SignatureReport,
-    SourceId, StampImageId, StampName, TextBoxInfo, TextBoxModelId, TextBoxStyle, TextLine,
-    TextMarkKind, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace, XfdfRefusalReason,
-    XfdfSkipCounts, format_bates_value, resolve_marked_pages,
+    FieldPropertiesPatch, FindPersonalDataQuery, FontRefusal, FormField, HeaderFooterMarks,
+    HighlightColor, HighlightMark, ImageQuality, InkColor, InkWidth, LayersResult, LinkId,
+    MergeSourceId, NewFieldKind, NewFieldProperties, NewLinkTarget, OutlineResult, PageAnnotation,
+    PageCorner, PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksError,
+    PageNumberFormat, PageNumberMark, PageSize, PageText, Password, PdfDate, PersonalDataMatches,
+    Point, Quad, RasterRegion, Rect, RedactionCheck, RedactionSummary, RequestId, Restrictions,
+    Rgb, Rotation, SanitizeOptions, SanitizeReport, SearchHit, SearchableSkippedPage,
+    SecurityReport, Shape, SignatureReport, SourceId, StampImageId, StampName, TextBoxInfo,
+    TextBoxModelId, TextBoxStyle, TextLine, TextMarkKind, Watermark, WatermarkContent,
+    WatermarkPages, WatermarkPlace, XfdfRefusalReason, XfdfSkipCounts, format_bates_value,
+    resolve_marked_pages,
 };
 
 /// A block of a page, in the order MuPDF reads them, as the Markdown export takes it (ADR 0040,
@@ -1058,6 +1059,24 @@ pub enum WorkerEdit {
     /// subsets) carried to the worker to rebuild with the app's own creation functions (B5-10,
     /// #447, ADR 0033).
     ImportAnnotations { items: Vec<PreparedXfdfAnnotation> },
+    /// As [`Edit::AddField`] (B7-05, #687, ADR 0030).
+    AddField {
+        page: u32,
+        field_kind: NewFieldKind,
+        rect: Rect,
+        properties: NewFieldProperties,
+    },
+    /// As [`Edit::UpdateField`] (B7-05, #687, ADR 0030).
+    UpdateField {
+        field: FieldId,
+        properties: FieldPropertiesPatch,
+    },
+    /// As [`Edit::MoveField`] (B7-05, #687, ADR 0030).
+    MoveField { field: FieldId, rect: Rect },
+    /// As [`Edit::DeleteField`] (B7-05, #687, ADR 0030).
+    DeleteField { field: FieldId },
+    /// As [`Edit::SetTabOrder`] (B7-05, #687, ADR 0030).
+    SetTabOrder { page: u32, fields: Vec<FieldId> },
 }
 
 /// What the worker says of a line of page text and new words for it (B7-13, #750, ADR 0036):
@@ -1439,6 +1458,30 @@ impl WorkerEdit {
             Edit::ImportAnnotations { import: id } => WorkerEdit::ImportAnnotations {
                 items: import(*id).ok_or(UnknownFile::Import)?,
             },
+            Edit::AddField {
+                page,
+                field_kind,
+                rect,
+                properties,
+            } => WorkerEdit::AddField {
+                page: *page,
+                field_kind: *field_kind,
+                rect: *rect,
+                properties: properties.clone(),
+            },
+            Edit::UpdateField { field, properties } => WorkerEdit::UpdateField {
+                field: *field,
+                properties: properties.clone(),
+            },
+            Edit::MoveField { field, rect } => WorkerEdit::MoveField {
+                field: *field,
+                rect: *rect,
+            },
+            Edit::DeleteField { field } => WorkerEdit::DeleteField { field: *field },
+            Edit::SetTabOrder { page, fields } => WorkerEdit::SetTabOrder {
+                page: *page,
+                fields: fields.clone(),
+            },
         })
     }
 }
@@ -1767,6 +1810,9 @@ pub enum WorkerRequest {
         doc: DocumentId,
         pages: Vec<u32>,
         file: FileHandle,
+        /// When true, keep paragraphs (alignment, indents, spacing, divider rules) and tables
+        /// (ADR 0041, #877); when false, emit plain text-and-image paragraphs as before.
+        keep_layout: bool,
     },
     /// Makes a PDF of `sources` and writes it to `file` (write-only, as for `Save`): pictures
     /// are a page each and go together, any other source is the whole document, alone (B3-03,

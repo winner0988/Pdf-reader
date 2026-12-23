@@ -1399,7 +1399,7 @@ pub async fn export_pages(
                 scans_not_recognised,
             }));
         }
-        ExportFormat::Docx => {
+        ExportFormat::Docx { keep_layout } => {
             let destination = loop {
                 let Some(path) =
                     file_dialog::save_docx_file(&window, format!("{stem}.docx")).await?
@@ -1412,7 +1412,15 @@ pub async fn export_pages(
                 tell_same_file(&window).await;
             };
             blocking(move || {
-                export::write_docx(&app, request, doc, &pages, &destination, &on_event)
+                export::write_docx(
+                    &app,
+                    request,
+                    doc,
+                    &pages,
+                    keep_layout,
+                    &destination,
+                    &on_event,
+                )
             })
             .await?;
         }

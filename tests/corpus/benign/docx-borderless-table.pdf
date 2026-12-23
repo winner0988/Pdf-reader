@@ -1,0 +1,60 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 6 0 R >>
+endobj
+6 0 obj
+<<  /Length 1074 >>
+stream
+BT /F2 16 Tf 72 740 Td (Server Inventory \(No Borders\)) Tj ET
+BT /F1 11 Tf 72 714 Td (The grid below relies solely on column alignment without any drawn border lines.) Tj ET
+BT /F2 10.5 Tf 72 674 Td (Hostname) Tj ET
+BT /F2 10.5 Tf 200 674 Td (Region) Tj ET
+BT /F2 10.5 Tf 330 674 Td (Status) Tj ET
+BT /F2 10.5 Tf 450 674 Td (CPU) Tj ET
+BT /F1 10.5 Tf 72 652 Td (worker-01) Tj ET
+BT /F1 10.5 Tf 200 652 Td (ap-east-1) Tj ET
+BT /F1 10.5 Tf 330 652 Td (Healthy) Tj ET
+BT /F1 10.5 Tf 450 652 Td (34%) Tj ET
+BT /F1 10.5 Tf 72 630 Td (worker-02) Tj ET
+BT /F1 10.5 Tf 200 630 Td (ap-east-1) Tj ET
+BT /F1 10.5 Tf 330 630 Td (Healthy) Tj ET
+BT /F1 10.5 Tf 450 630 Td (41%) Tj ET
+BT /F1 10.5 Tf 72 608 Td (archive-01) Tj ET
+BT /F1 10.5 Tf 200 608 Td (us-west-2) Tj ET
+BT /F1 10.5 Tf 330 608 Td (Standby) Tj ET
+BT /F1 10.5 Tf 450 608 Td (12%) Tj ET
+BT /F1 10.5 Tf 72 586 Td (verifier-01) Tj ET
+BT /F1 10.5 Tf 200 586 Td (eu-central-1) Tj ET
+BT /F1 10.5 Tf 330 586 Td (Healthy) Tj ET
+BT /F1 10.5 Tf 450 586 Td (28%) Tj ET
+BT /F1 11 Tf 72 544 Td (End of borderless table sample.) Tj ET
+
+endstream
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000218 00000 n 
+0000000320 00000 n 
+0000000456 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R /ID [<DE033CED43A30375DD315671ABDC03F8> <DE033CED43A30375DD315671ABDC03F8>] >>
+startxref
+1583
+%%EOF
