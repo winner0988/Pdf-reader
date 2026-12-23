@@ -669,10 +669,14 @@ pub enum ExportFormat {
     /// PDF files of `count` pages each (the last one of what is left), one after the other in a
     /// folder: the pages split into pieces (B2-06).
     PdfEvery { count: u32 },
-    /// One Word document (`.docx`) of the pages (B3-02): their text, with the font, size, weight,
-    /// slant and colour of each run, and their pictures, in the order MuPDF reads them. The
-    /// layout of the pages (columns, tables, where a picture is) is not kept.
-    Docx,
+    /// One Word document (`.docx`) of the pages (B3-02, ADR 0041, #877): their text, with the
+    /// font, size, weight, slant and colour of each run, and their pictures. When `keep_layout`
+    /// is true, the worker reconstructs editable Word paragraphs (alignment, indents, spacing,
+    /// horizontal rules) and bordered or borderless tables on a best-effort basis, falling back
+    /// to plain paragraphs when uncertain or over limits; when false, only plain paragraphs and
+    /// inline pictures are written in MuPDF's reading order.
+    #[serde(rename_all = "camelCase")]
+    Docx { keep_layout: bool },
     /// One Markdown file (`.md`) of the pages (ADR 0040, #855): headings, paragraphs and bulleted
     /// lists in the order MuPDF reads them; every character of the document is escaped, so it
     /// reads as text only. With `recognise`, the scans among the pages that have not been
