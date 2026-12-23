@@ -405,6 +405,18 @@ export function ReaderShell({
     | { mode: "edit"; link: PageLink }
     | null
   >(null);
+  const [linkEditDialogSession, setLinkEditDialogSession] = useState<{
+    state: typeof linkEditDialogState;
+    id: number;
+  }>({ state: null, id: 0 });
+  if (linkEditDialogSession.state !== linkEditDialogState) {
+    setLinkEditDialogSession({
+      state: linkEditDialogState,
+      id: linkEditDialogSession.id + 1,
+    });
+  }
+  const linkEditDialogRef = useRef(linkEditDialogState);
+  const linkEditCancelledRef = useRef<object | null>(null);
   /** A passing message in the status bar; `id` counts them, so the same one shows anew each time. */
   const [hint, setHint] = useState<{ text: string; id: number; done: boolean } | null>(null);
   const [mergeErrorNotice, setMergeErrorNotice] = useState<string | null>(null);
@@ -1353,10 +1365,16 @@ export function ReaderShell({
     }
   };
 
+  const linkEditDocumentRef = useRef(document_);
+  useEffect(() => {
+    linkEditDialogRef.current = linkEditDialogState;
+    linkEditDocumentRef.current = document_;
+  });
+
   const confirmLinkEdit = async (target: NewLinkTarget) => {
     if (!linkEditDialogState || !editingApi || doc === undefined) return;
     const state = linkEditDialogState;
-    setLinkEditDialogState(null);
+    const openedDoc = document_;
     try {
       if (state.mode === "add") {
         await editingApi.applyEdit(latestDocument()?.doc ?? doc, {
@@ -1372,8 +1390,20 @@ export function ReaderShell({
           target,
         });
       }
-    } catch {
-      showHint(strings.annotations.failed);
+      if (linkEditDialogRef.current === state && linkEditCancelledRef.current !== state) {
+        setLinkEditDialogState(null);
+      }
+    } catch (err) {
+      if (
+        linkEditDialogRef.current === state &&
+        linkEditCancelledRef.current !== state &&
+        sameSession(openedDoc, linkEditDocumentRef.current)
+      ) {
+        throw err;
+      }
+      if (sameSession(openedDoc, linkEditDocumentRef.current)) {
+        showHint(strings.annotations.failed);
+      }
     }
   };
 
@@ -3441,6 +3471,7 @@ export function ReaderShell({
       />
       {linkEditDialogState && (
         <LinkEditDialog
+          key={linkEditDialogSession.id}
           mode={linkEditDialogState.mode}
           pageCount={pageCount}
           initialTarget={
@@ -3454,7 +3485,10 @@ export function ReaderShell({
           }
           onConfirm={confirmLinkEdit}
           onDelete={linkEditDialogState.mode === "edit" ? deleteLinkFromDialog : undefined}
-          onCancel={() => setLinkEditDialogState(null)}
+          onCancel={() => {
+            linkEditCancelledRef.current = linkEditDialogState;
+            setLinkEditDialogState(null);
+          }}
         />
       )}
     </TooltipProvider>
