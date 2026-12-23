@@ -271,6 +271,78 @@ describe("putting a stamp down (B2-08)", () => {
   });
 });
 
+describe("Enter with the link tool on (B6-03)", () => {
+  const link: PageLink = {
+    id: { pageIndex: 0, index: 0 },
+    rect: { x0: 72, y0: 100, x1: 300, y1: 122 },
+    target: { kind: "page", pageIndex: 1, x: null, y: null },
+  };
+  const linksApi = (onPage: PageLink = link) =>
+    ({
+      getPageLinks: vi.fn((_doc: number, page: number) => Promise.resolve(page === 0 ? [onPage] : [])),
+      // Following a web link starts here (the confirmation waits for it): never answered.
+      describeLink: vi.fn<LinksApi["describeLink"]>(() => new Promise(() => {})),
+      openLink: vi.fn(),
+      describeOutlineLink: vi.fn(),
+      openOutlineLink: vi.fn(),
+      describeRemoteAddress: vi.fn(),
+      openRemoteAddress: vi.fn(),
+    }) satisfies LinksApi;
+  /** The page's own link, as the link layer shows it. */
+  const linkOnPage = () => document.querySelector<HTMLElement>('[data-page-links="1"] [data-link]');
+  const linkTool = () => screen.getByRole("button", { name: strings.links.tool });
+
+  it("edits the link that has the focus, and the tool stays on (#890)", async () => {
+    const { editing, user } = await setup(ALL_PERMISSIONS, [], linksApi());
+    const tool = linkTool();
+    await user.click(tool);
+    expect(tool).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(linkOnPage()).not.toBeNull());
+    act(() => linkOnPage()!.focus());
+
+    await user.keyboard("{Enter}");
+
+    // jsdom runs both keydown listeners before React renders, so without the fix the edit dialog
+    // still wins here and only the tool going off shows the bug; the add dialog that the app
+    // really showed is checked in the real app (tests/e2e/links-edit.spec.ts, step 6).
+    expect(await screen.findByRole("dialog", { name: strings.links.editTitle })).toBeInTheDocument();
+    // Not a new link in the middle of the page.
+    expect(screen.queryByRole("dialog", { name: strings.links.addTitle })).toBeNull();
+    expect(tool).toHaveAttribute("aria-pressed", "true");
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+  });
+
+  it("still puts a new link in the middle of the page anywhere else on it", async () => {
+    const { user } = await setup(ALL_PERMISSIONS, [], linksApi());
+    const tool = linkTool();
+    await user.click(tool);
+    await waitFor(() => expect(linkOnPage()).not.toBeNull());
+    act(() => screen.getByRole("main").focus());
+
+    await user.keyboard("{Enter}");
+
+    expect(await screen.findByRole("dialog", { name: strings.links.addTitle })).toBeInTheDocument();
+    expect(tool).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("is left as it was with another tool: a stamp goes in the middle of the page, the link is not followed", async () => {
+    // A web link: following it would ask the main process to describe it (a page link only jumps).
+    const api = linksApi({ ...link, target: { kind: "uri", uri: "https://example.com/" } });
+    const { editing, stampButton, user } = await setup(ALL_PERMISSIONS, [], api);
+    await user.click(stampButton());
+    await user.click(await screen.findByRole("menuitem", { name: t.stamps.draft }));
+    await waitFor(() => expect(linkOnPage()).not.toBeNull());
+    act(() => linkOnPage()!.focus());
+
+    await user.keyboard("{Enter}");
+
+    expect(lastEdit(editing)).toMatchObject({ kind: "addStamp", page: 0, stamp: "draft" });
+    expect(api.describeLink).not.toHaveBeenCalled();
+    expect(api.openLink).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
 describe("moving and resizing a drawing or a stamp (B2-08)", () => {
   /** Chooses the annotation by focusing its outline, as the keyboard does. */
   const choose = async (name: string) => {
