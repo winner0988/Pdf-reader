@@ -1058,6 +1058,22 @@ pub async fn get_page_fields(
     blocking(move || app.state::<Documents>().page_fields(doc, page_index)).await
 }
 
+/// The editable form fields of one page and their current properties, including hidden fields and
+/// unsigned signature fields, or why form fields cannot be edited (B7-05, #687, ADR 0030).
+/// Read-only; never modifies the document.
+#[tauri::command]
+pub async fn get_page_field_properties(
+    app: AppHandle,
+    doc: DocumentId,
+    page_index: u32,
+) -> Result<ipc_contract::types::PageFieldProperties, IpcError> {
+    blocking(move || {
+        app.state::<Documents>()
+            .page_field_properties(doc, page_index)
+    })
+    .await
+}
+
 /// The digital signatures of an open document (B2-14, ADR 0014), verified offline by the
 /// document's own worker: whether each holds, whether the file changed after it, and who signed.
 /// Nothing is fetched from anywhere.

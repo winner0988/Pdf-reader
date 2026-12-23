@@ -31,6 +31,7 @@
     "allow-prepare-text-line",
     "allow-get-annotation-summary",
     "allow-get-page-fields",
+    "allow-get-page-field-properties",
     "allow-get-signatures",
     "allow-get-redaction-summary",
     "allow-check-accessibility",

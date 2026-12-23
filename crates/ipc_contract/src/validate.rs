@@ -21,21 +21,21 @@ use crate::types::{
     AnnotationSummaryKind, AttachmentInfo, AttachmentSource, BatchArgs, BatchOperation,
     CalloutLine, CompareTextArgs, CompareTextResult, CompressArgs, CropMargins, DecryptArgs,
     DocumentFontEntry, DocumentFonts, DocumentInfo, DocumentProperties, Edit, EditArgs,
-    EncryptArgs, ExportArgs, ExportCompareTextArgs, ExportFormat, FieldId, FieldMaxLen,
-    FieldOption, FieldPropertiesPatch, FindPersonalDataQuery, FindingKind, FontImport, FontInfo,
-    FormField, IndexSearchArgs, IndexSearchEvent, IndexSnippet, IpcError, LayerEntry,
-    LayerEntryKind, LayersResult, LineEnds, LinkTarget, NewFieldKind, NewFieldProperties,
-    NewLinkTarget, OcrLanguages, OcrProgress, OpenEvent, OutlineItem, OutlineResult,
-    PageAnnotation, PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs,
-    PageNumberFormat, PageSize, PageText, Password, PdfDate, PersonalDataMatch,
-    PersonalDataMatches, Point, PrepareSignatureStampArgs, PrepareTextBoxArgs, Quad, RasterRegion,
-    RecentFile, Rect, RedactionSummary, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs,
-    Restrictions, Rotation, SanitizeArgs, SanitizeOptions, SanitizeReport, SanitizeResult,
-    SaveAttachmentResult, SearchArgs, SearchHit, SearchableCopyArgs, SecurityReport, SensitiveArgs,
-    SensitiveFile, Settings, Shape, SignArgs, SignatureImageArgs, SignatureInfo, SignatureReport,
-    SignatureStatus, SigningFileKey, SigningKey, SpeakArgs, TextBoxInfo, TextBoxStyle,
-    TextDiffItem, TextLine, ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockSourceArgs, Watermark,
-    WatermarkContent, WatermarkPages,
+    EditableFormField, EncryptArgs, ExportArgs, ExportCompareTextArgs, ExportFormat, FieldId,
+    FieldMaxLen, FieldMaxLenValue, FieldOption, FieldPropertiesPatch, FindPersonalDataQuery,
+    FindingKind, FontImport, FontInfo, FormField, IndexSearchArgs, IndexSearchEvent, IndexSnippet,
+    IpcError, LayerEntry, LayerEntryKind, LayersResult, LineEnds, LinkTarget, NewFieldKind,
+    NewFieldProperties, NewLinkTarget, OcrLanguages, OcrProgress, OpenEvent, OutlineItem,
+    OutlineResult, PageAnnotation, PageFieldProperties, PageLink, PageMarkPages, PageMarkPosition,
+    PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize, PageText, Password, PdfDate,
+    PersonalDataMatch, PersonalDataMatches, Point, PrepareSignatureStampArgs, PrepareTextBoxArgs,
+    Quad, RasterRegion, RecentFile, Rect, RedactionSummary, RemoveFontArgs, RemoveLanguageArgs,
+    RenderPageArgs, Restrictions, Rotation, SanitizeArgs, SanitizeOptions, SanitizeReport,
+    SanitizeResult, SaveAttachmentResult, SearchArgs, SearchHit, SearchableCopyArgs,
+    SecurityReport, SensitiveArgs, SensitiveFile, Settings, Shape, SignArgs, SignatureImageArgs,
+    SignatureInfo, SignatureReport, SignatureStatus, SigningFileKey, SigningKey, SpeakArgs,
+    TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine, ToggleLayerArgs, UndoArgs, UnlockArgs,
+    UnlockSourceArgs, Watermark, WatermarkContent, WatermarkPages,
 };
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedTextStyle,
@@ -764,6 +764,12 @@ impl Validate for WorkerResponse {
                 }
                 let _ = page_index;
                 Ok(())
+            }
+            WorkerResponse::PageFieldProperties {
+                page_index, result, ..
+            } => {
+                let _ = page_index;
+                result.validate()
             }
             WorkerResponse::PageText { text, .. } => text.validate(),
             WorkerResponse::Signatures { report, .. } => report.validate(),
@@ -4369,6 +4375,79 @@ impl Validate for FormField {
             });
         }
         Ok(())
+    }
+}
+
+impl Validate for EditableFormField {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_field_id(self.id)?;
+        check_field_id(self.group)?;
+        if self.widget_count == 0 || self.widget_count > MAX_PAGE_COUNT {
+            return Err(ValidationError::OutOfRange {
+                what: "field widget count",
+            });
+        }
+        self.rect.validate()?;
+        check_text("field name", &self.name, MAX_FIELD_NAME_BYTES)?;
+        check_field_text_line("field name", &self.name)?;
+        check_text(
+            "field ancestor prefix",
+            &self.ancestor_prefix,
+            MAX_TEXT_BYTES,
+        )?;
+        check_field_text_line("field ancestor prefix", &self.ancestor_prefix)?;
+        check_text("field tooltip", &self.tooltip, MAX_FIELD_TOOLTIP_BYTES)?;
+        check_clean("field tooltip", &self.tooltip)?;
+        if let Some(width) = self.border_width {
+            check_field_border_width(width)?;
+        }
+        if let Some(size) = self.font_size {
+            check_field_font_size(size)?;
+        }
+        check_field_value(&self.default_value)?;
+        if self.password && !self.default_value.is_empty() {
+            return Err(ValidationError::Invalid {
+                what: "password field default value",
+                reason: "must be empty",
+            });
+        }
+        if !self.multiline && self.default_value.contains('\n') {
+            return Err(ValidationError::Invalid {
+                what: "field default value",
+                reason: "single-line field cannot contain line breaks",
+            });
+        }
+        if let FieldMaxLenValue::Limit(max_len) = self.max_len {
+            check_field_max_len(max_len)?;
+        }
+        if let Some(export_value) = &self.export_value {
+            check_text("field export value", export_value, MAX_FIELD_NAME_BYTES)?;
+            check_field_text_line("field export value", export_value)?;
+        }
+        check_field_options(&self.options)?;
+        Ok(())
+    }
+}
+
+impl Validate for PageFieldProperties {
+    fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            PageFieldProperties::Usable { fields } => {
+                check_count("page field properties", fields.len(), MAX_FIELDS_PER_PAGE)?;
+                let mut ids = HashSet::new();
+                for field in fields {
+                    if !ids.insert(field.id) {
+                        return Err(ValidationError::Invalid {
+                            what: "page field properties",
+                            reason: "a field appears twice",
+                        });
+                    }
+                    field.validate()?;
+                }
+                Ok(())
+            }
+            PageFieldProperties::Unusable { .. } => Ok(()),
+        }
     }
 }
 
@@ -11074,5 +11153,105 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    #[test]
+    fn page_field_properties_round_trips_and_validates() {
+        use crate::types::{
+            FieldBorderStyle, FieldColorValue, FieldFont, FieldTextColorValue, FormEditUnusable,
+            Rgb, TextAlign,
+        };
+
+        let sample = EditableFormField {
+            id: FieldId(10),
+            group: FieldId(10),
+            widget_count: 1,
+            kind: NewFieldKind::Text,
+            rect: Rect {
+                x0: 10.0,
+                y0: 20.0,
+                x1: 110.0,
+                y1: 44.0,
+            },
+            has_script: false,
+            password: false,
+            name: "Field1".to_owned(),
+            ancestor_prefix: String::new(),
+            tooltip: "Tooltip".to_owned(),
+            read_only: false,
+            required: true,
+            print: true,
+            hidden: false,
+            border_color: FieldColorValue::Rgb(Rgb { r: 0, g: 0, b: 0 }),
+            background_color: FieldColorValue::Other,
+            border_width: Some(1.0),
+            border_style: Some(FieldBorderStyle::Solid),
+            font: Some(FieldFont::Helvetica),
+            font_size: Some(12.0),
+            text_color: FieldTextColorValue::Rgb(Rgb { r: 0, g: 0, b: 0 }),
+            default_value: "abc".to_owned(),
+            multiline: false,
+            max_len: FieldMaxLenValue::Limit(10),
+            comb: false,
+            align: Some(TextAlign::Left),
+            do_not_scroll: false,
+            do_not_spell_check: false,
+            export_value: None,
+            checked: false,
+            options: Vec::new(),
+            editable: false,
+        };
+        let usable = PageFieldProperties::Usable {
+            fields: vec![sample.clone()],
+        };
+        usable.validate().expect("valid usable");
+
+        // JSON tagged round-trip
+        let json = serde_json::to_string(&usable).expect("json encode");
+        assert!(json.contains("\"status\":\"usable\""));
+        let decoded_json: PageFieldProperties = serde_json::from_str(&json).expect("json decode");
+        assert_eq!(decoded_json, usable);
+
+        // Postcard round-trip via WorkerResponse
+        let resp = WorkerResponse::PageFieldProperties {
+            request: RequestId(1),
+            page_index: 0,
+            result: usable.clone(),
+        };
+        let wire = postcard::to_allocvec(&resp).expect("postcard encode");
+        let decoded_wire: WorkerResponse = postcard::from_bytes(&wire).expect("postcard decode");
+        assert_eq!(decoded_wire, resp);
+        decoded_wire.validate().expect("validate decoded response");
+
+        let unusable = PageFieldProperties::Unusable {
+            reason: FormEditUnusable::Xfa,
+        };
+        let json_u = serde_json::to_string(&unusable).expect("json encode unusable");
+        assert!(json_u.contains("\"status\":\"unusable\""));
+        assert_eq!(
+            serde_json::from_str::<PageFieldProperties>(&json_u).expect("decode unusable"),
+            unusable
+        );
+
+        // Duplicate field ID rejected
+        let dup = PageFieldProperties::Usable {
+            fields: vec![sample.clone(), sample.clone()],
+        };
+        assert!(dup.validate().is_err());
+
+        // Password field with non-empty default_value rejected
+        let mut bad_pw = sample.clone();
+        bad_pw.password = true;
+        assert!(bad_pw.validate().is_err());
+
+        // Zero widget_count rejected
+        let mut zero_count = sample.clone();
+        zero_count.widget_count = 0;
+        assert!(zero_count.validate().is_err());
+
+        // Control char in name rejected
+        let mut bad_name = sample;
+        bad_name.name = "bad\x07name".to_owned();
+        assert!(bad_name.validate().is_err());
     }
 }
