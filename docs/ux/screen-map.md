@@ -851,7 +851,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | 鍵 | 文字 |
 |---|---|
 | links.tool | 連結 |
-| links.toolOn | 連結工具已開啟：在頁面上點一下或拖曳放置連結，或點擊現有連結進行編輯，按 Esc 結束。 |
+| links.toolOn | 連結工具已開啟：在頁面上點一下或拖曳放置連結；連按兩下現有連結可以編輯。按 Esc 結束。 |
 | links.addLink | 在這裡新增連結… |
 | links.editLink | 編輯連結… |
 | links.deleteLink | 刪除連結 |
@@ -872,7 +872,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | links.delete | 刪除 |
 | links.confirmDelete | 確定要刪除這個連結嗎？ |
 
-`links.editLink`、`links.deleteLink`、`links.targetType`、`links.confirmDelete` 在 `zh-TW.ts` 裡有，但目前沒有元件用到：連結工具開啟時，頁面上的連結只有藍色外框，沒有編輯或刪除按鈕；連按兩下或按空白鍵開啟「編輯連結」對話框，按 `Delete`／`Backspace` 或對話框的「刪除」直接刪除，不再詢問（可以 `Ctrl+Z` 復原）。
+`links.editLink`、`links.deleteLink`、`links.targetType`、`links.confirmDelete` 在 `zh-TW.ts` 裡有，但目前沒有元件用到：連結工具開啟時，頁面上的連結只有藍色外框，沒有編輯或刪除按鈕；連按兩下或按 `Enter`／空白鍵開啟「編輯連結」對話框，按 `Delete`／`Backspace` 或對話框的「刪除」直接刪除，不再詢問（可以 `Ctrl+Z` 復原）。
 
 ### 已封鎖內容
 

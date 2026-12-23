@@ -1499,7 +1499,7 @@ export const strings: Strings = {
   },
   links: {
     tool: "Link",
-    toolOn: "Link tool active: click or drag on a page to create a link, or click an existing link to edit. Press Esc to exit.",
+    toolOn: "Link tool active: click or drag on a page to create a link; double-click an existing link to edit it. Press Esc to exit.",
     addLink: "Add link here…",
     editLink: "Edit link…",
     deleteLink: "Delete link",

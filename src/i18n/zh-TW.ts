@@ -1507,7 +1507,7 @@ export const strings = {
   },
   links: {
     tool: "連結",
-    toolOn: "連結工具已開啟：在頁面上點一下或拖曳放置連結，或點擊現有連結進行編輯，按 Esc 結束。",
+    toolOn: "連結工具已開啟：在頁面上點一下或拖曳放置連結；連按兩下現有連結可以編輯。按 Esc 結束。",
     addLink: "在這裡新增連結…",
     editLink: "編輯連結…",
     deleteLink: "刪除連結",
