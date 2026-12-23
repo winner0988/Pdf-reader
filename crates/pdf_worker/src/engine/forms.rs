@@ -24,10 +24,10 @@ use super::{EngineError, PdfDocument};
 
 /// How far up the chain of parent fields, and down the kids of a field group, to go: a cycle or
 /// an absurd depth is cut.
-const MAX_FIELD_DEPTH: usize = 64;
+pub(super) const MAX_FIELD_DEPTH: usize = 64;
 
 /// Most widgets set when a radio group or check box group takes a new state.
-const MAX_GROUP_WIDGETS: usize = 100_000;
+pub(super) const MAX_GROUP_WIDGETS: usize = 100_000;
 
 impl PdfDocument {
     /// The form fields of page `index` that the app fills in: text fields, check boxes, radio
@@ -198,6 +198,17 @@ impl PdfDocument {
     fn fill(&mut self, widget: &mut PdfWidget, value: &str) -> Result<(), EngineError> {
         // `true`: no script is told of it. There is none to run, and none would be.
         widget.set_value(&mut self.doc, value, true)?;
+        self.update_text_or_choice_appearance(widget, value)
+    }
+
+    /// Synthesizes `/AP /N` for a text, combo, or list widget using the shared #865 appearance
+    /// pipeline: temporary `/Lang (zh-Hant)` default for Adobe-CNS1 Han glyphs, Latin Base-14
+    /// space rewriting after CJK runs, and listbox selection highlight rectangle.
+    pub(super) fn update_text_or_choice_appearance(
+        &mut self,
+        widget: &mut PdfWidget,
+        value: &str,
+    ) -> Result<(), EngineError> {
         let widget_obj = widget.annotation().object();
         // When neither the field hierarchy nor the document catalog specifies `/Lang`, MuPDF
         // defaults Han characters to Adobe-Japan1 (`/Mincho`, `UniJIS-UTF16-H`), which drops
@@ -1238,7 +1249,7 @@ fn push_td(out: &mut Vec<u8>, x: f32, y: f32) {
 }
 
 /// Formats a PDF real number without scientific notation (ISO 32000-1 §7.3.3).
-fn push_pdf_num(out: &mut Vec<u8>, value: f32) {
+pub(super) fn push_pdf_num(out: &mut Vec<u8>, value: f32) {
     let clean = if !value.is_finite() || value.abs() < 0.000_05 {
         0.0
     } else {
@@ -1508,7 +1519,7 @@ fn read_field(widget: &PdfWidget) -> Result<Option<FormField>, EngineError> {
 
 /// What a check box or radio button is: the state its appearance shows (`/AS`), else the value
 /// of its field, else off.
-fn button_state(widget: &PdfObject) -> Result<String, EngineError> {
+pub(super) fn button_state(widget: &PdfObject) -> Result<String, EngineError> {
     for key in ["AS", "V"] {
         let Some(value) = widget.get_dict_inheritable(key)? else {
             continue;
@@ -1529,7 +1540,7 @@ fn button_state(widget: &PdfObject) -> Result<String, EngineError> {
 
 /// The state a check box or radio button is in when on: the name in its appearances other than
 /// `Off`. `None` if it has none, or if the name is not text.
-fn on_state(widget: &PdfObject) -> Result<Option<String>, EngineError> {
+pub(super) fn on_state(widget: &PdfObject) -> Result<Option<String>, EngineError> {
     let Some(normal) = widget
         .get_dict("AP")?
         .and_then(|appearances| appearances.get_dict("N").ok().flatten())
@@ -1559,7 +1570,7 @@ fn on_state(widget: &PdfObject) -> Result<Option<String>, EngineError> {
 
 /// The choices of a combo box or list box (`/Opt`: texts, or pairs of the value kept and the text
 /// shown): as the file has them, and as the page gets them.
-fn raw_options(widget: &PdfObject) -> Result<Vec<(String, FieldOption)>, EngineError> {
+pub(super) fn raw_options(widget: &PdfObject) -> Result<Vec<(String, FieldOption)>, EngineError> {
     let Some(options) = widget.get_dict_inheritable("Opt")? else {
         return Ok(Vec::new());
     };
@@ -1645,7 +1656,7 @@ fn is_script(action: &PdfObject) -> Result<bool, EngineError> {
 /// Puts check box or radio button `widget` in state `name` (`Off` or its "on" name), and with it
 /// every widget of its field: the others of a radio group go off, and the field's value is the
 /// state, as MuPDF's own forms do it. MuPDF writes a value as text; a name is what a button's is.
-fn set_button_state(widget: &PdfObject, name: &str) -> Result<(), EngineError> {
+pub(super) fn set_button_state(widget: &PdfObject, name: &str) -> Result<(), EngineError> {
     let mut head = field_head(widget)?;
     let mut budget = MAX_GROUP_WIDGETS;
     set_states(&head, name, 0, &mut budget)?;
@@ -1654,7 +1665,7 @@ fn set_button_state(widget: &PdfObject, name: &str) -> Result<(), EngineError> {
 }
 
 /// The field a widget belongs to: the first of it and its parents that has a name (`/T`).
-fn field_head(widget: &PdfObject) -> Result<PdfObject, EngineError> {
+pub(super) fn field_head(widget: &PdfObject) -> Result<PdfObject, EngineError> {
     let mut node = widget.try_clone()?;
     for _ in 0..MAX_FIELD_DEPTH {
         if node.get_dict("T")?.is_some() {

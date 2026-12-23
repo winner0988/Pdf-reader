@@ -4025,6 +4025,24 @@ fn pages_after(
         }
         return Ok(page_count);
     }
+    // Creating, modifying, deleting form fields and reordering Tab order (B7-05, #687, ADR 0030)
+    // require both `/P` bit 4 (modify) and bit 6 (annotate); owner password grants all (#88).
+    match edit {
+        Edit::AddField { page, .. } | Edit::SetTabOrder { page, .. } => {
+            if !(permissions.modify && permissions.annotate) {
+                return Err(not_allowed());
+            }
+            check_page_index(*page, page_count).map_err(invalid_argument)?;
+            return Ok(page_count);
+        }
+        Edit::UpdateField { .. } | Edit::MoveField { .. } | Edit::DeleteField { .. } => {
+            if !(permissions.modify && permissions.annotate) {
+                return Err(not_allowed());
+            }
+            return Ok(page_count);
+        }
+        _ => {}
+    }
     // The other edits manage pages: assembling the document, as Acrobat reads the author's
     // permissions (MVP-19).
     if !(permissions.assemble || permissions.modify) {
@@ -4150,7 +4168,12 @@ fn pages_after(
         | Edit::DeleteLink { .. }
         | Edit::CorrectRecognisedText { .. }
         | Edit::EditTextLine { .. }
-        | Edit::ImportAnnotations { .. } => Ok(page_count),
+        | Edit::ImportAnnotations { .. }
+        | Edit::AddField { .. }
+        | Edit::UpdateField { .. }
+        | Edit::MoveField { .. }
+        | Edit::DeleteField { .. }
+        | Edit::SetTabOrder { .. } => Ok(page_count),
     }
 }
 
@@ -4319,11 +4342,16 @@ fn revert_in_worker(
 fn show_history(document: &mut OpenDocument) {
     let history = &document.history;
     // A flattened form is page content: nothing is left to fill in (B2-09).
-    let flattened = history
-        .applied()
-        .iter()
-        .any(|edit| matches!(edit, Edit::FlattenForm));
-    document.info.has_form = document.form_in_file && !flattened;
+    // Adding a form field (B7-05) makes the document have a form (even after flattening).
+    let mut has_form = document.form_in_file;
+    for edit in history.applied() {
+        match edit {
+            Edit::FlattenForm => has_form = false,
+            Edit::AddField { .. } => has_form = true,
+            _ => {}
+        }
+    }
+    document.info.has_form = has_form;
     let has_added_bookmark = history
         .applied()
         .iter()
@@ -10809,6 +10837,227 @@ mod with_worker {
         // Document stayed unchanged: memory OCR is still intact and new text was not written.
         assert!(!says(&documents, doc, "PRIVACY NOTICE"));
         assert!(says(&documents, doc, "PRIVACY FIRST"));
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Creating, changing, moving and deleting form fields and setting their Tab order (B7-05,
+    /// #687, ADR 0030) needs the author's permission both to change the document and to annotate
+    /// it; the page has to exist.
+    #[test]
+    fn form_field_edits_need_the_authors_permission_to_modify_and_annotate() {
+        use ipc_contract::types::{FieldPropertiesPatch, NewFieldKind, NewFieldProperties};
+
+        let rect = Rect {
+            x0: 72.0,
+            y0: 600.0,
+            x1: 272.0,
+            y1: 630.0,
+        };
+        let edits = [
+            Edit::AddField {
+                page: 0,
+                field_kind: NewFieldKind::Text,
+                rect,
+                properties: NewFieldProperties::default(),
+            },
+            Edit::UpdateField {
+                field: FieldId(7),
+                properties: FieldPropertiesPatch {
+                    required: Some(true),
+                    ..FieldPropertiesPatch::default()
+                },
+            },
+            Edit::MoveField {
+                field: FieldId(7),
+                rect,
+            },
+            Edit::DeleteField { field: FieldId(7) },
+            Edit::SetTabOrder {
+                page: 0,
+                fields: vec![FieldId(7), FieldId(8)],
+            },
+        ];
+        let refused = [
+            DocumentPermissions {
+                modify: false,
+                ..DocumentPermissions::ALL
+            },
+            DocumentPermissions {
+                annotate: false,
+                ..DocumentPermissions::ALL
+            },
+            DocumentPermissions {
+                modify: false,
+                annotate: false,
+                ..DocumentPermissions::ALL
+            },
+        ];
+        for edit in &edits {
+            for permissions in &refused {
+                assert_eq!(
+                    pages_after(edit, 1, *permissions, &|_| None)
+                        .unwrap_err()
+                        .message,
+                    not_allowed().message
+                );
+            }
+            // Opened with the owner password, everything is allowed (#88).
+            assert_eq!(
+                pages_after(edit, 1, DocumentPermissions::ALL, &|_| None).unwrap(),
+                1
+            );
+        }
+        let elsewhere = [
+            Edit::AddField {
+                page: 1,
+                field_kind: NewFieldKind::Text,
+                rect,
+                properties: NewFieldProperties::default(),
+            },
+            Edit::SetTabOrder {
+                page: 1,
+                fields: vec![FieldId(7)],
+            },
+        ];
+        for edit in &elsewhere {
+            assert!(pages_after(edit, 1, DocumentPermissions::ALL, &|_| None).is_err());
+        }
+    }
+
+    /// A new form field keeps its number (the widget's object number) through undo, redo, a
+    /// worker that died and crash recovery, which all apply the edits again to the file's bytes
+    /// (B7-05, #687, ADR 0030). An edit the contract refuses changes nothing.
+    #[test]
+    fn new_form_fields_keep_their_numbers_through_undo_redo_a_dead_worker_and_crash_recovery() {
+        use ipc_contract::types::{FieldPropertiesPatch, NewFieldKind, NewFieldProperties};
+
+        let data = DataFolder::new("form-field-edits");
+        let path = write_pdf("form-field-edits", &letter_pdf(1));
+        let earlier = data.documents();
+        let opened = open_in(&earlier, &path);
+        assert!(!opened.has_form);
+        let mut doc = opened.doc;
+        let add = |name: &str, y0: f32| Edit::AddField {
+            page: 0,
+            field_kind: NewFieldKind::Text,
+            rect: Rect {
+                x0: 72.0,
+                y0,
+                x1: 272.0,
+                y1: y0 + 30.0,
+            },
+            properties: NewFieldProperties {
+                name: Some(name.to_owned()),
+                ..NewFieldProperties::default()
+            },
+        };
+
+        // The contract refuses a name with a dot before the worker sees it.
+        let refused = earlier
+            .apply_edit(&EditArgs {
+                doc,
+                edit: add("a.b", 600.0),
+            })
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidArgument);
+        assert!(earlier.page_fields(doc, 0).unwrap().is_empty());
+
+        let added = opened_info(
+            earlier
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: add("First", 600.0),
+                })
+                .unwrap(),
+        );
+        doc = added.doc;
+        assert!(added.has_form);
+        edited_pages(&earlier, &mut doc, add("Second", 500.0));
+        let ids = |documents: &Documents, doc: DocumentId| -> Vec<FieldId> {
+            documents
+                .page_fields(doc, 0)
+                .unwrap()
+                .iter()
+                .map(|field| field.id)
+                .collect()
+        };
+        let first_ids = ids(&earlier, doc);
+        assert_eq!(first_ids.len(), 2);
+        let (first, second) = (first_ids[0], first_ids[1]);
+        let labels: Vec<Option<String>> = earlier
+            .page_fields(doc, 0)
+            .unwrap()
+            .into_iter()
+            .map(|field| field.label)
+            .collect();
+        assert_eq!(
+            labels,
+            [Some("First".to_owned()), Some("Second".to_owned())]
+        );
+
+        edited_pages(
+            &earlier,
+            &mut doc,
+            Edit::UpdateField {
+                field: first,
+                properties: FieldPropertiesPatch {
+                    required: Some(true),
+                    ..FieldPropertiesPatch::default()
+                },
+            },
+        );
+        edited_pages(
+            &earlier,
+            &mut doc,
+            Edit::SetTabOrder {
+                page: 0,
+                fields: vec![second, first],
+            },
+        );
+        assert_eq!(ids(&earlier, doc), [second, first]);
+
+        // Undo and redo make the edits again from the file: the same numbers.
+        stepped(&earlier, &mut doc, true);
+        assert_eq!(ids(&earlier, doc), [first, second]);
+        stepped(&earlier, &mut doc, false);
+        assert_eq!(ids(&earlier, doc), [second, first]);
+        edited_pages(&earlier, &mut doc, Edit::DeleteField { field: first });
+        assert_eq!(ids(&earlier, doc), [second]);
+        stepped(&earlier, &mut doc, true);
+        assert_eq!(ids(&earlier, doc), [second, first]);
+        let undone = stepped(&earlier, &mut doc, true);
+        assert!(undone.has_form);
+        stepped(&earlier, &mut doc, false);
+
+        // A worker that died: the file is opened again in a new one and the edits made again.
+        let pid = earlier.worker_id(doc).expect("worker running");
+        std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            earlier
+                .render(&args(doc, 0, 0.5, Rotation::None))
+                .unwrap_err()
+                .code,
+            ErrorCode::WorkerCrashed
+        );
+        assert_eq!(ids(&earlier, doc), [second, first]);
+
+        // Crash recovery replays the journal: the same numbers, the same properties.
+        drop(earlier);
+        let later = data.documents();
+        let reopened = open_in(&later, &path);
+        assert_eq!(reopened.recovery, Recovery::Available);
+        let recovered = opened_info(later.recover(reopened.doc).unwrap());
+        assert!(recovered.has_form);
+        let fields = later.page_fields(recovered.doc, 0).unwrap();
+        assert_eq!(
+            fields.iter().map(|field| field.id).collect::<Vec<_>>(),
+            [second, first]
+        );
+        assert!(fields[1].required);
+        assert!(!fields[0].required);
         std::fs::remove_file(path).ok();
     }
 
