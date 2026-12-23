@@ -102,6 +102,58 @@
     - **XML**（Acrobat「匯出資料」，UTF-8 無 BOM）：根元素 `<fields xmlns:xfdf="http://ns.adobe.com/xfdf-transition/" xml:space="preserve">`，依 `.` 階層為每一段產生巢狀元素；**元素名稱改寫規則**：若該段已是合法的 XML 1.0 NCName（不含 `:`）且不以不分大小寫的 `xml` 開頭，直接使用原段作為標籤名稱（支援中文標籤）；否則先將所有非 XML NCName 字元（含空白、`/`、`[`、`]`、`<`、`&`、`:` 等）取代為 `_`，若結果為空、開頭不是合法的 XML NCName 起始字元（例如數字或 `-`），或開頭不分大小寫為 `xml`，則在最前面補一個 `_`，並於該元素加上 `xfdf:original="<原段>"` 屬性保留完整原名。
     - **CSV**（RFC 4180，UTF-8 帶 BOM、CRLF 換行）：第一列為所有欄位的完整名稱，第二列為對應值；每個儲存格（名稱與值）在加雙引號前先經公式防注入處理（ADR 0043）：以 `=`、`+`、`-`、`@`、Tab（U+0009）或 CR（U+000D）開頭，或以一個以上 `'` 接著上述觸發字元開頭者，於最前面加一個 `'`（匯入時對一個以上 `'` 接著觸發字元者去掉第一個 `'`，兩者互為反函數而可逆）；含 `,`、`"`、`\r` 或 `\n` 的欄位以雙引號包覆，內部 `"` 重複為 `""`。
 
+## 建立與修改欄位（B7-05，#687）
+
+依 [ADR 0030](../adr/0030-form-field-editing.md) 在文件的沙盒 worker 內建立、修改、移動、刪除表單欄位與調整頁面 Tab 順序（本 PR 實作 `ipc_contract`、worker 與主行程驗證；編輯模式畫面、屬性面板、Tab 順序面板與 E2E 測試在下一個 PR 實作）。不新增 Tauri 命令、新的 `unsafe` 程式碼或新的外部依賴。
+
+### 編輯指令與支援種類
+
+都是 `apply_edit` 的 `Edit`（對應 `WorkerEdit`），記入編輯歷史與崩潰復原日誌，重播時（復原、重做、worker 重啟與崩潰還原）新建立的 widget 物件編號（`FieldId`）與原本一致；`DocumentInfo.hasForm` 依編輯歷史計算（`AddField` 後為真，即使先前曾執行 `FlattenForm`）：
+
+| `Edit` | 內容 |
+|---|---|
+| `addField { page, fieldKind, rect, properties }` | 建立文字欄位（單行／多行／固定格數 comb）、核取方塊、選項按鈕（可加入既有群組 `radioGroup`）、下拉選單（可選 `editable`）、單選清單方塊或空白簽名欄；未指定名稱時自動選同類最小的未使用 ASCII 名稱（`Text1`、`Check1`、`Radio1`、`Choice1`、`List1`、`Signature1`） |
+| `updateField { field, properties }` | 僅套用有指定的屬性（欄位層級如名稱、提示、旗標、選項、預設值套用到該欄位與所有 widget；widget 層級如列印／隱藏、框線、底色、`/DA` 字型與匯出值只套用到該 widget），未指定的屬性與既有 `/A`、`/AA` 原樣保留 |
+| `moveField { field, rect }` | 移動或縮放 widget 並重畫外觀 |
+| `deleteField { field }` | 從頁面 `/Annots` 與上層 `/Kids` 移除該 widget；僅在刪掉最後一個 widget 時才一併從 `/AcroForm /Fields` 與 `/AcroForm /CO` 移除欄位（`/CO` 變空時一併移除 `/CO`），並清理殘留參照 |
+| `setTabOrder { page, fields }` | 只調整指定 widget 彼此在頁面 `/Annots` 的先後順序，其餘非 widget 註解與未列出的 widget 位置不變 |
+
+### 上限（`crates/ipc_contract/src/limits.rs`）
+
+| 常數 | 上限 | 理由 |
+|---|---|---|
+| `MAX_FIELDS_PER_PAGE` | `5,000` | 沿用表單填寫的每頁欄位上限 |
+| `MAX_FIELD_OPTIONS` | `1,000` | 沿用下拉選單與清單方塊選項上限 |
+| `MAX_FIELD_VALUE_BYTES` | `16,384`（16 KiB） | 沿用欄位值與預設值位元組上限 |
+| `MAX_FIELD_NAME_BYTES` | `256` 位元組 | 比照 `MAX_SIGNATURE_TEXT_BYTES`，足夠 ASCII 與繁體中文欄位名稱或按鈕匯出值，並限制完整名稱與崩潰復原日誌大小 |
+| `MAX_FIELD_TOOLTIP_BYTES` | `1,024` 位元組 | 比照 `MAX_TEXT_BYTES`，與 `FormField::label` 驗證上限一致 |
+| `MAX_FIELD_MAX_LEN` | `16,384` 字元 | 比照 `MAX_FIELD_VALUE_BYTES`（純 ASCII 亦無法超過該位元組上限，且 `read_field` 原本即截斷至此上限） |
+| `MIN_FIELD_SIDE_PT` | `8.0` pt | 比照 `MIN_ANNOTATION_SIDE_PT`，過小的 widget 看不到也抓不到 |
+| `MIN_FIELD_BORDER_WIDTH_PT`–`MAX_FIELD_BORDER_WIDTH_PT` | `0.0`–`12.0` pt | `0.0` 代表無框線，`12.0` pt 涵蓋裝飾邊框且不致擠沒內距 |
+| `MIN_FIELD_FONT_SIZE_PT`–`MAX_FIELD_FONT_SIZE_PT` | `4.0`–`144.0` pt（另允許 `0.0` 自動字級） | `0.0` 對應 PDF 自動字級（`0 Tf`），指定字級涵蓋 4–144 pt |
+
+### 拒絕的情況與不變式
+
+主行程先過 `Edit::validate` 與權限檢查，worker 在變更文件前完成所有檢查，被拒絕時**不改動文件**（比較去掉 trailer `/ID` 後的存檔位元組一致）：
+
+- **權限**：主行程要求 `/P` 第 4 位元（`modify`）與第 6 位元（`annotate`）皆允許；以擁有者密碼開啟時全部允許（#88）。
+- **文件結構**：有數位簽章、含有 `/AcroForm /XFA`、`/AcroForm` 不是字典、`/Fields` 不是陣列，或 `/Kids`／`/Parent` 有循環或過深（`MAX_FIELD_DEPTH`）時拒絕。
+- **欄位規則**：重複的完整名稱（加入選項按鈕至既有群組除外）、名稱空白或含 `.`／控制字元、按鈕匯出值空白或為 `Off`、`rect` 非有限值／小於下限／超出頁面範圍、選項超出上限、comb 缺少 `/MaxLen` 或同時為多行、單行欄位預設值含換行或超出 `/MaxLen`、不可編輯的下拉選單／清單方塊預設值不在選項內、對既有密碼欄位設預設值、空白的 `UpdateField`、`SetTabOrder` 為空／重複／指定不存在於該頁的 widget，皆拒絕。
+- **不寫入主動內容與安全字串**：`/DA` 僅由 worker 以型別化的 `FieldFont`（`Helv`、`TiRo`、`Cour`）、有限字級與 `Rgb` 組出，使用者文字絕不拼進 `/DA` 或內容串流；名稱、提示與選項皆經 `clean_field_text`／`clean_display_text` 後寫為 PDF 字串物件。app 一律不寫 `/A`、`/AA`、`/JS`、`/JavaScript`、`/CO`、`/XFA`、`/NeedAppearances`、`/RV`、`/DS`，也不寫簽名欄的 `/V`、`/Lock`、`/SV`。
+
+### 外觀、`/Tabs` 與 `/AcroForm` 決定
+
+1. **空白簽名欄只畫邊框**：照 `/MK` 的 `/BC`、`/BG` 與 `/BS` 的 `/W`、`/S`（虛線加 `/D`）由 worker 直接寫出 Form XObject `/AP /N`，兩樣都沒設時串流為空、不附任何字型資源；改屬性與移動時重畫；拿掉 MuPDF 預設的 `/Lock` 且不寫 `/SV`、`/V`、`/DA`。修改其他欄位、存檔、扁平化之後都不會變回 MuPDF 的箭頭。
+2. **`/Tabs`**：頁面沒有 `/Tabs` 就不寫；原本是 `/R` 或 `/C` 時，改了該頁 Tab 順序就拿掉 `/Tabs`（不寫 PDF 2.0 的 `/A` 或 `/W`）；`/S` 原樣保留。
+3. **ZapfDingbats 不帶 `/Encoding`**：建立、更新或移動核取方塊與選項按鈕並產生外觀後，以既有安全 Rust（`PdfObject`）移除外觀資源與 `/AcroForm /DR /Font` 裡 `/BaseFont /ZapfDingbats` 字型字典的 `/Encoding`（避免部分閱讀器將核取記號顯示為缺字框），無需新的 `unsafe` 或修改 fork。
+4. **`/AcroForm`**：文件沒有 `/AcroForm` 時建成**間接物件**並補上 `/Fields`、`/DR`（Base-14 字型）與 `/DA`；原本已有的，缺 `/DR` 或 `/DA` 時補上。
+5. **文字／選單外觀共用 #865 管線**：`AddField`、`UpdateField`、`MoveField` 重畫文字、下拉選單與清單方塊時先標記 widget 為已變更，再走共用的 `update_text_or_choice_appearance`（暫時 `/Lang (zh-Hant)`、中英半形空白與清單選取底色）。
+
+### 下一個 PR 的畫面範圍（本 PR 不含）
+
+- 「⋯」→「編輯表單欄位」進入編輯模式、拖曳或純鍵盤建立／移動／縮放欄位、點選選取與 `Delete` 刪除、屬性面板（含空提示提醒與既有腳本提醒）、「Tab 順序」面板與對應的 E2E 測試。
+- 兩階段都不做：欄位格式／驗證／計算、表單腳本（#238）、簽進空白簽名欄（#902）、更新 tagged PDF 結構樹。
+
 ### 一個值接著一個值、存檔與關閉
 
 每個編輯都給文件新的 `DocumentId`，而頁面在主行程送出新狀態之後的一瞬間才會重新繪製。使用者離開一個欄位、立刻進入下一個時，兩個值不能都用頁面還顯示的舊代號送出；欄位的值是在「離開欄位」這個隱含動作時才送出的，所以按下 `Ctrl+S` 或關閉分頁時，可能還有一個值沒送出、或正在路上。做法：
@@ -123,8 +175,9 @@
   - 填寫外觀（`crates/pdf_worker/src/engine/forms.rs` 與 `tests/saving.rs`，#865）：未設 `/Lang` 時改用 `UniCNS-UTF16-H`（不改 `/Catalog /Lang` 且移除暫時 `/Lang`）、保留既有文件與欄位 `/Lang`（如 `ja`、`zh-CN`）、中文字後空白改用拉丁字型並維持對齊／自動字級／換行一致、清單方塊依 `/TI` 與字級畫出選取底色（清空或捲出時不畫）、下拉選單／多行／comb 欄位與扁平化正常，以及 `qpdf --check`；
   - 權限位元（含修訂版 2 的例外）。
   - 負向對照：選項按鈕只改自己的 widget，測試失敗；`/DV` 不經檢查直接設、不跳過唯讀、拿掉主行程權限檢查或拿掉 worker 的密碼欄位檢查時各對應測試失敗；拿掉語言預設、空白改寫或清單底色時，對應的外觀測試失敗。
-- 主行程（`src-tauri/src/documents.rs`）：填寫、清除表單、復原、重做（編號不變）、存檔後的值、扁平化與它的復原；不是文字的值、不存在的頁與欄位、唯讀欄位、密碼欄位、單行有換行都被拒絕且不算編輯；作者不允許時（RC4 語料）拒絕。
-- 合約（`crates/ipc_contract`）：編輯與 worker 回傳的欄位的驗證、欄位文字的清理。
+- 主行程（`src-tauri/src/documents.rs`）：填寫、清除表單、復原、重做（編號不變）、存檔後的值、扁平化與它的復原；不是文字的值、不存在的頁與欄位、唯讀欄位、密碼欄位、單行有換行都被拒絕且不算編輯；作者不允許時（RC4 語料）拒絕；建立與修改表單欄位（#687）的 `modify` + `annotate` 權限檢查（含擁有者密碼全部允許）、合約拒絕不變、復原／重做／worker 重啟／崩潰復原重播後物件編號與屬性不變。
+- 建立與修改欄位（`crates/pdf_worker/tests/form_field_edits.rs`，#687）：六種欄位建立、存檔、重開、填寫、扁平化與 `qpdf --check`；每個寫出檔案走訪全部物件驗證不含禁用鍵且每個 widget 皆有 `/AP /N`；四個決定（空白簽名欄邊框外觀與存活、`/Tabs` 規則、ZapfDingbats 去 `/Encoding`、間接 `/AcroForm` 補 `/DR`/`/DA`）；多 widget 欄位分層更新與刪除最後一個才刪欄位；既有 `/AA` 與其他屬性保留、刪除時清理 `/CO`；各種不合法編輯／已簽章／XFA 拒絕且去掉 trailer `/ID` 後位元組不變；四個壞掉的表單結構語料（由 `tests/corpus/generate.py` 產生）與 `fuzz/fuzz_targets/edit_document.rs`。
+- 合約（`crates/ipc_contract`）：編輯與 worker 回傳的欄位的驗證、欄位文字的清理、五種表單欄位編輯的驗證與 JSON／postcard 往返。
 - 前端（`src/features/forms/`）：
   - `Forms.test.tsx`：欄位的種類、順序與名稱、位置；各種欄位送出的編輯；失敗時回復；焦點在新欄位清單到來後不變；密碼欄位不呼叫 `setFieldValue`、顯示不存檔提示、「清除表單」清掉密碼輸入框；腳本提示；沒有權限時只能看；清單方塊的單鍵；扁平化與清除表單的選單、對話框、取消、失敗、空表單與權限；一個值接著一個值（用主行程最新的代號、等前一個被回覆、失敗後繼續）；輸入到一半按 `Ctrl+S`、`Ctrl+Shift+S` 先送出再存檔；
   - `edits.test.ts`：`FieldEdits` 的排隊與 `whenSettled`；

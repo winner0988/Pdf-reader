@@ -1319,9 +1319,16 @@ export const strings: Strings = {
     note: "Files are generated only on this computer; click \"Export…\" to choose destination folder.",
     format: "Format",
     text: "Plain text (.txt)",
-    docx: "Word document (.docx, text and images, flow layout)",
+    docx: "Word document (.docx)",
     docxNote:
-      "Exports page text (preserving font, size, bold, italic, and color) and images in reading order as sections per page; columns, tables, and exact coordinates are not preserved. To preserve exact layout, save as PDF.",
+      "Each page becomes a section with its own size and orientation; paragraphs and tables are kept best-effort and fall back to plain paragraphs when uncertain. To preserve exact layout, save as PDF.",
+    docxLayoutLabel: "Word layout",
+    docxKeepLayout: "Keep layout (editable)",
+    docxKeepLayoutNote:
+      "Keeps paragraph alignment, indents, spacing, horizontal rules, and bordered or borderless tables as editable Word elements; falls back to plain paragraphs when uncertain or over limits.",
+    docxTextOnly: "Text only",
+    docxTextOnlyNote:
+      "Same as before: exports only text (font family, size, bold, italic, and color) and images in reading order as plain paragraphs.",
     markdown: "Markdown (.md, headings, paragraphs and lists)",
     markdownNote:
       "Writes each page's text in reading order as headings, paragraphs and bulleted lists, and each picture as a \"(Picture)\" line; tables, columns and layout are not kept. Symbols in the document stay plain text and never become pictures, web code or links that lead somewhere else (only text that looks like a web or email address may be shown as a clickable link by some viewers; nothing loads automatically). A page without text gets a line saying so.",
@@ -1506,7 +1513,7 @@ export const strings: Strings = {
   },
   links: {
     tool: "Link",
-    toolOn: "Link tool active: click or drag on a page to create a link, or click an existing link to edit. Press Esc to exit.",
+    toolOn: "Link tool active: click or drag on a page to create a link; double-click an existing link to edit it. Press Esc to exit.",
     addLink: "Add link here…",
     editLink: "Edit link…",
     deleteLink: "Delete link",
