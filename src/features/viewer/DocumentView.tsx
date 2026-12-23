@@ -989,7 +989,7 @@ export function DocumentView({
         const left = pageLeft(box, width);
         const vis = visiblePart(box, left, shown);
         const centerBox = vis
-          ? { x: (vis.left + vis.right) / 2, y: (vis.top + vis.bottom) / 2 }
+          ? { x: vis.left + vis.width / 2, y: vis.top + vis.height / 2 }
           : { x: box.width / 2, y: box.height / 2 };
         return boxToPage(centerBox, page, rotation, box);
       },

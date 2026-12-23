@@ -2256,7 +2256,7 @@ export function ReaderShell({
       return edits
         .run(async () => {
           const before = latest?.() ?? (state.kind === "open" ? state.document : null);
-          if (!before) throw new Error("no document");
+          if (!before || before.doc === undefined) throw new Error("no document");
           await editingApi.applyEdit(before.doc, edit);
           if (latest) await until(() => latest()?.doc !== before.doc);
         })

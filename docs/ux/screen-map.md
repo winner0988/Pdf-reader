@@ -537,6 +537,10 @@ app 在編輯途中當機、被強制結束或斷電時，下次開啟同一個�
 - 填寫失敗時，欄位回到原來的值，狀態列顯示 forms.failed；未儲存的變更太多時顯示 pages.saveFirst。
 - **扁平化**：「⋯」→ forms.flatten（只在文件有表單時出現）；對話框 forms.flattenDialog.title 說明欄位會成為頁面的一部分、可以復原；按 forms.flattenDialog.confirm 後立刻顯示另存新檔的對話框（原檔不變）。有簽章的文件不能扁平化（forms.flattenFailed）。扁平化之後頁面上沒有欄位，選單裡也不再有這個項目。
 - **清除表單**：「⋯」→ forms.reset（在 forms.flatten 旁邊，以及命令面板）；沒有表單時停用並標示 forms.resetNoForm，作者不允許時停用並標示 permissions.notAllowed。點擊後確認對話框（forms.resetDialog.title）說明將清除的可填寫欄位數與可復原；確認後送出 `resetForm`，將可填寫欄位恢復為檔案預設值（`/DV`）或清空，狀態列顯示 forms.resetDone（沒有可填寫欄位時不開對話框並顯示 forms.resetEmpty；失敗顯示 forms.resetFailed）。
+- **編輯表單欄位（B7-05，#687）**：「⋯」→ forms.editMode.menu（及命令面板 `editFormFields`）。沒有文件、作者不允許修改或加註解（forms.editMode.notAllowed）、有數位簽章（forms.editMode.signedBlocked）或有 XFA 表單（forms.editMode.xfaBlocked）時停用；沒有表單的文件可以進入。若進入後才偵測到 XFA，顯示對話框 forms.editMode.xfaDialog 建議先做「分享前淨化…」的副本再編輯。
+  - **上方工具列**：六種欄位種類按鈕（文字欄位、核取方塊、選項按鈕、下拉選單、清單方塊、簽名欄）、「在目前頁中央新增」按鈕（純鍵盤建立）與「完成編輯」。
+  - **頁面上**：點欄位是選取不是填寫；選種類後拖曳畫出位置，或以鍵盤放在可見區域中央；選取後拖曳移動或拖曳八個控制點縮放，方向鍵移動 1 點（加 `Shift` 10 點）、`Ctrl`＋方向鍵縮放 1 點（加 `Shift` 10 點）、`Delete` 刪除；`Esc` 先取消放置或取消選取，再按一次離開編輯模式並恢復填寫。
+  - **右側面板**：分「屬性」與「Tab 順序」兩分頁。屬性分頁區分「整個欄位」與「只有這一個」、只顯示該種類有的屬性、未識別值顯示「其他（不變）」且未改不送出、提示文字為空與有腳本時提醒、驗證或失敗時保留使用者輸入；選項按鈕可「加一個按鈕到這個群組」，下拉選單與清單方塊可增刪排序選項。Tab 順序分頁列出本頁欄位與編號，支援上下移動（含鍵盤）與「依位置排序」。
 
 ### 安全遮蔽（B2-21）
 
@@ -1603,6 +1607,16 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | forms.resetDialog.title | 清除表單 |
 | forms.resetDialog.description(count) | 會將這份文件 <count> 個可填寫的欄位恢復為檔案的預設值；沒有預設值的欄位會清空。可以用「復原」（Ctrl+Z）取消。 |
 | forms.resetDialog.confirm／forms.resetDialog.cancel | 清除表單／取消 |
+| menu.editFormFields／forms.editMode.menu | 編輯表單欄位 |
+| forms.editMode.exitMode | 完成編輯 |
+| forms.editMode.notAllowed／signedBlocked／xfaBlocked | 文件作者不允許修改或加註解／有數位簽章的文件不能編輯表單欄位／有 XFA 表單，請先做「分享前淨化」的副本 |
+| forms.editMode.kinds.* | 文字欄位、核取方塊、選項按鈕、下拉選單、清單方塊、簽名欄 |
+| forms.editMode.placeAtCenter | 在目前頁中央新增 |
+| forms.editMode.tabProperties／tabOrder | 屬性／Tab 順序 |
+| forms.editMode.fieldSectionTitle／widgetSectionTitle | 整個欄位（欄位層級）／只有這一個（元件層級） |
+| forms.editMode.otherUnchanged | 其他（不變） |
+| forms.editMode.applyProperties／deleteField | 套用屬性／刪除欄位 |
+| forms.editMode.tabOrderPanel.sortByPosition | 依位置排序 |
 
 ### 數位簽章（B2-14）
 

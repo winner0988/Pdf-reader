@@ -363,7 +363,7 @@ export function PageEditableFields({
       event.preventDefault();
       event.stopPropagation();
       const centerBox = view
-        ? { x: (view.left + view.right) / 2, y: (view.top + view.bottom) / 2 }
+        ? { x: view.left + view.width / 2, y: view.top + view.height / 2 }
         : { x: box.width / 2, y: box.height / 2 };
       const centerPage = boxToPage(centerBox, page, rotation, box);
       session.onAddField(index, session.placingKind, defaultFieldRectAt(session.placingKind, centerPage, page));
