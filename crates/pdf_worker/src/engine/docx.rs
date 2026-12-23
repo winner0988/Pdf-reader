@@ -453,9 +453,17 @@ impl PdfDocument {
                     (612.0, 792.0)
                 };
             let last_page = position + 1 == pages.len();
+            let meta = layout::PageSectionMeta {
+                hdr_rid: None,
+                ftr_rid: None,
+                pg_num_start: None,
+                is_first_page: position == 0,
+                is_last_page: last_page,
+                image_rid_base: 1,
+            };
             if keep_layout
                 && let Some(page_xml) =
-                    layout::render_page(&page, width, height, &mut pictures, body.len(), last_page)?
+                    layout::render_page(&page, width, height, &mut pictures, body.len(), &meta)?
             {
                 body.push_str(&page_xml);
                 if body.len() > MAX_DOCX_BYTES {
@@ -1318,7 +1326,14 @@ BT /F1 12 Tf 72 540 Td (hyphen-) Tj 0 -14 Td (ated word) Tj ET";
             !xml.contains("<w:tbl>"),
             "two-column prose must not become a table: {xml}"
         );
-        let back = mupdf_docx_text(&docx);
+        assert!(
+            xml.contains("<w:cols w:num=\"2\""),
+            "two-column prose must be reconstructed as a 2-column section: {xml}"
+        );
+        let back: String = mupdf_docx_text(&docx)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         for phrase in [
             "Two-Column Layout Evaluation Report",
             "PDF files store glyphs",
@@ -1427,6 +1442,163 @@ BT /F1 12 Tf 72 540 Td (hyphen-) Tj 0 -14 Td (ated word) Tj ET";
         let back = mupdf_docx_text(&docx);
         for word in ["FirstTableA", "FirstTableB", "SecondTableA", "SecondTableB"] {
             assert!(back.contains(word), "missing {word:?} in {back:?}");
+        }
+    }
+
+    #[test]
+    fn layout_mode_reconstructs_two_column_article_with_continuous_sections_and_left_before_right()
+    {
+        let mut content = String::new();
+        content.push_str(
+            "BT /F2 18 Tf 156 740 Td (Two-Column Layout Evaluation Report) Tj ET\n\
+BT /F3 11 Tf 72 712 Td (Abstract: This synthetic article places a full-width header above two columns.) Tj ET\n\
+0.5 w 0.4 0.4 0.4 RG 72 698 m 540 698 l S 0 0 0 RG\n\
+BT /F2 13 Tf 72 672 Td (1. Left Column Introduction) Tj ET\n",
+        );
+        for (i, line) in [
+            "PDF files store glyphs at explicit page",
+            "coordinates without semantic columns.",
+            "When exported linearly, left and right",
+            "columns often interleave line by line",
+            "unless horizontal gaps are segmented.",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 650 - (i as i32) * 14;
+            let _ = writeln!(content, "BT /F1 10.5 Tf 72 {y} Td ({line}) Tj ET");
+        }
+        content.push_str("BT /F2 11 Tf 72 560 Td (1.1 Reading Order) Tj ET\n");
+        for (i, line) in [
+            "Each paragraph inside the left column",
+            "must finish completely before the first",
+            "line of the right column starts in Word.",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 540 - (i as i32) * 14;
+            let _ = writeln!(content, "BT /F1 10.5 Tf 72 {y} Td ({line}) Tj ET");
+        }
+        content.push_str("BT /F2 13 Tf 324 672 Td (2. Right Column Analysis) Tj ET\n");
+        for (i, line) in [
+            "Word represents multi-column layouts via",
+            "sectPr cols elements so editors can type",
+            "naturally and reflow across the gutter.",
+            "Gutter spacing should mirror the PDF",
+            "column separation of thirty-six points.",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 650 - (i as i32) * 14;
+            let _ = writeln!(content, "BT /F1 10.5 Tf 324 {y} Td ({line}) Tj ET");
+        }
+        content.push_str(
+            "0.5 w 0.4 0.4 0.4 RG 72 468 m 540 468 l S 0 0 0 RG\n\
+BT /F1 10.5 Tf 72 446 Td (Conclusion: This closing paragraph spans the full page width beneath both columns.) Tj ET\n",
+        );
+
+        let pdf = pdf_of(&[(612, 792, &content)]);
+        let docx = docx_with_layout(&pdf, &[0], true);
+        assert_package_invariants(&docx);
+        let xml = part(&docx, "word/document.xml");
+        assert!(xml.contains("<w:cols w:num=\"2\""), "{xml}");
+        assert_eq!(
+            xml.matches("<w:type w:val=\"continuous\"/>").count(),
+            2,
+            "{xml}"
+        );
+        assert!(xml.contains("<w:br w:type=\"column\"/>"), "{xml}");
+        assert!(!xml.contains("<w:tbl>"), "{xml}");
+
+        let pos = |needle: &str| {
+            xml.find(needle)
+                .unwrap_or_else(|| panic!("missing {needle}"))
+        };
+        assert!(pos("Two-Column Layout Evaluation Report") < pos("1. Left Column Introduction"));
+        assert!(pos("1. Left Column Introduction") < pos("1.1 Reading Order"));
+        assert!(pos("1.1 Reading Order") < pos("2. Right Column Analysis"));
+        assert!(pos("2. Right Column Analysis") < pos("Conclusion:"));
+
+        let back = mupdf_docx_text(&docx);
+        for phrase in [
+            "Two-Column Layout Evaluation Report",
+            "1. Left Column Introduction",
+            "1.1 Reading Order",
+            "2. Right Column Analysis",
+            "Conclusion:",
+        ] {
+            assert!(back.contains(phrase), "missing {phrase:?} in {back:?}");
+        }
+    }
+
+    #[test]
+    fn layout_mode_supports_three_columns_and_falls_back_above_max_columns() {
+        // 3 columns on A3 landscape (1191 x 842) -> reconstructed as w:cols w:num="3".
+        let mut three_col = String::new();
+        for (c, x) in [72, 420, 768].into_iter().enumerate() {
+            for r in 0..4 {
+                let y = 760 - r * 18;
+                let _ = writeln!(
+                    three_col,
+                    "BT /F1 11 Tf {x} {y} Td (Column {c} prose sentence line number {r} in article.) Tj ET"
+                );
+            }
+        }
+        // 5 columns (> MAX_COLUMNS = 4) -> falls back to single-column paragraphs (no w:cols).
+        let mut five_col = String::new();
+        for (c, x) in [40, 260, 480, 700, 920].into_iter().enumerate() {
+            for r in 0..4 {
+                let y = 760 - r * 18;
+                let _ = writeln!(
+                    five_col,
+                    "BT /F1 10 Tf {x} {y} Td (Col{c} long prose text line {r} here.) Tj ET"
+                );
+            }
+        }
+
+        let pdf3 = pdf_of(&[(1191, 842, &three_col)]);
+        let docx3 = docx_with_layout(&pdf3, &[0], true);
+        assert_package_invariants(&docx3);
+        let xml3 = part(&docx3, "word/document.xml");
+        assert!(xml3.contains("<w:cols w:num=\"3\""), "{xml3}");
+        assert_eq!(
+            xml3.matches("<w:br w:type=\"column\"/>").count(),
+            2,
+            "{xml3}"
+        );
+        assert!(!xml3.contains("<w:tbl>"), "{xml3}");
+
+        let pdf5 = pdf_of(&[(1191, 842, &five_col)]);
+        let docx5 = docx_with_layout(&pdf5, &[0], true);
+        assert_package_invariants(&docx5);
+        let xml5 = part(&docx5, "word/document.xml");
+        assert!(
+            !xml5.contains("<w:cols "),
+            "over MAX_COLUMNS must fall back: {xml5}"
+        );
+        let back5 = mupdf_docx_text(&docx5);
+        assert!(back5.contains("Col0 long prose") && back5.contains("Col4 long prose"));
+    }
+
+    #[test]
+    fn tables_are_never_misclassified_as_multi_column_sections() {
+        for sample in [
+            "benign/docx-bordered-table.pdf",
+            "benign/docx-borderless-table.pdf",
+        ] {
+            let pdf = corpus(sample);
+            let doc = PdfDocument::from_bytes(&pdf).unwrap();
+            let pages: Vec<u32> = (0..doc.page_count().unwrap()).collect();
+            let docx = docx_with_layout(&pdf, &pages, true);
+            assert_package_invariants(&docx);
+            let xml = part(&docx, "word/document.xml");
+            assert!(xml.contains("<w:tbl>"), "{sample} must stay a table");
+            assert!(
+                !xml.contains("<w:cols "),
+                "{sample} must not become columns"
+            );
         }
     }
 }
