@@ -44,23 +44,23 @@ const MIN_COLUMN_GUTTER_PT: f32 = 16.0;
 /// plain paragraphs.
 struct LayoutLimitExceeded;
 
-#[derive(Clone)]
-struct StyledSpan {
-    style: Style,
-    text: String,
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct StyledSpan {
+    pub(super) style: Style,
+    pub(super) text: String,
 }
 
 #[derive(Clone)]
-struct TextSeg {
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    baseline_y: f32,
-    size_pt: f32,
-    vertical: bool,
-    spans: Vec<StyledSpan>,
-    plain: String,
+pub(super) struct TextSeg {
+    pub(super) x0: f32,
+    pub(super) y0: f32,
+    pub(super) x1: f32,
+    pub(super) y1: f32,
+    pub(super) baseline_y: f32,
+    pub(super) size_pt: f32,
+    pub(super) vertical: bool,
+    pub(super) spans: Vec<StyledSpan>,
+    pub(super) plain: String,
 }
 
 impl TextSeg {
@@ -83,16 +83,16 @@ struct ImgItem {
 }
 
 #[derive(Clone, Copy)]
-struct HSeg {
-    y: f32,
-    x0: f32,
-    x1: f32,
-    width_pt: f32,
-    color: u32,
+pub(super) struct HSeg {
+    pub(super) y: f32,
+    pub(super) x0: f32,
+    pub(super) x1: f32,
+    pub(super) width_pt: f32,
+    pub(super) color: u32,
 }
 
 #[derive(Clone, Copy)]
-struct VSeg {
+pub(super) struct VSeg {
     x: f32,
     y0: f32,
     y1: f32,
@@ -229,16 +229,19 @@ pub(super) struct PageSectionMeta<'a> {
     pub(super) is_first_page: bool,
     pub(super) is_last_page: bool,
     pub(super) image_rid_base: usize,
+    pub(super) strip_segs: &'a [super::hf::StripSegTarget],
+    pub(super) strip_top_rule_y: Option<f32>,
+    pub(super) strip_bot_rule_y: Option<f32>,
 }
 
-fn rgb_from_floats(rgb: [f32; 3]) -> u32 {
+pub(super) fn rgb_from_floats(rgb: [f32; 3]) -> u32 {
     let r = (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u32;
     let g = (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u32;
     let b = (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u32;
     (r << 16) | (g << 8) | b
 }
 
-fn finite_quad_bounds(q: &Quad, ox: f32, oy: f32) -> Option<(f32, f32, f32, f32)> {
+pub(super) fn finite_quad_bounds(q: &Quad, ox: f32, oy: f32) -> Option<(f32, f32, f32, f32)> {
     let xs = [q.ul.x - ox, q.ur.x - ox, q.ll.x - ox, q.lr.x - ox];
     let ys = [q.ul.y - oy, q.ur.y - oy, q.ll.y - oy, q.lr.y - oy];
     if !xs.iter().all(|v| v.is_finite()) || !ys.iter().all(|v| v.is_finite()) {
@@ -251,7 +254,7 @@ fn finite_quad_bounds(q: &Quad, ox: f32, oy: f32) -> Option<(f32, f32, f32, f32)
     Some((x0, y0, x1, y1))
 }
 
-fn push_axis_segment(
+pub(super) fn push_axis_segment(
     pts: (Point, Point),
     origin: (f32, f32),
     stroke: (f32, u32),
@@ -285,20 +288,20 @@ fn push_axis_segment(
     }
 }
 
-struct SegAccum {
-    spans: Vec<StyledSpan>,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    baseline_y: f32,
-    size_sum: f32,
-    glyph_count: usize,
+pub(super) struct SegAccum {
+    pub(super) spans: Vec<StyledSpan>,
+    pub(super) x0: f32,
+    pub(super) y0: f32,
+    pub(super) x1: f32,
+    pub(super) y1: f32,
+    pub(super) baseline_y: f32,
+    pub(super) size_sum: f32,
+    pub(super) glyph_count: usize,
     vertical: bool,
 }
 
 impl SegAccum {
-    fn new(vertical: bool) -> Self {
+    pub(super) fn new(vertical: bool) -> Self {
         Self {
             spans: Vec::new(),
             x0: f32::INFINITY,
@@ -312,7 +315,7 @@ impl SegAccum {
         }
     }
 
-    fn reset_bounds(&mut self) {
+    pub(super) fn reset_bounds(&mut self) {
         self.x0 = f32::INFINITY;
         self.y0 = f32::INFINITY;
         self.x1 = f32::NEG_INFINITY;
@@ -321,7 +324,7 @@ impl SegAccum {
         self.glyph_count = 0;
     }
 
-    fn flush(&mut self, out: &mut Vec<TextSeg>) {
+    pub(super) fn flush(&mut self, out: &mut Vec<TextSeg>) {
         while let Some(last) = self.spans.last_mut() {
             let trimmed_len = last.text.trim_end_matches(' ').len();
             last.text.truncate(trimmed_len);
@@ -2537,6 +2540,34 @@ pub(super) fn render_page(
     let Some(mut raw) = extract_page_raw(page, width_pt, height_pt, pictures)? else {
         return Ok(None);
     };
+
+    // Strip exact segments and divider rules promoted to `header*.xml` / `footer*.xml` in Pass 1.
+    if !meta.strip_segs.is_empty() {
+        let mut target_used = vec![false; meta.strip_segs.len()];
+        raw.segs.retain(|seg| {
+            for (ti, target) in meta.strip_segs.iter().enumerate() {
+                if !target_used[ti]
+                    && seg.plain == target.plain
+                    && (seg.x0 - target.x0).abs() <= 1.5
+                    && (seg.y0 - target.y0).abs() <= 1.5
+                {
+                    target_used[ti] = true;
+                    return false;
+                }
+            }
+            true
+        });
+    }
+    if let Some(ry) = meta.strip_top_rule_y {
+        let min_w = width_pt * 0.40;
+        raw.hlines
+            .retain(|h| !((h.y - ry).abs() <= 3.0 && (h.x1 - h.x0) >= min_w));
+    }
+    if let Some(ry) = meta.strip_bot_rule_y {
+        let min_w = width_pt * 0.40;
+        raw.hlines
+            .retain(|h| !((h.y - ry).abs() <= 3.0 && (h.x1 - h.x0) >= min_w));
+    }
 
     let bordered = match detect_bordered_tables(&mut raw) {
         Ok(t) => t,
