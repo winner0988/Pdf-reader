@@ -1612,7 +1612,7 @@ pub(super) fn raw_options(widget: &PdfObject) -> Result<Vec<(String, FieldOption
 /// Whether the field has scripts, or is made of an action that is one: in the widget or any field
 /// above it (`/AA` to format, check, calculate or react to keys; `/A` of a button). They are
 /// never run, MuPDF having no JavaScript; the page says so.
-fn has_script(widget: &PdfObject) -> Result<bool, EngineError> {
+pub(super) fn has_script(widget: &PdfObject) -> Result<bool, EngineError> {
     let mut node = widget.try_clone()?;
     for _ in 0..MAX_FIELD_DEPTH {
         if let Some(triggers) = node.get_dict("AA")?

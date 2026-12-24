@@ -219,3 +219,199 @@ test("flattening turns the fields into page content, saved as another file (B2-0
     rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test("create every form field kind, edit properties, save, reopen, fill, and flatten (#687)", async ({ launch }) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-form-edit-"));
+  try {
+    const file = path.join(folder, "blank.pdf");
+    copyFileSync(corpus("benign/single-page.pdf"), file);
+    const page = await launch(file);
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+
+    const em = strings.forms.editMode;
+    // Enter Form Edit Mode via "⋯" menu
+    await page.getByRole("button", { name: strings.toolbar.more }).click();
+    await page.getByRole("menuitem", { name: new RegExp(em.menu) }).click();
+    const band = page.getByRole("region", { name: em.modeLabel });
+    await expect(band).toBeVisible();
+    const panel = page.getByRole("complementary", { name: em.panelLabel });
+    await expect(panel).toBeVisible();
+
+    const dragPlace = async (kind: keyof typeof em.kinds, yOffset: number, width: number, height: number) => {
+      await band.getByRole("button", { name: em.kinds[kind] }).click();
+      const overlay = page.locator("[data-form-place-page='1']");
+      await expect(overlay).toBeVisible();
+      const bounds = await overlay.boundingBox();
+      expect(bounds).not.toBeNull();
+      const x = bounds!.x + 60;
+      const y = bounds!.y + yOffset;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + width, y + height, { steps: 4 });
+      await page.mouse.up();
+    };
+
+    const nameInput = panel.getByLabel(em.fields.name, { exact: true });
+    const tooltipInput = panel.getByLabel(em.fields.tooltip, { exact: true });
+    const exportValueInput = panel.getByLabel(em.fields.exportValue, { exact: true });
+    const optionLabelInput = panel.getByLabel(em.fields.optionLabel, { exact: true });
+    const optionValueInput = panel.getByLabel(em.fields.optionValue, { exact: true });
+    const applyBtn = panel.getByRole("button", { name: em.applyProperties, exact: true });
+    const addOptionBtn = panel.getByRole("button", { name: em.fields.addOption, exact: true });
+
+    const commitProperties = async () => {
+      await expect(applyBtn).toBeEnabled();
+      await applyBtn.click();
+      await expect(applyBtn).toBeDisabled();
+      await expect(tooltipInput).toBeEnabled();
+    };
+
+    // 1. Text field: create and edit name + tooltip
+    await dragPlace("text", 40, 180, 28);
+    await expect(nameInput).toHaveValue("Text1");
+    await nameInput.fill("Applicant");
+    await tooltipInput.fill("申請人姓名");
+    await commitProperties();
+    await expect(
+      page.getByRole("button", { name: em.fieldOutlineLabel("Applicant", em.kinds.text, false) }),
+    ).toBeVisible();
+
+    // 2. Checkbox: create and set tooltip
+    await dragPlace("checkbox", 90, 24, 24);
+    await expect(nameInput).toHaveValue("Check1");
+    await tooltipInput.fill("確認同意");
+    await commitProperties();
+    await expect(tooltipInput).toHaveValue("確認同意");
+
+    // 3. Radio button: create, set tooltip, and add a second button to the group
+    await dragPlace("radio", 135, 24, 24);
+    await expect(nameInput).toHaveValue("Radio1");
+    await tooltipInput.fill("方案");
+    await commitProperties();
+    await expect(tooltipInput).toHaveValue("方案");
+    await panel.getByRole("button", { name: em.fields.addRadioToGroup, exact: true }).click();
+    await expect(exportValueInput).toHaveValue("Choice2");
+
+    // 4. Combo box: create and add options
+    await dragPlace("combo", 210, 160, 28);
+    await expect(nameInput).toHaveValue("Choice1");
+    await tooltipInput.fill("城市");
+    await optionLabelInput.fill("臺北");
+    await optionValueInput.fill("TPE");
+    await addOptionBtn.click();
+    await optionLabelInput.fill("高雄");
+    await optionValueInput.fill("KHH");
+    await addOptionBtn.click();
+    await commitProperties();
+    await expect(tooltipInput).toHaveValue("城市");
+
+    // 5. List box: create and add options
+    await dragPlace("list", 260, 160, 72);
+    await expect(nameInput).toHaveValue("List1");
+    await tooltipInput.fill("顏色");
+    await optionLabelInput.fill("紅");
+    await optionValueInput.fill("red");
+    await addOptionBtn.click();
+    await optionLabelInput.fill("藍");
+    await optionValueInput.fill("blue");
+    await addOptionBtn.click();
+    await commitProperties();
+    await expect(tooltipInput).toHaveValue("顏色");
+
+    // 6. Signature field: create and set tooltip
+    await dragPlace("signature", 350, 180, 48);
+    await expect(nameInput).toHaveValue("Signature1");
+    await tooltipInput.fill("簽名欄");
+    await commitProperties();
+    await expect(tooltipInput).toHaveValue("簽名欄");
+
+    // Exit Form Edit Mode
+    await band.getByRole("button", { name: em.exitMode, exact: true }).click();
+    await expect(band).toHaveCount(0);
+
+    // Save As, quit, reopen, and fill in the created fields
+    const saved = path.join(folder, "created-form.pdf");
+    await page.keyboard.press("Control+Shift+S");
+    await answerFileDialog(page, { path: saved });
+    await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
+    await quit(page);
+
+    const reopened = await launch(saved);
+    await expect(firstPage(reopened)).toHaveAttribute("data-state", "ready");
+    await box(reopened, "申請人姓名").fill("Applicant Chen");
+    await box(reopened, "申請人姓名").press("Enter");
+    await box(reopened, "確認同意").check();
+    await reopened.getByRole("radio", { name: t.choice("方案", "Choice2") }).check();
+    await box(reopened, "城市").selectOption("KHH");
+    await box(reopened, "顏色").selectOption("blue");
+
+    // Flatten and save, then verify filled value appears in page text
+    await reopened.getByRole("button", { name: strings.toolbar.more }).click();
+    await reopened.getByRole("menuitem", { name: new RegExp(t.flatten.replace("…", "")) }).click();
+    const dialog = reopened.getByRole("dialog", { name: t.flattenDialog.title });
+    await dialog.getByRole("button", { name: t.flattenDialog.confirm }).click();
+    const flattened = path.join(folder, "created-flattened.pdf");
+    await answerFileDialog(reopened, { path: flattened });
+    await expect(reopened.getByRole("contentinfo")).toContainText(strings.saving.saved);
+    await quit(reopened);
+
+    const flatPage = await launch(flattened);
+    await expect(firstPage(flatPage)).toHaveAttribute("data-state", "ready");
+    await expect(flatPage.locator("[data-page-fields]")).toHaveCount(0);
+    await flatPage.keyboard.press("Control+f");
+    const searchInput = flatPage.getByRole("textbox", { name: strings.search.placeholder });
+    await searchInput.fill("Applicant Chen");
+    await searchInput.press("Enter");
+    await expect(flatPage.locator("[data-highlights] polygon")).not.toHaveCount(0);
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("keyboard-only creation of a form field in visible center (#687)", async ({ launch }) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-form-kb-"));
+  try {
+    const file = path.join(folder, "blank.pdf");
+    copyFileSync(corpus("benign/single-page.pdf"), file);
+    const page = await launch(file);
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+
+    const em = strings.forms.editMode;
+    // Open Command Palette via Ctrl+K and start Form Edit Mode with keyboard
+    await page.keyboard.press("Control+k");
+    const paletteInput = page.getByRole("combobox");
+    await paletteInput.fill(em.menu);
+    await page.keyboard.press("Enter");
+
+    const band = page.getByRole("region", { name: em.modeLabel });
+    await expect(band).toBeVisible();
+
+    // Select Text kind and place at center via keyboard Enter
+    const textBtn = band.getByRole("button", { name: em.kinds.text });
+    await textBtn.focus();
+    await page.keyboard.press("Enter");
+    const centerBtn = band.getByRole("button", { name: em.placeAtCenter });
+    await centerBtn.focus();
+    await page.keyboard.press("Enter");
+
+    const fieldBtn = page.getByRole("button", {
+      name: em.fieldOutlineLabel("Text1", em.kinds.text, false),
+    });
+    await expect(fieldBtn).toBeVisible();
+    await expect(fieldBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Exit via Esc twice (first deselects, second leaves Form Edit Mode)
+    await page.keyboard.press("Escape");
+    await expect(fieldBtn).toHaveAttribute("aria-pressed", "false");
+    await page.keyboard.press("Escape");
+    await expect(band).toHaveCount(0);
+
+    // The keyboard-created field is immediately fillable on the page
+    await expect(box(page, "Text1")).toBeVisible();
+    await box(page, "Text1").fill("KeyboardOK");
+    await box(page, "Text1").press("Enter");
+    await expect(box(page, "Text1")).toHaveValue("KeyboardOK");
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});

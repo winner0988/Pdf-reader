@@ -102,10 +102,10 @@ describe("CommandPalette", () => {
   });
 
   describe("completeness of menu commands", () => {
-    it("contains all 47 commands from the More menu", () => {
+    it("contains all 48 commands from the More menu", () => {
       const { commands } = setup();
       const menuCommands = commands.filter((c) => c.fromMenu);
-      expect(menuCommands).toHaveLength(47);
+      expect(menuCommands).toHaveLength(48);
 
       // Verify key More menu items are present
       const names = menuCommands.map((c) => c.name);
@@ -115,6 +115,7 @@ describe("CommandPalette", () => {
       expect(names).toContain(strings.menu.undo);
       expect(names).toContain(strings.menu.redo);
       expect(names).toContain(strings.menu.editPageText);
+      expect(names).toContain(strings.menu.editFormFields);
       expect(names).toContain(strings.menu.export);
       expect(names).toContain(strings.menu.exportXfdf);
       expect(names).toContain(strings.menu.importXfdf);

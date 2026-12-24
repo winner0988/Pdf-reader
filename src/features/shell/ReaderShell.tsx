@@ -27,7 +27,16 @@ import { RedactionConfirmDialog } from "@/features/redaction/RedactionConfirmDia
 import { FindPersonalDataDialog } from "@/features/redaction/FindPersonalDataDialog";
 import { rectOfQuad, type RedactionMarkItem } from "@/features/redaction/model";
 import { FieldEdits, until } from "@/features/forms/edits";
+import { FieldPropertiesPanel, type FormInspectorTab } from "@/features/forms/FieldPropertiesPanel";
 import { FlattenDialog } from "@/features/forms/FlattenDialog";
+import { FormEditBlockedDialog } from "@/features/forms/FormEditBlockedDialog";
+import {
+  defaultFieldRectAt,
+  defaultNewFieldProperties,
+  NEW_FIELD_KINDS,
+  nextRadioButtonRect,
+} from "@/features/forms/formEditModel";
+import type { FormEditSession } from "@/features/forms/PageEditableFields";
 import { ResetFormDialog } from "@/features/forms/ResetFormDialog";
 import { createFormSource, type FormsApi } from "@/features/forms/source";
 import { BlockedLinkDialog, LinkConfirmDialog } from "@/features/links/LinkDialogs";
@@ -143,13 +152,19 @@ import type {
   InkWidth,
   DocumentId,
   Edit,
+  EditableFormField,
   EditableLine,
   EditableLineRefusal,
   EditableLinesPage,
+  FieldId,
+  FieldPropertiesPatch,
   FontId,
+  FormEditUnusable,
   LinkPreview,
   LinkTarget,
+  NewFieldKind,
   NewLinkTarget,
+  PageFieldProperties,
   PageLink,
   PagesSource,
   PersonalDataMatch,
@@ -494,6 +509,17 @@ export function ReaderShell({
   const [findPersonalDataOpen, setFindPersonalDataOpen] = useState(false);
   const [flattenOpen, setFlattenOpen] = useState(false);
   const [resetFormTarget, setResetFormTarget] = useState<{ count: number; hasDocumentFields: boolean } | null>(null);
+  /** Form Edit Mode (B7-05, #687, ADR 0030): create, move, resize, delete fields & reorder Tab order. */
+  const [formEditMode, setFormEditMode] = useState(false);
+  const [formPlacingKind, setFormPlacingKind] = useState<NewFieldKind | null>(null);
+  const [selectedFormField, setSelectedFormField] = useState<{ page: number; id: FieldId } | null>(null);
+  const [formInspectorTab, setFormInspectorTab] = useState<FormInspectorTab>("properties");
+  const [formPageFields, setFormPageFields] = useState<
+    ReadonlyMap<number, { doc: DocumentId; fields: EditableFormField[] }>
+  >(() => new Map());
+  const [formEditBusy, setFormEditBusy] = useState(false);
+  const [formXfaDialogOpen, setFormXfaDialogOpen] = useState(false);
+  const pendingSelectNewFieldRef = useRef<{ page: number; previousIds: Set<FieldId> } | null>(null);
   const [passwordFieldValues, setPasswordFieldValues] = useState<ReadonlyMap<number, string>>(() => new Map());
   const [passwordFieldsCleared, setPasswordFieldsCleared] = useState(false);
   const pageInputRef = useRef<HTMLInputElement>(null);
@@ -595,6 +621,13 @@ export function ReaderShell({
     setRedactionConfirmOpen(false);
     setFlattenOpen(false);
     setResetFormTarget(null);
+    setFormEditMode(false);
+    setFormPlacingKind(null);
+    setSelectedFormField(null);
+    setFormInspectorTab("properties");
+    setFormPageFields(new Map());
+    setFormXfaDialogOpen(false);
+    pendingSelectNewFieldRef.current = null;
     setPasswordFieldValues(new Map());
     setPasswordFieldsCleared(false);
     if (
@@ -1671,6 +1704,27 @@ export function ReaderShell({
     return () => window.removeEventListener("keydown", onEscape);
   }, [editTextMode, editingLine, active]);
 
+  // Esc in Form Edit Mode (B7-05, #687): first cancels field placement or clears selection;
+  // pressing Esc again exits Form Edit Mode and returns focus to the canvas.
+  useEffect(() => {
+    if (!formEditMode || !active) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (dialog !== null || linkDialog !== null || searchOpen || formXfaDialogOpen) return;
+      event.preventDefault();
+      if (formPlacingKind !== null) {
+        setFormPlacingKind(null);
+      } else if (selectedFormField !== null) {
+        setSelectedFormField(null);
+      } else {
+        setFormEditMode(false);
+        canvasRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, [formEditMode, active, dialog, linkDialog, searchOpen, formXfaDialogOpen, formPlacingKind, selectedFormField]);
+
   useEffect(() => {
     if (!fullscreen || presentation !== null || !active) return;
     const onEscape = (event: KeyboardEvent) => {
@@ -1685,6 +1739,7 @@ export function ReaderShell({
         tool !== null ||
         correctRecognisedTextMode ||
         editTextMode ||
+        formEditMode ||
         annotations.textBox !== null
       ) {
         return;
@@ -1707,6 +1762,7 @@ export function ReaderShell({
     tool,
     correctRecognisedTextMode,
     editTextMode,
+    formEditMode,
     annotations.textBox,
     requestFullscreen,
   ]);
@@ -1837,7 +1893,8 @@ export function ReaderShell({
         redactionConfirmOpen ||
         findPersonalDataOpen ||
         flattenOpen ||
-        resetFormTarget !== null
+        resetFormTarget !== null ||
+        formXfaDialogOpen
       ) {
         return false;
       }
@@ -2108,11 +2165,291 @@ export function ReaderShell({
     } else {
       commitActiveTextBox();
       setTool(null);
+      setFormEditMode(false);
+      setFormPlacingKind(null);
+      setSelectedFormField(null);
       setEditTextMode(true);
       setEditingLine(null);
       showHint(strings.editText.modeOn);
     }
   };
+
+  // --- Form Edit Mode (B7-05, #687, ADR 0030) ---
+  const hasXfaFinding = findings.some((finding) => finding.kind === "xfa");
+  const canEditFormFields =
+    doc !== undefined &&
+    editingApi !== undefined &&
+    formSource !== undefined &&
+    permissions.modify &&
+    permissions.annotate &&
+    !isSigned &&
+    !hasXfaFinding;
+  const editFormFieldsBlocked =
+    doc === undefined
+      ? undefined
+      : isSigned
+        ? strings.forms.editMode.signedBlocked
+        : hasXfaFinding
+          ? strings.forms.editMode.xfaBlocked
+          : !(permissions.modify && permissions.annotate)
+            ? strings.forms.editMode.notAllowed
+            : undefined;
+
+  const exitFormEditMode = useCallback(() => {
+    setFormEditMode(false);
+    setFormPlacingKind(null);
+    setSelectedFormField(null);
+    pendingSelectNewFieldRef.current = null;
+  }, []);
+
+  const handleFormUnusable = useCallback(
+    (reason: FormEditUnusable) => {
+      exitFormEditMode();
+      if (reason === "xfa") {
+        setFormXfaDialogOpen(true);
+      } else if (reason === "signed") {
+        showHint(strings.forms.editMode.signedBlocked);
+      } else if (reason === "notAllowed") {
+        showHint(strings.forms.editMode.notAllowed);
+      } else {
+        showHint(strings.forms.editMode.malformedBlocked);
+      }
+    },
+    [exitFormEditMode],
+  );
+
+  const handleFormPageLoaded = useCallback(
+    (page: number, loadedDoc: DocumentId, result: PageFieldProperties) => {
+      if (result.status === "unusable") {
+        handleFormUnusable(result.reason);
+        return;
+      }
+      setFormPageFields((prev) => {
+        const next = new Map(prev);
+        next.set(page, { doc: loadedDoc, fields: result.fields });
+        return next;
+      });
+      const pending = pendingSelectNewFieldRef.current;
+      if (pending && pending.page === page) {
+        const added = result.fields.find((field) => !pending.previousIds.has(field.id));
+        if (added) {
+          pendingSelectNewFieldRef.current = null;
+          setSelectedFormField({ page, id: added.id });
+        }
+      }
+      setSelectedFormField((current) => {
+        if (current && current.page === page && loadedDoc === (latest?.()?.doc ?? doc)) {
+          return result.fields.some((field) => field.id === current.id) ? current : null;
+        }
+        return current;
+      });
+    },
+    [handleFormUnusable, latest, doc],
+  );
+
+  const toggleFormEditMode = () => {
+    if (!canEditFormFields || !formSource) return;
+    if (formEditMode) {
+      exitFormEditMode();
+      return;
+    }
+    // Commit any field value currently being typed before switching from fill controls to edit overlays.
+    edits.whenSettled(() => {
+      commitActiveTextBox();
+      setTool(null);
+      setEditTextMode(false);
+      setEditingLine(null);
+      setCorrectRecognisedTextMode(false);
+      setEditingRecognisedWord(null);
+      setDetailsOpen(false);
+      setSignaturesOpen(false);
+      setFormPlacingKind(null);
+      setSelectedFormField(null);
+      setFormInspectorTab("properties");
+      setFormEditMode(true);
+      const currentDoc = latestDocument()?.doc ?? doc;
+      if (currentDoc !== undefined) {
+        const pageIndex = Math.max(0, currentPage - 1);
+        void formSource.fieldProperties(currentDoc, pageIndex).then(
+          (result) => handleFormPageLoaded(pageIndex, currentDoc, result),
+          () => {},
+        );
+      }
+    });
+  };
+
+  // Sequential queue for structural form edits (AddField, UpdateField, MoveField, DeleteField, SetTabOrder).
+  const editFormStructure = useCallback(
+    (edit: Edit): Promise<void> => {
+      if (!editingApi) return Promise.reject(new Error("cannot edit form fields"));
+      setFormEditBusy(true);
+      return edits
+        .run(async () => {
+          const before = latest?.() ?? (state.kind === "open" ? state.document : null);
+          if (!before || before.doc === undefined) throw new Error("no document");
+          await editingApi.applyEdit(before.doc, edit);
+          if (latest) await until(() => latest()?.doc !== before.doc);
+        })
+        .finally(() => {
+          setFormEditBusy(false);
+        });
+    },
+    [editingApi, edits, latest, state],
+  );
+
+  const handleAddFormField = useCallback(
+    (page: number, kind: NewFieldKind, rect: Rect) => {
+      const existing = formPageFields.get(page)?.fields ?? [];
+      pendingSelectNewFieldRef.current = {
+        page,
+        previousIds: new Set(existing.map((f) => f.id)),
+      };
+      setFormPlacingKind(null);
+      void editFormStructure({
+        kind: "addField",
+        page,
+        fieldKind: kind,
+        rect,
+        properties: defaultNewFieldProperties(kind),
+      }).catch((error: unknown) => {
+        pendingSelectNewFieldRef.current = null;
+        showHint(
+          errorCodeOf(error) === "limitExceeded"
+            ? strings.pages.saveFirst
+            : strings.forms.editMode.errors.addFailed,
+        );
+      });
+    },
+    [editFormStructure, formPageFields],
+  );
+
+  const handlePlaceKindAtCenter = () => {
+    if (!formPlacingKind || !document_) return;
+    const pageIndex = Math.max(0, Math.min(currentPage - 1, document_.pages.length - 1));
+    const pageSize = document_.pages[pageIndex];
+    if (!pageSize) return;
+    const center = viewRef.current?.visiblePageCenter(pageIndex) ?? {
+      x: pageSize.widthPt / 2,
+      y: pageSize.heightPt / 2,
+    };
+    handleAddFormField(pageIndex, formPlacingKind, defaultFieldRectAt(formPlacingKind, center, pageSize));
+  };
+
+  const handleMoveFormField = useCallback(
+    (field: FieldId, rect: Rect): Promise<void> =>
+      editFormStructure({ kind: "moveField", field, rect }).catch((error: unknown) => {
+        showHint(
+          errorCodeOf(error) === "limitExceeded"
+            ? strings.pages.saveFirst
+            : strings.forms.editMode.errors.moveFailed,
+        );
+        throw error;
+      }),
+    [editFormStructure],
+  );
+
+  const handleUpdateFormField = useCallback(
+    (field: FieldId, properties: FieldPropertiesPatch): Promise<void> =>
+      editFormStructure({ kind: "updateField", field, properties }).catch((error: unknown) => {
+        if (errorCodeOf(error) === "limitExceeded") {
+          showHint(strings.pages.saveFirst);
+        }
+        throw error;
+      }),
+    [editFormStructure],
+  );
+
+  const handleDeleteFormField = useCallback(
+    (field: FieldId): Promise<void> =>
+      editFormStructure({ kind: "deleteField", field })
+        .then(() => {
+          setSelectedFormField((curr) => (curr?.id === field ? null : curr));
+        })
+        .catch((error: unknown) => {
+          showHint(
+            errorCodeOf(error) === "limitExceeded"
+              ? strings.pages.saveFirst
+              : strings.forms.editMode.errors.deleteFailed,
+          );
+          throw error;
+        }),
+    [editFormStructure],
+  );
+
+  const handleAddRadioToGroup = useCallback(
+    (field: EditableFormField): Promise<void> => {
+      if (!selectedFormField || !document_) return Promise.resolve();
+      const pageIndex = selectedFormField.page;
+      const pageSize = document_.pages[pageIndex];
+      if (!pageSize) return Promise.resolve();
+      const existing = formPageFields.get(pageIndex)?.fields ?? [];
+      pendingSelectNewFieldRef.current = {
+        page: pageIndex,
+        previousIds: new Set(existing.map((f) => f.id)),
+      };
+      const rect = nextRadioButtonRect(field.rect, pageSize);
+      return editFormStructure({
+        kind: "addField",
+        page: pageIndex,
+        fieldKind: "radio",
+        rect,
+        properties: defaultNewFieldProperties("radio", { radioGroup: field.group }),
+      }).catch((error: unknown) => {
+        pendingSelectNewFieldRef.current = null;
+        showHint(
+          errorCodeOf(error) === "limitExceeded"
+            ? strings.pages.saveFirst
+            : strings.forms.editMode.errors.addFailed,
+        );
+        throw error;
+      });
+    },
+    [selectedFormField, document_, formPageFields, editFormStructure],
+  );
+
+  const handleReorderTabOrder = useCallback(
+    (orderedIds: FieldId[]): Promise<void> => {
+      const pageIndex = Math.max(0, currentPage - 1);
+      return editFormStructure({ kind: "setTabOrder", page: pageIndex, fields: orderedIds }).catch(
+        (error: unknown) => {
+          if (errorCodeOf(error) === "limitExceeded") {
+            showHint(strings.pages.saveFirst);
+          }
+          throw error;
+        },
+      );
+    },
+    [currentPage, editFormStructure],
+  );
+
+  const currentPageEditableFields = formPageFields.get(Math.max(0, currentPage - 1))?.fields ?? [];
+  const activeSelectedFormField =
+    selectedFormField !== null
+      ? (formPageFields.get(selectedFormField.page)?.fields.find((f) => f.id === selectedFormField.id) ?? null)
+      : null;
+  const activeSelectedPageSize =
+    selectedFormField !== null && document_ ? (document_.pages[selectedFormField.page] ?? null) : null;
+
+  const formEditSession: FormEditSession | undefined =
+    formEditMode && canEditFormFields
+      ? {
+          active: true,
+          placingKind: formPlacingKind,
+          selected: selectedFormField,
+          showTabNumbers: formInspectorTab === "tabOrder",
+          onSelect: setSelectedFormField,
+          onCancelPlacing: () => setFormPlacingKind(null),
+          onExitMode: exitFormEditMode,
+          onPageLoaded: handleFormPageLoaded,
+          onAddField: handleAddFormField,
+          onMoveField: (field, rect) => {
+            void handleMoveFormField(field, rect).catch(() => {});
+          },
+          onDeleteField: (field) => {
+            void handleDeleteFormField(field).catch(() => {});
+          },
+        }
+      : undefined;
   const activeLinesStatus =
     doc !== undefined && editableLinesStatus?.doc === doc
       ? editableLinesStatus.statuses.get(currentPage - 1)
@@ -2426,6 +2763,9 @@ export function ReaderShell({
     onEditPageText: canEditText ? toggleEditText : undefined,
     editPageTextActive: editTextMode && canEditText,
     editPageTextBlocked: editTextBlocked,
+    onEditFormFields: canEditFormFields ? toggleFormEditMode : undefined,
+    editFormFieldsActive: formEditMode && canEditFormFields,
+    editFormFieldsBlocked: editFormFieldsBlocked,
     flatten:
       document_?.hasForm && editingApi !== undefined
         ? { onClick: fillForms ? () => setFlattenOpen(true) : undefined }
@@ -2734,6 +3074,60 @@ export function ReaderShell({
                   </Button>
                 </div>
               )}
+              {document_ && formEditMode && canEditFormFields && (
+                <div
+                  role="region"
+                  aria-label={strings.forms.editMode.modeLabel}
+                  data-form-edit-band=""
+                  className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-sky-500/10 px-3 py-1.5 text-xs text-foreground"
+                >
+                  <div
+                    role="group"
+                    aria-label={strings.forms.editMode.addKindsLabel}
+                    className="flex flex-wrap items-center gap-1"
+                  >
+                    {NEW_FIELD_KINDS.map((kind) => (
+                      <Button
+                        key={kind}
+                        type="button"
+                        size="xs"
+                        data-form-kind={kind}
+                        variant={formPlacingKind === kind ? "default" : "outline"}
+                        aria-pressed={formPlacingKind === kind}
+                        disabled={formEditBusy}
+                        onClick={() => setFormPlacingKind((prev) => (prev === kind ? null : kind))}
+                      >
+                        {strings.forms.editMode.kinds[kind]}
+                      </Button>
+                    ))}
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      data-form-place-center=""
+                      disabled={formEditBusy || formPlacingKind === null}
+                      onClick={handlePlaceKindAtCenter}
+                    >
+                      {strings.forms.editMode.placeAtCenter}
+                    </Button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="hidden text-muted-foreground xl:inline">
+                      {formPlacingKind
+                        ? strings.forms.editMode.placingHint(strings.forms.editMode.kinds[formPlacingKind])
+                        : strings.forms.editMode.idleHint}
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={exitFormEditMode}
+                    >
+                      {strings.forms.editMode.exitMode}
+                    </Button>
+                  </div>
+                </div>
+              )}
               <div
                 aria-hidden="true"
                 data-drop-indicator
@@ -2837,6 +3231,7 @@ export function ReaderShell({
                       onDeleteLink={deleteLinkDirectly}
                       tool={toolOn ?? undefined}
                       onToolDone={() => setTool(null)}
+                      formEdit={formEditSession}
                       forms={formSource}
                       onFieldEdit={fillForms ? editField : undefined}
                       onFieldScript={() => showHint(strings.forms.scriptNotRun)}
@@ -3001,6 +3396,27 @@ export function ReaderShell({
           {signaturesShown && signaturesOpen && (
             <SignatureDetails id={signaturesId} report={signatureReport} onClose={closeSignatures} />
           )}
+          {document_ && formEditMode && canEditFormFields && (
+            <FieldPropertiesPanel
+              activeTab={formInspectorTab}
+              onTabChange={setFormInspectorTab}
+              currentPage={currentPage}
+              pageFields={currentPageEditableFields}
+              selectedField={activeSelectedFormField}
+              selectedPageSize={activeSelectedPageSize}
+              busy={formEditBusy}
+              onSelectField={(id) =>
+                setSelectedFormField({ page: Math.max(0, currentPage - 1), id })
+              }
+              onUpdateField={handleUpdateFormField}
+              onMoveField={handleMoveFormField}
+              onDeleteField={handleDeleteFormField}
+              onAddRadioToGroup={handleAddRadioToGroup}
+              onReorderTabOrder={handleReorderTabOrder}
+              onAlreadySorted={() => showHint(strings.forms.editMode.tabOrderPanel.alreadySorted)}
+              onClose={exitFormEditMode}
+            />
+          )}
         </div>
         <StatusBar
           document={document_ ? { displayName: document_.displayName, currentPage, pageCount, zoom } : null}
@@ -3045,6 +3461,7 @@ export function ReaderShell({
         />
       )}
       {flattenOpen && <FlattenDialog onConfirm={flatten} onCancel={() => setFlattenOpen(false)} />}
+      <FormEditBlockedDialog open={formXfaDialogOpen} onClose={() => setFormXfaDialogOpen(false)} />
       {resetFormTarget !== null && (
         <ResetFormDialog
           count={resetFormTarget.count}

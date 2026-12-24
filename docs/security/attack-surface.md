@@ -24,7 +24,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 邊界 | 不可信的一方 | 通道 | 主要的防線 |
 |---|---|---|---|
-| WebView → 主行程 | 前端頁面（假設可能被注入程式碼） | Tauri IPC（`ipc:`、`http://ipc.localhost`） | capability 只開放 app 自己的 131 個命令（§4）；每個命令檢查參數（§1）；前端只拿得到代號，拿不到路徑 |
+| WebView → 主行程 | 前端頁面（假設可能被注入程式碼） | Tauri IPC（`ipc:`、`http://ipc.localhost`） | capability 只開放 app 自己的 132 個命令（§4）；每個命令檢查參數（§1）；前端只拿得到代號，拿不到路徑 |
 | worker → 主行程 | `pdf_worker`（假設已被惡意檔案控制） | worker 標準輸入、輸出上的 postcard frame，每個 ≤ `MAX_FRAME_BYTES`（80 MiB） | 沙盒（§2.1）；每個回應都先驗證（§2.2）；逾時 |
 | 掃描器 → 主行程 → 專用 worker | WIA 2.0 驅動程式送來的影像位元組（含 Windows `stisvc` 轉接的 WSD／eSCL 區域網路掃描器） | 專用 MTA 執行緒上的記憶體 `IStream`（不寫暫存檔）→ 專用沙盒 worker | `IStream::Write` 實收位元組上限 64 MiB／合計 256 MiB／200 頁／單頁逾時 300 秒；影像只在沙盒 worker 解碼並去中繼資料；主行程與 worker 不連網 |
 | 檔案 → worker | PDF 與其他要讀的檔案 | 主行程開好的唯讀檔案代號，或主行程讀好的位元組 | 沙盒；程式庫見 §2.3 |
@@ -39,9 +39,9 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 3. 寫到使用者的檔案時，先寫同一個資料夾裡新建的暫存檔，寫完（存檔還要再檢查）才改名取代。批次只寫新的檔名，不取代任何檔案（§6）。
 4. 只有 `src-tauri/src/update_check.rs` 會連網，而且只在使用者按「檢查更新」時（ADR 0009，§5）。
 
-## 1. 前端能呼叫的命令（131 個）
+## 1. 前端能呼叫的命令（132 個）
 
-- **數目一致**：`generate_handler!`、`src-tauri/build.rs` 的 `AppManifest::commands`、`src-tauri/capabilities/main.json` 的 `allow-*` 都是同樣的 131 個（整理時以 diff 確認）。CI 的 `scripts/ci/check-security-config.mjs` 檢查前兩者一致，也檢查 capability 只用它允許清單裡的權限。每個權限的用途寫在那份允許清單裡，下表不再重複。
+- **數目一致**：`generate_handler!`、`src-tauri/build.rs` 的 `AppManifest::commands`、`src-tauri/capabilities/main.json` 的 `allow-*` 都是同樣的 132 個（整理時以 diff 確認）。CI 的 `scripts/ci/check-security-config.mjs` 檢查前兩者一致，也檢查 capability 只用它允許清單裡的權限。每個權限的用途寫在那份允許清單裡，下表不再重複。
 - **自由文字**：沒有命令接受路徑或 URI。會帶自由文字的只有這些參數：密碼、剪貼簿的文字、搜尋字串、個資的關鍵字、註解與文字方塊的文字、表單欄位的值、書籤標題、浮水印與頁面標記的文字、簽章的理由、朗讀的純文字與語音代號、設定、OCR 語言代碼。
 - **參數檢查**：參數先由 serde 解碼成固定的型別，型別不對就拒絕；再由 `crates/ipc_contract/src/validate.rs` 檢查（表中寫成 `XxxArgs`）。上限都在 `crates/ipc_contract/src/limits.rs`。主行程沒有另外限制一個 IPC 訊息的大小，參數整個解碼後才檢查（§9）。
 - **對話框**：都是 Windows 的 `IFileDialog`（`src-tauri/src/file_dialog.rs`），一律加 `FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT`，只能選真的檔案，也不記入 Windows 的最近使用。另存的對話框再加 `FOS_OVERWRITEPROMPT`。
@@ -64,7 +64,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `close_tab` | 關閉分頁，結束它的 worker | 分頁代號 | 清掉文字比較的快取 | `tabs.spec.ts` |
 | `set_active_tab` | 視窗顯示哪個分頁（給視窗標題用） | 分頁代號 | — | `tabs.spec.ts` |
 
-### 1.2 閱讀（20 個）
+### 1.2 閱讀（21 個）
 
 | 命令 | 做什麼 | 主行程的檢查與上限 | 對話框、寫入、行程 | 測試 |
 |---|---|---|---|---|
@@ -78,6 +78,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `get_page_annotations` | 一頁的註解（不含連結、表單欄位與彈出視窗） | `check_page_index` | `GetPageAnnotations` | `annotations.spec.ts`、`ink-stamps.spec.ts` |
 | `get_annotation_summary` | 整份文件的註解摘要（依閱讀順序） | 文件代號 | `AnnotationSummary` | `annotations.spec.ts`；`documents.rs` |
 | `get_page_fields` | 一頁的表單欄位（值、選項、有沒有腳本；腳本一律不執行） | `check_page_index` | `GetPageFields` | `forms.spec.ts` |
+| `get_page_field_properties` | 一頁可編輯的表單欄位與目前屬性（含隱藏欄位與未簽名簽名欄），或說明無法編輯的原因（唯讀，B7-05、#687） | `check_page_index`；作者須同時允許 `modify` 與 `annotate`；回應過 `PageFieldProperties::validate`（≤ `MAX_FIELDS_PER_PAGE` 5000、不重複 ID、欄位文字清理與上限） | `GetPageFieldProperties` | `forms.spec.ts`；`documents.rs`；worker `form_field_edits.rs` |
 | `get_signatures` | 離線驗證文件的簽章 | 文件代號 | `VerifySignatures` | `signatures.spec.ts`；worker `signatures.rs` |
 | `get_redaction_summary` | 套用遮蔽會動到多少東西（只有數量） | 文件代號 | `SummariseRedactions` | `redaction.spec.ts` |
 | `check_accessibility` | 對目前文件做十項唯讀 PDF 無障礙檢查（只回狀態、數量與受限頁碼，不含文件文字；B8-04、#834） | 文件代號；回應過 `AccessibilityReport::validate`（正好 10 項、每項 ≤ `MAX_ACCESSIBILITY_PAGES` 100 頁且遞增）與頁數上限檢查 | `CheckAccessibility` | `accessibility-check.spec.ts`；`AccessibilityCheckDialog.test.tsx`；worker `accessibility.rs` |
@@ -292,7 +293,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | Windows CryptoAPI（`crypt.rs`） | 簽章的 CMS 與憑證；憑證鏈只用本機的快取 | Windows | 沒有：Linux 的 fuzz 跑不到（#426 只 fuzz 讀簽章欄位） |
 | jpeg-encoder 0.7.1 | 只編碼 worker 自己渲染的像素，不解析輸入 | 純 Rust（不開 `simd`） | 不需要 |
 
-### 2.4 worker 的請求（68 個）
+### 2.4 worker 的請求（69 個）
 
 除了另外註明的，請求都送到那個分頁自己的 worker（ADR 0012）。用新的 worker 的有：驗證剛簽好的副本、批次的每個檔案、`CreatePdf`、`InspectFont`、批次的浮水印圖片、多份合併專用 worker（`MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite`），以及掃描專用 worker（`ScanAddPage`、`ScanAppendPage`、`ScanWritePdf`、`ScanBuildSource`）。
 
@@ -306,6 +307,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `GetPageLinks` | 連結與它們的 URI | `engine.rs` | worker `links.rs` | `open_document` |
 | `GetPageAnnotations` | 註解 | `engine/annotations.rs` | worker `merge.rs`、`stamp_image.rs`、`text_box_worker.rs`；`annotations.spec.ts` | `read_document`（前兩頁，#426） |
 | `GetPageFields` | 表單欄位 | `engine/forms.rs`（沒有單元測試） | `forms.spec.ts` | `read_document`（前兩頁，#426） |
+| `GetPageFieldProperties` | 一頁可編輯表單欄位的目前屬性（含隱藏欄位與未簽名簽名欄；唯讀不改文件，B7-05、#687） | `engine/form_edits.rs` | worker `form_field_edits.rs`；`documents.rs`；`forms.spec.ts` | `read_document`（前兩頁，斷言通過驗證）、`worker_messages` |
 | `VerifySignatures` | 簽章欄位、簽章字典、CMS | `engine/signatures.rs`、`signatures.rs`、`crypt.rs` | worker `signatures.rs`、`signature_poc.rs`；`signatures.spec.ts` | `read_document`（簽章欄位部分，#426） |
 | `SummariseRedactions` | 遮蔽標記會蓋到的東西 | `engine/redaction.rs` | `redaction.rs` 的單元測試；`redaction.spec.ts` | `read_document`（#426） |
 | `CheckAccessibility` | 十項唯讀 PDF 無障礙檢查（結構樹走訪受深度／節點／項目與時間上限保護，防循環，不回傳文件文字；B8-04、#834） | `engine/accessibility.rs` | `engine/accessibility.rs` 單元測試；worker `accessibility.rs`；`accessibility-check.spec.ts` | `read_document`、`worker_messages` |
@@ -404,7 +406,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 項目 | 設定 | 檢查 |
 |---|---|---|
-| capability | `src-tauri/capabilities/main.json`：只給 `main` 視窗；131 個 `allow-*`；沒有 `core:*`、`dialog`、`fs`；沒有 `remote`，外部網頁拿不到 IPC | `check-security-config.mjs`（靜態）；`refused-commands.spec.ts`（#425） |
+| capability | `src-tauri/capabilities/main.json`：只給 `main` 視窗；132 個 `allow-*`；沒有 `core:*`、`dialog`、`fs`；沒有 `remote`，外部網頁拿不到 IPC | `check-security-config.mjs`（靜態）；`refused-commands.spec.ts`（#425） |
 | CSP | `default-src 'self'`、`script-src 'self'`、`style-src 'self'`、`img-src 'self' data: blob:`、`font-src 'self'`、`connect-src ipc: http://ipc.localhost`、`object-src`／`base-uri`／`form-action`／`frame-src` 都是 `'none'` | `check-security-config.mjs`（正式版與 `vite.config.ts` 的開發用 CSP）；`check-dist.mjs`（建置產物不引用外部資源）；`csp.spec.ts`（#613） |
 | 全域 API | `withGlobalTauri: false` | — |
 | 開發人員工具 | `tauri` 沒有開 `devtools` 功能，正式版沒有開發人員工具 | 人工檢查（manual-checks §3） |

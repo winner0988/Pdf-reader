@@ -29,6 +29,7 @@ fn main() {
         "prepare_text_line",
         "get_annotation_summary",
         "get_page_fields",
+        "get_page_field_properties",
         "get_signatures",
         "get_redaction_summary",
         "check_accessibility",

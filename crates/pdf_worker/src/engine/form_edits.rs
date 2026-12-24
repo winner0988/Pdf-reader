@@ -14,13 +14,16 @@
 use std::collections::{HashMap, HashSet};
 
 use ipc_contract::limits::{
-    MAX_FIELD_NAME_BYTES, MAX_FIELD_TOOLTIP_BYTES, MAX_FIELD_VALUE_BYTES, MAX_FIELDS_PER_PAGE,
-    MAX_TEXT_BYTES,
+    MAX_FIELD_BORDER_WIDTH_PT, MAX_FIELD_FONT_SIZE_PT, MAX_FIELD_MAX_LEN, MAX_FIELD_NAME_BYTES,
+    MAX_FIELD_OPTIONS, MAX_FIELD_TOOLTIP_BYTES, MAX_FIELD_VALUE_BYTES, MAX_FIELDS_PER_PAGE,
+    MAX_PAGE_COUNT, MAX_PAGE_SIDE_PT, MAX_TEXT_BYTES, MIN_FIELD_BORDER_WIDTH_PT,
+    MIN_FIELD_FONT_SIZE_PT,
 };
 use ipc_contract::text::{clean_display_text, clean_field_text};
 use ipc_contract::types::{
-    FieldBorderStyle, FieldColor, FieldFont, FieldId, FieldMaxLen, FieldOption,
-    FieldPropertiesPatch, NewFieldKind, NewFieldProperties, Rect, Rgb, TextAlign,
+    EditableFormField, FieldBorderStyle, FieldColor, FieldColorValue, FieldFont, FieldId,
+    FieldMaxLen, FieldMaxLenValue, FieldOption, FieldPropertiesPatch, FieldTextColorValue,
+    FormEditUnusable, NewFieldKind, NewFieldProperties, PageFieldProperties, Rect, Rgb, TextAlign,
 };
 use ipc_contract::validate::{
     check_field_id, check_field_properties_patch, check_field_rect, check_new_field_properties,
@@ -31,8 +34,8 @@ use mupdf::{Buffer, Font, SimpleFontEncoding};
 
 use super::annotations::binding_rect;
 use super::forms::{
-    MAX_FIELD_DEPTH, MAX_GROUP_WIDGETS, button_state, on_state, push_pdf_num, raw_options,
-    set_button_state,
+    MAX_FIELD_DEPTH, MAX_GROUP_WIDGETS, button_state, has_script, on_state, push_pdf_num,
+    raw_options, set_button_state,
 };
 use super::{EngineError, PdfDocument};
 
@@ -61,6 +64,65 @@ enum EditableKind {
 }
 
 impl PdfDocument {
+    /// Lists editable form field widgets on `page_index` together with their current properties
+    /// (including hidden fields and unsigned signature fields), or explains why the document's
+    /// form fields cannot be edited (B7-05, #687, ADR 0030). Strictly read-only.
+    pub fn page_field_properties(
+        &self,
+        page_index: u32,
+    ) -> Result<PageFieldProperties, EngineError> {
+        let page_count = self.page_count()?;
+        if page_index >= page_count {
+            return Err(EngineError::PageOutOfRange(page_index));
+        }
+        if self.is_signed() {
+            return Ok(PageFieldProperties::Unusable {
+                reason: FormEditUnusable::Signed,
+            });
+        }
+        if self.has_xfa()? {
+            return Ok(PageFieldProperties::Unusable {
+                reason: FormEditUnusable::Xfa,
+            });
+        }
+        if let Some(acroform) = self.doc.catalog()?.get_dict("AcroForm")? {
+            if !acroform.is_null()? && !acroform.is_dict()? {
+                return Ok(PageFieldProperties::Unusable {
+                    reason: FormEditUnusable::Malformed,
+                });
+            }
+            if acroform.is_dict()?
+                && let Some(fields) = acroform.get_dict("Fields")?
+                && !fields.is_null()?
+                && !fields.is_array()?
+            {
+                return Ok(PageFieldProperties::Unusable {
+                    reason: FormEditUnusable::Malformed,
+                });
+            }
+        }
+        if collect_existing_full_names(&self.doc).is_err() {
+            return Ok(PageFieldProperties::Unusable {
+                reason: FormEditUnusable::Malformed,
+            });
+        }
+
+        let page = self.pdf_page(page_index)?;
+        let mut fields = Vec::new();
+        let mut seen = HashSet::new();
+        for widget in page.widgets() {
+            if fields.len() == MAX_FIELDS_PER_PAGE as usize {
+                break;
+            }
+            if let Ok(Some(field)) = read_editable_field(&self.doc, &widget)
+                && seen.insert(field.id)
+            {
+                fields.push(field);
+            }
+        }
+        Ok(PageFieldProperties::Usable { fields })
+    }
+
     /// Creates a new form field widget on `page_index` over `rect` with `properties`
     /// (B7-05, #687, ADR 0030). Returns the newly created widget's `FieldId`.
     pub fn add_field(
@@ -2338,4 +2400,572 @@ fn remove_indirect_from_array(arr: &mut PdfObject, target_xref: i32) -> Result<(
 
 fn float_to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+// ============================================================================
+// Read-only editable field property extraction (B7-05, #687, ADR 0030)
+// ============================================================================
+
+fn read_editable_field(
+    doc: &mupdf::pdf::PdfDocument,
+    widget: &PdfWidget,
+) -> Result<Option<EditableFormField>, EngineError> {
+    let raw_xref = widget.xref()?;
+    let Some(id_num) = u32::try_from(raw_xref).ok().filter(|&n| n > 0) else {
+        return Ok(None);
+    };
+    let annot = widget.annotation();
+    let widget_obj = annot.object();
+
+    let Ok((head, head_xref, raw_prefix)) = resolve_field_head_strict(&widget_obj) else {
+        return Ok(None);
+    };
+    let Ok(editable_kind) = classify_editable_kind(&widget_obj) else {
+        return Ok(None);
+    };
+    let kind = match editable_kind {
+        EditableKind::Text => NewFieldKind::Text,
+        EditableKind::Checkbox => NewFieldKind::Checkbox,
+        EditableKind::Radio => NewFieldKind::Radio,
+        EditableKind::Combo => NewFieldKind::Combo,
+        EditableKind::List => NewFieldKind::List,
+        EditableKind::Signature => NewFieldKind::Signature,
+    };
+
+    // Only unsigned signature fields are editable.
+    if kind == NewFieldKind::Signature && signature_field_is_signed(&widget_obj, &head)? {
+        return Ok(None);
+    }
+
+    let raw_rect = annot.rect()?;
+    let rect = Rect {
+        x0: raw_rect.x0.min(raw_rect.x1),
+        y0: raw_rect.y0.min(raw_rect.y1),
+        x1: raw_rect.x0.max(raw_rect.x1),
+        y1: raw_rect.y0.max(raw_rect.y1),
+    };
+    if [rect.x0, rect.y0, rect.x1, rect.y1]
+        .iter()
+        .any(|v| !v.is_finite() || v.abs() > MAX_PAGE_SIDE_PT)
+    {
+        return Ok(None);
+    }
+
+    let Ok(group_xrefs) = collect_head_widget_xrefs(&head, raw_xref) else {
+        return Ok(None);
+    };
+    let widget_count = u32::try_from(group_xrefs.len().clamp(1, MAX_PAGE_COUNT as usize))
+        .unwrap_or(MAX_PAGE_COUNT);
+
+    let group_num = u32::try_from(head_xref)
+        .ok()
+        .filter(|&n| n > 0)
+        .unwrap_or(id_num);
+
+    let name = head
+        .get_dict("T")?
+        .and_then(|o| o.as_string().ok())
+        .map(|s| clean_field_text(&s, MAX_FIELD_NAME_BYTES as usize, false).0)
+        .unwrap_or_default();
+    let ancestor_prefix = clean_field_text(&raw_prefix, MAX_TEXT_BYTES as usize, false).0;
+    let tooltip = head
+        .get_dict("TU")?
+        .or(widget_obj.get_dict("TU")?)
+        .and_then(|o| o.as_string().ok())
+        .map(|s| clean_display_text(&s, MAX_FIELD_TOOLTIP_BYTES as usize))
+        .unwrap_or_default();
+
+    let ff = read_inheritable_int(&widget_obj, "Ff")?.unwrap_or(0);
+    let read_only = ff & FF_READ_ONLY != 0;
+    let required = ff & FF_REQUIRED != 0;
+    let multiline = kind == NewFieldKind::Text && (ff & FF_MULTILINE != 0);
+    let password = kind == NewFieldKind::Text && (ff & FF_PASSWORD != 0);
+    let comb = kind == NewFieldKind::Text && (ff & FF_COMB != 0);
+    let do_not_scroll = kind == NewFieldKind::Text && (ff & FF_DO_NOT_SCROLL != 0);
+    let do_not_spell_check = kind == NewFieldKind::Text && (ff & FF_DO_NOT_SPELL_CHECK != 0);
+    let editable = kind == NewFieldKind::Combo && (ff & FF_EDIT != 0);
+
+    let flags = annot.flags()?;
+    let print = flags.contains(AnnotationFlags::IS_PRINT);
+    let hidden = flags.contains(AnnotationFlags::IS_HIDDEN);
+
+    let mk = widget_obj.get_dict("MK")?;
+    let border_color = read_mk_color(mk.as_ref(), "BC")?;
+    let background_color = read_mk_color(mk.as_ref(), "BG")?;
+    let (border_width, border_style) = read_widget_border(&widget_obj)?;
+
+    let (font, font_size, text_color) = if kind == NewFieldKind::Signature {
+        (None, None, FieldTextColorValue::Other)
+    } else {
+        match read_effective_da_string(doc, &widget_obj)? {
+            Some(da) => parse_da_properties(&da),
+            None => (None, None, FieldTextColorValue::Other),
+        }
+    };
+
+    let default_value = if matches!(
+        kind,
+        NewFieldKind::Text | NewFieldKind::Combo | NewFieldKind::List
+    ) && !password
+    {
+        read_inheritable_string(&widget_obj, "DV")?
+            .map(|raw| clean_field_text(&raw, MAX_FIELD_VALUE_BYTES as usize, multiline).0)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    let max_len = if kind == NewFieldKind::Text {
+        read_inheritable_max_len(&widget_obj)?
+    } else {
+        FieldMaxLenValue::Unlimited
+    };
+
+    let align = if kind == NewFieldKind::Text {
+        read_inheritable_align(&widget_obj)?
+    } else {
+        None
+    };
+
+    let (export_value, checked) = if matches!(kind, NewFieldKind::Checkbox | NewFieldKind::Radio) {
+        let export = on_state(&widget_obj)?
+            .map(|s| clean_field_text(&s, MAX_FIELD_NAME_BYTES as usize, false).0)
+            .filter(|s| !s.is_empty());
+        let default_state = match read_inheritable_name_or_string(&widget_obj, "DV")? {
+            Some(dv) => dv,
+            None => button_state(&widget_obj)?,
+        };
+        let is_checked = export.as_deref().is_some_and(|exp| default_state == exp);
+        (export, is_checked)
+    } else {
+        (None, false)
+    };
+
+    let options = if matches!(kind, NewFieldKind::Combo | NewFieldKind::List) {
+        raw_options(&widget_obj)?
+            .into_iter()
+            .take(MAX_FIELD_OPTIONS as usize)
+            .map(|(_, opt)| opt)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    Ok(Some(EditableFormField {
+        id: FieldId(id_num),
+        group: FieldId(group_num),
+        widget_count,
+        kind,
+        rect,
+        has_script: has_script(&widget_obj)?,
+        password,
+        name,
+        ancestor_prefix,
+        tooltip,
+        read_only,
+        required,
+        print,
+        hidden,
+        border_color,
+        background_color,
+        border_width,
+        border_style,
+        font,
+        font_size,
+        text_color,
+        default_value,
+        multiline,
+        max_len,
+        comb,
+        align,
+        do_not_scroll,
+        do_not_spell_check,
+        export_value,
+        checked,
+        options,
+        editable,
+    }))
+}
+
+fn signature_field_is_signed(
+    widget_obj: &PdfObject,
+    head: &PdfObject,
+) -> Result<bool, EngineError> {
+    for obj in [widget_obj, head] {
+        if let Some(v) = obj.get_dict("V")?
+            && !v.is_null()?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn read_mk_color(mk: Option<&PdfObject>, key: &str) -> Result<FieldColorValue, EngineError> {
+    let Some(mk_dict) = mk else {
+        return Ok(FieldColorValue::Transparent);
+    };
+    if mk_dict.is_null()? {
+        return Ok(FieldColorValue::Transparent);
+    }
+    if !mk_dict.is_dict()? {
+        return Ok(FieldColorValue::Other);
+    }
+    let Some(color_obj) = mk_dict.get_dict(key)? else {
+        return Ok(FieldColorValue::Transparent);
+    };
+    if color_obj.is_null()? {
+        return Ok(FieldColorValue::Transparent);
+    }
+    if !color_obj.is_array()? {
+        return Ok(FieldColorValue::Other);
+    }
+    let len = color_obj.len()?;
+    if len == 0 {
+        return Ok(FieldColorValue::Transparent);
+    }
+    if len != 1 && len != 3 {
+        return Ok(FieldColorValue::Other);
+    }
+    let mut vals = Vec::with_capacity(len);
+    for i in 0..len {
+        let Some(item) = color_obj.get_array(i as i32)? else {
+            return Ok(FieldColorValue::Other);
+        };
+        let Ok(v) = item.as_float() else {
+            return Ok(FieldColorValue::Other);
+        };
+        if !v.is_finite() {
+            return Ok(FieldColorValue::Other);
+        }
+        vals.push(v);
+    }
+    Ok(match vals.as_slice() {
+        [g] => {
+            let b = float_to_u8(*g);
+            FieldColorValue::Rgb(Rgb { r: b, g: b, b })
+        }
+        [r, g, b] => FieldColorValue::Rgb(Rgb {
+            r: float_to_u8(*r),
+            g: float_to_u8(*g),
+            b: float_to_u8(*b),
+        }),
+        _ => FieldColorValue::Other,
+    })
+}
+
+fn read_widget_border(
+    widget_obj: &PdfObject,
+) -> Result<(Option<f32>, Option<FieldBorderStyle>), EngineError> {
+    if let Some(bs) = widget_obj.get_dict("BS")?
+        && !bs.is_null()?
+    {
+        if !bs.is_dict()? {
+            return Ok((None, None));
+        }
+        let width = match bs.get_dict("W")? {
+            None => Some(1.0),
+            Some(obj) if obj.is_null()? => Some(1.0),
+            Some(obj) => obj.as_float().ok().filter(|w| {
+                w.is_finite() && (MIN_FIELD_BORDER_WIDTH_PT..=MAX_FIELD_BORDER_WIDTH_PT).contains(w)
+            }),
+        };
+        let style = match bs.get_dict("S")? {
+            None => Some(FieldBorderStyle::Solid),
+            Some(obj) if obj.is_null()? => Some(FieldBorderStyle::Solid),
+            Some(obj) if obj.is_name()? => match obj.as_name()?.as_slice() {
+                b"S" => Some(FieldBorderStyle::Solid),
+                b"D" => Some(FieldBorderStyle::Dashed),
+                b"B" => Some(FieldBorderStyle::Beveled),
+                b"I" => Some(FieldBorderStyle::Inset),
+                b"U" => Some(FieldBorderStyle::Underline),
+                _ => None,
+            },
+            Some(_) => None,
+        };
+        return Ok((width, style));
+    }
+
+    if let Some(border) = widget_obj.get_dict("Border")?
+        && !border.is_null()?
+    {
+        if !border.is_array()? || border.len()? < 3 {
+            return Ok((None, None));
+        }
+        let width = border
+            .get_array(2)?
+            .and_then(|v| v.as_float().ok())
+            .filter(|w| {
+                w.is_finite() && (MIN_FIELD_BORDER_WIDTH_PT..=MAX_FIELD_BORDER_WIDTH_PT).contains(w)
+            });
+        let style = if border.len()? >= 4
+            && border
+                .get_array(3)?
+                .is_some_and(|d| d.is_array().unwrap_or(false) && d.len().unwrap_or(0) > 0)
+        {
+            Some(FieldBorderStyle::Dashed)
+        } else {
+            Some(FieldBorderStyle::Solid)
+        };
+        return Ok((width, style));
+    }
+
+    Ok((Some(1.0), Some(FieldBorderStyle::Solid)))
+}
+
+fn read_effective_da_string(
+    doc: &mupdf::pdf::PdfDocument,
+    widget_obj: &PdfObject,
+) -> Result<Option<String>, EngineError> {
+    if let Some(da) = read_inheritable_string(widget_obj, "DA")? {
+        return Ok(Some(da));
+    }
+    if let Some(acroform) = doc.catalog()?.get_dict("AcroForm")?
+        && acroform.is_dict()?
+        && let Some(da) = acroform.get_dict("DA")?
+        && da.is_string()?
+    {
+        return Ok(Some(da.as_string()?));
+    }
+    Ok(None)
+}
+
+fn read_inheritable_string(obj: &PdfObject, key: &str) -> Result<Option<String>, EngineError> {
+    let mut visited = HashSet::new();
+    let mut node = obj.try_clone()?;
+    for _ in 0..MAX_FIELD_DEPTH {
+        if node.is_indirect()? && !visited.insert(node.as_indirect()?) {
+            return Err(EngineError::TooComplex);
+        }
+        if let Some(val) = node.get_dict(key)?
+            && !val.is_null()?
+        {
+            return Ok(if val.is_string()? {
+                Some(val.as_string()?)
+            } else {
+                None
+            });
+        }
+        match node.get_dict("Parent")? {
+            Some(parent) if parent.is_dict()? => node = parent,
+            _ => break,
+        }
+    }
+    Ok(None)
+}
+
+fn read_inheritable_name_or_string(
+    obj: &PdfObject,
+    key: &str,
+) -> Result<Option<String>, EngineError> {
+    let mut visited = HashSet::new();
+    let mut node = obj.try_clone()?;
+    for _ in 0..MAX_FIELD_DEPTH {
+        if node.is_indirect()? && !visited.insert(node.as_indirect()?) {
+            return Err(EngineError::TooComplex);
+        }
+        if let Some(val) = node.get_dict(key)?
+            && !val.is_null()?
+        {
+            let text = if val.is_name()? {
+                Some(String::from_utf8_lossy(&val.as_name()?).into_owned())
+            } else if val.is_string()? {
+                Some(val.as_string()?)
+            } else {
+                None
+            };
+            return Ok(text
+                .map(|s| clean_field_text(&s, MAX_FIELD_NAME_BYTES as usize, false).0)
+                .filter(|s| !s.is_empty()));
+        }
+        match node.get_dict("Parent")? {
+            Some(parent) if parent.is_dict()? => node = parent,
+            _ => break,
+        }
+    }
+    Ok(None)
+}
+
+fn read_inheritable_max_len(obj: &PdfObject) -> Result<FieldMaxLenValue, EngineError> {
+    let mut visited = HashSet::new();
+    let mut node = obj.try_clone()?;
+    for _ in 0..MAX_FIELD_DEPTH {
+        if node.is_indirect()? && !visited.insert(node.as_indirect()?) {
+            return Err(EngineError::TooComplex);
+        }
+        if let Some(val) = node.get_dict("MaxLen")?
+            && !val.is_null()?
+        {
+            return Ok(match val.as_int() {
+                Ok(n) if n >= 1 && (n as u32) <= MAX_FIELD_MAX_LEN => {
+                    FieldMaxLenValue::Limit(n as u32)
+                }
+                _ => FieldMaxLenValue::Other,
+            });
+        }
+        match node.get_dict("Parent")? {
+            Some(parent) if parent.is_dict()? => node = parent,
+            _ => break,
+        }
+    }
+    Ok(FieldMaxLenValue::Unlimited)
+}
+
+fn read_inheritable_align(obj: &PdfObject) -> Result<Option<TextAlign>, EngineError> {
+    let mut visited = HashSet::new();
+    let mut node = obj.try_clone()?;
+    for _ in 0..MAX_FIELD_DEPTH {
+        if node.is_indirect()? && !visited.insert(node.as_indirect()?) {
+            return Err(EngineError::TooComplex);
+        }
+        if let Some(val) = node.get_dict("Q")?
+            && !val.is_null()?
+        {
+            return Ok(match val.as_int() {
+                Ok(0) => Some(TextAlign::Left),
+                Ok(1) => Some(TextAlign::Center),
+                Ok(2) => Some(TextAlign::Right),
+                _ => None,
+            });
+        }
+        match node.get_dict("Parent")? {
+            Some(parent) if parent.is_dict()? => node = parent,
+            _ => break,
+        }
+    }
+    Ok(Some(TextAlign::Left))
+}
+
+#[derive(Debug)]
+enum DaOperand {
+    Name(String),
+    Number(f32),
+}
+
+/// Parses a PDF `/DA` string for standard font (`Helv`/`TiRo`/`Cour`), font size (`0` or
+/// `4..=144`), and text color (Gray or RGB). Any unrecognized font, out-of-range size, or
+/// CMYK/other color produces `None` / `FieldTextColorValue::Other`.
+fn parse_da_properties(da: &str) -> (Option<FieldFont>, Option<f32>, FieldTextColorValue) {
+    if da.len() > MAX_TEXT_BYTES as usize {
+        return (None, None, FieldTextColorValue::Other);
+    }
+    let bytes = da.as_bytes();
+    let mut pos = 0usize;
+    let mut stack: Vec<DaOperand> = Vec::new();
+    let mut font: Option<FieldFont> = None;
+    let mut font_size: Option<f32> = None;
+    let mut text_color = FieldTextColorValue::Other;
+
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        if b.is_ascii_whitespace() {
+            pos += 1;
+            continue;
+        }
+        if b == b'%' {
+            while pos < bytes.len() && bytes[pos] != b'\n' && bytes[pos] != b'\r' {
+                pos += 1;
+            }
+            continue;
+        }
+        if b == b'/' {
+            pos += 1;
+            let start = pos;
+            while pos < bytes.len()
+                && !bytes[pos].is_ascii_whitespace()
+                && !matches!(
+                    bytes[pos],
+                    b'/' | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'%'
+                )
+            {
+                pos += 1;
+            }
+            let name = String::from_utf8_lossy(&bytes[start..pos]).into_owned();
+            if stack.len() < 16 {
+                stack.push(DaOperand::Name(name));
+            }
+            continue;
+        }
+        if matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}') {
+            // Skip delimiter token cleanly without panicking.
+            pos += 1;
+            stack.clear();
+            continue;
+        }
+        let start = pos;
+        while pos < bytes.len()
+            && !bytes[pos].is_ascii_whitespace()
+            && !matches!(
+                bytes[pos],
+                b'/' | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'%'
+            )
+        {
+            pos += 1;
+        }
+        let token = &da[start..pos];
+        if let Ok(num) = token.parse::<f32>()
+            && num.is_finite()
+        {
+            if stack.len() < 16 {
+                stack.push(DaOperand::Number(num));
+            }
+            continue;
+        }
+
+        // Operator token.
+        match token {
+            "Tf" => {
+                if let [.., DaOperand::Name(name), DaOperand::Number(size)] = stack.as_slice() {
+                    font = match name.as_str() {
+                        "Helv" | "Helvetica" => Some(FieldFont::Helvetica),
+                        "TiRo" | "Times-Roman" => Some(FieldFont::Times),
+                        "Cour" | "Courier" => Some(FieldFont::Courier),
+                        _ => None,
+                    };
+                    font_size = if *size == 0.0
+                        || (MIN_FIELD_FONT_SIZE_PT..=MAX_FIELD_FONT_SIZE_PT).contains(size)
+                    {
+                        Some(*size)
+                    } else {
+                        None
+                    };
+                } else {
+                    font = None;
+                    font_size = None;
+                }
+            }
+            "g" | "G" => {
+                if let [.., DaOperand::Number(g)] = stack.as_slice() {
+                    let c = float_to_u8(*g);
+                    text_color = FieldTextColorValue::Rgb(Rgb { r: c, g: c, b: c });
+                } else {
+                    text_color = FieldTextColorValue::Other;
+                }
+            }
+            "rg" | "RG" => {
+                if let [
+                    ..,
+                    DaOperand::Number(r),
+                    DaOperand::Number(g),
+                    DaOperand::Number(b),
+                ] = stack.as_slice()
+                {
+                    text_color = FieldTextColorValue::Rgb(Rgb {
+                        r: float_to_u8(*r),
+                        g: float_to_u8(*g),
+                        b: float_to_u8(*b),
+                    });
+                } else {
+                    text_color = FieldTextColorValue::Other;
+                }
+            }
+            "k" | "K" | "sc" | "SC" | "scn" | "SCN" | "cs" | "CS" => {
+                text_color = FieldTextColorValue::Other;
+            }
+            _ => {}
+        }
+        stack.clear();
+    }
+
+    (font, font_size, text_color)
 }
