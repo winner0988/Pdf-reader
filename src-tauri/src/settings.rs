@@ -46,6 +46,10 @@ struct Stored {
     /// Added with annotation replies (B5-08, ADR 0035): empty string in older files.
     #[serde(default)]
     author_name: String,
+    /// Added with remembering the last signing certificate (B9-04, ADR 0020): SHA-256 of the
+    /// certificate DER in 64 lowercase hexadecimal digits, or `None`. Never sent to the frontend.
+    #[serde(default)]
+    last_signing_certificate: Option<String>,
 }
 
 fn deserialize_language<'de, D>(deserializer: D) -> Result<LanguagePreference, D::Error>
@@ -68,11 +72,25 @@ fn default_speech_rate() -> f64 {
     Settings::default().speech_rate
 }
 
+/// Whether `value` is a SHA-256 certificate fingerprint: 64 lowercase hexadecimal digits.
+pub fn is_certificate_fingerprint(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[derive(Clone)]
+struct SettingsState {
+    settings: Settings,
+    last_signing_certificate: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct SettingsStore {
     /// `settings.json`, or `None` when there is no data folder: then nothing is kept between runs.
     file: Option<PathBuf>,
-    current: Arc<Mutex<Settings>>,
+    current: Arc<Mutex<SettingsState>>,
 }
 
 impl SettingsStore {
@@ -80,36 +98,47 @@ impl SettingsStore {
     /// missing file, or one the app did not write, gives the defaults; the next change
     /// overwrites it.
     pub fn load(file: Option<PathBuf>) -> Self {
-        let current = file
+        let state = file
             .as_deref()
             .and_then(|file| local_data::read(file, MAX_FILE_BYTES))
             .and_then(|json| serde_json::from_slice::<Stored>(&json).ok())
             .filter(|stored| stored.version == VERSION)
-            .map_or_else(Settings::default, |stored| Settings {
-                theme: stored.theme,
-                language: stored.language,
-                record_recent_files: stored.record_recent_files,
-                ocr_auto: stored.ocr_auto,
-                // Only what could be a language's code is taken from a file.
-                ocr_language: stored.ocr_language.filter(|code| is_language_name(code)),
-                text_index: stored.text_index,
-                speech_voice_id: stored
-                    .speech_voice_id
-                    .filter(|id| check_speech_voice_id(id).is_ok()),
-                speech_rate: if check_speech_rate(stored.speech_rate).is_ok() {
-                    stored.speech_rate
-                } else {
-                    default_speech_rate()
+            .map_or_else(
+                || SettingsState {
+                    settings: Settings::default(),
+                    last_signing_certificate: None,
                 },
-                author_name: if check_author_name(&stored.author_name).is_ok() {
-                    stored.author_name.trim().to_owned()
-                } else {
-                    String::new()
+                |stored| SettingsState {
+                    settings: Settings {
+                        theme: stored.theme,
+                        language: stored.language,
+                        record_recent_files: stored.record_recent_files,
+                        ocr_auto: stored.ocr_auto,
+                        // Only what could be a language's code is taken from a file.
+                        ocr_language: stored.ocr_language.filter(|code| is_language_name(code)),
+                        text_index: stored.text_index,
+                        speech_voice_id: stored
+                            .speech_voice_id
+                            .filter(|id| check_speech_voice_id(id).is_ok()),
+                        speech_rate: if check_speech_rate(stored.speech_rate).is_ok() {
+                            stored.speech_rate
+                        } else {
+                            default_speech_rate()
+                        },
+                        author_name: if check_author_name(&stored.author_name).is_ok() {
+                            stored.author_name.trim().to_owned()
+                        } else {
+                            String::new()
+                        },
+                    },
+                    last_signing_certificate: stored
+                        .last_signing_certificate
+                        .filter(|fingerprint| is_certificate_fingerprint(fingerprint)),
                 },
-            });
+            );
         Self {
             file,
-            current: Arc::new(Mutex::new(current)),
+            current: Arc::new(Mutex::new(state)),
         }
     }
 
@@ -117,6 +146,17 @@ impl SettingsStore {
         self.current
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .settings
+            .clone()
+    }
+
+    /// The SHA-256 fingerprint (64 lowercase hex digits) of the store certificate used last, if
+    /// remembered (B9-04, ADR 0020).
+    pub fn last_signing_certificate(&self) -> Option<String> {
+        self.current
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last_signing_certificate
             .clone()
     }
 
@@ -124,25 +164,47 @@ impl SettingsStore {
     /// says they will not survive a restart.
     pub fn set(&self, mut settings: Settings) -> io::Result<()> {
         settings.author_name = settings.author_name.trim().to_owned();
-        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = settings.clone();
-        let Some(file) = &self.file else {
-            return Ok(());
-        };
-        let stored = Stored {
-            version: VERSION,
-            theme: settings.theme,
-            language: settings.language,
-            record_recent_files: settings.record_recent_files,
-            ocr_auto: settings.ocr_auto,
-            ocr_language: settings.ocr_language,
-            text_index: settings.text_index,
-            speech_voice_id: settings.speech_voice_id,
-            speech_rate: settings.speech_rate,
-            author_name: settings.author_name,
-        };
-        let json = serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?;
-        local_data::write(file, &json)
+        let mut state = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        state.settings = settings;
+        write_stored(self.file.as_deref(), &state)
     }
+
+    /// Updates or forgets the remembered store certificate fingerprint (B9-04, ADR 0020),
+    /// keeping all user preferences intact.
+    pub fn set_last_signing_certificate(&self, fingerprint: Option<String>) -> io::Result<()> {
+        if let Some(fp) = &fingerprint
+            && !is_certificate_fingerprint(fp)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid certificate fingerprint",
+            ));
+        }
+        let mut state = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        state.last_signing_certificate = fingerprint;
+        write_stored(self.file.as_deref(), &state)
+    }
+}
+
+fn write_stored(file: Option<&std::path::Path>, state: &SettingsState) -> io::Result<()> {
+    let Some(file) = file else {
+        return Ok(());
+    };
+    let stored = Stored {
+        version: VERSION,
+        theme: state.settings.theme,
+        language: state.settings.language,
+        record_recent_files: state.settings.record_recent_files,
+        ocr_auto: state.settings.ocr_auto,
+        ocr_language: state.settings.ocr_language.clone(),
+        text_index: state.settings.text_index,
+        speech_voice_id: state.settings.speech_voice_id.clone(),
+        speech_rate: state.settings.speech_rate,
+        author_name: state.settings.author_name.clone(),
+        last_signing_certificate: state.last_signing_certificate.clone(),
+    };
+    let json = serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?;
+    local_data::write(file, &json)
 }
 
 #[cfg(test)]
@@ -398,6 +460,99 @@ mod tests {
                 SettingsStore::load(Some(file.clone())).get().author_name,
                 ""
             );
+        }
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn last_signing_certificate_round_trips_rejects_invalid_and_keeps_only_fingerprint() {
+        let dir = folder("last-signing-cert");
+        let file = dir.join(FILE_NAME);
+        let store = SettingsStore::load(Some(file.clone()));
+        assert_eq!(store.last_signing_certificate(), None);
+
+        let fp = "0123456789abcdef".repeat(4);
+        store
+            .set_last_signing_certificate(Some(fp.clone()))
+            .unwrap();
+        assert_eq!(
+            store.last_signing_certificate().as_deref(),
+            Some(fp.as_str())
+        );
+
+        // Replacing user settings preserves the remembered certificate fingerprint.
+        store
+            .set(Settings {
+                theme: ThemePreference::Dark,
+                author_name: "Alice".to_owned(),
+                ..Default::default()
+            })
+            .unwrap();
+        let reloaded = SettingsStore::load(Some(file.clone()));
+        assert_eq!(reloaded.get().theme, ThemePreference::Dark);
+        assert_eq!(reloaded.get().author_name, "Alice");
+        assert_eq!(
+            reloaded.last_signing_certificate().as_deref(),
+            Some(fp.as_str())
+        );
+
+        // On disk, only the fingerprint field is stored; no subject, issuer, or expiry.
+        let raw: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let obj = raw.as_object().unwrap();
+        assert_eq!(
+            obj.get("lastSigningCertificate").and_then(|v| v.as_str()),
+            Some(fp.as_str())
+        );
+        assert!(!obj.contains_key("subject"));
+        assert!(!obj.contains_key("issuer"));
+        assert!(!obj.contains_key("expires"));
+
+        // Invalid fingerprints passed to set_last_signing_certificate are rejected.
+        for bad in [
+            "",
+            "0123",
+            &"0123456789ABCDEF".repeat(4),
+            &format!("{}g", "a".repeat(63)),
+        ] {
+            assert!(
+                store
+                    .set_last_signing_certificate(Some(bad.to_owned()))
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            store.last_signing_certificate().as_deref(),
+            Some(fp.as_str())
+        );
+
+        // Forgetting clears the fingerprint and keeps other settings.
+        store.set_last_signing_certificate(None).unwrap();
+        let forgotten = SettingsStore::load(Some(file.clone()));
+        assert_eq!(forgotten.last_signing_certificate(), None);
+        assert_eq!(forgotten.get().theme, ThemePreference::Dark);
+
+        // Invalid fingerprints on disk fall back to None while valid settings are still read.
+        for bad in [
+            String::new(),
+            "a".repeat(63),
+            "a".repeat(65),
+            "A".repeat(64),
+            format!("{}z", "0".repeat(63)),
+        ] {
+            let json = serde_json::json!({
+                "version": 1,
+                "theme": "light",
+                "recordRecentFiles": false,
+                "authorName": "Bob",
+                "lastSigningCertificate": bad,
+            });
+            fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+            let loaded = SettingsStore::load(Some(file.clone()));
+            assert_eq!(loaded.last_signing_certificate(), None, "bad={bad}");
+            assert_eq!(loaded.get().theme, ThemePreference::Light);
+            assert!(!loaded.get().record_recent_files);
+            assert_eq!(loaded.get().author_name, "Bob");
         }
 
         let _ = fs::remove_dir_all(dir);

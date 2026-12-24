@@ -13,6 +13,7 @@ use std::marker::PhantomData;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
+use ipc_contract::form_data::FormDataFormat;
 use ipc_contract::types::{CreateKind, ErrorCode, IpcError};
 use tauri::{Manager, WebviewWindow};
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
@@ -51,6 +52,8 @@ enum Kind {
     SaveAnnotationSummary { file_name: String, markdown: bool },
     /// Where to save exported annotations as XFDF (#446), suggesting `file_name`.
     SaveXfdf { file_name: String },
+    /// Where to save exported form data as FDF/XFDF/XML/CSV (B9-05, #905, ADR 0042).
+    SaveFormData { file_name: String },
     /// One XFDF file whose annotations are imported into the document (#447).
     OpenXfdf,
     /// Where to save exported text comparison (B3-24, E9), suggesting `file_name`.
@@ -164,6 +167,28 @@ pub async fn save_xfdf_file(
     Ok(run(window, Kind::SaveXfdf { file_name })
         .await?
         .and_then(|mut paths| paths.pop()))
+}
+
+/// Asks where to save exported form data (FDF, XFDF, XML, or CSV, B9-05, #905, ADR 0042),
+/// suggesting `file_name` (`<stem>.fdf`). Returns both the chosen path and resolved format.
+pub async fn save_form_data_file(
+    window: &WebviewWindow,
+    file_name: String,
+) -> Result<Option<(PathBuf, FormDataFormat)>, IpcError> {
+    let owner = window.hwnd().map_err(|_| failed())?.0 as isize;
+    let strings = *window.app_handle().state::<&'static Strings>();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("file dialog".to_owned())
+        .spawn(move || {
+            let _ = sender.send(show_save_form_data(
+                HWND(owner as *mut _),
+                file_name,
+                strings,
+            ));
+        })
+        .map_err(|_| failed())?;
+    receiver.await.map_err(|_| failed())?.map_err(|_| failed())
 }
 
 /// Asks for one XFDF file to import annotations from (#447). `None` if the user cancelled.
@@ -465,6 +490,7 @@ fn options(kind: &Kind, defaults: FILEOPENDIALOGOPTIONS) -> FILEOPENDIALOGOPTION
         | Kind::SaveMarkdown { .. }
         | Kind::SaveAnnotationSummary { .. }
         | Kind::SaveXfdf { .. }
+        | Kind::SaveFormData { .. }
         | Kind::SaveCompareText { .. }
         | Kind::SavePdf { .. }
         | Kind::SaveDocx { .. }
@@ -521,6 +547,30 @@ fn show(owner: HWND, kind: Kind, strings: &Strings) -> windows::core::Result<Opt
     Ok(Some(paths))
 }
 
+/// Shows the save dialog for exporting form data and resolves the selected format from the file
+/// extension or chosen file-type filter (1 = FDF, 2 = XFDF, 3 = XML, 4 = CSV).
+fn show_save_form_data(
+    owner: HWND,
+    file_name: String,
+    strings: &Strings,
+) -> windows::core::Result<Option<(PathBuf, FormDataFormat)>> {
+    let _com = Com::init()?;
+    let kind = Kind::SaveFormData { file_name };
+    let dialog = new_dialog(&kind)?;
+    configure(&dialog, &kind, strings)?;
+    // SAFETY: `owner` is the app window's handle; `dialog` is a live COM object of this thread.
+    match unsafe { dialog.Show(Some(owner)) } {
+        Ok(()) => {}
+        Err(error) if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    // SAFETY: after a successful `Show`, `GetResult` and `GetFileTypeIndex` query the live dialog.
+    let path = path_of(&unsafe { dialog.GetResult()? })?;
+    let filter_index = unsafe { dialog.GetFileTypeIndex() }.unwrap_or(1);
+    let format = FormDataFormat::from_path_or_filter(&path, filter_index);
+    Ok(Some((path, format)))
+}
+
 fn path_of(item: &IShellItem) -> windows::core::Result<PathBuf> {
     // SAFETY: the display name is a NUL-terminated string the item allocated with the COM
     // allocator; it is read once and freed once with `CoTaskMemFree`.
@@ -540,6 +590,7 @@ fn new_dialog(kind: &Kind) -> windows::core::Result<IFileDialog> {
             | Kind::SaveMarkdown { .. }
             | Kind::SaveAnnotationSummary { .. }
             | Kind::SaveXfdf { .. }
+            | Kind::SaveFormData { .. }
             | Kind::SaveCompareText { .. }
             | Kind::SavePdf { .. }
             | Kind::SaveDocx { .. }
@@ -635,6 +686,15 @@ fn configure(dialog: &IFileDialog, kind: &Kind, strings: &Strings) -> windows::c
         Kind::SaveXfdf { .. } => (
             strings.export_xfdf_dialog_title,
             one(strings.xfdf_filter_name, "*.xfdf"),
+        ),
+        Kind::SaveFormData { .. } => (
+            strings.export_form_data_dialog_title,
+            vec![
+                (strings.fdf_filter_name, "*.fdf".to_owned()),
+                (strings.xfdf_filter_name, "*.xfdf".to_owned()),
+                (strings.xml_filter_name, "*.xml".to_owned()),
+                (strings.csv_filter_name, "*.csv".to_owned()),
+            ],
         ),
         Kind::OpenXfdf => (
             strings.import_xfdf_dialog_title,
@@ -776,6 +836,7 @@ fn configure(dialog: &IFileDialog, kind: &Kind, strings: &Strings) -> windows::c
         | Kind::SaveMarkdown { file_name }
         | Kind::SaveAnnotationSummary { file_name, .. }
         | Kind::SaveXfdf { file_name }
+        | Kind::SaveFormData { file_name }
         | Kind::SaveCompareText { file_name, .. }
         | Kind::SavePdf { file_name }
         | Kind::SaveDocx { file_name }
@@ -797,6 +858,7 @@ fn configure(dialog: &IFileDialog, kind: &Kind, strings: &Strings) -> windows::c
                 Kind::SaveMarkdown { .. } => "md",
                 Kind::SaveDocx { .. } => "docx",
                 Kind::SaveXfdf { .. } => "xfdf",
+                Kind::SaveFormData { .. } => "fdf",
                 Kind::SaveAnnotationSummary { markdown: true, .. }
                 | Kind::SaveCompareText { markdown: true, .. } => "md",
                 Kind::SaveAnnotationSummary {
@@ -908,6 +970,15 @@ mod tests {
         });
         assert!(
             xfdf(FOS_DONTADDTORECENT) && xfdf(FOS_OVERWRITEPROMPT) && xfdf(FOS_FORCEFILESYSTEM)
+        );
+
+        let form_data = options_of(Kind::SaveFormData {
+            file_name: "表單.fdf".to_owned(),
+        });
+        assert!(
+            form_data(FOS_DONTADDTORECENT)
+                && form_data(FOS_OVERWRITEPROMPT)
+                && form_data(FOS_FORCEFILESYSTEM)
         );
 
         let compare = options_of(Kind::SaveCompareText {

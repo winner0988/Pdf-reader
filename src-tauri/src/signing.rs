@@ -33,6 +33,7 @@ use ipc_contract::types::{
     SignaturePlace,
 };
 use ipc_contract::worker::{NewSignature, SigningTime, VisibleSignature};
+use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{
     ERROR_CANCELLED, FILETIME, GetLastError, NTE_USER_CANCELLED, SCARD_E_CANCELLED,
     SCARD_E_NO_READERS_AVAILABLE, SCARD_E_NO_SMARTCARD, SCARD_E_READER_UNAVAILABLE,
@@ -651,13 +652,51 @@ pub struct ListedCertificate {
     pub issuer: String,
     pub expires: CertificateDate,
     pub problem: Option<CertificateProblem>,
+    pub last_used: bool,
+}
+
+/// The SHA-256 fingerprint of a certificate's DER bytes, as 64 lowercase hexadecimal digits.
+pub fn certificate_fingerprint(encoded: &[u8]) -> String {
+    use std::fmt::Write;
+    let digest = Sha256::digest(encoded);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Marks at most one certificate in `certificates` whose DER SHA-256 matches `last_fingerprint`
+/// as `last_used = true` (B9-04, ADR 0020).
+pub fn mark_last_used(certificates: &mut [ListedCertificate], last_fingerprint: Option<&str>) {
+    let mut matched = false;
+    for certificate in certificates {
+        let is_match = !matched
+            && last_fingerprint
+                .is_some_and(|fp| certificate_fingerprint(&certificate.encoded) == fp);
+        certificate.last_used = is_match;
+        matched |= is_match;
+    }
+}
+
+/// Records `store_fingerprint` in `settings` only when signing with a store certificate
+/// succeeded (new worker verified valid and destination replaced). Cancelled, failed, or `.pfx`
+/// file signings never write or alter the remembered fingerprint (B9-04, ADR 0020).
+pub fn remember_signed_certificate(
+    settings: &crate::settings::SettingsStore,
+    store_fingerprint: Option<String>,
+    succeeded: bool,
+) {
+    if succeeded && let Some(fingerprint) = store_fingerprint {
+        let _ = settings.set_last_signing_certificate(Some(fingerprint));
+    }
 }
 
 /// The certificates of the current user's Personal store that have a private key: in the
 /// user's key store, or on a smart card Windows knows of (Windows puts a card's certificates
 /// there while it is in). Those that can sign come first; at most `MAX_STORE_CERTIFICATES`.
 /// Only the store is read: no key is opened, no card is touched, and nothing is asked.
-pub fn store_certificates() -> Vec<ListedCertificate> {
+pub fn store_certificates(last_fingerprint: Option<&str>) -> Vec<ListedCertificate> {
     let Some(store) = personal_store() else {
         return Vec::new();
     };
@@ -676,6 +715,7 @@ pub fn store_certificates() -> Vec<ListedCertificate> {
     }
     found.sort_by_key(|certificate| certificate.problem.is_some());
     found.truncate(MAX_STORE_CERTIFICATES);
+    mark_last_used(&mut found, last_fingerprint);
     found
 }
 
@@ -696,6 +736,7 @@ fn listed(context: *const CERT_CONTEXT) -> ListedCertificate {
         issuer: display_name(context, CERT_NAME_ISSUER_FLAG),
         expires: date_of(&not_after),
         problem: problem_of(info),
+        last_used: false,
     }
 }
 
@@ -1433,7 +1474,8 @@ mod tests {
             let encryption_only = InStore::put("encryption-only.pfx", cng);
             put_in.extend([&signing, &expired, &encryption_only].map(|it| it.encoded.clone()));
 
-            let listed = store_certificates();
+            let fp = certificate_fingerprint(&signing.encoded);
+            let listed = store_certificates(Some(&fp));
             let problem = |wanted: &InStore| {
                 listed
                     .iter()
@@ -1445,6 +1487,25 @@ mod tests {
             assert_eq!(
                 problem(&encryption_only),
                 Some(Some(CertificateProblem::NotForSigning))
+            );
+            assert!(
+                listed
+                    .iter()
+                    .find(|c| c.encoded == signing.encoded)
+                    .unwrap()
+                    .last_used
+            );
+            assert!(
+                !listed
+                    .iter()
+                    .find(|c| c.encoded == expired.encoded)
+                    .unwrap()
+                    .last_used
+            );
+            assert!(
+                !store_certificates(None)
+                    .iter()
+                    .any(|certificate| certificate.last_used)
             );
             // Those that can sign come first.
             let first_problem = listed
@@ -1500,7 +1561,7 @@ mod tests {
         // a file named after the identifier of their key (they share one) once they have left
         // it: that file alone is not compared.
         assert!(
-            !store_certificates()
+            !store_certificates(None)
                 .iter()
                 .any(|certificate| put_in.contains(&certificate.encoded)),
             "no certificate put in is listed any more"
@@ -1634,6 +1695,76 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(build_err.code, ErrorCode::SignatureImageUnavailable);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remember_certificate_only_on_store_success_and_clear_on_forget() {
+        let dir = std::env::temp_dir().join(format!("test-remember-cert-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let settings =
+            crate::settings::SettingsStore::load(Some(dir.join(crate::settings::FILE_NAME)));
+
+        let cert_a = b"certificate-der-a".to_vec();
+        let cert_b = b"certificate-der-b".to_vec();
+        let fp_a = certificate_fingerprint(&cert_a);
+        let fp_b = certificate_fingerprint(&cert_b);
+        assert_eq!(fp_a.len(), 64);
+        assert!(crate::settings::is_certificate_fingerprint(&fp_a));
+        assert_ne!(fp_a, fp_b);
+
+        // Cancelled or failed store signing does not write anything.
+        remember_signed_certificate(&settings, Some(fp_a.clone()), false);
+        assert_eq!(settings.last_signing_certificate(), None);
+
+        // Certificate file signing does not write anything.
+        remember_signed_certificate(&settings, None, true);
+        assert_eq!(settings.last_signing_certificate(), None);
+
+        // Successful store signing remembers the fingerprint.
+        remember_signed_certificate(&settings, Some(fp_a.clone()), true);
+        assert_eq!(
+            settings.last_signing_certificate().as_deref(),
+            Some(fp_a.as_str())
+        );
+
+        // Cancelled/failed store signing or certificate file signing does not alter the kept value.
+        remember_signed_certificate(&settings, Some(fp_b.clone()), false);
+        assert_eq!(
+            settings.last_signing_certificate().as_deref(),
+            Some(fp_a.as_str())
+        );
+        remember_signed_certificate(&settings, None, true);
+        assert_eq!(
+            settings.last_signing_certificate().as_deref(),
+            Some(fp_a.as_str())
+        );
+
+        // Marking listed certificates sets `last_used` on at most the matching entry.
+        let sample = |encoded: Vec<u8>| ListedCertificate {
+            encoded,
+            subject: "Signer".to_owned(),
+            issuer: "Issuer".to_owned(),
+            expires: CertificateDate {
+                year: 2036,
+                month: 1,
+                day: 1,
+            },
+            problem: None,
+            last_used: false,
+        };
+        let mut list = vec![sample(cert_a.clone()), sample(cert_b), sample(cert_a)];
+        mark_last_used(&mut list, settings.last_signing_certificate().as_deref());
+        assert!(list[0].last_used);
+        assert!(!list[1].last_used);
+        assert!(!list[2].last_used);
+
+        // After forgetting, no certificate is marked.
+        settings.set_last_signing_certificate(None).unwrap();
+        assert_eq!(settings.last_signing_certificate(), None);
+        mark_last_used(&mut list, settings.last_signing_certificate().as_deref());
+        assert!(list.iter().all(|c| !c.last_used));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

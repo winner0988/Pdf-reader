@@ -26,6 +26,7 @@ import {
   CORNERS,
   dateOf,
   DEFAULT_FORM,
+  defaultCertificate,
   failure,
   reasonFits,
   REFUSALS,
@@ -199,7 +200,7 @@ export function SignDialog({ open, onOpenChange, doc, page, api, signaturesApi }
   const certificates = listed.kind === "listed" ? listed.certificates : [];
   const signers = usable(certificates);
   const from: Source = source ?? (listed.kind === "listed" && signers.length === 0 ? "file" : "store");
-  const chosen = signers.find((listedOne) => listedOne.certificate === certificate) ?? signers[0] ?? null;
+  const chosen = signers.find((listedOne) => listedOne.certificate === certificate) ?? defaultCertificate(signers);
   let key: SigningKey | null = null;
   if (from === "store" && chosen !== null) key = { kind: "store", certificate: chosen.certificate };
   if (from === "file" && file !== null && password !== "") key = { kind: "file", file: file.file, password };
@@ -239,6 +240,7 @@ export function SignDialog({ open, onOpenChange, doc, page, api, signaturesApi }
   const refresh = () => {
     setError(null);
     setSource("store");
+    setCertificate(null);
     setListed({ kind: "listing" });
     setLists((count) => count + 1);
   };
@@ -376,9 +378,16 @@ export function SignDialog({ open, onOpenChange, doc, page, api, signaturesApi }
                                   onChange={() => setCertificate(listedOne.certificate)}
                                 />
                                 <span className="grid min-w-0">
-                                  <label htmlFor={input} className="truncate">
-                                    {listedOne.subject}
-                                  </label>
+                                  <span className="flex flex-wrap items-center gap-1.5">
+                                    <label htmlFor={input} className="truncate">
+                                      {listedOne.subject}
+                                    </label>
+                                    {listedOne.lastUsed && (
+                                      <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                                        {t.lastUsed}
+                                      </span>
+                                    )}
+                                  </span>
                                   <span id={detail} className="text-muted-foreground">
                                     {t.certificateDetail(listedOne.issuer, dateOf(listedOne.expires))}
                                     {listedOne.problem && t.problemWithParentheses(t.problems[listedOne.problem])}

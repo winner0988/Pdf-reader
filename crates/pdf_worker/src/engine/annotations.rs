@@ -19,17 +19,17 @@ use ipc_contract::types::{
     AnnotationId, AnnotationKind, AnnotationReply, AnnotationSummary, AnnotationSummaryItem,
     AnnotationSummaryKind, HighlightColor, HighlightMark, InkColor, InkWidth, LineEnds,
     PageAnnotation, PageText as TextLayer, PdfDate, Point, Quad, Rect, Shape, StampName,
-    TextMarkKind,
+    SymbolKind, TextMarkKind,
 };
 use ipc_contract::validate::{
-    annotation_summary_item_bytes, check_note_text, check_stored_author_name,
+    annotation_summary_item_bytes, check_annotation_rect, check_note_text, check_stored_author_name,
 };
-use mupdf::Error;
 use mupdf::color::AnnotationColor;
 use mupdf::pdf::{
     AnnotationBorderEffect, AnnotationBorderStyle, LineEndingStyle, PdfAnnotation,
     PdfAnnotationType, PdfPage,
 };
+use mupdf::{Buffer, Error};
 
 use super::{EngineError, PdfDocument};
 
@@ -106,6 +106,186 @@ pub(super) fn parse_stamp_name(name: &str) -> Option<StampName> {
         "TopSecret" => Some(StampName::TopSecret),
         _ => None,
     }
+}
+
+/// The `/Name` written on `/Subtype /Stamp` annotations created for fill-and-sign symbols
+/// (B9-01, #901). Prefixed with `PdfReader` so they never collide with standard or third-party
+/// stamp names.
+pub(super) fn symbol_name(symbol: SymbolKind) -> &'static str {
+    match symbol {
+        SymbolKind::Check => "PdfReaderSymbolCheck",
+        SymbolKind::Cross => "PdfReaderSymbolCross",
+        SymbolKind::Dot => "PdfReaderSymbolDot",
+    }
+}
+
+pub(super) fn parse_symbol_name(name: &str) -> Option<SymbolKind> {
+    match name {
+        "PdfReaderSymbolCheck" => Some(SymbolKind::Check),
+        "PdfReaderSymbolCross" => Some(SymbolKind::Cross),
+        "PdfReaderSymbolDot" => Some(SymbolKind::Dot),
+        _ => None,
+    }
+}
+
+fn stamp_symbol_kind(annotation: &PdfAnnotation) -> Option<SymbolKind> {
+    let name = annotation
+        .icon_name()
+        .ok()
+        .flatten()
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            annotation
+                .object()
+                .get_dict("Name")
+                .ok()
+                .flatten()
+                .and_then(|obj| obj.as_name().ok())
+                .as_deref()
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .map(ToOwned::to_owned)
+        })?;
+    parse_symbol_name(&name)
+}
+
+fn check_symbol_rect_on_page(page: &PdfPage, rect: Rect) -> Result<(), EngineError> {
+    check_annotation_rect(&rect)
+        .map_err(|_| EngineError::InvalidEdit("invalid symbol rectangle"))?;
+    let bounds = page.bounds()?;
+    let min_x = bounds.x0.min(bounds.x1);
+    let max_x = bounds.x0.max(bounds.x1);
+    let min_y = bounds.y0.min(bounds.y1);
+    let max_y = bounds.y0.max(bounds.y1);
+    if rect.x1 <= min_x || rect.x0 >= max_x || rect.y1 <= min_y || rect.y0 >= max_y {
+        return Err(EngineError::InvalidEdit("symbol outside page bounds"));
+    }
+    Ok(())
+}
+
+/// Builds a font-free `/AP` dictionary (`<< /N <form stream> >>`) for a fill-and-sign symbol
+/// (B9-01, #901): check and cross use stroked paths with round caps and scaled stroke width; dot
+/// uses a filled circle drawn with four cubic Bézier segments. `/Resources` is empty (no `/Font`).
+fn build_symbol_appearance(
+    doc: &mut mupdf::pdf::PdfDocument,
+    page: &PdfPage,
+    rect: Rect,
+    symbol: SymbolKind,
+    color: InkColor,
+) -> Result<mupdf::pdf::PdfObject, EngineError> {
+    use mupdf::pdf::PdfObject;
+
+    let width = rect.x1 - rect.x0;
+    let height = rect.y1 - rect.y0;
+    let side = width.min(height);
+    let [r, g, b] = ink_rgb(color);
+
+    let content = match symbol {
+        SymbolKind::Check => {
+            let stroke_w = (side * 0.125).max(0.5);
+            format!(
+                "q {r:.4} {g:.4} {b:.4} RG {stroke_w:.3} w 1 J 1 j \
+                 {:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} l S Q",
+                width * 0.20,
+                height * 0.48,
+                width * 0.42,
+                height * 0.24,
+                width * 0.80,
+                height * 0.76,
+            )
+        }
+        SymbolKind::Cross => {
+            let stroke_w = (side * 0.125).max(0.5);
+            format!(
+                "q {r:.4} {g:.4} {b:.4} RG {stroke_w:.3} w 1 J 1 j \
+                 {:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} m {:.3} {:.3} l S Q",
+                width * 0.22,
+                height * 0.22,
+                width * 0.78,
+                height * 0.78,
+                width * 0.22,
+                height * 0.78,
+                width * 0.78,
+                height * 0.22,
+            )
+        }
+        SymbolKind::Dot => {
+            const KAPPA: f32 = 0.552_284_8;
+            let cx = width * 0.5;
+            let cy = height * 0.5;
+            let rad = side * 0.35;
+            let k = rad * KAPPA;
+            format!(
+                "q {r:.4} {g:.4} {b:.4} rg \
+                 {:.3} {:.3} m \
+                 {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c \
+                 {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c \
+                 {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c \
+                 {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c \
+                 h f Q",
+                cx + rad,
+                cy,
+                cx + rad,
+                cy + k,
+                cx + k,
+                cy + rad,
+                cx,
+                cy + rad,
+                cx - k,
+                cy + rad,
+                cx - rad,
+                cy + k,
+                cx - rad,
+                cy,
+                cx - rad,
+                cy - k,
+                cx - k,
+                cy - rad,
+                cx,
+                cy - rad,
+                cx + k,
+                cy - rad,
+                cx + rad,
+                cy - k,
+                cx + rad,
+                cy,
+            )
+        }
+    };
+
+    let inverse = page
+        .object()
+        .page_ctm()?
+        .invert()
+        .ok_or(EngineError::InvalidEdit("degenerate page matrix"))?;
+    let mut turn = mupdf::Matrix::new(1.0, 0.0, 0.0, -1.0, 0.0, 0.0);
+    turn.concat(inverse);
+
+    let resources = doc.new_dict()?;
+    let mut bounds = doc.new_array()?;
+    for val in [0.0, 0.0, width, height] {
+        bounds.array_push(PdfObject::new_real(val)?)?;
+    }
+    let mut form = doc.new_dict()?;
+    form.dict_put("Type", PdfObject::new_name("XObject")?)?;
+    form.dict_put("Subtype", PdfObject::new_name("Form")?)?;
+    form.dict_put("BBox", bounds)?;
+    if (turn.a - 1.0).abs() > 1e-4
+        || turn.b.abs() > 1e-4
+        || turn.c.abs() > 1e-4
+        || (turn.d - 1.0).abs() > 1e-4
+    {
+        let mut matrix = doc.new_array()?;
+        for val in [turn.a, turn.b, turn.c, turn.d, 0.0, 0.0] {
+            matrix.array_push(PdfObject::new_real(val)?)?;
+        }
+        form.dict_put("Matrix", matrix)?;
+    }
+    form.dict_put("Resources", resources)?;
+
+    let stream = doc.add_stream(&Buffer::from_bytes(content.as_bytes())?, Some(&form), false)?;
+    let mut appearance = doc.new_dict()?;
+    appearance.dict_put("N", stream)?;
+    Ok(appearance)
 }
 
 /// Which of the highlighter's colors `color` is, if any.
@@ -475,6 +655,48 @@ impl PdfDocument {
         Ok(())
     }
 
+    /// Puts a fill-and-sign symbol (`Check`, `Cross`, or `Dot`) as a `/Subtype /Stamp`
+    /// annotation over `rect` (page space) on page `index`, writing a font-free vector `/AP /N`
+    /// appearance stream (B9-01, #901).
+    pub fn add_symbol(
+        &mut self,
+        index: u32,
+        rect: Rect,
+        symbol: SymbolKind,
+        color: InkColor,
+    ) -> Result<AnnotationId, EngineError> {
+        self.add_symbol_with_author(index, rect, symbol, color, None)
+    }
+
+    /// As [`add_symbol`](Self::add_symbol), writing `author` into `/T` when given (B5-08,
+    /// ADR 0035).
+    pub fn add_symbol_with_author(
+        &mut self,
+        index: u32,
+        rect: Rect,
+        symbol: SymbolKind,
+        color: InkColor,
+        author: Option<&str>,
+    ) -> Result<AnnotationId, EngineError> {
+        check_optional_author(author)?;
+        let mut page = self.pdf_page(index)?;
+        check_symbol_rect_on_page(&page, rect)?;
+        if page.annotations().count() >= MAX_ANNOTATIONS_PER_PAGE as usize {
+            return Err(EngineError::InvalidEdit("too many annotations on page"));
+        }
+        let appearance = build_symbol_appearance(&mut self.doc, &page, rect, symbol, color)?;
+        let mut annotation = page.add_stamp_annotation(binding_rect(rect), symbol_name(symbol))?;
+        annotation.object().dict_put("AP", appearance)?;
+        annotation.set_rect(binding_rect(rect))?;
+        annotation.set_color(annotation_rgb(ink_rgb(color)))?;
+        if let Some(author_name) = author {
+            annotation.set_author(author_name)?;
+        }
+        annotation.update()?;
+        let id = u32::try_from(annotation.xref()?).map_err(|_| EngineError::TooComplex)?;
+        Ok(AnnotationId(id))
+    }
+
     /// Draws `shape` (page space) with the shape tool on page `index`: one `Square`, `Circle`,
     /// `Line`, `Polygon` or `PolyLine` annotation, in `color` and `width` (B4-05, B7-10).
     pub fn add_shape(
@@ -678,8 +900,18 @@ impl PdfDocument {
         let mut annotation = find(&page, id)?;
         match annotation.r#type()? {
             PdfAnnotationType::Stamp => {
-                // A picture that is turned keeps its shape and its appearance (B3-01).
-                if let Some(fitted) = super::stamp_image::fit_turned(&annotation, rect) {
+                if let Some(symbol) = stamp_symbol_kind(&annotation) {
+                    check_symbol_rect_on_page(&page, rect)?;
+                    let color = annotation
+                        .color()?
+                        .and_then(parse_ink_color)
+                        .unwrap_or(InkColor::Black);
+                    let appearance =
+                        build_symbol_appearance(&mut self.doc, &page, rect, symbol, color)?;
+                    annotation.object().dict_put("AP", appearance)?;
+                    annotation.set_rect(binding_rect(rect))?;
+                    annotation.update()?;
+                } else if let Some(fitted) = super::stamp_image::fit_turned(&annotation, rect) {
                     annotation.set_rect(binding_rect(fitted))?;
                 } else {
                     annotation.set_rect(binding_rect(rect))?;
@@ -956,6 +1188,7 @@ impl PdfDocument {
                     // Listed by kind only: what they show is not text.
                     AnnotationSummaryKind::Ink
                     | AnnotationSummaryKind::Stamp
+                    | AnnotationSummaryKind::Symbol
                     | AnnotationSummaryKind::Rectangle
                     | AnnotationSummaryKind::Ellipse
                     | AnnotationSummaryKind::Line
@@ -1295,7 +1528,13 @@ fn entry(
         PdfAnnotationType::Squiggly => AnnotationKind::Squiggly,
         PdfAnnotationType::Text => AnnotationKind::Note,
         PdfAnnotationType::Ink => AnnotationKind::Ink,
-        PdfAnnotationType::Stamp => AnnotationKind::Stamp,
+        PdfAnnotationType::Stamp => {
+            if stamp_symbol_kind(annotation).is_some() {
+                AnnotationKind::Symbol
+            } else {
+                AnnotationKind::Stamp
+            }
+        }
         PdfAnnotationType::FreeText if super::text_box::is_text_box(annotation) => {
             AnnotationKind::TextBox
         }
@@ -1402,6 +1641,14 @@ fn entry(
         AnnotationKind::Stamp => super::stamp_image::picture_view(annotation, page_rotation),
         _ => None,
     };
+    let symbol = match kind {
+        AnnotationKind::Symbol => stamp_symbol_kind(annotation),
+        _ => None,
+    };
+    let symbol_color = match kind {
+        AnnotationKind::Symbol => annotation.color()?.and_then(parse_ink_color),
+        _ => None,
+    };
     let line_ends = match kind {
         AnnotationKind::Line | AnnotationKind::Arrow => {
             if let Ok((start, end)) = annotation.line() {
@@ -1461,6 +1708,8 @@ fn entry(
         color,
         text,
         picture,
+        symbol,
+        symbol_color,
         line_ends,
         shape_color,
         shape_width,
@@ -1719,7 +1968,13 @@ fn summary_entry(annotation: &PdfAnnotation, page: &PdfPage) -> Option<SummaryEn
         PdfAnnotationType::Squiggly => AnnotationSummaryKind::Squiggly,
         PdfAnnotationType::Text => AnnotationSummaryKind::Note,
         PdfAnnotationType::Ink => AnnotationSummaryKind::Ink,
-        PdfAnnotationType::Stamp => AnnotationSummaryKind::Stamp,
+        PdfAnnotationType::Stamp => {
+            if stamp_symbol_kind(annotation).is_some() {
+                AnnotationSummaryKind::Symbol
+            } else {
+                AnnotationSummaryKind::Stamp
+            }
+        }
         PdfAnnotationType::FreeText if super::text_box::is_text_box(annotation) => {
             let (rect, callout) = super::text_box::read_annotation_geometry(annotation, page)?;
             text_box_rect = Some(rect);

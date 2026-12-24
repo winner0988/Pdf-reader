@@ -401,6 +401,7 @@ describe("dialogs", () => {
             issuer: "內政部憑證管理中心",
             expires: { year: 2030, month: 5, day: 14 },
             problem: null,
+            lastUsed: true,
           },
           {
             certificate: 2,
@@ -408,10 +409,13 @@ describe("dialogs", () => {
             issuer: "測試",
             expires: { year: 2020, month: 1, day: 1 },
             problem: "expired" as const,
+            lastUsed: false,
           },
         ]),
       ),
       sign: vi.fn(() => Promise.reject({ code: "certificateUnreadable", message: "" })),
+      hasLastCertificate: vi.fn(() => Promise.resolve(true)),
+      forgetCertificate: vi.fn(() => Promise.resolve()),
     };
     const user = userEvent.setup();
     const { unmount } = render(<SignDialog open onOpenChange={vi.fn()} doc={5} page={1} api={api} />);
