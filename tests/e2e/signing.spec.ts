@@ -158,6 +158,36 @@ test.describe("signing a document", () => {
       const banner = page.getByRole("region", { name: strings.signatures.label });
       await expect(banner).toHaveAttribute("data-signatures", "unconfirmed");
       expect(readFileSync(copy).subarray(0, readFileSync(file).length).equals(readFileSync(file))).toBe(true);
+
+      // Re-opening the signing dialog selects the same certificate by default and marks it as last used.
+      await expect(done).toHaveCount(0);
+      const dialogAgain = await openDialog(page);
+      await expect(dialogAgain.getByRole("radio", { name: t.sourceStore })).toBeChecked();
+      await expect(dialogAgain.getByRole("radio", { name: SIGNER, exact: true })).toBeChecked();
+      await expect(dialogAgain).toContainText(t.lastUsed);
+      await page.keyboard.press("Escape");
+      await expect(dialogAgain).toHaveCount(0);
+
+      // Settings allows forgetting the remembered certificate.
+      await page.getByRole("button", { name: strings.toolbar.more }).click();
+      await page.getByRole("menuitem", { name: strings.menu.settings }).click();
+      const settingsDialog = page.getByRole("dialog", { name: strings.settings.title });
+      const signaturesRegion = settingsDialog.getByRole("region", { name: strings.settings.signatures.title });
+      const forgetButton = signaturesRegion.getByRole("button", {
+        name: strings.settings.signatures.forgetLastCertificate,
+      });
+      await expect(forgetButton).toBeEnabled();
+      await forgetButton.click();
+      await expect(signaturesRegion.getByRole("status")).toContainText(
+        strings.settings.signatures.lastCertificateForgotten,
+      );
+      await expect(forgetButton).toBeDisabled();
+      await page.keyboard.press("Escape");
+      await expect(settingsDialog).toHaveCount(0);
+
+      const dialogAfterForget = await openDialog(page);
+      await expect(dialogAfterForget.getByRole("radio", { name: SIGNER, exact: true })).toBeVisible();
+      await expect(dialogAfterForget).not.toContainText(t.lastUsed);
     } finally {
       takeOutOfStore(thumbprint);
     }

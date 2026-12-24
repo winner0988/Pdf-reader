@@ -621,7 +621,7 @@ export type RemoveLanguageArgs = { code: string, };
 /**
  * What an export writes (B2-04).
  */
-export type ExportFormat = { "kind": "text" } | { "kind": "png", dpi: number, } | { "kind": "jpg", dpi: number, } | { "kind": "pdf" } | { "kind": "pdfEvery", count: number, } | { "kind": "docx" } | { "kind": "markdown", recognise: boolean, };
+export type ExportFormat = { "kind": "text" } | { "kind": "png", dpi: number, } | { "kind": "jpg", dpi: number, } | { "kind": "pdf" } | { "kind": "pdfEvery", count: number, } | { "kind": "docx", keepLayout: boolean, } | { "kind": "markdown", recognise: boolean, };
 
 /**
  * Arguments of `export_pages` (B2-04): what to export, never where; the main process asks the
@@ -687,7 +687,7 @@ arrow: boolean, };
  * A change to an open document (ADR 0013), applied in its worker. Pages are 0-based and are
  * those of the document as it is before the edit.
  */
-export type Edit = { "kind": "rotatePages", pages: Array<number>, by: Rotation, } | { "kind": "deletePages", pages: Array<number>, } | { "kind": "movePages", pages: Array<number>, before: number, } | { "kind": "insertBlankPage", at: number, like: number, } | { "kind": "insertPages", at: number, source: SourceId, } | { "kind": "addHighlight", markKind: TextMarkKind, marks: Array<HighlightMark>, color: HighlightColor, } | { "kind": "addNote", page: number, at: Point, text: string, } | { "kind": "addReply", page: number, inReplyTo: AnnotationId, text: string, } | { "kind": "deleteAnnotation", page: number, annotation: AnnotationId, } | { "kind": "setHighlightColor", page: number, annotation: AnnotationId, color: HighlightColor, } | { "kind": "setNoteText", page: number, annotation: AnnotationId, text: string, } | { "kind": "addInk", page: number, strokes: Array<Array<Point>>, color: InkColor, width: InkWidth, } | { "kind": "addStamp", page: number, rect: Rect, stamp: StampName, } | { "kind": "addImageStamp", page: number, rect: Rect, image: StampImageId, } | { "kind": "addTextBox", page: number, rect: Rect, model: TextBoxModelId, style: TextBoxStyle, callout?: CalloutLine, } | { "kind": "setTextBox", page: number, annotation: AnnotationId, model: TextBoxModelId | null, style: TextBoxStyle, rect?: Rect, } | { "kind": "setTextBoxCallout", page: number, annotation: AnnotationId, callout: CalloutLine | null, } | { "kind": "setAnnotationRect", page: number, annotation: AnnotationId, rect: Rect, } | { "kind": "setPictureAngle", page: number, annotation: AnnotationId, degrees: number, } | { "kind": "addShape", page: number, shape: Shape, color: InkColor, width: InkWidth, } | { "kind": "setLineEnds", page: number, annotation: AnnotationId, from: Point, to: Point, } | { "kind": "setShapeStyle", page: number, annotation: AnnotationId, color: InkColor, width: InkWidth, } | { "kind": "setShapeVertices", page: number, annotation: AnnotationId, vertices: Array<Point>, } | { "kind": "setShapeCloudy", page: number, annotation: AnnotationId, cloudy: boolean, } | { "kind": "setFieldValue", page: number, field: FieldId, value: string, } | { "kind": "flattenForm" } | { "kind": "resetForm" } | { "kind": "addRedaction", page: number, rect: Rect, } | { "kind": "addRedactionGroup", page: number, rects: Array<Rect>, } | { "kind": "applyRedactions" } | { "kind": "addBookmark", parent: BookmarkId | null, index: number, title: string, page: number, } | { "kind": "renameBookmark", id: BookmarkId, title: string, } | { "kind": "deleteBookmark", id: BookmarkId, } | { "kind": "moveBookmark", id: BookmarkId, parent: BookmarkId | null, index: number, } | { "kind": "cropPages", pages: Array<number>, margins: CropMargins, } | { "kind": "addWatermark", pages: Array<number>, watermark: Watermark, image: StampImageId | null, } | { "kind": "replacePages", first: number, count: number, source: SourceId, from: number, to: number, } | { "kind": "addLink", page: number, rect: Rect, target: NewLinkTarget, } | { "kind": "setLinkTarget", link: LinkId, target: NewLinkTarget, } | { "kind": "deleteLink", link: LinkId, } | { "kind": "correctRecognisedText", page: number, word: number, expected: string, text: string, } | { "kind": "editTextLine", page: number, line: number, expected: string, text: string, model: TextBoxModelId | null, } | { "kind": "importAnnotations", import: AnnotationImportId, };
+export type Edit = { "kind": "rotatePages", pages: Array<number>, by: Rotation, } | { "kind": "deletePages", pages: Array<number>, } | { "kind": "movePages", pages: Array<number>, before: number, } | { "kind": "insertBlankPage", at: number, like: number, } | { "kind": "insertPages", at: number, source: SourceId, } | { "kind": "addHighlight", markKind: TextMarkKind, marks: Array<HighlightMark>, color: HighlightColor, } | { "kind": "addNote", page: number, at: Point, text: string, } | { "kind": "addReply", page: number, inReplyTo: AnnotationId, text: string, } | { "kind": "deleteAnnotation", page: number, annotation: AnnotationId, } | { "kind": "setHighlightColor", page: number, annotation: AnnotationId, color: HighlightColor, } | { "kind": "setNoteText", page: number, annotation: AnnotationId, text: string, } | { "kind": "addInk", page: number, strokes: Array<Array<Point>>, color: InkColor, width: InkWidth, } | { "kind": "addStamp", page: number, rect: Rect, stamp: StampName, } | { "kind": "addImageStamp", page: number, rect: Rect, image: StampImageId, } | { "kind": "addTextBox", page: number, rect: Rect, model: TextBoxModelId, style: TextBoxStyle, callout?: CalloutLine, } | { "kind": "setTextBox", page: number, annotation: AnnotationId, model: TextBoxModelId | null, style: TextBoxStyle, rect?: Rect, } | { "kind": "setTextBoxCallout", page: number, annotation: AnnotationId, callout: CalloutLine | null, } | { "kind": "setAnnotationRect", page: number, annotation: AnnotationId, rect: Rect, } | { "kind": "setPictureAngle", page: number, annotation: AnnotationId, degrees: number, } | { "kind": "addShape", page: number, shape: Shape, color: InkColor, width: InkWidth, } | { "kind": "setLineEnds", page: number, annotation: AnnotationId, from: Point, to: Point, } | { "kind": "setShapeStyle", page: number, annotation: AnnotationId, color: InkColor, width: InkWidth, } | { "kind": "setShapeVertices", page: number, annotation: AnnotationId, vertices: Array<Point>, } | { "kind": "setShapeCloudy", page: number, annotation: AnnotationId, cloudy: boolean, } | { "kind": "setFieldValue", page: number, field: FieldId, value: string, } | { "kind": "flattenForm" } | { "kind": "resetForm" } | { "kind": "addRedaction", page: number, rect: Rect, } | { "kind": "addRedactionGroup", page: number, rects: Array<Rect>, } | { "kind": "applyRedactions" } | { "kind": "addBookmark", parent: BookmarkId | null, index: number, title: string, page: number, } | { "kind": "renameBookmark", id: BookmarkId, title: string, } | { "kind": "deleteBookmark", id: BookmarkId, } | { "kind": "moveBookmark", id: BookmarkId, parent: BookmarkId | null, index: number, } | { "kind": "cropPages", pages: Array<number>, margins: CropMargins, } | { "kind": "addWatermark", pages: Array<number>, watermark: Watermark, image: StampImageId | null, } | { "kind": "replacePages", first: number, count: number, source: SourceId, from: number, to: number, } | { "kind": "addLink", page: number, rect: Rect, target: NewLinkTarget, } | { "kind": "setLinkTarget", link: LinkId, target: NewLinkTarget, } | { "kind": "deleteLink", link: LinkId, } | { "kind": "correctRecognisedText", page: number, word: number, expected: string, text: string, } | { "kind": "editTextLine", page: number, line: number, expected: string, text: string, model: TextBoxModelId | null, } | { "kind": "importAnnotations", import: AnnotationImportId, } | { "kind": "addField", page: number, fieldKind: NewFieldKind, rect: Rect, properties: NewFieldProperties, } | { "kind": "updateField", field: FieldId, properties: FieldPropertiesPatch, } | { "kind": "moveField", field: FieldId, rect: Rect, } | { "kind": "deleteField", field: FieldId, } | { "kind": "setTabOrder", page: number, fields: Array<FieldId>, };
 
 /**
  * The kind of text markup annotation (B2-07, B4-04).
@@ -992,9 +992,250 @@ export type FieldId = number;
 export type FieldKind = "text" | "checkbox" | "radio" | "combo" | "list";
 
 /**
+ * Kind of form field that [`Edit::AddField`] can create (B7-05, #687, ADR 0030).
+ */
+export type NewFieldKind = "text" | "checkbox" | "radio" | "combo" | "list" | "signature";
+
+/**
+ * Standard PDF Base-14 font written into a form field's `/DA` (B7-05, #687, ADR 0030).
+ */
+export type FieldFont = "helvetica" | "times" | "courier";
+
+/**
+ * Border style (`/BS /S`) of a form field widget (B7-05, #687, ADR 0030).
+ */
+export type FieldBorderStyle = "solid" | "dashed" | "beveled" | "inset" | "underline";
+
+/**
+ * Border or background color update for a form field widget (B7-05, #687, ADR 0030).
+ */
+export type FieldColor = "transparent" | { "rgb": Rgb };
+
+/**
+ * `/MaxLen` update for a text form field (B7-05, #687, ADR 0030).
+ */
+export type FieldMaxLen = "unlimited" | { "limit": number };
+
+/**
  * One choice of a combo box or list box (B2-09): what is stored and what is shown.
  */
 export type FieldOption = { value: string, label: string, };
+
+/**
+ * Properties for creating a new form field with [`Edit::AddField`] (B7-05, #687, ADR 0030).
+ *
+ * Carried in both JSON (`Edit`) and postcard (`WorkerEdit`), so no field uses
+ * `skip_serializing_if` (postcard is positional).
+ */
+export type NewFieldProperties = { 
+/**
+ * Partial field name (`/T`). `None` picks the lowest unused default (`Text1`, `Check1`,
+ * `Radio1`, `Choice1`, `List1`, `Signature1`). Must be `None` when `radio_group` is `Some`.
+ */
+name?: string, 
+/**
+ * Tooltip / accessible name (`/TU`).
+ */
+tooltip?: string, 
+/**
+ * Whether the field is read-only (`/Ff` bit 1).
+ */
+readOnly: boolean, 
+/**
+ * Whether the field is required (`/Ff` bit 2).
+ */
+required: boolean, 
+/**
+ * Whether the widget prints (`/F` Print bit; defaults to `true`).
+ */
+print: boolean, 
+/**
+ * Whether the widget is hidden (`/F` Hidden bit; defaults to `false`).
+ */
+hidden: boolean, 
+/**
+ * Border color (`/MK /BC`); `None` means no border color.
+ */
+borderColor?: Rgb, 
+/**
+ * Background fill color (`/MK /BG`); `None` means transparent.
+ */
+backgroundColor?: Rgb, 
+/**
+ * Border thickness in points (`/BS /W`, `0.0..=MAX_FIELD_BORDER_WIDTH_PT`). Defaults to `1.0`.
+ */
+borderWidth: number, 
+/**
+ * Border style (`/BS /S`). Defaults to `Solid`.
+ */
+borderStyle: FieldBorderStyle, 
+/**
+ * Standard PDF font in `/DA`. Ignored for signature fields (which never use fonts).
+ */
+font: FieldFont, 
+/**
+ * Font size in points (`0.0` = auto, or `MIN_FIELD_FONT_SIZE_PT..=MAX_FIELD_FONT_SIZE_PT`).
+ * Defaults to `12.0`. Ignored for signature fields.
+ */
+fontSize: number, 
+/**
+ * Text color in `/DA`. Defaults to black. Ignored for signature fields.
+ */
+textColor: Rgb, 
+/**
+ * Default & initial value (`/V` and `/DV`) for text, combo, and list fields.
+ */
+defaultValue?: string, 
+/**
+ * Multi-line text field (`/Ff` Multiline; text only).
+ */
+multiline: boolean, 
+/**
+ * Maximum character count (`/MaxLen`, `1..=MAX_FIELD_MAX_LEN`; text only).
+ */
+maxLen?: number, 
+/**
+ * Fixed-width character cells (`/Ff` Comb; text only, requires `max_len` and `!multiline`).
+ */
+comb: boolean, 
+/**
+ * Horizontal text alignment (`/Q`; text only).
+ */
+align: TextAlign, 
+/**
+ * Prevent scrolling beyond box (`/Ff` DoNotScroll; text only).
+ */
+doNotScroll: boolean, 
+/**
+ * Disable spell-check (`/Ff` DoNotSpellCheck; text only).
+ */
+doNotSpellCheck: boolean, 
+/**
+ * Export value / on-state name (checkbox and radio only). Defaults to `"Yes"` for
+ * checkboxes and the lowest unused `"ChoiceN"` in the group for radio buttons.
+ */
+exportValue?: string, 
+/**
+ * Whether the checkbox or radio button is checked/selected by default.
+ */
+checked: boolean, 
+/**
+ * Existing radio group to join (radio only; parent `FieldId` or any widget in the group).
+ */
+radioGroup?: FieldId, 
+/**
+ * Choices (`/Opt`) for combo and list fields.
+ */
+options: Array<FieldOption>, 
+/**
+ * Whether a combo box allows typing custom text (`/Ff` Edit; combo only).
+ */
+editable: boolean, };
+
+/**
+ * Partial property update for [`Edit::UpdateField`] (B7-05, #687, ADR 0030).
+ * Only fields set to `Some` are changed; `None` leaves the existing PDF value untouched.
+ *
+ * Carried in both JSON (`Edit`) and postcard (`WorkerEdit`), so no field uses
+ * `skip_serializing_if` (postcard is positional).
+ */
+export type FieldPropertiesPatch = { 
+/**
+ * New partial field name (`/T`, field-level).
+ */
+name?: string, 
+/**
+ * New tooltip (`/TU`, field-level); empty string removes `/TU`.
+ */
+tooltip?: string, 
+/**
+ * Read-only flag (`/Ff` bit 1, field-level).
+ */
+readOnly?: boolean, 
+/**
+ * Required flag (`/Ff` bit 2, field-level).
+ */
+required?: boolean, 
+/**
+ * Print flag (`/F` Print bit, widget-level).
+ */
+print?: boolean, 
+/**
+ * Hidden flag (`/F` Hidden bit, widget-level).
+ */
+hidden?: boolean, 
+/**
+ * Border color (`/MK /BC`, widget-level).
+ */
+borderColor?: FieldColor, 
+/**
+ * Background fill color (`/MK /BG`, widget-level).
+ */
+backgroundColor?: FieldColor, 
+/**
+ * Border thickness in points (`/BS /W`, widget-level).
+ */
+borderWidth?: number, 
+/**
+ * Border style (`/BS /S`, widget-level).
+ */
+borderStyle?: FieldBorderStyle, 
+/**
+ * Standard PDF font in `/DA` (widget-level).
+ */
+font?: FieldFont, 
+/**
+ * Font size in `/DA` (widget-level; `0.0` = auto).
+ */
+fontSize?: number, 
+/**
+ * Text color in `/DA` (widget-level).
+ */
+textColor?: Rgb, 
+/**
+ * Default & current value (`/V` and `/DV`, field-level; text, combo, list).
+ */
+defaultValue?: string, 
+/**
+ * Multi-line flag (`/Ff` Multiline, field-level; text only).
+ */
+multiline?: boolean, 
+/**
+ * Maximum character count (`/MaxLen`, field-level; text only).
+ */
+maxLen?: FieldMaxLen, 
+/**
+ * Comb flag (`/Ff` Comb, field-level; text only).
+ */
+comb?: boolean, 
+/**
+ * Horizontal text alignment (`/Q`, field-level; text only).
+ */
+align?: TextAlign, 
+/**
+ * Do-not-scroll flag (`/Ff` DoNotScroll, field-level; text only).
+ */
+doNotScroll?: boolean, 
+/**
+ * Do-not-spell-check flag (`/Ff` DoNotSpellCheck, field-level; text only).
+ */
+doNotSpellCheck?: boolean, 
+/**
+ * Export value / on-state name (widget-level; checkbox and radio only).
+ */
+exportValue?: string, 
+/**
+ * Default checked/selected state (field-level; checkbox and radio only).
+ */
+checked?: boolean, 
+/**
+ * Choices (`/Opt`, field-level; combo and list only).
+ */
+options?: Array<FieldOption>, 
+/**
+ * Editable combo box flag (`/Ff` Edit, field-level; combo only).
+ */
+editable?: boolean, };
 
 /**
  * A form field of a page (B2-09), from the page's worker. Text is cleaned like any text from a
@@ -1513,7 +1754,11 @@ expires: CertificateDate,
 /**
  * Why it cannot sign; none: it can.
  */
-problem: CertificateProblem | null, };
+problem: CertificateProblem | null, 
+/**
+ * Whether this certificate was the one used last to sign (B9-04, ADR 0020).
+ */
+lastUsed: boolean, };
 
 /**
  * A day of a certificate's validity (B3-06), in UTC.
@@ -2638,6 +2883,14 @@ export const LIMITS = {
   maxFieldsPerPage: 5000,
   maxFieldValueBytes: 16384,
   maxFieldOptions: 1000,
+  maxFieldNameBytes: 256,
+  maxFieldTooltipBytes: 1024,
+  maxFieldMaxLen: 16384,
+  minFieldSidePt: 8,
+  minFieldBorderWidthPt: 0,
+  maxFieldBorderWidthPt: 12,
+  minFieldFontSizePt: 4,
+  maxFieldFontSizePt: 144,
   maxLanguageDataBytes: 67108864,
   maxImportedLanguages: 20,
   maxImportedFonts: 50,

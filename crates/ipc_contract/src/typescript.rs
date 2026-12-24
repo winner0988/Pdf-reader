@@ -149,7 +149,14 @@ pub fn bindings() -> String {
         PersonalDataMatches,
         FieldId,
         FieldKind,
+        NewFieldKind,
+        FieldFont,
+        FieldBorderStyle,
+        FieldColor,
+        FieldMaxLen,
         FieldOption,
+        NewFieldProperties,
+        FieldPropertiesPatch,
         FormField,
         EditArgs,
         UndoArgs,
@@ -295,7 +302,7 @@ pub fn bindings() -> String {
         ScanCreateResult,
     );
 
-    let limits: [(&str, String); 117] = [
+    let limits: [(&str, String); 125] = [
         ("maxPageCount", MAX_PAGE_COUNT.to_string()),
         ("maxSourceBytes", MAX_SOURCE_BYTES.to_string()),
         ("maxSourcesBytes", MAX_SOURCES_BYTES.to_string()),
@@ -369,6 +376,20 @@ pub fn bindings() -> String {
         ("maxFieldsPerPage", MAX_FIELDS_PER_PAGE.to_string()),
         ("maxFieldValueBytes", MAX_FIELD_VALUE_BYTES.to_string()),
         ("maxFieldOptions", MAX_FIELD_OPTIONS.to_string()),
+        ("maxFieldNameBytes", MAX_FIELD_NAME_BYTES.to_string()),
+        ("maxFieldTooltipBytes", MAX_FIELD_TOOLTIP_BYTES.to_string()),
+        ("maxFieldMaxLen", MAX_FIELD_MAX_LEN.to_string()),
+        ("minFieldSidePt", MIN_FIELD_SIDE_PT.to_string()),
+        (
+            "minFieldBorderWidthPt",
+            MIN_FIELD_BORDER_WIDTH_PT.to_string(),
+        ),
+        (
+            "maxFieldBorderWidthPt",
+            MAX_FIELD_BORDER_WIDTH_PT.to_string(),
+        ),
+        ("minFieldFontSizePt", MIN_FIELD_FONT_SIZE_PT.to_string()),
+        ("maxFieldFontSizePt", MAX_FIELD_FONT_SIZE_PT.to_string()),
         ("maxLanguageDataBytes", MAX_LANGUAGE_DATA_BYTES.to_string()),
         ("maxImportedLanguages", MAX_IMPORTED_LANGUAGES.to_string()),
         ("maxImportedFonts", MAX_IMPORTED_FONTS.to_string()),

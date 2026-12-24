@@ -148,6 +148,7 @@
     - 匯入的字型列在下方，顯示原始檔名、字型家族與樣式，每筆有「移除」（settings.fonts.removeButton）；
     - 有匯入字型時顯示「清除全部…」（settings.fonts.removeAllButton），點擊後跳出二次確認對話框（settings.fonts.removeAllConfirmTitle / Description），確認後清除全部匯入字型；
     - 文字方塊浮動工具列中的字型選單會包含已匯入字型（排在最前），並附註「（已匯入）」。
+  - **簽名**（B6-02、B9-04）：顯示已存簽名數量與「全部刪除…」按鈕（需二次確認），以及「忘記上次用的憑證」按鈕（沒有記住任何這台電腦的憑證指紋時停用；按下後清除設定檔裡的指紋並顯示 settings.signatures.lastCertificateForgotten）。
   - **這台電腦上保存的資料**：列出 settings.dataItems 與 settings.dataLocation。
   - 設定寫不進檔案時顯示 settings.saveFailed：仍然套用，但重新啟動後會回到之前的設定。
   - 保存方式見 [local-data.md](../architecture/local-data.md)。
@@ -291,7 +292,7 @@
 - 「⋯」→「簽署…」（在「壓縮圖片並另存新檔…」之後）開啟對話框。沒有開啟文件時停用；加密的文件停用，並標示 signing.encryptedShort。做法見 [signing.md](../architecture/signing.md)。
 - **開啟時**先檢查文件（signing.checking）：已加密、有尚未儲存的變更、認證簽章不允許變更時，只顯示原因（signing.encrypted／unsaved／certified，`role="alert"`）與「關閉」，不問任何事。檢查失敗時顯示 signing.checkFailed。
 - **對話框**：signing.description；「簽署用的憑證」兩個單選按鈕：
-  - **這台電腦的憑證**（signing.sourceStore）：列出 `list_signing_certificates` 給的憑證，每張一個單選按鈕，名稱是主旨，說明是 signing.certificateDetail（簽發者與有效到哪一天）；不能用的停用，說明後面加上原因（signing.problems.*）。預設選第一張可以簽署的。讀取中顯示 signing.listing，失敗顯示 signing.listFailed（`role="alert"`），沒有可以簽署的顯示 signing.noCertificates。「重新整理」再讀一次（插入卡片之後）。最後是 signing.pinNote。不需要密碼；
+  - **這台電腦的憑證**（signing.sourceStore）：列出 `list_signing_certificates` 給的憑證，每張一個單選按鈕，名稱是主旨，說明是 signing.certificateDetail（簽發者與有效到哪一天）；上次使用的那一張（`lastUsed`）在名稱旁標示 signing.lastUsed；不能用的停用，說明後面加上原因（signing.problems.*）。預設選上次用的那一張（若仍在清單且可以簽署），否則選第一張可以簽署的。讀取中顯示 signing.listing，失敗顯示 signing.listFailed（`role="alert"`），沒有可以簽署的顯示 signing.noCertificates。「重新整理」再讀一次（插入卡片之後）。最後是 signing.pinNote。不需要密碼；
   - **憑證檔**（signing.sourceFile）：「選擇憑證檔…」開啟系統的開啟對話框（只列 `.pfx`、`.p12`），選好後顯示檔名，還沒選時顯示 signing.noFile；「憑證檔的密碼」。
   - 有可以簽署的這台電腦的憑證時預設用它，否則預設用憑證檔；
 - 接著：「簽章的外觀」兩個單選按鈕：顯示在目前這一頁的角落（預設；「位置」選單選四個角之一，預設右下角；下方提供「簽名圖片與文字」勾選框（signing.usePicture），勾選時列出已存簽名圖片縮圖與 radio 群組並預設選第一個、未達上限時可「新增簽名圖片…」，若還沒有任何已存簽名則顯示 signing.noPictures 與「建立簽名圖片…」按鈕開啟既有建立流程並於完成後自動選取且將焦點帶回新選項目，尚未有可選圖片前「選擇位置並簽署…」停用），或不顯示在頁面上（此時停用圖片勾選與圖片選項，也不會送出圖片）；「原因（選填）」，太長時顯示 signing.reasonTooLong；signing.note。沒有可以用的憑證、沒有選憑證檔或沒有密碼、原因太長時，「選擇位置並簽署…」停用。
@@ -483,7 +484,7 @@ app 在編輯途中當機、被強制結束或斷電時，下次開啟同一個�
   - 按一下沒有拖曳畫出一個圓點。
 - **印章**：按印章按鈕選一種（annotations.stamps），狀態列顯示 annotations.placeStamp；在頁面上點一下，以點擊處為中心放下，放下後工具自動結束；按 `Enter` 放在目前這一頁的中央（給不能使用滑鼠的人）；`Esc` 取消。標準印章的文字是英文（由 PDF 引擎畫出，其他閱讀器看到的一樣），選單與說明用中文。
 - **自訂圖片印章**：印章選單的最後一項「annotations.pickPicture」（前面有分隔線）。選了之後出現系統的開啟對話框（單選，只列 PNG 與 JPEG）；選好圖片後狀態列顯示 annotations.placePicture，在頁面上點一下放下（以點擊處為中心，保持圖片的形狀，較長的一邊 150 點），或按 `Enter` 放在這一頁的中央，`Esc` 取消。關閉對話框什麼都不發生。圖片不能用時狀態列說明：annotations.pictureTooLarge（太大）、annotations.tooManyPictures（尚未儲存的變更用了太多不同的圖片，要先存檔）、annotations.pictureFailed（其他，包含不是 PNG 或 JPEG）。圖片只留下像素，相機的資料（EXIF、GPS）不會進入文件。
-- **簽名**（B6-02）：印章選單中的「annotations.signature」（簽名…）。開啟簽名對話框，提供已存簽名清單、手繪簽名板、文字輸入與圖片匯入功能。簽名加密保存在這台電腦上（DPAPI），點一下已存簽名即可在頁面上放下（狀態列提示 annotations.placeSignature），可自由移動、縮放與旋轉。設定頁的「簽名」區塊亦提供已存數量與「全部刪除…」操作。
+- **簽名**（B6-02、B9-04）：印章選單中的「annotations.signature」（簽名…）。開啟簽名對話框，提供已存簽名清單、手繪簽名板、文字輸入與圖片匯入功能。簽名加密保存在這台電腦上（DPAPI），點一下已存簽名即可在頁面上放下（狀態列提示 annotations.placeSignature），可自由移動、縮放與旋轉。設定頁的「簽名」區塊亦提供已存數量、「全部刪除…」與「忘記上次用的憑證」操作。
 - **移動與縮放**：選取手繪或印章（`Tab` 或點一下）時，周圍出現控制點；拖曳本體移動，拖曳控制點縮放。手繪有八個控制點，可以自由縮放；印章只有四個角，維持比例。拖曳時以虛線輪廓預覽，放開才生效（可以復原）。方向鍵移動 1 點，加 `Shift` 移動 10 點；按住不放不會連續移動。操作方式（annotations.moveHint）是這個輪廓的工具提示，也是螢幕閱讀器念出的說明。
 - **旋轉圖片**（B3-01）：使用者自己的圖片印章選取時，上方多一個圓點（旋轉把手，annotations.turnHandle 是它的提示），拖曳它旋轉：圖片的輪廓（實線）跟著轉，放開才生效（可以復原），加 `Shift` 每次轉 15 度，接近 0、90、180、270 度時會靠上去。小工具列有「annotations.turnLeft」「annotations.turnRight」兩個按鈕（各轉 15 度），選取時按 `[` 與 `]` 也一樣（給不能使用滑鼠的人；按住不會連續轉）；選取的圖片的操作說明是 annotations.moveTurnHint。轉過之後，選取框是裝得下圖片的外框，縮放與移動沿用它的形狀；轉回 0 度就是原來的樣子。標準印章與別的軟體做的印章不能旋轉，沒有把手與按鈕。
 - **作者不允許註解**時，畫筆與印章按鈕停用，說明是 annotations.notAllowed；已有的手繪與印章仍然顯示，可以選取，但沒有控制點，方向鍵與 `Delete` 不作用。
@@ -851,7 +852,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | 鍵 | 文字 |
 |---|---|
 | links.tool | 連結 |
-| links.toolOn | 連結工具已開啟：在頁面上點一下或拖曳放置連結，或點擊現有連結進行編輯，按 Esc 結束。 |
+| links.toolOn | 連結工具已開啟：在頁面上點一下或拖曳放置連結；連按兩下現有連結可以編輯。按 Esc 結束。 |
 | links.addLink | 在這裡新增連結… |
 | links.editLink | 編輯連結… |
 | links.deleteLink | 刪除連結 |
@@ -872,7 +873,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | links.delete | 刪除 |
 | links.confirmDelete | 確定要刪除這個連結嗎？ |
 
-`links.editLink`、`links.deleteLink`、`links.targetType`、`links.confirmDelete` 在 `zh-TW.ts` 裡有，但目前沒有元件用到：連結工具開啟時，頁面上的連結只有藍色外框，沒有編輯或刪除按鈕；連按兩下或按空白鍵開啟「編輯連結」對話框，按 `Delete`／`Backspace` 或對話框的「刪除」直接刪除，不再詢問（可以 `Ctrl+Z` 復原）。
+`links.editLink`、`links.deleteLink`、`links.targetType`、`links.confirmDelete` 在 `zh-TW.ts` 裡有，但目前沒有元件用到：連結工具開啟時，頁面上的連結只有藍色外框，沒有編輯或刪除按鈕；連按兩下或按 `Enter`／空白鍵開啟「編輯連結」對話框，按 `Delete`／`Backspace` 或對話框的「刪除」直接刪除，不再詢問（可以 `Ctrl+Z` 復原）。
 
 ### 已封鎖內容
 
@@ -941,7 +942,8 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | settings.exclusionsCleared | 之前選擇不記錄的檔案，之後開啟時會再記錄。 |
 | settings.failed | 無法完成，請再試一次。 |
 | settings.dataTitle | 這台電腦上保存的資料 |
-| settings.dataItems | 最近開啟的檔案：完整路徑，只在這台電腦上；畫面只顯示檔名／設定：外觀、是否記錄最近開啟的檔案、本機全文索引、掃描頁的文字辨識／本機全文索引（開啟時才有）：開過的檔案的文字，加密保存，只有你的 Windows 帳號讀得到／機敏文件：在這台電腦上標記為機敏的檔名，不含路徑（標記本身在檔案裡）／OCR 語言資料：你匯入的 .traineddata 檔案（內附的在安裝資料夾）／自訂字型：你匯入的 .ttf 與 .ttc 字型檔／畫面元件（WebView2）的暫存資料 |
+| settings.dataItems | 最近開啟的檔案：完整路徑，只在這台電腦上；畫面只顯示檔名／設定：外觀、顯示名稱、是否記錄最近開啟的檔案、本機全文索引、掃描頁的文字辨識、上次使用的憑證指紋／本機全文索引（開啟時才有）：開過的檔案的文字，加密保存，只有你的 Windows 帳號讀得到／機敏文件：在這台電腦上標記為機敏的檔名，不含路徑（標記本身在檔案裡）／OCR 語言資料：你匯入的 .traineddata 檔案（內附的在安裝資料夾）／自訂字型：你匯入的 .ttf 與 .ttc 字型檔／簽名：你畫的、輸入的或匯入的簽名圖片，加密保存，只有你的 Windows 帳號讀得到／畫面元件（WebView2）的暫存資料 |
+| settings.signatures.forgetLastCertificate／lastCertificateForgotten／forgetCertificateFailed／certificateStatusFailed | 忘記上次用的憑證／已忘記上次使用的憑證。／無法忘記上次使用的憑證，請再試一次。／無法讀取上次使用的憑證狀態，請再試一次。 |
 | settings.dataLocation | 全部都在 %LOCALAPPDATA%\io.github.winner0988.pdfreader 資料夾中，不會同步到其他電腦，也不會上傳。關閉 app 後可以直接刪除這個資料夾。 |
 | settings.saveFailed | 設定無法儲存：目前已套用，但重新啟動後會回到之前的設定。 |
 | settings.textIndex.title | 本機全文索引 |
@@ -1517,6 +1519,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | signing.noCertificates | 這台電腦沒有可以簽署的憑證。使用卡片時，請插入讀卡機後按「重新整理」；或改用憑證檔。 |
 | signing.refresh | 重新整理 |
 | signing.certificateDetail(issuer, expires) | 簽發者：<issuer>；有效到 <YYYY-MM-DD> |
+| signing.lastUsed | 上次使用 |
 | signing.problems.expired／notYetValid／notForSigning | 已過期／還沒生效／不能用來簽署（加在說明後面的括號裡） |
 | signing.pinNote | 如果這張憑證要 PIN，會由 Windows 或卡片的程式詢問，app 不會看到 PIN。 |
 | signing.fileLabel／signing.chooseFile／signing.noFile | 憑證檔／選擇憑證檔…／尚未選擇（.pfx 或 .p12） |

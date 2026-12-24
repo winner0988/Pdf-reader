@@ -961,6 +961,7 @@ export const strings = {
     refresh: "重新整理",
     /** Below a certificate's name: who issued it, and its last day. */
     certificateDetail: (issuer: string, expires: string) => `簽發者：${issuer}；有效到 ${expires}`,
+    lastUsed: "上次使用",
     /** Why a certificate of this computer cannot be chosen. */
     problems: {
       expired: "已過期",
@@ -1325,9 +1326,16 @@ export const strings = {
     note: "檔案只在這台電腦上產生；按「匯出…」後選擇存放的位置。",
     format: "格式",
     text: "純文字（.txt）",
-    docx: "Word 文件（.docx，文字與圖片，不保留版面）",
+    docx: "Word 文件（.docx）",
     docxNote:
-      "只匯出頁面上的文字（保留字型、大小、粗體、斜體與顏色）與圖片，依閱讀順序排成段落，每一頁一節；欄位、表格與圖片的位置不會保留，要原樣請存成 PDF。",
+      "依每頁紙張大小與方向分節；盡力保留段落與表格，無法辨識的頁面會退回一般段落。要原樣請存成 PDF。",
+    docxLayoutLabel: "Word 版面選項",
+    docxKeepLayout: "保留版面（可編輯）",
+    docxKeepLayoutNote:
+      "保留段落對齊、縮排、間距、分隔線，以及有框線與無框線的表格，可在 Word 中直接編輯；不確定或超出上限時退回一般段落。",
+    docxTextOnly: "只要文字",
+    docxTextOnlyNote:
+      "與舊版相同，只保留文字（字型家族、大小、粗體、斜體與顏色）與圖片，依閱讀順序排成段落。",
     markdown: "Markdown（.md，標題、段落與清單）",
     markdownNote:
       "依閱讀順序把每一頁的文字寫成標題、段落與項目清單，圖片寫成「（圖片）」一行；表格、欄位與版面不會保留。文件裡的符號一律當成文字，不會變成圖片、網頁程式碼或另有目標的連結（只有看起來像網址或電子郵件地址的文字，有些檢視器會顯示成可以點的連結，不會自動載入）。沒有文字的頁面會寫一行說明。",
@@ -1507,7 +1515,7 @@ export const strings = {
   },
   links: {
     tool: "連結",
-    toolOn: "連結工具已開啟：在頁面上點一下或拖曳放置連結，或點擊現有連結進行編輯，按 Esc 結束。",
+    toolOn: "連結工具已開啟：在頁面上點一下或拖曳放置連結；連按兩下現有連結可以編輯。按 Esc 結束。",
     addLink: "在這裡新增連結…",
     editLink: "編輯連結…",
     deleteLink: "刪除連結",
@@ -2058,7 +2066,7 @@ export const strings = {
     dataTitle: "這台電腦上保存的資料",
     dataItems: [
       "最近開啟的檔案：完整路徑，只在這台電腦上；畫面只顯示檔名",
-      "設定：外觀、顯示名稱、是否記錄最近開啟的檔案、本機全文索引、掃描頁的文字辨識",
+      "設定：外觀、顯示名稱、是否記錄最近開啟的檔案、本機全文索引、掃描頁的文字辨識、上次使用的憑證指紋",
       "本機全文索引（開啟時才有）：開過的檔案的文字，加密保存，只有你的 Windows 帳號讀得到",
       "機敏文件：在這台電腦上標記為機敏的檔名，不含路徑（標記本身在檔案裡）",
       "OCR 語言資料：你匯入的 .traineddata 檔案（內附的在安裝資料夾）",
@@ -2139,6 +2147,10 @@ export const strings = {
       cancel: "取消",
       allRemoved: "已刪除所有簽名。",
       failed: "無法刪除簽名，請再試一次。",
+      forgetLastCertificate: "忘記上次用的憑證",
+      lastCertificateForgotten: "已忘記上次使用的憑證。",
+      forgetCertificateFailed: "無法忘記上次使用的憑證，請再試一次。",
+      certificateStatusFailed: "無法讀取上次使用的憑證狀態，請再試一次。",
     },
     updates: "更新",
     checkUpdates: "檢查更新",
