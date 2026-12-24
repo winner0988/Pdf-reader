@@ -111,10 +111,10 @@
   - **對應**：以完整名稱比對，大小寫要相同；同一個名稱的每個 widget（可能在不同頁）一起改。核取方塊與選項按鈕的值是狀態名稱（`Off` 是取消），選單與清單的值是 `/Opt` 原本的值。以下略過並計數（`FormDataSkipCounts`）：沒有這個名稱、隱藏、唯讀、按鈕、簽章、密碼欄位、值不符合 `setFieldValue` 的檢查。
   - **讀取器**（`crates/pdf_worker/src/engine/form_data/`，`#![forbid(unsafe_code)]`，不遞迴）：
     - **FDF**（`fdf.rs`）：開頭必須是 `%FDF-1.`；從 trailer 的 `/Root` 找到 `/FDF`，只讀 `/Fields`（`/T`、`/V`、`/Kids`）與 `/F` 的檔名；`/JavaScript`、`/A`、`/AA`、`/EmbeddedFDFs`、`/Annots`、`/Pages` 等不讀、不執行，只計數（`ignored`）。字串是 UTF-16BE（有 BOM）或 PDFDocEncoding。有串流、`/Encrypt`、找不到或成環的參照、超過 `MAX_FDF_OBJECTS`（200,000）或 `MAX_FDF_DEPTH`（32）時整個檔案拒絕。
-    - **XFDF、XML**（`xml.rs`）：照 [ADR 0033](../adr/0033-xfdf-import.md)「XML 的規則」，並共用 `xfdf_import.rs` 的檢查；XFDF 只讀 `<fields>` 與 `<f href>`，不讀 `<annots>`；XML 以 `xfdf:original` 還原改寫過的名稱。
+    - **XFDF、XML**（`xml.rs`）：照 [ADR 0033](../adr/0033-xfdf-import.md)「XML 的規則」，並共用 `xfdf_import.rs` 的檢查；XFDF 只讀 `<fields>` 與 `<f href>`，不讀 `<annots>`；XML 以 `xfdf:original` 還原改寫過的名稱。值只讀得到一部分時（`<value>` 裡有別的元素、只有 `<value-richtext>`、XML 的文字夾在裡面的欄位中間）不填入，計入「值不符合規則」。
     - **CSV**（`csv.rs`）：UTF-8（可以有 BOM）、RFC 4180，剛好兩列；值前面的公式保護照 ADR 0043 還原。
-    - 每一種：欄位最多 `MAX_FORM_DATA_FIELDS`（10,000）個，每個值最多 `MAX_FIELD_VALUE_BYTES`（16 KiB），名稱與值合計最多 `MAX_FORM_DATA_TOTAL_BYTES`（16 MiB），名稱重複就拒絕；超過上限時整個檔案拒絕，不匯入一半。
-  - **一次匯入的大小**：要填的值在復原日誌裡的 JSON ≤ `MAX_FORM_IMPORT_BYTES`（3 MiB），widget 合計 ≤ `MAX_FORM_IMPORT_WIDGETS`（50,000），超過就拒絕（`TooMuchData`）。復原、重做、worker 重啟與當機還原都重播主行程保管或日誌裡的值，不再讀檔案。
+    - 每一種：欄位最多 `MAX_FORM_DATA_FIELDS`（10,000）個，每個值最多 `MAX_FIELD_VALUE_BYTES`（16 KiB），名稱與值合計最多 `MAX_FORM_DATA_TOTAL_BYTES`（16 MiB），名稱重複就拒絕；FDF 中很多欄位共用的字串與名稱，每讀一次就算一次；超過上限時整個檔案拒絕，不匯入一半。
+  - **一次匯入的大小**：要填的值在復原日誌裡的 JSON ≤ `MAX_FORM_IMPORT_BYTES`（3 MiB），widget 合計 ≤ `MAX_FORM_IMPORT_WIDGETS`（50,000），超過就拒絕（`TooMuchData`）。復原、重做、worker 重啟與當機還原都重播主行程保管或日誌裡的值，不再讀檔案。還原時日誌裡的匯入取代開檔後只讀過、沒有套用的同編號匯入（`Imports::restore`）。
   - **測試**：worker 的 `form_data/tests.rs`（每一條拒絕規則、剛好在上限與多一個）、`tests/form_data_import.rs`（四種格式匯出後匯入值相同、其他程式的檔案、略過的項目不變）；主行程的 `documents.rs`、`imports.rs`、`recovery.rs`；`Forms.test.tsx`、`ImportFormDataDialog.test.tsx`；E2E `forms.spec.ts`；fuzz `form_data_fdf`、`form_data_xml`、`form_data_csv`。樣本由 `tests/corpus/generate.py` 產生在 `tests/corpus/form-data/`。
 
 ## 建立與修改欄位（B7-05，#687）

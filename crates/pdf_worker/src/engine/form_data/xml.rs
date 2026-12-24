@@ -47,6 +47,11 @@ struct Field {
     /// XFDF: how many `<value>` it has. XML: whether another field is inside it.
     values: usize,
     parent: bool,
+    /// XFDF: it has a rich text value, which is not read.
+    rich: bool,
+    /// Part of its value is not read: an element in a `<value>`, or in XML text after a field
+    /// inside. The rest alone would say something else.
+    partial: bool,
 }
 
 enum Element {
@@ -114,8 +119,7 @@ pub(super) fn read(raw: &[u8], dialect: Dialect) -> Result<FormDataFile, Refusal
             Event::Text(text) => {
                 let text: &str = text.as_ref();
                 shared(validate_xml_chars(text))?;
-                let blank = text.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
-                if state.open.is_empty() && !blank {
+                if state.open.is_empty() && !is_blank(text) {
                     return Err(Refusal::Malformed);
                 }
                 state.text(text)?;
@@ -166,6 +170,11 @@ pub(super) fn read(raw: &[u8], dialect: Dialect) -> Result<FormDataFile, Refusal
     })
 }
 
+/// Whether `text` is nothing but the white space of XML.
+fn is_blank(text: &str) -> bool {
+    text.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
+}
+
 impl State {
     fn start(&mut self, reader: &NsReader<&[u8]>, element: &BytesStart<'_>) -> Result<(), Refusal> {
         if self.open.len() == MAX_XFDF_DEPTH {
@@ -190,6 +199,9 @@ impl State {
         };
         let attribute = attribute(reader, element, wanted)?;
 
+        if let [.., Element::Field(field), Element::Value] = self.open.as_mut_slice() {
+            field.partial = true;
+        }
         let next = match (self.open.last_mut(), self.dialect) {
             (None, Dialect::Xfdf) if own && local == "xfdf" => Element::Xfdf,
             (None, Dialect::Data) if own && local == "fields" => Element::Fields,
@@ -216,6 +228,10 @@ impl State {
                 field.values += 1;
                 Element::Value
             }
+            (Some(Element::Field(field)), Dialect::Xfdf) if own && local == "value-richtext" => {
+                field.rich = true;
+                Element::Ignored
+            }
             (Some(Element::Fields), Dialect::Data) => {
                 let name = attribute.as_deref().unwrap_or(qualified.as_ref());
                 Element::Field(self.fields.field("", name)?)
@@ -239,10 +255,11 @@ impl State {
             return Ok(());
         };
         let value = match self.dialect {
+            _ if field.partial => None,
             Dialect::Xfdf => match field.values {
-                0 => return Ok(()),
+                0 if !field.rich => return Ok(()),
                 1 => Some(field.value),
-                // Several choices of a list.
+                // Several choices of a list, or only rich text.
                 _ => None,
             },
             // The text before the first field inside, less the line end the export puts there:
@@ -263,7 +280,11 @@ impl State {
     fn text(&mut self, text: &str) -> Result<(), Refusal> {
         let field = match (self.open.as_mut_slice(), self.dialect) {
             ([.., Element::Field(field), Element::Value], Dialect::Xfdf) => field,
-            ([.., Element::Field(field)], Dialect::Data) if !field.parent => field,
+            ([.., Element::Field(field)], Dialect::Data) if field.parent => {
+                field.partial |= !is_blank(text);
+                return Ok(());
+            }
+            ([.., Element::Field(field)], Dialect::Data) => field,
             _ => return Ok(()),
         };
         // Of several values none is used: see `end`.

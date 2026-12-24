@@ -781,6 +781,16 @@ describe("importing form data (B9-05)", () => {
     expect(editing.applyEdit).toHaveBeenCalledWith(5, expect.objectContaining({ kind: "setFieldValue" }));
   });
 
+  it("does not open the command palette over the question", async () => {
+    const { exportApi, user } = await setup();
+    exportApi.pickFormDataImport.mockResolvedValueOnce(ready);
+    await user.click(await openMenu(user));
+    const dialog = await screen.findByRole("dialog", { name: text.title });
+    await user.keyboard("{Control>}k{/Control}");
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+  });
+
   it("changes nothing when no file is chosen or the dialog is closed", async () => {
     const { editing, exportApi, user } = await setup();
     await user.click(await openMenu(user));

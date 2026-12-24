@@ -97,7 +97,7 @@ impl Item for PreparedFieldValue {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct KeptImport<T: Item> {
     id: T::Id,
     items: Arc<Vec<T>>,
@@ -107,7 +107,7 @@ struct KeptImport<T: Item> {
 }
 
 /// Prepared imports of one kind owned by one open document.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Imports<T: Item> {
     kept: Vec<KeptImport<T>>,
     next: u32,
@@ -200,19 +200,20 @@ impl<T: Item> Imports<T> {
         found
     }
 
-    /// Takes prepared imports restored from a crash recovery journal under their own ids.
+    /// Takes prepared imports restored from a crash recovery journal under their own ids. They
+    /// take the place of ones kept under the same ids: numbers start again with every open
+    /// document, and before a recovery no edit uses what was read since.
     pub fn restore(&mut self, imports: Vec<(T::Id, Vec<T>)>) {
         for (id, items) in imports {
-            if self.kept.iter().all(|entry| entry.id != id) {
-                let approx_bytes = approx_bytes_of(&items);
-                self.next = self.next.max(T::number(id).saturating_add(1));
-                self.kept.push(KeptImport {
-                    id,
-                    items: Arc::new(items),
-                    approx_bytes,
-                    base_edit_count: None,
-                });
-            }
+            self.kept.retain(|entry| entry.id != id);
+            let approx_bytes = approx_bytes_of(&items);
+            self.next = self.next.max(T::number(id).saturating_add(1));
+            self.kept.push(KeptImport {
+                id,
+                items: Arc::new(items),
+                approx_bytes,
+                base_edit_count: None,
+            });
         }
     }
 }
@@ -356,6 +357,15 @@ mod tests {
         // One from a journal was not just parsed.
         assert!(!later.is_fresh(b, 0));
         assert_eq!(later.add(value("c"), 0, [&used]).unwrap().0, b.0 + 1);
+
+        // One read since the file was opened, with the number of the journal's, gives way to it.
+        let mut later = FormDataImports::default();
+        let read = later.add(value("read since"), 0, []).unwrap();
+        later.restore(vec![(read, value("journal")), (b, value("b"))]);
+        assert_eq!(later.items(read), Some(value("journal")));
+        assert!(!later.is_fresh(read, 0));
+        assert_eq!(later.items(b), Some(value("b")));
+        assert_eq!(later.kept.len(), 2);
 
         let mut full = FormDataImports::default();
         let long = value(&"v".repeat(MAX_IMPORT_MEMORY_BYTES / 2));

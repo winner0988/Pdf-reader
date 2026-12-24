@@ -648,6 +648,34 @@ fn close(open: Option<Open>) -> Value {
     }
 }
 
+/// Turns the strings and names of a file into text. One that many fields refer to is read again
+/// for each, whatever comes of it, so the size of the file alone does not bound the work.
+struct TextRead {
+    other_encoding: bool,
+    /// How many bytes were read.
+    bytes: usize,
+}
+
+impl TextRead {
+    fn count(&mut self, bytes: &[u8]) -> Result<(), Refusal> {
+        self.bytes = self.bytes.saturating_add(bytes.len());
+        if self.bytes > MAX_FORM_DATA_TOTAL_BYTES {
+            return Err(Refusal::TooMuchData);
+        }
+        Ok(())
+    }
+
+    fn string(&mut self, bytes: &[u8]) -> Result<Option<String>, Refusal> {
+        self.count(bytes)?;
+        Ok(text(bytes, self.other_encoding))
+    }
+
+    fn name(&mut self, bytes: &[u8]) -> Result<Option<String>, Refusal> {
+        self.count(bytes)?;
+        Ok(std::str::from_utf8(bytes).ok().map(str::to_owned))
+    }
+}
+
 /// The fields of one `/Fields` or `/Kids`, and how far they are read.
 struct Level<'v> {
     items: std::slice::Iter<'v, Value>,
@@ -677,26 +705,20 @@ pub(super) fn read(raw: &[u8]) -> Result<FormDataFile, Refusal> {
 
     let mut ignored = fdf.counted;
     let mut fields = Collector::default();
-    // How many bytes of strings were turned into text: a string that many fields refer to is
-    // read again for each, so the size of the file alone does not bound it.
-    let mut read = 0usize;
-    let mut text_of = |bytes: &[u8]| {
-        read = read.saturating_add(bytes.len());
-        if read > MAX_FORM_DATA_TOTAL_BYTES {
-            return Err(Refusal::TooMuchData);
-        }
-        Ok(text(bytes, fdf.encoding))
+    let mut read = TextRead {
+        other_encoding: fdf.encoding,
+        bytes: 0,
     };
 
     let source = match reader.get(fdf, Key::F)? {
-        Some(Value::Text(bytes)) => text_of(bytes)?,
+        Some(Value::Text(bytes)) => read.string(bytes)?,
         Some(Value::Dict(file)) => {
             let named = match reader.get(file, Key::Uf)? {
                 None => reader.get(file, Key::F)?,
                 found => found,
             };
             match named {
-                Some(Value::Text(bytes)) => text_of(bytes)?,
+                Some(Value::Text(bytes)) => read.string(bytes)?,
                 _ => None,
             }
         }
@@ -729,7 +751,7 @@ pub(super) fn read(raw: &[u8]) -> Result<FormDataFile, Refusal> {
 
         let partial = match reader.get(field, Key::T)? {
             None | Some(Value::Null) => Some(String::new()),
-            Some(Value::Text(bytes)) => text_of(bytes)?,
+            Some(Value::Text(bytes)) => read.string(bytes)?,
             Some(_) => return Err(Refusal::Malformed),
         };
         let name = match (&level.parent, partial) {
@@ -740,8 +762,8 @@ pub(super) fn read(raw: &[u8]) -> Result<FormDataFile, Refusal> {
             None | Some(Value::Null) => {}
             Some(value) => {
                 let value = match value {
-                    Value::Text(bytes) => text_of(bytes)?,
-                    Value::Name(bytes) => std::str::from_utf8(bytes).ok().map(str::to_owned),
+                    Value::Text(bytes) => read.string(bytes)?,
+                    Value::Name(bytes) => read.name(bytes)?,
                     // Several choices at once, a number, a stream of rich text…
                     _ => None,
                 };

@@ -282,6 +282,8 @@ impl PdfDocument {
             // As many as the app lists of a page, and no more: the others cannot be filled in
             // there either.
             let mut listed = 0usize;
+            // A page can name one widget twice, which is still one to fill in.
+            let mut placed: HashSet<FieldId> = HashSet::new();
             for widget in page.widgets() {
                 if listed == MAX_FIELDS_PER_PAGE as usize {
                     break;
@@ -318,6 +320,8 @@ impl PdfDocument {
                         continue;
                     }
                     target.groups.insert(field.group, target.widgets.len());
+                } else if !placed.insert(field.id) {
+                    continue;
                 } else {
                     target.invalid |= value.is_none_or(|value| {
                         validate_field_edit(&object, &field, value, true).is_err()

@@ -981,10 +981,15 @@ impl Documents {
                 .unwrap_or_default();
             document.pictures.restore(pictures);
             document.text_boxes.restore(text_boxes);
+            let kept = (document.imports.clone(), document.form_imports.clone());
             document.imports.restore(imports);
             document.form_imports.restore(form_imports);
-            // On failure the offer stays: the worker may only have been unlucky.
-            replay(document, &edits)?;
+            // On failure the offer stays: the worker may only have been unlucky. An edit that was
+            // undone may still be made again, with the import it was made with.
+            if let Err(error) = replay(document, &edits) {
+                (document.imports, document.form_imports) = kept;
+                return Err(error);
+            }
             if let Some(found) = document.recovered.take() {
                 // The journal of the edits is the document's own now.
                 document.journal = Some(found.id);
@@ -16123,10 +16128,30 @@ mod with_worker {
             let reopened = open_in(&later, &form);
             assert_eq!(reopened.recovery, Recovery::Available);
             assert_eq!(values(&later, reopened.doc), before);
+            // Another file that was only looked at has the number of the lost import.
+            let other = dir.join("other.csv");
+            let name = exported.fields.iter().find(|field| field.value == "陳小華");
+            let content = format!("{}\r\nsomeone else\r\n", name.unwrap().name);
+            std::fs::write(&other, content).unwrap();
+            let outcome = later
+                .prepare_form_data_import(reopened.doc, &other)
+                .unwrap();
+            assert!(matches!(
+                outcome,
+                FormDataImportOutcome::Ready { count: 1, .. }
+            ));
             let recovered = opened_info(later.recover(reopened.doc).unwrap());
             assert_eq!(values(&later, recovered.doc), after);
 
+            // The journal still has the lost import, not what was looked at.
             drop(later);
+            let last = Documents::new(worker());
+            last.set_journals(Journals::new(Some(dir.join("recovery"))));
+            let reopened = open_in(&last, &form);
+            let recovered = opened_info(last.recover(reopened.doc).unwrap());
+            assert_eq!(values(&last, recovered.doc), after);
+
+            drop(last);
             let _ = std::fs::remove_dir_all(&dir);
         }
 

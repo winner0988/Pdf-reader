@@ -12,7 +12,7 @@ use common::build_pdf;
 use ipc_contract::form_data::{FormDataFormat, serialize};
 use ipc_contract::limits::{MAX_FIELD_VALUE_BYTES, MAX_FORM_IMPORT_BYTES};
 use ipc_contract::types::{FieldId, FormDataRefusalReason, FormDataSkipCounts};
-use ipc_contract::validate::Validate;
+use ipc_contract::validate::{Validate, check_prepared_form_data};
 use ipc_contract::worker::{
     FieldWidget, ParsedFormData, ParsedFormDataOutcome, PreparedFieldValue, WorkerEdit,
     WorkerRequest, WorkerResponse,
@@ -243,6 +243,11 @@ fn what_cannot_be_filled_in_is_counted_and_left_alone() {
 /// Two pages, with: `read` that is read-only; `short` of at most three characters; `both`, one
 /// field with a widget on each page; and two radio groups called `twin`.
 fn small_form() -> PdfDocument {
+    form_with("5 0 R 6 0 R 8 0 R 11 0 R")
+}
+
+/// The small form with `annots` on its first page.
+fn form_with(annots: &str) -> PdfDocument {
     let state = |on: &str| format!("/AP << /N << /{on} 20 0 R /Off 20 0 R >> >> /AS /Off");
     let widget = |page: u32, body: &str| {
         format!("<< /Type /Annot /Subtype /Widget /Rect [10 10 90 30] /F 4 /P {page} 0 R {body} >>")
@@ -253,8 +258,7 @@ fn small_form() -> PdfDocument {
          /DA (/Helv 11 Tf 0 g) >> >>"
             .to_owned(),
         "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [5 0 R 6 0 R 8 0 R 11 0 R] >>"
-            .to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [{annots}] >>"),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [9 0 R 13 0 R] >>".to_owned(),
         widget(3, "/FT /Tx /Ff 1 /T (read) /V (kept)"),
         widget(3, "/FT /Tx /MaxLen 3 /T (short) /V (abc)"),
@@ -311,6 +315,23 @@ fn a_field_with_several_widgets_changes_as_one() {
     for page in 0..2 {
         assert_eq!(state_of(&document, page, 7), "new");
     }
+}
+
+#[test]
+fn a_widget_the_page_has_twice_is_filled_in_once() {
+    let mut document = form_with("6 0 R 8 0 R 8 0 R 6 0 R 11 0 R 11 0 R");
+    let parsed = parse(
+        &document,
+        FormDataFormat::Csv,
+        &csv(&[("short", "new"), ("both", "new"), ("twin", "One")]),
+    );
+    assert_eq!(parsed.skipped.total(), 0);
+    let widgets: Vec<_> = parsed.fields.iter().map(|f| f.widgets.len()).collect();
+    assert_eq!(widgets, [1, 2, 2]);
+    check_prepared_form_data(&parsed.fields).expect("the main process takes them");
+    document.import_form_data(&parsed.fields).expect("import");
+    assert_eq!(state_of(&document, 1, 7), "new");
+    assert_eq!(state_of(&document, 0, 10), "One");
 }
 
 #[test]

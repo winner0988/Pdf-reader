@@ -1952,6 +1952,7 @@ export function ReaderShell({
         findPersonalDataOpen ||
         flattenOpen ||
         resetFormTarget !== null ||
+        importFormDataOutcome !== null ||
         formXfaDialogOpen
       ) {
         return false;

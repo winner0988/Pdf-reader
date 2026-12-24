@@ -528,6 +528,18 @@ fn a_small_fdf_file_cannot_grow_when_read() {
     assert_eq!(shared(1_000).unwrap().len(), 1_000);
     assert_eq!(shared(1_024), Err(Refusal::TooMuchData));
 
+    // A long name as the value of many fields, which is no text: read for each all the same.
+    let shared = |count: usize| {
+        let more = format!("2 0 obj /{}#FF endobj\n", "n".repeat(MAX_VALUE - 1));
+        let each: String = (0..count)
+            .map(|index| format!("<< /T (f{index}) /V 2 0 R >>"))
+            .collect();
+        fields(FormDataFormat::Fdf, &fdf(&each, &more))
+    };
+    let read = shared(1_000).unwrap();
+    assert!(read.len() == 1_000 && read.iter().all(|(_, value)| value.is_none()));
+    assert_eq!(shared(1_024), Err(Refusal::TooMuchData));
+
     // A long name in front of many fields without a value.
     let kids = format!(
         "<< /T ({}) /Kids [ {} ] >>",
@@ -575,9 +587,56 @@ fn xfdf_reads_only_the_fields_and_the_file_name() {
             (Some("b.c"), Some("")),
             (Some("b"), Some("2")),
             (Some("e"), None),
+            (Some("g"), None),
             (None, Some("no name")),
         ]
     );
+}
+
+#[test]
+fn a_value_that_is_only_read_in_part_is_no_value() {
+    let one_xfdf = |inside: &str| {
+        read_xfdf(&format!("<field name='a'>{inside}</field>"))
+            .unwrap()
+            .into_iter()
+            .map(|(_, value)| value)
+            .collect::<Vec<_>>()
+    };
+    let some = |value: &str| vec![Some(value.to_owned())];
+    // A word of it would be lost.
+    let marked = "<value>Total <b>not</b> due</value>";
+    assert_eq!(one_xfdf(marked), [None]);
+    assert_eq!(one_xfdf("<value>Total<br/> due</value>"), [None]);
+    // Rich text beside the plain value of the same words is not needed; alone it is not read.
+    let rich = "<value-richtext><p>rich</p></value-richtext>";
+    assert_eq!(
+        one_xfdf(&format!("<value>plain</value>{rich}")),
+        some("plain")
+    );
+    assert_eq!(
+        one_xfdf(&format!("{rich}<value>plain</value>")),
+        some("plain")
+    );
+    assert_eq!(one_xfdf(rich), [None]);
+    // Neither a comment nor what the import does not know is part of the value.
+    assert_eq!(
+        one_xfdf("<value>a<!-- b -->c</value><other>d</other>"),
+        some("ac")
+    );
+    assert_eq!(one_xfdf("<other>d</other>"), []);
+
+    // In XML a field may be inside another, but not in the middle of a value.
+    let xml = |inside: &str| read_xml(&format!("<fields><a>{inside}</a></fields>")).unwrap();
+    let field = |name: &str, value: Option<&str>| (Some(name.to_owned()), value.map(str::to_owned));
+    assert_eq!(
+        xml("Total <b>not</b> due"),
+        [field("a.b", Some("not")), field("a", None)]
+    );
+    assert_eq!(
+        xml("<b>1</b>&#65;"),
+        [field("a.b", Some("1")), field("a", None)]
+    );
+    assert_eq!(xml("\n<b>1</b>\n"), [field("a.b", Some("1"))]);
 }
 
 #[test]
