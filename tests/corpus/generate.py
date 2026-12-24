@@ -1721,6 +1721,143 @@ def benign_form_fields() -> bytes:
     return doc.build()
 
 
+def benign_form_data_export() -> bytes:
+    """AcroForm with every field kind, CJK/special names, dotted hierarchy, and excluded fields (B9-05, #905)."""
+    doc = Document("form-data-export")
+    doc.reserve_pages(1)
+    page = doc.page_nums[0]
+    helv = doc.pdf.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+
+    def widget(rect: str, body: str, *, flags: int = 4) -> int:
+        return doc.pdf.add(
+            f"<< /Type /Annot /Subtype /Widget /Rect [{rect}] /F {flags} /P {page} 0 R"
+            f" /MK << /BC [0] /BG [1] >> {body} >>"
+        )
+
+    def states(on: str, *, checked: bool = False) -> str:
+        mark = doc.pdf.add_stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 18 18]", b"q 0 g 4 4 10 10 re f Q"
+        )
+        blank = doc.pdf.add_stream("/Type /XObject /Subtype /Form /BBox [0 0 18 18]", b"")
+        active = on if checked else "Off"
+        return f"/AP << /N << /{on} {mark} 0 R /Off {blank} 0 R >> >> /AS /{active}"
+
+    # 1. Text field with CJK, XML/PDF special characters.
+    name_val = utf16_hex('林小明 <"A" & \'B\'> )\\')
+    name = widget(
+        "72 700 300 724",
+        f"/FT /Tx /T (name) /TU (Your name) /V {name_val}",
+    )
+    # 2. Multiline text field with newline, comma, quotes.
+    notes_val = utf16_hex('第一行\n第二行, "quoted"')
+    notes = widget(
+        "72 640 300 690",
+        f"/FT /Tx /Ff 4096 /T (notes) /TU (Notes) /V {notes_val}",
+    )
+    # 3. Checked check box.
+    agree = widget(
+        "72 605 90 623",
+        f"/FT /Btn /T (agree) /TU (Agree) /V /Yes {states('Yes', checked=True)}",
+    )
+    # 4. Check box whose state name has spaces, #, parentheses, and slash.
+    special_state = "Option#20#231#20#28A#2FB#29"
+    special_box = widget(
+        "120 605 138 623",
+        f"/FT /Btn /T (special_box) /TU (Special) /V /{special_state} {states(special_state, checked=True)}",
+    )
+    # 5. Radio group of three with Medium selected.
+    radio_kids = [
+        (label, widget(rect, f"/Parent 0 0 R {states(label, checked=(label == 'Medium'))}"))
+        for label, rect in [
+            ("Small", "72 565 90 583"),
+            ("Medium", "132 565 150 583"),
+            ("Large", "192 565 210 583"),
+        ]
+    ]
+    size = doc.pdf.add(
+        "<< /FT /Btn /Ff 32768 /T (size) /TU (Size) /V /Medium /Kids ["
+        + " ".join(f"{n} 0 R" for _, n in radio_kids) + "] >>"
+    )
+    for _, n in radio_kids:
+        doc.pdf.set(n, doc.pdf.objects[n - 1].decode("latin-1").replace("/Parent 0 0 R", f"/Parent {size} 0 R"))
+
+    # 6. Combo box with export value distinct from display label.
+    country = widget(
+        "72 525 300 549",
+        "/FT /Ch /Ff 131072 /T (country) /TU (Country) /V (TW)"
+        " /Opt [[(TW) (Taiwan)] [(JP) (Japan)] [(US) (United States)]]",
+    )
+    # 7. List box with export value distinct from display label.
+    fruit = widget(
+        "72 450 220 515",
+        "/FT /Ch /T (fruit) /TU (Fruit) /V (code_banana)"
+        " /Opt [[(code_apple) (Apple)] [(code_banana) (Banana)] [(code_cherry) (Cherry)]]",
+    )
+
+    # 8. Dotted hierarchy with CJK names and invalid XML element names.
+    parent_person = doc.pdf.reserve()
+    child_zh = widget(
+        "72 410 300 434",
+        f"/Parent {parent_person} 0 R /FT /Tx /T {utf16_hex('姓名')} /V {utf16_hex('王大明')}",
+    )
+    child_special = widget(
+        "72 375 300 399",
+        f"/Parent {parent_person} 0 R /FT /Tx /T (1st addr/zip) /V {utf16_hex('100 臺北市')}",
+    )
+    doc.pdf.set(
+        parent_person,
+        f"<< /T {utf16_hex('申請人')} /Kids [{child_zh} 0 R {child_special} 0 R] >>",
+    )
+
+    # 9. Field name starting with reserved `xml` and XML special characters.
+    xml_special = widget(
+        "72 335 300 359",
+        f"/FT /Tx /T {pdf_string('xml<tag>&\"1')} /V (safe)",
+    )
+
+    # 10. Excluded fields: password, hidden, NoView, push button, signature field.
+    password = widget(
+        "72 295 300 319",
+        "/FT /Tx /Ff 8192 /T (secret_pw) /TU (Password) /V (TOP_SECRET_PW_905)",
+    )
+    hidden = widget(
+        "72 255 300 279",
+        "/FT /Tx /T (hidden_track) /V (HIDDEN_SECRET_905)",
+        flags=2,
+    )
+    noview = widget(
+        "72 215 300 239",
+        "/FT /Tx /T (noview_track) /V (NOVIEW_SECRET_905)",
+        flags=32,
+    )
+    push_btn = widget(
+        "72 175 160 199",
+        "/FT /Btn /Ff 65536 /T (push_btn)",
+    )
+    sig_field = widget(
+        "72 125 260 165",
+        "/FT /Sig /T (sig_field)",
+    )
+
+    top_level = [
+        name, notes, agree, special_box, size, country, fruit,
+        parent_person, xml_special, password, hidden, noview, push_btn, sig_field,
+    ]
+    annots = [
+        name, notes, agree, special_box, *[n for _, n in radio_kids], country, fruit,
+        child_zh, child_special, xml_special, password, hidden, noview, push_btn, sig_field,
+    ]
+    doc.set_page(
+        0,
+        Page(lines=[(72, 750, 16, "Form data export sample")], annots=annots),
+    )
+    doc.catalog_extra = (
+        f" /AcroForm << /Fields [{' '.join(f'{n} 0 R' for n in top_level)}] /NeedAppearances true"
+        f" /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv {helv} 0 R >> >> >>"
+    )
+    return doc.build()
+
+
 def benign_signed() -> bytes:
     return signed_sample("signed", SIGNED_TEXT, certify=False)
 
@@ -4309,6 +4446,12 @@ SAMPLES = [
            "and a required one, a check box, a radio group of three, a combo box and a list box; no script.",
            "Opens; 1 page; the fields can be filled in, saved, and flattened (B2-09).", 1,
            text=["Form with every kind of field"]),
+    Sample("benign/form-data-export.pdf", benign_form_data_export,
+           "One page with text, multi-line, check boxes (including special-character state name), radio group, "
+           "combo box, list box, CJK and special-character dotted hierarchical names, plus excluded password, "
+           "hidden, NoView, push-button, and blank signature fields (B9-05, #905, ADR 0042).",
+           "Opens; 1 page; exporting form data emits only the 10 listed non-password fields in FDF/XFDF/XML/CSV.", 1,
+           text=["Form data export sample"]),
     Sample("benign/tagged-form-two-pages.pdf", benign_tagged_form,
            "Two tagged pages (a paragraph, then a figure with alt text), each with a filled text field.",
            f"Opens; 2 pages. Once page two is deleted and the document saved, the file has neither "

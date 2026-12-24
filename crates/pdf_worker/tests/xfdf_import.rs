@@ -696,11 +696,12 @@ fn skips_all_reasons_and_handles_boundaries_and_style_adjustments() {
         r##"<?xml version="1.0" encoding="UTF-8"?>
 <xfdf xmlns="http://ns.adobe.com/xfdf/">
 <annots>
-  <!-- UnsupportedKind: polygon, hidden flag, noview flag, non-app stamp, stamp with imagedata -->
+  <!-- UnsupportedKind: polygon, hidden flag, noview flag, non-app stamp, app symbol stamp, stamp with imagedata -->
   <polygon page="0" rect="10,10,50,50"><vertices>10,10;50,10;30,50</vertices></polygon>
   <text page="0" rect="10,10,30,30" flags="print,hidden"><contents>hidden</contents></text>
   <text page="0" rect="10,10,30,30" flags="noview"><contents>noview</contents></text>
   <stamp page="0" rect="100,100,200,140" icon="Sold"/>
+  <stamp page="0" rect="100,100,116,116" icon="PdfReaderSymbolCheck"/>
   <stamp page="0" rect="100,100,200,140" icon="Approved"><imagedata>AAAA</imagedata></stamp>
   <!-- Reply -->
   <text page="0" rect="10,10,30,30" inreplyto="parent-1"><contents>reply</contents></text>
@@ -732,7 +733,7 @@ fn skips_all_reasons_and_handles_boundaries_and_style_adjustments() {
         panic!("expected Parsed");
     };
     parsed.validate().expect("valid");
-    assert_eq!(parsed.skipped.unsupported_kind, 5);
+    assert_eq!(parsed.skipped.unsupported_kind, 6);
     assert_eq!(parsed.skipped.reply, 1);
     assert_eq!(parsed.skipped.page_out_of_range, 3);
     assert_eq!(parsed.skipped.invalid_geometry, 5);

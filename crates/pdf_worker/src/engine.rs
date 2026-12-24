@@ -2281,7 +2281,7 @@ mod tests {
     use ipc_contract::types::{
         AnnotationId, AnnotationKind, AnnotationSummaryKind, FieldId, FieldKind, FieldOption,
         FormField, HighlightColor, HighlightMark, InkColor, InkWidth, LineEnds, PageAnnotation,
-        Rect, Shape, StampName, TextMarkKind,
+        Rect, Shape, StampName, SymbolKind, TextMarkKind,
     };
 
     use super::*;
@@ -5126,6 +5126,197 @@ endstream",
         };
         assert!(color("Approved")[1] > color("Approved")[0]);
         assert!(color("Draft")[0] > color("Draft")[1]);
+    }
+
+    #[test]
+    fn symbols_write_font_free_vector_appearances_and_round_trip_through_save() {
+        let mut doc = PdfDocument::from_bytes(&two_page_pdf()).expect("open");
+        let symbols = [
+            (SymbolKind::Check, "PdfReaderSymbolCheck", InkColor::Green),
+            (SymbolKind::Cross, "PdfReaderSymbolCross", InkColor::Red),
+            (SymbolKind::Dot, "PdfReaderSymbolDot", InkColor::Blue),
+        ];
+        let place = |index: usize| Rect {
+            x0: 60.0 + 40.0 * index as f32,
+            y0: 120.0,
+            x1: 76.0 + 40.0 * index as f32,
+            y1: 136.0,
+        };
+        for (index, (sym, _, color)) in symbols.iter().enumerate() {
+            doc.add_symbol(0, place(index), *sym, *color)
+                .expect("add symbol");
+        }
+
+        // Invalid page, too-small rect, inverted rect, non-finite rect, and off-page rect are refused.
+        assert!(matches!(
+            doc.add_symbol(9, place(0), SymbolKind::Check, InkColor::Black),
+            Err(EngineError::PageOutOfRange(9))
+        ));
+        for bad in [
+            Rect {
+                x0: 10.0,
+                y0: 10.0,
+                x1: 14.0,
+                y1: 26.0,
+            },
+            Rect {
+                x0: 50.0,
+                y0: 10.0,
+                x1: 10.0,
+                y1: 26.0,
+            },
+            Rect {
+                x0: f32::NAN,
+                y0: 10.0,
+                x1: 30.0,
+                y1: 26.0,
+            },
+            Rect {
+                x0: 700.0,
+                y0: 10.0,
+                x1: 720.0,
+                y1: 26.0,
+            },
+            Rect {
+                x0: -30.0,
+                y0: 10.0,
+                x1: -10.0,
+                y1: 26.0,
+            },
+        ] {
+            assert!(
+                doc.add_symbol(0, bad, SymbolKind::Dot, InkColor::Black)
+                    .is_err(),
+                "bad rect {bad:?} should fail"
+            );
+        }
+
+        let (bytes, _) = saved(&doc);
+        let mut reopened = PdfDocument::from_bytes(&bytes).expect("reopen");
+        let listed = reopened.page_annotations(0).expect("annotations");
+        assert_eq!(listed.len(), symbols.len());
+        for (index, ((sym, _, color), annotation)) in symbols.iter().zip(listed.iter()).enumerate()
+        {
+            assert_eq!(annotation.kind, AnnotationKind::Symbol);
+            assert_eq!(annotation.symbol, Some(*sym));
+            assert_eq!(annotation.symbol_color, Some(*color));
+            assert!(
+                rect_near(annotation.rect, place(index)),
+                "{:?}",
+                annotation.rect
+            );
+        }
+
+        // Listed in annotation summary as Symbol.
+        let summary = reopened.annotation_summary().expect("summary");
+        assert_eq!(summary.items.len(), symbols.len());
+        assert!(
+            summary
+                .items
+                .iter()
+                .all(|item| item.kind == AnnotationSummaryKind::Symbol)
+        );
+
+        // Inspect raw Stamp dictionaries and /AP /N streams: no /Font, only vector paths & color,
+        // and no /T, /M, /CreationDate, /NM.
+        let dicts = annotation_dicts(&reopened, "Stamp");
+        assert_eq!(dicts.len(), symbols.len());
+        for (sym, name, _) in symbols {
+            let dict = dicts
+                .iter()
+                .find(|dict| {
+                    dict.get_dict("Name")
+                        .unwrap()
+                        .and_then(|n| n.as_name().ok())
+                        == Some(name.as_bytes().to_vec())
+                })
+                .unwrap_or_else(|| panic!("no symbol named {name}"));
+            for key in ["T", "M", "CreationDate", "NM"] {
+                assert!(dict.get_dict(key).unwrap().is_none(), "/{key} in {dict:?}");
+            }
+            let ap = dict.get_dict("AP").unwrap().expect("AP");
+            let form = ap.get_dict("N").unwrap().expect("N");
+            let resources = form.get_dict("Resources").unwrap().expect("Resources");
+            assert!(resources.get_dict("Font").unwrap().is_none(), "no /Font");
+            assert!(
+                resources.get_dict("XObject").unwrap().is_none(),
+                "no /XObject"
+            );
+            let content =
+                String::from_utf8_lossy(&form.read_stream().expect("stream")).into_owned();
+            assert!(!content.contains("BT"), "{name}: {content}");
+            assert!(!content.contains("Tf"), "{name}: {content}");
+            assert!(!content.contains("Do"), "{name}: {content}");
+            match sym {
+                SymbolKind::Check | SymbolKind::Cross => {
+                    assert!(content.contains("RG"), "{name}: {content}");
+                    assert!(content.contains("1 J"), "{name}: {content}");
+                    assert!(content.contains(" S "), "{name}: {content}");
+                }
+                SymbolKind::Dot => {
+                    assert!(content.contains("rg"), "{name}: {content}");
+                    assert_eq!(content.matches(" c ").count(), 4, "{name}: {content}");
+                    assert!(content.contains("h f"), "{name}: {content}");
+                }
+            }
+        }
+
+        // Resizing a symbol redraws its /AP /N for the new size and scales stroke width.
+        let check_id = listed[0].id;
+        let resized = Rect {
+            x0: 60.0,
+            y0: 120.0,
+            x1: 124.0,
+            y1: 184.0,
+        };
+        reopened
+            .set_annotation_rect(0, check_id, resized)
+            .expect("resize");
+        let after = annotation(&reopened, 0, check_id.0).expect("resized");
+        assert_eq!(after.kind, AnnotationKind::Symbol);
+        assert_eq!(after.symbol, Some(SymbolKind::Check));
+        assert_eq!(after.symbol_color, Some(InkColor::Green));
+        assert!(rect_near(after.rect, resized));
+        let check_dict = annotation_dicts(&reopened, "Stamp")
+            .into_iter()
+            .find(|dict| {
+                dict.get_dict("Name")
+                    .unwrap()
+                    .and_then(|n| n.as_name().ok())
+                    == Some(b"PdfReaderSymbolCheck".to_vec())
+            })
+            .expect("check dict");
+        let form = check_dict
+            .get_dict("AP")
+            .unwrap()
+            .unwrap()
+            .get_dict("N")
+            .unwrap()
+            .unwrap();
+        let bbox = numbers(&form.get_dict("BBox").unwrap().unwrap());
+        assert!(near(bbox[2], 64.0) && near(bbox[3], 64.0), "{bbox:?}");
+        let content = String::from_utf8_lossy(&form.read_stream().unwrap()).into_owned();
+        // 64 * 0.125 = 8.000 w (previously 2.000 w for 16x16)
+        assert!(content.contains("8.000 w"), "{content}");
+    }
+
+    #[test]
+    fn symbols_enforce_max_annotations_per_page() {
+        let mut doc = PdfDocument::from_bytes(&two_page_pdf()).expect("open");
+        let rect = Rect {
+            x0: 50.0,
+            y0: 50.0,
+            x1: 66.0,
+            y1: 66.0,
+        };
+        for _ in 0..ipc_contract::limits::MAX_ANNOTATIONS_PER_PAGE {
+            doc.add_symbol(0, rect, SymbolKind::Dot, InkColor::Black)
+                .expect("within limit");
+        }
+        assert!(matches!(
+            doc.add_symbol(0, rect, SymbolKind::Dot, InkColor::Black),
+            Err(EngineError::InvalidEdit(_))
+        ));
     }
 
     /// The points of the first annotation of page 0, in page space.

@@ -12,6 +12,7 @@ import {
   type Rect,
   type StampImageInfo,
   type StampName,
+  type SymbolKind,
 } from "@/ipc/generated/contract";
 
 export type ShapeToolKind = "rectangle" | "ellipse" | "line" | "arrow" | "polygon" | "polyLine";
@@ -24,6 +25,7 @@ export type ShapeToolKind = "rectangle" | "ellipse" | "line" | "arrow" | "polygo
 export type Tool =
   | { kind: "pen"; color: InkColor; width: InkWidth }
   | { kind: "stamp"; stamp: StampName }
+  | { kind: "symbol"; symbol: SymbolKind; color: InkColor }
   | { kind: "picture"; picture: StampImageInfo }
   | { kind: "textBox" }
   | { kind: "redaction" }
@@ -42,6 +44,7 @@ export const STAMPS: StampName[] = [
   "asIs",
   "topSecret",
 ];
+export const SYMBOLS: SymbolKind[] = ["check", "cross", "dot"];
 
 /** The pen colors as the worker draws them (docs/architecture/annotations.md). */
 export const INK_SWATCH: Record<InkColor, string> = {
@@ -112,6 +115,14 @@ function rectAround(at: Point, page: PageSize, width: number, height: number): R
 /** The rectangle a stamp takes when put down at `at` (page space), inside the page. */
 export function stampRectAt(at: Point, page: PageSize): Rect {
   return rectAround(at, page, STAMP_WIDTH_PT, STAMP_HEIGHT_PT);
+}
+
+/** A fill-and-sign symbol is put down 16 × 16 points by default (B9-01, #901). */
+export const SYMBOL_SIZE_PT = 16;
+
+/** The rectangle a fill-and-sign symbol takes when put down at `at` (page space), inside the page. */
+export function symbolRectAt(at: Point, page: PageSize): Rect {
+  return rectAround(at, page, Math.min(SYMBOL_SIZE_PT, page.widthPt), Math.min(SYMBOL_SIZE_PT, page.heightPt));
 }
 
 /** A text box is put down 240 points wide and 48 high; it is resized afterwards. */

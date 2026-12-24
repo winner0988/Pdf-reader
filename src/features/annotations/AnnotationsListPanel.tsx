@@ -184,6 +184,7 @@ export function AnnotationsListPanel({
           <option value="callout">{t.filter.callout}</option>
           <option value="ink">{t.filter.ink}</option>
           <option value="stamp">{t.filter.stamp}</option>
+          <option value="symbol">{t.filter.symbol}</option>
           <option value="shape">{t.filter.shape}</option>
         </select>
       </div>

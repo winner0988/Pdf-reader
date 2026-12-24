@@ -930,6 +930,18 @@ pub enum Edit {
         #[ts(skip)]
         author: Option<String>,
     },
+    /// Puts a fill-and-sign symbol (`Check`, `Cross`, or `Dot`) as a `Stamp` annotation over
+    /// `rect` on page `page` (B9-01, #901).
+    #[serde(rename_all = "camelCase")]
+    AddSymbol {
+        page: u32,
+        rect: Rect,
+        symbol: SymbolKind,
+        color: InkColor,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(skip)]
+        author: Option<String>,
+    },
     /// Puts a picture of the user's own over `rect` on page `page` as a stamp (B2-08). `image` is
     /// what `pick_stamp_image` made of the picture's file: only its pixels, kept by the main
     /// process for the document as long as an edit uses them.
@@ -1214,6 +1226,9 @@ impl Edit {
             } | Self::AddStamp {
                 author: Some(_),
                 ..
+            } | Self::AddSymbol {
+                author: Some(_),
+                ..
             } | Self::AddImageStamp {
                 author: Some(_),
                 ..
@@ -1236,6 +1251,7 @@ impl Edit {
             | Self::AddReply { author, .. }
             | Self::AddInk { author, .. }
             | Self::AddStamp { author, .. }
+            | Self::AddSymbol { author, .. }
             | Self::AddImageStamp { author, .. }
             | Self::AddTextBox { author, .. }
             | Self::AddShape { author, .. } => *author = value,
@@ -2073,6 +2089,173 @@ pub struct FormField {
     pub has_script: bool,
 }
 
+/// Border or background color read from an existing widget's `/MK` (B7-05, #687, ADR 0030).
+/// `Other` represents a color the editor does not write (such as CMYK), shown as "Other (unchanged)".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldColorValue {
+    Transparent,
+    Rgb(Rgb),
+    Other,
+}
+
+/// Text color read from a widget's `/DA` (B7-05, #687, ADR 0030).
+/// `Other` represents a missing, unparseable, or non-RGB/gray color (such as CMYK).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldTextColorValue {
+    Rgb(Rgb),
+    Other,
+}
+
+/// `/MaxLen` read from an existing text field (B7-05, #687, ADR 0030).
+/// `Other` represents an out-of-range or non-integer `/MaxLen`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldMaxLenValue {
+    Unlimited,
+    Limit(u32),
+    Other,
+}
+
+/// Why form fields of a document cannot be edited (B7-05, #687, ADR 0030).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FormEditUnusable {
+    /// The author's permissions (`/P`) forbid modifying or annotating the document.
+    NotAllowed,
+    /// The document has a digital signature.
+    Signed,
+    /// The document has an XFA form (`/AcroForm /XFA`): sanitize a copy first.
+    Xfa,
+    /// The document's `/AcroForm` structure is malformed or cyclic.
+    Malformed,
+}
+
+/// Current properties of one editable form field widget on a page (B7-05, #687, ADR 0030).
+/// Read-only query result for form edit mode; includes hidden fields and unsigned signature fields.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EditableFormField {
+    pub id: FieldId,
+    /// The field head the widget belongs to (shared across radio buttons or multi-widget fields).
+    pub group: FieldId,
+    /// Number of widgets belonging to `group` across the document (`>= 1`).
+    pub widget_count: u32,
+    pub kind: NewFieldKind,
+    /// Where the widget is on the page (page space).
+    pub rect: Rect,
+    /// Whether the field or any ancestor has `/A` or `/AA` JavaScript actions (never run).
+    pub has_script: bool,
+    /// Whether an existing text field has the Password flag (`/Ff` bit 14).
+    pub password: bool,
+    /// Partial name (`/T`) of the field head, cleaned.
+    pub name: String,
+    /// Ancestor dotted prefix above the field head (`""` for top-level fields), cleaned.
+    pub ancestor_prefix: String,
+    /// Tooltip / accessible name (`/TU`) of the field head, cleaned (`""` if absent).
+    pub tooltip: String,
+    pub read_only: bool,
+    pub required: bool,
+    pub print: bool,
+    pub hidden: bool,
+    pub border_color: FieldColorValue,
+    pub background_color: FieldColorValue,
+    /// Border thickness in points (`/BS /W`); `None` means "Other (unchanged)".
+    pub border_width: Option<f32>,
+    /// Border style (`/BS /S`); `None` means "Other (unchanged)".
+    pub border_style: Option<FieldBorderStyle>,
+    /// Standard PDF font from `/DA`; `None` means "Other (unchanged)" (or N/A for signature).
+    pub font: Option<FieldFont>,
+    /// Font size from `/DA` (`0.0` = auto, or `4.0..=144.0`); `None` means "Other (unchanged)".
+    pub font_size: Option<f32>,
+    /// Text color from `/DA`; `Other` when missing, CMYK, or N/A for signature.
+    pub text_color: FieldTextColorValue,
+    /// Default value (`/DV`, cleaned; always empty for password, button, and signature fields).
+    pub default_value: String,
+    pub multiline: bool,
+    pub max_len: FieldMaxLenValue,
+    pub comb: bool,
+    /// Horizontal alignment (`/Q`); `None` means "Other (unchanged)".
+    pub align: Option<TextAlign>,
+    pub do_not_scroll: bool,
+    pub do_not_spell_check: bool,
+    /// Export value / on-state name (checkbox and radio only); `None` if absent/unreadable.
+    pub export_value: Option<String>,
+    /// Whether this checkbox or radio button is checked/selected by default.
+    pub checked: bool,
+    /// Choices (`/Opt`) for combo and list fields.
+    pub options: Vec<FieldOption>,
+    /// Whether a combo box allows custom text (`/Ff` Edit).
+    pub editable: bool,
+}
+
+/// Editable form fields on one page, or why form fields cannot be edited (B7-05, #687, ADR 0030).
+#[derive(Debug, Clone, PartialEq, TS)]
+#[ts(tag = "status", rename_all = "camelCase")]
+pub enum PageFieldProperties {
+    Usable { fields: Vec<EditableFormField> },
+    Unusable { reason: FormEditUnusable },
+}
+
+/// Chooses the representation of [`PageFieldProperties`] by format: tagged for JSON to the
+/// frontend, externally tagged for postcard to and from the worker.
+mod page_field_properties_serde {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{EditableFormField, FormEditUnusable, PageFieldProperties};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(tag = "status", rename_all = "camelCase")]
+    enum Tagged {
+        Usable { fields: Vec<EditableFormField> },
+        Unusable { reason: FormEditUnusable },
+    }
+
+    #[derive(Serialize, Deserialize)]
+    enum Compact {
+        Usable { fields: Vec<EditableFormField> },
+        Unusable { reason: FormEditUnusable },
+    }
+
+    macro_rules! convert {
+        ($from:ident => $to:ident) => {
+            impl From<$from> for $to {
+                fn from(value: $from) -> Self {
+                    match value {
+                        $from::Usable { fields } => $to::Usable { fields },
+                        $from::Unusable { reason } => $to::Unusable { reason },
+                    }
+                }
+            }
+        };
+    }
+    convert!(PageFieldProperties => Tagged);
+    convert!(PageFieldProperties => Compact);
+    convert!(Tagged => PageFieldProperties);
+    convert!(Compact => PageFieldProperties);
+
+    impl Serialize for PageFieldProperties {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            if serializer.is_human_readable() {
+                Tagged::from(self.clone()).serialize(serializer)
+            } else {
+                Compact::from(self.clone()).serialize(serializer)
+            }
+        }
+    }
+
+    impl<'de> Deserialize<'de> for PageFieldProperties {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            if deserializer.is_human_readable() {
+                Tagged::deserialize(deserializer).map(Self::from)
+            } else {
+                Compact::deserialize(deserializer).map(Self::from)
+            }
+        }
+    }
+}
+
 /// The part of a highlighter mark on one page (B2-07): `quads` in page space, as text selection
 /// gives them, one per line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -2138,6 +2321,15 @@ pub enum StampName {
     ForComment,
     AsIs,
     TopSecret,
+}
+
+/// Fill-and-sign symbol stamps (B9-01, #901).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SymbolKind {
+    Check,
+    Cross,
+    Dot,
 }
 
 /// A picture the user chose for a stamp (B2-08), as the main process keeps it for an open
@@ -2221,6 +2413,9 @@ pub enum AnnotationKind {
     Ink,
     /// A stamp (`Stamp`, B2-08): it can be moved, resized and removed.
     Stamp,
+    /// A fill-and-sign symbol (`Stamp` with an app-defined `/Name`, B9-01, #901): it can be
+    /// moved, resized and removed.
+    Symbol,
     /// A text box the app made (`FreeText` with the app's own entry, B2-28): it can be removed;
     /// moving, resizing and changing it follow (B2-29).
     TextBox,
@@ -2257,6 +2452,15 @@ pub struct PageAnnotation {
     pub text: Option<String>,
     /// A picture stamp of the user's own (B3-01): how it is turned, and what it measures.
     pub picture: Option<PictureView>,
+    /// Which fill-and-sign symbol this annotation is, when `kind` is `Symbol` (B9-01, #901).
+    #[serde(default)]
+    #[ts(optional)]
+    pub symbol: Option<SymbolKind>,
+    /// The colour of a fill-and-sign symbol, when `kind` is `Symbol` and it matches one of the
+    /// app's pen colours (B9-01, #901).
+    #[serde(default)]
+    #[ts(optional)]
+    pub symbol_color: Option<InkColor>,
     /// The endpoints of a line or arrow annotation in page space (B4-05).
     pub line_ends: Option<LineEnds>,
     /// The color of a shape annotation (B4-05).
@@ -3360,6 +3564,8 @@ pub struct StoreCertificate {
     pub expires: CertificateDate,
     /// Why it cannot sign; none: it can.
     pub problem: Option<CertificateProblem>,
+    /// Whether this certificate was the one used last to sign (B9-04, ADR 0020).
+    pub last_used: bool,
 }
 
 /// A day of a certificate's validity (B3-06), in UTC.
@@ -4528,6 +4734,7 @@ pub enum AnnotationSummaryKind {
     Callout,
     Ink,
     Stamp,
+    Symbol,
     Rectangle,
     Ellipse,
     Line,
@@ -4629,6 +4836,26 @@ pub enum XfdfOutcome {
         skipped: u32,
         truncated: bool,
     },
+}
+
+/// Arguments for exporting form field values as FDF, XFDF, XML, or CSV (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportFormDataArgs {
+    pub doc: DocumentId,
+}
+
+/// What came of exporting form field values (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FormDataExportOutcome {
+    /// The document has no exportable form fields: nothing was asked or written.
+    Empty,
+    /// The user closed the save dialog: nothing was written.
+    Cancelled,
+    /// The file lists `count` fields; `truncated`: the document has more fields or longer values
+    /// than the limits allow.
+    Written { count: u32, truncated: bool },
 }
 
 /// An opaque id of a prepared XFDF annotation import kept by the main process (B5-10, #447, ADR 0033).

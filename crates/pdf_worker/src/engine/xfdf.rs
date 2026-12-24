@@ -794,7 +794,9 @@ fn read_stamp_icon(dict: &PdfObject) -> Option<String> {
         .ok()
         .and_then(|n| String::from_utf8(n).ok())
         .or_else(|| name_obj.as_string().ok())?;
-    if STANDARD_STAMPS.contains(&name.as_str()) {
+    if STANDARD_STAMPS.contains(&name.as_str())
+        || super::annotations::parse_symbol_name(&name).is_some()
+    {
         Some(name)
     } else {
         None
@@ -1254,5 +1256,32 @@ mod tests {
             exported.items.len(),
             ipc_contract::limits::MAX_ANNOTATIONS_PER_PAGE as usize
         );
+    }
+
+    #[test]
+    fn annotation_export_writes_symbols_as_stamps() {
+        let mut doc = PdfDocument::from_bytes(&corpus("benign/single-page.pdf")).expect("open");
+        doc.add_symbol(
+            0,
+            Rect {
+                x0: 100.0,
+                y0: 100.0,
+                x1: 116.0,
+                y1: 116.0,
+            },
+            ipc_contract::types::SymbolKind::Check,
+            InkColor::Red,
+        )
+        .expect("add symbol");
+
+        let exported = doc.annotation_export().expect("export");
+        assert_eq!(exported.skipped, 0);
+        let item = exported
+            .items
+            .iter()
+            .find(|i| i.kind == ExportedAnnotationKind::Stamp)
+            .expect("exported symbol as stamp");
+        assert_eq!(item.icon.as_deref(), Some("PdfReaderSymbolCheck"));
+        assert!(item.color.is_some());
     }
 }

@@ -8,6 +8,7 @@ import { OcrSection } from "@/features/ocr/OcrSection";
 import type { RecentApi } from "@/features/recent/api";
 import { SensitiveSection, type SensitiveListApi } from "@/features/sensitive/SensitiveSection";
 import type { SignaturesApi } from "@/features/annotations/signaturesApi";
+import type { CertificateMemoryApi } from "@/features/signing/api";
 import { SignaturesSection } from "@/features/settings/SignaturesSection";
 import { FontsSection, type FontsApi } from "@/features/settings/FontsSection";
 import { PasswordsSection, type PasswordsApi } from "@/features/settings/PasswordsSection";
@@ -37,6 +38,8 @@ type SettingsDialogProps = {
   sensitiveApi?: SensitiveListApi;
   /** Reusable signatures (B6-02); without it (demo data, tests) they are not shown. */
   signaturesApi?: SignaturesApi;
+  /** Remembering the last store signing certificate (B9-04); without it, not shown. */
+  signingApi?: CertificateMemoryApi;
 };
 
 const THEMES: ThemePreference[] = ["system", "light", "dark"];
@@ -57,6 +60,7 @@ export function SettingsDialog({
   passwordsApi,
   sensitiveApi,
   signaturesApi,
+  signingApi,
 }: SettingsDialogProps) {
   const t = strings.settings;
   const shared = useSettings();
@@ -255,7 +259,7 @@ export function SettingsDialog({
 
         {fontsApi && <FontsSection api={fontsApi} />}
 
-        {signaturesApi && <SignaturesSection api={signaturesApi} />}
+        {(signaturesApi || signingApi) && <SignaturesSection api={signaturesApi} certificateApi={signingApi} />}
 
         {passwordsApi && <PasswordsSection api={passwordsApi} />}
 
