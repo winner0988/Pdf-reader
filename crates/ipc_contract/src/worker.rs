@@ -11,8 +11,8 @@ use zeroize::Zeroize;
 use crate::PROTOCOL_VERSION;
 use crate::types::{
     AccessibilityReport, AnnotationId, AnnotationImportId, AnnotationSummary, AttachmentId,
-    AttachmentSource, BatesMark, BookmarkId, CalloutLine, CreateKind, CropMargins, DocumentFonts,
-    DocumentId, DocumentPermissions, Edit, ErrorCode, FieldId, FieldPropertiesPatch,
+    AttachmentSource, BatesMark, BlankDocument, BookmarkId, CalloutLine, CreateKind, CropMargins,
+    DocumentFonts, DocumentId, DocumentPermissions, Edit, ErrorCode, FieldId, FieldPropertiesPatch,
     FindPersonalDataQuery, FontRefusal, FormField, HeaderFooterMarks, HighlightColor,
     HighlightMark, ImageQuality, InkColor, InkWidth, LayersResult, LinkId, MergeSourceId,
     NewFieldKind, NewFieldProperties, NewLinkTarget, OutlineResult, PageAnnotation, PageCorner,
@@ -789,6 +789,19 @@ impl WorkerPageMarks {
 pub struct CreateSource {
     pub file: FileHandle,
     pub kind: CreateKind,
+}
+
+/// What `CreatePdf` makes a PDF of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CreateFrom {
+    /// Files (B3-03), 1 to `MAX_CREATE_SOURCES`: pictures are a page each and go together, any
+    /// other source is the whole document, alone.
+    Files(Vec<CreateSource>),
+    /// What was on the clipboard (B10-02, #932), at most `MAX_SOURCE_BYTES`: a picture or a text,
+    /// no other kind. It is in the message because it is in no file, and is never put in one.
+    Bytes { bytes: Vec<u8>, kind: CreateKind },
+    /// Blank pages (B10-02, #932).
+    Blank(BlankDocument),
 }
 
 /// An edit as the worker applies it (ADR 0013). The frontend's form is [`Edit`], which postcard
@@ -1813,12 +1826,11 @@ pub enum WorkerRequest {
         /// (ADR 0041, #877); when false, emit plain text-and-image paragraphs as before.
         keep_layout: bool,
     },
-    /// Makes a PDF of `sources` and writes it to `file` (write-only, as for `Save`): pictures
-    /// are a page each and go together, any other source is the whole document, alone (B3-03,
-    /// docs/architecture/create-pdf.md). No document is open for it. Answered by `Created`.
+    /// Makes a PDF (B3-03, B10-02, docs/architecture/create-pdf.md) and writes it to `file`
+    /// (write-only, as for `Save`). No document is open for it. Answered by `Created`.
     CreatePdf {
         request: RequestId,
-        sources: Vec<CreateSource>,
+        from: CreateFrom,
         file: FileHandle,
     },
     /// Loads the data of one language to recognise scanned pages in (B2-10, ADR 0015): the bytes

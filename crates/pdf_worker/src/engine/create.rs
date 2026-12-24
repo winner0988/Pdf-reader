@@ -1,6 +1,7 @@
 //! A PDF made of files that are not one (B3-03, docs/architecture/create-pdf.md): pictures (each a
 //! page), a web page, plain text, an EPUB, an XPS file, an SVG picture, and Word, Excel and
-//! PowerPoint files (the Office ones are experimental: MuPDF makes of them what it can).
+//! PowerPoint files (the Office ones are experimental: MuPDF makes of them what it can). Or of
+//! what was on the clipboard, a picture or a text, or of nothing: blank pages (B10-02).
 //!
 //! Every source is untrusted and MuPDF reads it in this sandboxed process: no script runs, nothing
 //! is fetched (the worker has no network, and a source is given as bytes, so a page that points at
@@ -17,7 +18,8 @@ use std::io::Write;
 use std::sync::Mutex;
 
 use ipc_contract::limits::MAX_PAGE_COUNT;
-use ipc_contract::types::CreateKind;
+use ipc_contract::types::{BlankDocument, CreateKind};
+use ipc_contract::validate::Validate;
 use mupdf::pdf::{
     InsertImageOptions, InsertPdfOptions, PageImageSource, PdfDocument as MuPdfDocument,
     PdfWriteOptions,
@@ -66,6 +68,8 @@ pub struct PdfBuilder {
     pdf: Option<MuPdfDocument>,
     /// Whether the document is of pictures, which more pictures can be added to.
     pictures: bool,
+    /// Whether the document is of blank pages.
+    blank: bool,
     pages: u32,
     /// How many bytes of pixels more pictures that are not JPEGs may take.
     raw_left: u64,
@@ -76,6 +80,7 @@ impl Default for PdfBuilder {
         Self {
             pdf: None,
             pictures: false,
+            blank: false,
             pages: 0,
             raw_left: MAX_RAW_BYTES,
         }
@@ -109,6 +114,25 @@ impl PdfBuilder {
         }
     }
 
+    /// Makes the document one of blank pages: they are the whole document.
+    pub fn add_blank(&mut self, blank: &BlankDocument) -> Result<(), EngineError> {
+        if self.pdf.is_some() {
+            return Err(EngineError::InvalidEdit("blank pages are alone"));
+        }
+        if blank.validate().is_err() {
+            return Err(EngineError::InvalidEdit("no blank pages, or too many"));
+        }
+        let (width, height) = blank.page_size_pt();
+        let mut pdf = MuPdfDocument::new();
+        for _ in 0..blank.pages {
+            pdf.new_page(Size { width, height })?;
+        }
+        self.pdf = Some(pdf);
+        self.blank = true;
+        self.pages = blank.pages;
+        Ok(())
+    }
+
     /// The pages so far.
     pub fn pages(&self) -> u32 {
         self.pages
@@ -126,7 +150,9 @@ impl PdfBuilder {
         let mut catalog = pdf.catalog()?;
         catalog.dict_delete("Info")?;
         let mut options = PdfWriteOptions::default();
-        if self.pictures {
+        if self.pictures || self.blank {
+            // Blank pages are alike, but nothing of one may be another's too: what is put on the
+            // one later would be on the other.
             options.set_garbage(true);
         } else {
             options.set_garbage_level(4);
@@ -177,6 +203,11 @@ impl PdfBuilder {
             picture
         } else {
             let pixmap = picture.to_pixmap().map_err(invalid)?;
+            // MuPDF makes of a BMP that is cut short a picture of the rows there are: the page
+            // would be of the size it claims, with the few rows drawn out over it.
+            if (pixmap.width(), pixmap.height()) != (width, height) {
+                return Err(EngineError::InvalidSource("the picture is cut short"));
+            }
             self.raw_left = self
                 .raw_left
                 .checked_sub(pixmap.samples().len() as u64)

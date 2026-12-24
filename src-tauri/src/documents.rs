@@ -21,17 +21,17 @@ use ipc_contract::raster::{check_region, encode_raster, fit_scale};
 use ipc_contract::text::{clean_display_text, is_web_address};
 use ipc_contract::types::{
     AccessibilityReport, AnnotationId, AnnotationSummary, AttachmentId, AttachmentInfo,
-    AttachmentSource, BatchOperation, BlockedAction, Certification, CompressResult, CreateKind,
-    CreateResult, DocumentFonts, DocumentId, DocumentInfo, DocumentPermissions, DocumentProperties,
-    Edit, EditArgs, ErrorCode, FindPersonalDataQuery, FontInfo, FormField, ImageQuality, IpcError,
-    LayersResult, LinkArgs, LinkPreview, LinkTarget, MarkCheck, NewLinkTarget, NotRemembered,
-    OpenEvent, OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksError, PageSize,
-    PageText, PagesSource, Password, PersonalDataMatches, PreparedTextBox, Recovery,
-    RedactionSummary, RememberedPasswords, RemoteAddressArgs, RenderPageArgs, Restrictions,
-    SanitizeOptions, SanitizeResult, SaveAttachmentResult, SaveResult, SearchHit,
-    SearchableCopyResult, SecurityReport, SignCheck, SignatureReport, SignatureStatus, SourceId,
-    StampImageInfo, TabId, TextBoxInfo, ToggleLayerArgs, UnlockOutcome, XfdfImportOutcome,
-    XfdfRefusalReason,
+    AttachmentSource, BatchOperation, BlankDocument, BlockedAction, Certification, CompressResult,
+    CreateKind, CreateResult, DocumentFonts, DocumentId, DocumentInfo, DocumentPermissions,
+    DocumentProperties, Edit, EditArgs, ErrorCode, FindPersonalDataQuery, FontInfo, FormField,
+    ImageQuality, IpcError, LayersResult, LinkArgs, LinkPreview, LinkTarget, MarkCheck,
+    NewLinkTarget, NotRemembered, OpenEvent, OutlineLinkArgs, OutlineResult, PageAnnotation,
+    PageLink, PageMarksError, PageSize, PageText, PagesSource, Password, PersonalDataMatches,
+    PreparedTextBox, Recovery, RedactionSummary, RememberedPasswords, RemoteAddressArgs,
+    RenderPageArgs, Restrictions, SanitizeOptions, SanitizeResult, SaveAttachmentResult,
+    SaveResult, SearchHit, SearchableCopyResult, SecurityReport, SignCheck, SignatureReport,
+    SignatureStatus, SourceId, StampImageInfo, TabId, TextBoxInfo, ToggleLayerArgs, UnlockOutcome,
+    XfdfImportOutcome, XfdfRefusalReason,
 };
 use ipc_contract::validate::{
     Validate, check_editable_line_text, check_page_index, check_prepared_text_boxes_count,
@@ -46,6 +46,7 @@ use ipc_contract::worker::{
 use worker_host::{HostConfig, HostError, MAX_DOCUMENT_BYTES, WorkerHost};
 
 use crate::attachments::{is_dangerous_attachment, mark_from_internet};
+use crate::copied::Copied;
 use crate::credentials::{CredentialError, Credentials};
 use crate::export::ImageKind;
 use crate::history::History;
@@ -1896,17 +1897,53 @@ impl Documents {
             .iter()
             .map(|(path, _)| open_create_source(path))
             .collect::<Result<Vec<_>, _>>()?;
-        saving::check_writable(destination)?;
-        let mut temporary = Temporary::new(destination)?;
         let handed: Vec<(&std::fs::File, CreateKind)> = files
             .iter()
             .zip(sources)
             .map(|(file, (_, kind))| (file, *kind))
             .collect();
+        self.make_pdf(destination, Some(kind), |host, file| {
+            host.create_pdf(&handed, file)
+        })
+    }
+
+    /// Makes a PDF of what was on the clipboard (B10-02, #932) and writes it to `destination`, as
+    /// [`create_pdf`](Self::create_pdf) does. The worker gets the bytes in its request: they are in
+    /// no file but the PDF.
+    pub fn create_pdf_of_copied(
+        &self,
+        copied: Copied,
+        destination: &Path,
+    ) -> Result<CreateResult, IpcError> {
+        self.make_pdf(destination, Some(copied.kind), |host, file| {
+            host.create_pdf_of_bytes(copied.bytes, copied.kind, file)
+        })
+    }
+
+    /// Makes a PDF of blank pages (B10-02, #932) and writes it to `destination`, as
+    /// [`create_pdf`](Self::create_pdf) does.
+    pub fn create_blank_pdf(
+        &self,
+        blank: BlankDocument,
+        destination: &Path,
+    ) -> Result<CreateResult, IpcError> {
+        self.make_pdf(destination, None, |host, file| {
+            host.create_blank_pdf(blank, file)
+        })
+    }
+
+    /// Has a worker of its own make a PDF, by the request `make` sends, into a file next to
+    /// `destination`, which then takes the destination's place.
+    fn make_pdf(
+        &self,
+        destination: &Path,
+        kind: Option<CreateKind>,
+        make: impl FnOnce(&mut WorkerHost, &std::fs::File) -> Result<WorkerResponse, HostError>,
+    ) -> Result<CreateResult, IpcError> {
+        saving::check_writable(destination)?;
+        let mut temporary = Temporary::new(destination)?;
         let mut host = WorkerHost::new(self.worker.clone(), HostConfig::default());
-        let response = host
-            .create_pdf(&handed, temporary.file())
-            .map_err(|error| ipc_error(&error))?;
+        let response = make(&mut host, temporary.file()).map_err(|error| ipc_error(&error))?;
         let WorkerResponse::Created { bytes, pages, .. } = response else {
             return Err(unexpected("CreatePdf"));
         };
@@ -12927,7 +12964,7 @@ mod with_worker {
             )
             .unwrap();
         assert!(made.pages >= 1);
-        assert_eq!(made.kind, CreateKind::Docx);
+        assert_eq!(made.kind, Some(CreateKind::Docx));
         let info = open_in(&documents, &folder.join("letter.pdf"));
         assert_eq!(info.pages.len() as u32, made.pages);
         assert!(
@@ -12945,7 +12982,7 @@ mod with_worker {
         let made = documents
             .create_pdf(&pictures, &folder.join("pictures.pdf"))
             .unwrap();
-        assert_eq!((made.pages, made.kind), (2, CreateKind::Image));
+        assert_eq!((made.pages, made.kind), (2, Some(CreateKind::Image)));
         assert_eq!(
             open_in(&documents, &folder.join("pictures.pdf"))
                 .pages

@@ -13,25 +13,25 @@ use ipc_contract::types::{
     AccessibilityReport, AddSignatureImageArgs, AnnotationId, AnnotationSummary,
     AnnotationSummaryFormat, AnnotationSummaryOutcome, AttachmentId, AttachmentInfo, BatchArgs,
     BatchEvent, BatchOperation, BatchReport, CaptureProtection, CompareExportFormat,
-    CompareTextArgs, CompareTextResult, CompressArgs, CompressResult, CreateKind, CreateResult,
-    DecryptArgs, DocumentFonts, DocumentId, DocumentInfo, DocumentProperties, EditArgs,
-    EncryptArgs, ErrorCode, ExplorerCreateStatus, ExportAnnotationSummaryArgs, ExportArgs,
-    ExportCompareTextArgs, ExportCompareTextOutcome, ExportDone, ExportEvent, ExportFormDataArgs,
-    ExportFormat, ExportXfdfArgs, FileRecordingArgs, FindPersonalDataQuery, FontImport, FontInfo,
-    FormDataExportOutcome, FormField, ImportXfdfArgs, IndexSearchArgs, IndexSearchEvent, IpcError,
-    LanguageImport, LayersResult, LinkArgs, LinkPreview, MarkCheck, MergeAddOutcome,
-    MergeProgressEvent, MergeRemoveArgs, MergeResult, MergeRunArgs, MergeUnlockArgs, OcrArgs,
-    OcrFocusArgs, OcrLanguages, OpenEvent, OpenIndexedArgs, OutlineLinkArgs, OutlineResult,
-    PageAnnotation, PageLink, PageMarksCopyArgs, PageText, PagesSource, Password,
-    PersonalDataMatches, PrepareSignatureStampArgs, PrepareTextBoxArgs, PreparedTextBox,
-    RecentFile, RecentId, RedactionSummary, RememberedPasswords, RemoteAddressArgs, RemoveFontArgs,
-    RemoveLanguageArgs, RenderPageArgs, RequestId, Rotation, SanitizeArgs, SanitizeResult,
-    SaveAttachmentResult, SaveResult, ScanCreateResult, ScanEvent, ScanListResult,
-    ScanPageMoveArgs, ScanPageRemoveArgs, ScanPageRotateArgs, ScanStartArgs, SearchArgs,
-    SearchEvent, SearchableCopyArgs, SearchableCopyResult, SensitiveArgs, SensitiveFile,
-    SensitiveId, Settings, SignArgs, SignCheck, SignResult, SignatureImage, SignatureImageArgs,
-    SignatureReport, SigningFile, SigningFileKey, SigningKey, SigningStoreKey, SpeakArgs,
-    SpeechEvent, SpeechVoice, StampImageInfo, StoreCertificate, TabId, TextBoxInfo,
+    CompareTextArgs, CompareTextResult, CompressArgs, CompressResult, CreateKind, CreatePdfArgs,
+    CreateResult, DecryptArgs, DocumentFonts, DocumentId, DocumentInfo, DocumentProperties,
+    EditArgs, EncryptArgs, ErrorCode, ExplorerCreateStatus, ExportAnnotationSummaryArgs,
+    ExportArgs, ExportCompareTextArgs, ExportCompareTextOutcome, ExportDone, ExportEvent,
+    ExportFormDataArgs, ExportFormat, ExportXfdfArgs, FileRecordingArgs, FindPersonalDataQuery,
+    FontImport, FontInfo, FormDataExportOutcome, FormField, ImportXfdfArgs, IndexSearchArgs,
+    IndexSearchEvent, IpcError, LanguageImport, LayersResult, LinkArgs, LinkPreview, MarkCheck,
+    MergeAddOutcome, MergeProgressEvent, MergeRemoveArgs, MergeResult, MergeRunArgs,
+    MergeUnlockArgs, OcrArgs, OcrFocusArgs, OcrLanguages, OpenEvent, OpenIndexedArgs,
+    OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksCopyArgs, PageText,
+    PagesSource, Password, PersonalDataMatches, PrepareSignatureStampArgs, PrepareTextBoxArgs,
+    PreparedTextBox, RecentFile, RecentId, RedactionSummary, RememberedPasswords,
+    RemoteAddressArgs, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, RequestId, Rotation,
+    SanitizeArgs, SanitizeResult, SaveAttachmentResult, SaveResult, ScanCreateResult, ScanEvent,
+    ScanListResult, ScanPageMoveArgs, ScanPageRemoveArgs, ScanPageRotateArgs, ScanStartArgs,
+    SearchArgs, SearchEvent, SearchableCopyArgs, SearchableCopyResult, SensitiveArgs,
+    SensitiveFile, SensitiveId, Settings, SignArgs, SignCheck, SignResult, SignatureImage,
+    SignatureImageArgs, SignatureReport, SigningFile, SigningFileKey, SigningKey, SigningStoreKey,
+    SpeakArgs, SpeechEvent, SpeechVoice, StampImageInfo, StoreCertificate, TabId, TextBoxInfo,
     TextIndexStatus, ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockOutcome, UnlockSourceArgs,
     UpdateCheck, WatermarkContent, XfdfImportOutcome, XfdfOutcome,
 };
@@ -2548,7 +2548,7 @@ pub(crate) fn unguessable_password() -> Result<Password, IpcError> {
     ))
 }
 
-/// Held while a PDF is being made of files (B3-03 / B5-13), so only one creation runs at a time.
+/// Held while a PDF is being made (B3-03 / B5-13 / B10-02), so only one creation runs at a time.
 /// The in-app `create_pdf` command uses `try_lock` (returning `Ok(None)` immediately if busy),
 /// while Explorer-initiated batches wait in turn with `lock().await`.
 static CREATE_LOCK: LazyLock<tokio::sync::Mutex<()>> =
@@ -2584,12 +2584,10 @@ async fn create_pdf_from_sources(
             .show()
             .await;
     };
-    let created = {
-        let (app, destination) = (app.clone(), destination.clone());
-        blocking(move || app.state::<Documents>().create_pdf(&sources, &destination)).await?
-    };
-    open_paths(app, vec![destination]);
-    Ok(Some(created))
+    make_and_open(app, destination, move |documents, destination| {
+        documents.create_pdf(&sources, destination)
+    })
+    .await
 }
 
 /// Runs one settled batch of images from Explorer's context menu (`--create-pdf-from`, B5-13, #450)
@@ -2667,26 +2665,75 @@ pub async fn create_pdf_from_explorer(
     }
 }
 
-/// Makes a PDF of files the user picks (B3-03, docs/architecture/create-pdf.md): the system's open
-/// dialog for the files (pictures, a web page, a text, a book, an XPS file, an SVG picture or an
-/// Office file; several pictures can go together, any other kind alone), then the save dialog for
-/// the PDF, never over one of the files. A sandboxed worker reads the files and makes the PDF; it
-/// then opens in a tab. Paths stay in the main process. `None` when the user closes either dialog,
-/// or when a PDF is already being made.
+/// Makes a PDF (docs/architecture/create-pdf.md) and opens it in a tab. `None` when the user closes
+/// a dialog, or when a PDF is already being made. A sandboxed worker makes it. Of what:
+///
+/// - files the user picks (B3-03): the system's open dialog for the files (pictures, a web page, a
+///   text, a book, an XPS file, an SVG picture or an Office file; several pictures can go together,
+///   any other kind alone), then the save dialog for the PDF, never over one of the files. Paths
+///   stay in the main process;
+/// - blank pages (B10-02), after the save dialog;
+/// - the picture or the text on the clipboard (B10-02), which is read here, once, before the save
+///   dialog: with nothing to make a PDF of, or too much, that dialog does not come up. What was
+///   copied is in no file but the PDF and is never the page's.
 #[tauri::command]
 pub async fn create_pdf(
     app: AppHandle,
     window: WebviewWindow,
+    args: CreatePdfArgs,
 ) -> Result<Option<CreateResult>, IpcError> {
+    args.validate().map_err(|error| IpcError {
+        code: ErrorCode::InvalidArgument,
+        message: error.to_string(),
+    })?;
     let Ok(_guard) = CREATE_LOCK.try_lock() else {
         return Ok(None);
     };
+    let ui_strings = *app.state::<&'static crate::strings::Strings>();
+    match args {
+        CreatePdfArgs::Files {} => {
+            let Some(picked) = file_dialog::pick_sources(&window).await? else {
+                return Ok(None);
+            };
+            let sources = create_pdf::sources_of(picked)?;
+            create_pdf_from_sources(&app, &window, sources).await
+        }
+        CreatePdfArgs::Blank { document } => {
+            let name = ui_strings.blank_pdf_file_name.to_owned();
+            let Some(destination) = file_dialog::save_created_pdf_file(&window, name).await? else {
+                return Ok(None);
+            };
+            make_and_open(&app, destination, move |documents, destination| {
+                documents.create_blank_pdf(document, destination)
+            })
+            .await
+        }
+        CreatePdfArgs::Clipboard {} => {
+            let copied = blocking(clipboard::read_copied).await?;
+            let name = ui_strings.clipboard_pdf_file_name.to_owned();
+            let Some(destination) = file_dialog::save_created_pdf_file(&window, name).await? else {
+                return Ok(None);
+            };
+            make_and_open(&app, destination, move |documents, destination| {
+                documents.create_pdf_of_copied(copied, destination)
+            })
+            .await
+        }
+    }
+}
 
-    let Some(picked) = file_dialog::pick_sources(&window).await? else {
-        return Ok(None);
+/// Has `make` write a PDF to `destination`, and opens it in a tab.
+async fn make_and_open(
+    app: &AppHandle,
+    destination: PathBuf,
+    make: impl FnOnce(&Documents, &Path) -> Result<CreateResult, IpcError> + Send + 'static,
+) -> Result<Option<CreateResult>, IpcError> {
+    let created = {
+        let (app, destination) = (app.clone(), destination.clone());
+        blocking(move || make(&app.state::<Documents>(), &destination)).await?
     };
-    let sources = create_pdf::sources_of(picked)?;
-    create_pdf_from_sources(&app, &window, sources).await
+    open_paths(app, vec![destination]);
+    Ok(Some(created))
 }
 
 /// Starts a multi-file PDF merge session with a dedicated sandboxed worker (B5-03, ADR 0032).
