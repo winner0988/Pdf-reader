@@ -327,13 +327,14 @@ impl WorkerHost {
         })
     }
 
-    /// Writes the pages `pages` of the open document `doc` to `file` as a Word document (B3-02),
-    /// as [`save_pages`](Self::save_pages) writes a PDF: the worker gets a write-only handle,
-    /// never a path. Returns `Saved`. The document itself does not change.
+    /// Writes the pages `pages` of the open document `doc` to `file` as a Word document (B3-02,
+    /// ADR 0041, #877), as [`save_pages`](Self::save_pages) writes a PDF: the worker gets a
+    /// write-only handle, never a path. Returns `Saved`. The document itself does not change.
     pub fn export_docx(
         &mut self,
         doc: DocumentId,
         pages: &[u32],
+        keep_layout: bool,
         file: &File,
     ) -> Result<WorkerResponse, HostError> {
         self.ensure_running()?;
@@ -349,6 +350,7 @@ impl WorkerHost {
             doc,
             pages: pages.to_vec(),
             file: FileHandle(handle),
+            keep_layout,
         })
     }
 
@@ -1009,6 +1011,7 @@ fn response_request(response: &WorkerResponse) -> Option<RequestId> {
         | WorkerResponse::PageAnnotations { request, .. }
         | WorkerResponse::AnnotationSummary { request, .. }
         | WorkerResponse::PageFields { request, .. }
+        | WorkerResponse::PageFieldProperties { request, .. }
         | WorkerResponse::Signatures { request, .. }
         | WorkerResponse::RedactionSummary { request, .. }
         | WorkerResponse::AccessibilityReport { request, .. }
@@ -1045,6 +1048,7 @@ fn response_request(response: &WorkerResponse) -> Option<RequestId> {
         | WorkerResponse::EditableLineChecked { request, .. }
         | WorkerResponse::OcrPageText { request, .. }
         | WorkerResponse::AnnotationExport { request, .. }
+        | WorkerResponse::FormDataExport { request, .. }
         | WorkerResponse::MergeSourceAdded { request, .. }
         | WorkerResponse::MergeSourceRemoved { request, .. }
         | WorkerResponse::MergeAppended { request, .. }
@@ -1082,6 +1086,9 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         }
         WorkerRequest::GetPageFields { .. } => {
             matches!(response, WorkerResponse::PageFields { .. })
+        }
+        WorkerRequest::GetPageFieldProperties { .. } => {
+            matches!(response, WorkerResponse::PageFieldProperties { .. })
         }
         WorkerRequest::VerifySignatures { .. } => {
             matches!(response, WorkerResponse::Signatures { .. })
@@ -1159,6 +1166,9 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         }
         WorkerRequest::AnnotationExport { .. } => {
             matches!(response, WorkerResponse::AnnotationExport { .. })
+        }
+        WorkerRequest::FormDataExport { .. } => {
+            matches!(response, WorkerResponse::FormDataExport { .. })
         }
         WorkerRequest::GetDocumentProperties { .. } => {
             matches!(response, WorkerResponse::DocumentProperties { .. })

@@ -12,16 +12,18 @@ use crate::PROTOCOL_VERSION;
 use crate::types::{
     AccessibilityReport, AnnotationId, AnnotationImportId, AnnotationSummary, AttachmentId,
     AttachmentSource, BatesMark, BookmarkId, CalloutLine, CreateKind, CropMargins, DocumentFonts,
-    DocumentId, DocumentPermissions, Edit, ErrorCode, FieldId, FindPersonalDataQuery, FontRefusal,
-    FormField, HeaderFooterMarks, HighlightColor, HighlightMark, ImageQuality, InkColor, InkWidth,
-    LayersResult, LinkId, MergeSourceId, NewLinkTarget, OutlineResult, PageAnnotation, PageCorner,
-    PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksError, PageNumberFormat,
-    PageNumberMark, PageSize, PageText, Password, PdfDate, PersonalDataMatches, Point, Quad,
-    RasterRegion, Rect, RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb, Rotation,
-    SanitizeOptions, SanitizeReport, SearchHit, SearchableSkippedPage, SecurityReport, Shape,
-    SignatureReport, SourceId, StampImageId, StampName, TextBoxInfo, TextBoxModelId, TextBoxStyle,
-    TextLine, TextMarkKind, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
-    XfdfRefusalReason, XfdfSkipCounts, format_bates_value, resolve_marked_pages,
+    DocumentId, DocumentPermissions, Edit, ErrorCode, FieldId, FieldPropertiesPatch,
+    FindPersonalDataQuery, FontRefusal, FormField, HeaderFooterMarks, HighlightColor,
+    HighlightMark, ImageQuality, InkColor, InkWidth, LayersResult, LinkId, MergeSourceId,
+    NewFieldKind, NewFieldProperties, NewLinkTarget, OutlineResult, PageAnnotation, PageCorner,
+    PageFieldProperties, PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksError,
+    PageNumberFormat, PageNumberMark, PageSize, PageText, Password, PdfDate, PersonalDataMatches,
+    Point, Quad, RasterRegion, Rect, RedactionCheck, RedactionSummary, RequestId, Restrictions,
+    Rgb, Rotation, SanitizeOptions, SanitizeReport, SearchHit, SearchableSkippedPage,
+    SecurityReport, Shape, SignatureReport, SourceId, StampImageId, StampName, SymbolKind,
+    TextBoxInfo, TextBoxModelId, TextBoxStyle, TextLine, TextMarkKind, Watermark, WatermarkContent,
+    WatermarkPages, WatermarkPlace, XfdfRefusalReason, XfdfSkipCounts, format_bates_value,
+    resolve_marked_pages,
 };
 
 /// A block of a page, in the order MuPDF reads them, as the Markdown export takes it (ADR 0040,
@@ -166,6 +168,24 @@ pub struct ExportedAnnotation {
 pub struct ExportedAnnotations {
     pub items: Vec<ExportedAnnotation>,
     pub skipped: u32,
+    pub truncated: bool,
+}
+
+/// One form field exported from the document for FDF/XFDF/XML/CSV (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedFormField {
+    /// Fully qualified PDF field name (partial `/T` names joined with `.`).
+    pub name: String,
+    pub kind: crate::types::FieldKind,
+    /// Current value (including unsaved edits): text for text/choice fields, state name
+    /// (`onValue` or `Off`) for check boxes and radio buttons.
+    pub value: String,
+}
+
+/// Form fields exported across the document (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedFormData {
+    pub fields: Vec<ExportedFormField>,
     pub truncated: bool,
 }
 
@@ -864,6 +884,15 @@ pub enum WorkerEdit {
         #[serde(default)]
         author: Option<String>,
     },
+    /// As [`Edit::AddSymbol`].
+    AddSymbol {
+        page: u32,
+        rect: Rect,
+        symbol: SymbolKind,
+        color: InkColor,
+        #[serde(default)]
+        author: Option<String>,
+    },
     /// As [`Edit::SetAnnotationRect`].
     SetAnnotationRect {
         page: u32,
@@ -1015,6 +1044,24 @@ pub enum WorkerEdit {
     /// subsets) carried to the worker to rebuild with the app's own creation functions (B5-10,
     /// #447, ADR 0033).
     ImportAnnotations { items: Vec<PreparedXfdfAnnotation> },
+    /// As [`Edit::AddField`] (B7-05, #687, ADR 0030).
+    AddField {
+        page: u32,
+        field_kind: NewFieldKind,
+        rect: Rect,
+        properties: NewFieldProperties,
+    },
+    /// As [`Edit::UpdateField`] (B7-05, #687, ADR 0030).
+    UpdateField {
+        field: FieldId,
+        properties: FieldPropertiesPatch,
+    },
+    /// As [`Edit::MoveField`] (B7-05, #687, ADR 0030).
+    MoveField { field: FieldId, rect: Rect },
+    /// As [`Edit::DeleteField`] (B7-05, #687, ADR 0030).
+    DeleteField { field: FieldId },
+    /// As [`Edit::SetTabOrder`] (B7-05, #687, ADR 0030).
+    SetTabOrder { page: u32, fields: Vec<FieldId> },
 }
 
 /// What the worker says of a line of page text and new words for it (B7-13, #750, ADR 0036):
@@ -1177,6 +1224,19 @@ impl WorkerEdit {
                 page: *page,
                 rect: *rect,
                 stamp: *stamp,
+                author: author.clone(),
+            },
+            Edit::AddSymbol {
+                page,
+                rect,
+                symbol,
+                color,
+                author,
+            } => WorkerEdit::AddSymbol {
+                page: *page,
+                rect: *rect,
+                symbol: *symbol,
+                color: *color,
                 author: author.clone(),
             },
             Edit::AddImageStamp {
@@ -1396,6 +1456,30 @@ impl WorkerEdit {
             Edit::ImportAnnotations { import: id } => WorkerEdit::ImportAnnotations {
                 items: import(*id).ok_or(UnknownFile::Import)?,
             },
+            Edit::AddField {
+                page,
+                field_kind,
+                rect,
+                properties,
+            } => WorkerEdit::AddField {
+                page: *page,
+                field_kind: *field_kind,
+                rect: *rect,
+                properties: properties.clone(),
+            },
+            Edit::UpdateField { field, properties } => WorkerEdit::UpdateField {
+                field: *field,
+                properties: properties.clone(),
+            },
+            Edit::MoveField { field, rect } => WorkerEdit::MoveField {
+                field: *field,
+                rect: *rect,
+            },
+            Edit::DeleteField { field } => WorkerEdit::DeleteField { field: *field },
+            Edit::SetTabOrder { page, fields } => WorkerEdit::SetTabOrder {
+                page: *page,
+                fields: fields.clone(),
+            },
         })
     }
 }
@@ -1446,6 +1530,14 @@ pub enum WorkerRequest {
     },
     /// One page's form fields (B2-09).
     GetPageFields {
+        request: RequestId,
+        doc: DocumentId,
+        page_index: u32,
+    },
+    /// One page's editable form fields and their current properties, including hidden fields and
+    /// unsigned signature fields, or why form fields cannot be edited (B7-05, #687, ADR 0030).
+    /// Read-only; never modifies the document. Answered by `PageFieldProperties`.
+    GetPageFieldProperties {
         request: RequestId,
         doc: DocumentId,
         page_index: u32,
@@ -1717,6 +1809,9 @@ pub enum WorkerRequest {
         doc: DocumentId,
         pages: Vec<u32>,
         file: FileHandle,
+        /// When true, keep paragraphs (alignment, indents, spacing, divider rules) and tables
+        /// (ADR 0041, #877); when false, emit plain text-and-image paragraphs as before.
+        keep_layout: bool,
     },
     /// Makes a PDF of `sources` and writes it to `file` (write-only, as for `Save`): pictures
     /// are a page each and go together, any other source is the whole document, alone (B3-03,
@@ -1802,6 +1897,12 @@ pub enum WorkerRequest {
     },
     /// Collects annotations across all pages for XFDF export (B5-09).
     AnnotationExport {
+        request: RequestId,
+        doc: DocumentId,
+    },
+    /// Collects exportable form field values across all pages for FDF/XFDF/XML/CSV export
+    /// (B9-05, #905, ADR 0042).
+    FormDataExport {
         request: RequestId,
         doc: DocumentId,
     },
@@ -1981,6 +2082,12 @@ pub enum WorkerResponse {
         request: RequestId,
         page_index: u32,
         fields: Vec<FormField>,
+    },
+    /// The answer to `GetPageFieldProperties` (B7-05, #687, ADR 0030).
+    PageFieldProperties {
+        request: RequestId,
+        page_index: u32,
+        result: PageFieldProperties,
     },
     Signatures {
         request: RequestId,
@@ -2175,6 +2282,11 @@ pub enum WorkerResponse {
     AnnotationExport {
         request: RequestId,
         annotations: ExportedAnnotations,
+    },
+    /// Exported form fields from `FormDataExport` (B9-05, #905, ADR 0042).
+    FormDataExport {
+        request: RequestId,
+        data: ExportedFormData,
     },
     /// Fonts list from `GetDocumentFonts` (B5-04).
     DocumentFonts {
@@ -3414,6 +3526,36 @@ mod tests {
     }
 
     #[test]
+    fn form_data_export_survives_round_trip_through_postcard() {
+        let request = WorkerRequest::FormDataExport {
+            request: RequestId(43),
+            doc: DocumentId(9),
+        };
+        let bytes = postcard::to_stdvec(&request).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<WorkerRequest>(&bytes).unwrap(),
+            request
+        );
+
+        let response = WorkerResponse::FormDataExport {
+            request: RequestId(43),
+            data: ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: "person.name".to_owned(),
+                    kind: crate::types::FieldKind::Text,
+                    value: "林小明".to_owned(),
+                }],
+                truncated: false,
+            },
+        };
+        let resp_bytes = postcard::to_stdvec(&response).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<WorkerResponse>(&resp_bytes).unwrap(),
+            response
+        );
+    }
+
+    #[test]
     fn annotation_export_survives_round_trip_through_postcard() {
         let request = WorkerRequest::AnnotationExport {
             request: RequestId(42),
@@ -3546,6 +3688,8 @@ mod tests {
                     color: None,
                     text: Some("Plain".to_owned()),
                     picture: None,
+                    symbol: None,
+                    symbol_color: None,
                     line_ends: None,
                     shape_color: None,
                     shape_width: None,
@@ -3568,6 +3712,8 @@ mod tests {
                     color: None,
                     text: Some("Callout".to_owned()),
                     picture: None,
+                    symbol: None,
+                    symbol_color: None,
                     line_ends: None,
                     shape_color: None,
                     shape_width: None,

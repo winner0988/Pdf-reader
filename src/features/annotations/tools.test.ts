@@ -13,6 +13,8 @@ import {
   STAMP_WIDTH_PT,
   stampRectAt,
   strokePoints,
+  SYMBOL_SIZE_PT,
+  symbolRectAt,
   TEXT_BOX_HEIGHT_PT,
   TEXT_BOX_WIDTH_PT,
   textBoxRectAt,
@@ -247,5 +249,19 @@ describe("shape geometry", () => {
       { x: 115, y: 15 },
       { x: 75, y: 85 },
     ]);
+  });
+});
+
+describe("placing a fill-and-sign symbol (B9-01)", () => {
+  it("centers a 16x16 box where the pointer is, inside the page", () => {
+    const rect = symbolRectAt({ x: 300, y: 400 }, LETTER);
+    expect(rect.x1 - rect.x0).toBeCloseTo(SYMBOL_SIZE_PT);
+    expect(rect.y1 - rect.y0).toBeCloseTo(SYMBOL_SIZE_PT);
+    expect((rect.x0 + rect.x1) / 2).toBeCloseTo(300);
+    expect((rect.y0 + rect.y1) / 2).toBeCloseTo(400);
+
+    expect(symbolRectAt({ x: 2, y: 2 }, LETTER)).toEqual({ x0: 0, y0: 0, x1: 16, y1: 16 });
+    const far = symbolRectAt({ x: 700, y: 900 }, LETTER);
+    expect(far).toEqual({ x0: 612 - 16, y0: 792 - 16, x1: 612, y1: 792 });
   });
 });

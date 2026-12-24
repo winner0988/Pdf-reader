@@ -140,6 +140,7 @@ type PageAnnotationsProps = {
 const MOVABLE = new Set([
   "ink",
   "stamp",
+  "symbol",
   "textBox",
   "redaction",
   "rectangle",
@@ -1021,9 +1022,10 @@ function AnnotationToolbar({
       )}
       {(annotation.kind === "ink" ||
         annotation.kind === "stamp" ||
+        annotation.kind === "symbol" ||
         annotation.kind === "redaction" ||
         annotation.kind === "other") && (
-        <span className="px-1">{t.kind[annotation.kind]}</span>
+        <span className="px-1">{annotationLabel(annotation)}</span>
       )}
       {onTurn && (
         <>

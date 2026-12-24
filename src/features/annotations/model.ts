@@ -35,6 +35,8 @@ export function annotationLabel(annotation: PageAnnotation): string {
         return annotation.text ? t.calloutSaying(annotation.text) : t.kind.callout;
       }
       return annotation.text ? t.textBoxSaying(annotation.text) : t.kind.textBox;
+    case "symbol":
+      return annotation.symbol ? t.symbols[annotation.symbol] : t.kind.symbol;
     case "ink":
     case "stamp":
     case "redaction":

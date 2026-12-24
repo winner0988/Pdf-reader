@@ -3,11 +3,15 @@
 //! write-only handle to a file the main process created. It never writes anything else.
 #![cfg(windows)]
 
+use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use ipc_contract::types::DocumentId;
 use ipc_contract::worker::{WorkerErrorCode, WorkerResponse};
+use mupdf::TextPageFlags;
+use pdf_worker::engine::PdfDocument;
+use sha2::{Digest, Sha256};
 use worker_host::{HostConfig, HostError, WorkerHost};
 
 fn host() -> WorkerHost {
@@ -47,13 +51,139 @@ fn has(bytes: &[u8], needle: &str) -> bool {
     bytes.windows(needle.len()).any(|window| window == needle)
 }
 
+fn write_temp_pdf(name: &str, content: &str) -> PathBuf {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [5 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>".to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (number, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", number + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for offset in offsets {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    let path = std::env::temp_dir().join(format!("pdf-worker-{}-{name}.pdf", std::process::id()));
+    std::fs::write(&path, &pdf).expect("write temp pdf");
+    path
+}
+
+/// Parses a Stored ZIP archive and asserts Stored method (0), 1980-01-01 timestamps, consistent
+/// local/central headers, no `docProps`, and well-formed UTF-8 XML for every `.xml`/`.rels` entry.
+fn read_and_check_docx_zip(zip: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let u16_at = |at: usize| u16::from_le_bytes([zip[at], zip[at + 1]]);
+    let u32_at = |at: usize| u32::from_le_bytes([zip[at], zip[at + 1], zip[at + 2], zip[at + 3]]);
+
+    let eocd = zip
+        .windows(4)
+        .rposition(|w| w == b"PK\x05\x06")
+        .expect("end of central directory");
+    let count = usize::from(u16_at(eocd + 10));
+    let mut at = u32_at(eocd + 16) as usize;
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        assert_eq!(&zip[at..at + 4], b"PK\x01\x02");
+        assert_eq!(u16_at(at + 10), 0, "Stored ZIP required");
+        assert_eq!(u16_at(at + 12), 0, "1980-01-01 00:00:00 time required");
+        assert_eq!(u16_at(at + 14), 0x0021, "1980-01-01 date required");
+        let size = u32_at(at + 20) as usize;
+        assert_eq!(size, u32_at(at + 24) as usize);
+        let name_len = usize::from(u16_at(at + 28));
+        let extra_len = usize::from(u16_at(at + 30));
+        let comment_len = usize::from(u16_at(at + 32));
+        let local_offset = u32_at(at + 42) as usize;
+        let name = std::str::from_utf8(&zip[at + 46..at + 46 + name_len])
+            .expect("UTF-8 entry name")
+            .to_owned();
+        assert!(
+            !name.to_lowercase().contains("docprops"),
+            "docProps forbidden: {name}"
+        );
+
+        assert_eq!(&zip[local_offset..local_offset + 4], b"PK\x03\x04");
+        assert_eq!(u16_at(local_offset + 8), 0, "local header Stored required");
+        assert_eq!(u16_at(local_offset + 10), 0);
+        assert_eq!(u16_at(local_offset + 12), 0x0021);
+        let local_name_len = usize::from(u16_at(local_offset + 26));
+        let local_extra_len = usize::from(u16_at(local_offset + 28));
+        let data_start = local_offset + 30 + local_name_len + local_extra_len;
+        let data = zip[data_start..data_start + size].to_vec();
+        if name.ends_with(".xml") || name.ends_with(".rels") {
+            let xml = std::str::from_utf8(&data).expect("UTF-8 XML");
+            let mut reader = quick_xml::Reader::from_str(xml);
+            let mut buf = Vec::new();
+            loop {
+                match reader.read_event_into(&mut buf) {
+                    Ok(quick_xml::events::Event::Eof) => break,
+                    Ok(_) => buf.clear(),
+                    Err(err) => panic!("malformed XML in {name}: {err}"),
+                }
+            }
+        }
+        entries.push((name, data));
+        at += 46 + name_len + extra_len + comment_len;
+    }
+    entries
+}
+
+fn mupdf_read_back_text(docx: &[u8]) -> String {
+    let doc = mupdf::Document::from_bytes(
+        docx,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    .expect("MuPDF opens exported docx");
+    let mut out = String::new();
+    for idx in 0..doc.page_count().expect("pages") {
+        let page = doc.load_page(idx).expect("page");
+        out.push_str(
+            &page
+                .to_text_page(TextPageFlags::empty())
+                .unwrap()
+                .to_text()
+                .unwrap(),
+        );
+        out.push('\n');
+    }
+    out
+}
+
+fn document_xml(entries: &[(String, Vec<u8>)]) -> String {
+    let (_, bytes) = entries
+        .iter()
+        .find(|(name, _)| name == "word/document.xml")
+        .expect("word/document.xml");
+    String::from_utf8(bytes.clone()).expect("UTF-8 document.xml")
+}
+
 #[test]
 fn the_worker_writes_the_pages_as_a_word_document_through_its_handle_and_leaves_the_document_alone()
 {
     let mut host = host();
     let doc = open(&mut host, &corpus("benign/multi-page-10.pdf"));
     let (path, file) = new_file("pages");
-    let response = host.export_docx(doc, &[3, 0], &file).expect("exported");
+    let response = host
+        .export_docx(doc, &[3, 0], false, &file)
+        .expect("exported");
     drop(file);
     let WorkerResponse::Saved {
         bytes, incremental, ..
@@ -87,7 +217,7 @@ fn the_worker_writes_the_pages_as_a_word_document_through_its_handle_and_leaves_
     let WorkerResponse::Saved {
         bytes: again_bytes, ..
     } = host
-        .export_docx(doc, &[3, 0], &second_file)
+        .export_docx(doc, &[3, 0], false, &second_file)
         .expect("exported")
     else {
         panic!("a saved response");
@@ -96,6 +226,174 @@ fn the_worker_writes_the_pages_as_a_word_document_through_its_handle_and_leaves_
     for file in [path, again] {
         let _ = std::fs::remove_file(file);
     }
+}
+
+#[test]
+fn the_worker_keeps_paragraphs_and_tables_when_keep_layout_is_true_and_omits_tables_when_false() {
+    let mut host = host();
+
+    // 1. Paragraphs: alignment, indents, spacing, and divider rules.
+    let para_doc = open(&mut host, &corpus("benign/docx-paragraphs.pdf"));
+    let (para_path, para_file) = new_file("layout-paragraphs");
+    host.export_docx(para_doc, &[0], true, &para_file)
+        .expect("exported");
+    drop(para_file);
+    let para_bytes = std::fs::read(&para_path).expect("read");
+    let para_xml = document_xml(&read_and_check_docx_zip(&para_bytes));
+    for marker in [
+        "<w:jc w:val=\"left\"/>",
+        "<w:jc w:val=\"center\"/>",
+        "<w:jc w:val=\"right\"/>",
+        "<w:jc w:val=\"both\"/>",
+        "<w:ind ",
+        "<w:spacing ",
+        "<w:pBdr>",
+    ] {
+        assert!(para_xml.contains(marker), "missing {marker}");
+    }
+    assert!(!para_xml.contains("<w:tbl>"));
+    let para_back = mupdf_read_back_text(&para_bytes);
+    assert!(
+        para_back.contains("Annual Compliance Summary"),
+        "{para_back}"
+    );
+    assert!(para_back.contains("Dated: 2026-12-22"), "{para_back}");
+    let _ = std::fs::remove_file(para_path);
+
+    let (para_plain_path, para_plain_file) = new_file("plain-paragraphs");
+    host.export_docx(para_doc, &[0], false, &para_plain_file)
+        .expect("exported");
+    drop(para_plain_file);
+    let para_plain_bytes = std::fs::read(&para_plain_path).expect("read");
+    let para_plain_xml = document_xml(&read_and_check_docx_zip(&para_plain_bytes));
+    assert!(!para_plain_xml.contains("<w:tbl>"));
+    assert!(mupdf_read_back_text(&para_plain_bytes).contains("Annual Compliance Summary"));
+    let _ = std::fs::remove_file(para_plain_path);
+
+    // 2. Bordered tables: grid, shading, gridSpan, vMerge when true; no w:tbl when false.
+    let bordered_doc = open(&mut host, &corpus("benign/docx-bordered-table.pdf"));
+    let (bordered_layout_path, bordered_layout_file) = new_file("layout-bordered");
+    host.export_docx(bordered_doc, &[0, 1], true, &bordered_layout_file)
+        .expect("exported");
+    drop(bordered_layout_file);
+    let bordered_layout = std::fs::read(&bordered_layout_path).expect("read");
+    let bordered_xml = document_xml(&read_and_check_docx_zip(&bordered_layout));
+    for marker in [
+        "<w:tbl>",
+        "<w:tblGrid>",
+        "<w:tcW ",
+        "<w:tcBorders>",
+        "<w:shd ",
+        "<w:gridSpan w:val=\"3\"/>",
+        "<w:vMerge w:val=\"restart\"/>",
+        "<w:vMerge/>",
+    ] {
+        assert!(bordered_xml.contains(marker), "missing {marker}");
+    }
+    let bordered_back = mupdf_read_back_text(&bordered_layout);
+    for phrase in ["Total Approved Budget", "$4,850", "APAC", "Taipei", "Tokyo"] {
+        assert!(bordered_back.contains(phrase), "missing {phrase}");
+    }
+
+    let (bordered_plain_path, bordered_plain_file) = new_file("plain-bordered");
+    host.export_docx(bordered_doc, &[0, 1], false, &bordered_plain_file)
+        .expect("exported");
+    drop(bordered_plain_file);
+    let bordered_plain = std::fs::read(&bordered_plain_path).expect("read");
+    let bordered_plain_xml = document_xml(&read_and_check_docx_zip(&bordered_plain));
+    assert!(!bordered_plain_xml.contains("<w:tbl>"));
+    assert!(mupdf_read_back_text(&bordered_plain).contains("Total Approved Budget"));
+    let _ = std::fs::remove_file(bordered_layout_path);
+    let _ = std::fs::remove_file(bordered_plain_path);
+
+    // 3. Borderless table: native borderless table when true; no w:tbl when false.
+    let borderless_doc = open(&mut host, &corpus("benign/docx-borderless-table.pdf"));
+    let (borderless_layout_path, borderless_layout_file) = new_file("layout-borderless");
+    host.export_docx(borderless_doc, &[0], true, &borderless_layout_file)
+        .expect("exported");
+    drop(borderless_layout_file);
+    let borderless_layout = std::fs::read(&borderless_layout_path).expect("read");
+    let borderless_xml = document_xml(&read_and_check_docx_zip(&borderless_layout));
+    assert!(borderless_xml.contains("<w:tbl>"));
+    assert!(borderless_xml.contains("w:val=\"none\""));
+    assert!(mupdf_read_back_text(&borderless_layout).contains("worker-01"));
+
+    let (borderless_plain_path, borderless_plain_file) = new_file("plain-borderless");
+    host.export_docx(borderless_doc, &[0], false, &borderless_plain_file)
+        .expect("exported");
+    drop(borderless_plain_file);
+    let borderless_plain = std::fs::read(&borderless_plain_path).expect("read");
+    let borderless_plain_xml = document_xml(&read_and_check_docx_zip(&borderless_plain));
+    assert!(!borderless_plain_xml.contains("<w:tbl>"));
+    assert!(mupdf_read_back_text(&borderless_plain).contains("worker-01"));
+    let _ = std::fs::remove_file(borderless_layout_path);
+    let _ = std::fs::remove_file(borderless_plain_path);
+
+    // 4. Two-column article must not be misclassified as a table.
+    let mut two_col = String::from("BT /F2 16 Tf 160 740 Td (Two-Column Article Sample) Tj ET\n");
+    for (i, line) in [
+        "PDF files place glyphs at explicit page",
+        "coordinates without semantic columns.",
+        "When exported linearly, left and right",
+        "columns must not become a borderless",
+        "table when columns hold long prose.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let y = 680 - (i as i32) * 15;
+        let _ = writeln!(two_col, "BT /F1 10.5 Tf 72 {y} Td ({line}) Tj ET");
+    }
+    for (i, line) in [
+        "Right column prose lines sit beside the",
+        "left column across a wide gutter gap.",
+        "Conservative borderless table guards",
+        "keep multi-column prose as editable",
+        "paragraphs rather than table cells.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let y = 680 - (i as i32) * 15;
+        let _ = writeln!(two_col, "BT /F1 10.5 Tf 324 {y} Td ({line}) Tj ET");
+    }
+    let two_col_pdf = write_temp_pdf("two-col", &two_col);
+    let two_col_doc = open(&mut host, &two_col_pdf);
+    let (two_col_out, two_col_file) = new_file("two-col");
+    host.export_docx(two_col_doc, &[0], true, &two_col_file)
+        .expect("exported");
+    drop(two_col_file);
+    let two_col_bytes = std::fs::read(&two_col_out).expect("read");
+    let two_col_xml = document_xml(&read_and_check_docx_zip(&two_col_bytes));
+    assert!(!two_col_xml.contains("<w:tbl>"), "{two_col_xml}");
+    let two_col_back = mupdf_read_back_text(&two_col_bytes);
+    assert!(two_col_back.contains("Two-Column Article Sample"));
+    assert!(two_col_back.contains("Right column prose lines"));
+    let _ = std::fs::remove_file(two_col_pdf);
+    let _ = std::fs::remove_file(two_col_out);
+
+    // 5. Over-limit grid (> 32 columns) falls back cleanly to paragraphs.
+    let mut wide_grid = String::from("0.5 w 0 0 0 RG\n");
+    for row_y in [700, 680, 660] {
+        let _ = writeln!(wide_grid, "40 {row_y} m {} {row_y} l S", 40 + 34 * 16);
+    }
+    for c in 0..=34 {
+        let x = 40 + c * 16;
+        let _ = writeln!(wide_grid, "{x} 700 m {x} 660 l S");
+    }
+    wide_grid.push_str("BT /F1 10 Tf 48 686 Td (Over-limit page falls back) Tj ET\n");
+    let over_limit_pdf = write_temp_pdf("over-limit", &wide_grid);
+    let over_limit_doc = open(&mut host, &over_limit_pdf);
+    let (over_limit_out, over_limit_file) = new_file("over-limit");
+    host.export_docx(over_limit_doc, &[0], true, &over_limit_file)
+        .expect("exported");
+    drop(over_limit_file);
+    let over_limit_bytes = std::fs::read(&over_limit_out).expect("read");
+    let over_limit_xml = document_xml(&read_and_check_docx_zip(&over_limit_bytes));
+    assert!(!over_limit_xml.contains("<w:tbl>"), "{over_limit_xml}");
+    assert!(mupdf_read_back_text(&over_limit_bytes).contains("Over-limit page falls back"));
+    let _ = std::fs::remove_file(over_limit_pdf);
+    let _ = std::fs::remove_file(over_limit_out);
 }
 
 #[test]
@@ -108,7 +406,7 @@ fn what_is_not_a_request_for_pages_is_refused_and_the_worker_goes_on() {
         (vec![99], WorkerErrorCode::PageOutOfRange),
         (vec![1, 1], WorkerErrorCode::InvalidRequest),
     ] {
-        match host.export_docx(doc, &pages, &file) {
+        match host.export_docx(doc, &pages, true, &file) {
             Err(HostError::Worker(error)) => assert_eq!(error.code, code, "{pages:?}"),
             other => panic!("{pages:?}: {other:?}"),
         }
@@ -116,8 +414,75 @@ fn what_is_not_a_request_for_pages_is_refused_and_the_worker_goes_on() {
     // Nothing was written, and the worker is still there.
     assert_eq!(std::fs::metadata(&path).expect("file").len(), 0);
     assert!(matches!(
-        host.export_docx(doc, &[0], &file),
+        host.export_docx(doc, &[0], true, &file),
         Ok(WorkerResponse::Saved { .. })
     ));
     let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn text_only_is_byte_for_byte_what_it_was_before_877() {
+    // Baseline byte counts and SHA-256 digests captured from main before #877 (commit 0068e1f9).
+    // If the text-only ("keep_layout = false") Word export output is intentionally changed in the
+    // future, update these expected values in the same PR and explain the reason for the change.
+    let cases: &[(&str, &[u32], usize, &str)] = &[
+        (
+            "benign/single-page.pdf",
+            &[0],
+            3200,
+            "5dd8a8fc2fdbf6e84e39fb34effa20af0e8646237e53747e21609b0a4524093a",
+        ),
+        (
+            "benign/mixed-text-zh-en.pdf",
+            &[0],
+            3398,
+            "4d3295c48e560120f6952881cbb6701db3ae03d34631871307e7f2bf96b44eb9",
+        ),
+        (
+            "benign/image-only.pdf",
+            &[0],
+            11789,
+            "798368bf0bdf51f789bb74e6bdfd0ce63036695884f93b0b02573b1663bbe84a",
+        ),
+        (
+            "benign/docx-paragraphs.pdf",
+            &[0],
+            5002,
+            "214a33cde43077f86daebe6d54ea1f378d95ea7885b6b204525bc61df77e224e",
+        ),
+        (
+            "benign/docx-bordered-table.pdf",
+            &[0, 1],
+            6520,
+            "4356d4376168276fb84ea8dc83d421a1d95e7d166f4308979d7a373914beab96",
+        ),
+        (
+            "benign/docx-bordered-table.pdf",
+            &[1, 0],
+            6520,
+            "979d80f097956cc42b38e8f724cf09e755b2d0097ee752168951471925c0fb78",
+        ),
+        (
+            "benign/docx-borderless-table.pdf",
+            &[0],
+            4647,
+            "ce4d85d2d8a7097ae0ec860259eaab30ed677178c629ab051f59235f21fa452c",
+        ),
+    ];
+
+    for &(sample, pages, expected_bytes, expected_sha256) in cases {
+        let pdf = std::fs::read(corpus(sample)).unwrap_or_else(|e| panic!("{sample}: {e}"));
+        let doc = PdfDocument::from_bytes(&pdf).unwrap_or_else(|e| panic!("{sample}: {e}"));
+        let mut out = Vec::new();
+        let written = doc
+            .docx(pages, false, &mut out)
+            .unwrap_or_else(|e| panic!("{sample} {pages:?}: {e}"));
+        assert_eq!(written, out.len() as u64, "{sample} {pages:?} written len");
+        let mut actual_sha256 = String::with_capacity(64);
+        for byte in Sha256::digest(&out) {
+            let _ = write!(actual_sha256, "{byte:02x}");
+        }
+        assert_eq!(out.len(), expected_bytes, "{sample} {pages:?} byte count");
+        assert_eq!(actual_sha256, expected_sha256, "{sample} {pages:?} sha256");
+    }
 }

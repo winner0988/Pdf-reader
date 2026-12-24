@@ -333,6 +333,43 @@ pub const MAX_FIELD_VALUE_BYTES: u32 = 16 * 1024;
 /// Most choices of a combo box or list box (B2-09).
 pub const MAX_FIELD_OPTIONS: u32 = 1_000;
 
+/// Longest partial name (`/T`) or button export value (`/AS` on-state name) of a form field
+/// (B7-05, #687, ADR 0030), in UTF-8 bytes. Matches `MAX_SIGNATURE_TEXT_BYTES` (256): plenty
+/// for ASCII or Traditional Chinese field names while keeping hierarchical dotted names and
+/// crash-recovery journals bounded.
+pub const MAX_FIELD_NAME_BYTES: u32 = 256;
+
+/// Longest tooltip (`/TU`) of a form field (B7-05, #687, ADR 0030), in UTF-8 bytes.
+/// Matches `MAX_TEXT_BYTES` (1,024), which `FormField::validate` enforces on `FormField::label`.
+pub const MAX_FIELD_TOOLTIP_BYTES: u32 = MAX_TEXT_BYTES;
+
+/// Largest `/MaxLen` character limit accepted on a text field (B7-05, #687, ADR 0030).
+/// Matches `MAX_FIELD_VALUE_BYTES` (16,384), since even ASCII values cannot exceed that byte
+/// cap and `read_field` already clamps `/MaxLen` to `MAX_FIELD_VALUE_BYTES`.
+pub const MAX_FIELD_MAX_LEN: u32 = MAX_FIELD_VALUE_BYTES;
+
+/// Smallest width or height of a form field widget in PDF points (B7-05, #687, ADR 0030).
+/// Matches `MIN_ANNOTATION_SIDE_PT` (8 pt): smaller widgets cannot be seen or grabbed.
+pub const MIN_FIELD_SIDE_PT: f32 = MIN_ANNOTATION_SIDE_PT;
+
+/// Thinnest and thickest border (`/BS /W`) accepted on a form field widget, in points
+/// (B7-05, #687, ADR 0030). `0.0` means no border; `12.0` covers decorative frames without
+/// collapsing inner text padding.
+pub const MIN_FIELD_BORDER_WIDTH_PT: f32 = 0.0;
+pub const MAX_FIELD_BORDER_WIDTH_PT: f32 = 12.0;
+
+/// Smallest and largest explicit font size in `/DA`, in points (B7-05, #687, ADR 0030).
+/// `0.0` is also accepted for PDF auto-sizing (`0 Tf`); explicit sizes span 4–144 pt.
+pub const MIN_FIELD_FONT_SIZE_PT: f32 = 4.0;
+pub const MAX_FIELD_FONT_SIZE_PT: f32 = 144.0;
+
+/// Most form fields exported in one form-data export (B9-05, #905, ADR 0042).
+pub const MAX_FORM_DATA_FIELDS: u32 = 10_000;
+
+/// Maximum combined UTF-8 bytes of all exported form field names and values (B9-05, #905, ADR 0042).
+/// Matches `MAX_XFDF_BYTES` (16 MiB) and stays well below `MAX_FRAME_BYTES` (80 MiB).
+pub const MAX_FORM_DATA_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+
 /// Most signature fields one document has verified (B2-14, ADR 0014); the rest are not looked at,
 /// and the report says so.
 pub const MAX_SIGNATURES: u32 = 100;

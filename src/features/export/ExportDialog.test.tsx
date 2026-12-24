@@ -93,25 +93,59 @@ describe("export (B2-04)", () => {
     await waitFor(() => expect(statusText()).toContain(t.stopped(1)));
   });
 
-  it("exports the pages chosen as a Word document, and says what it keeps (B3-02)", async () => {
+  it("exports the pages chosen as a Word document keeping layout by default, and offers text-only (#877)", async () => {
     const fake = fakeExportApi();
     const { user } = renderShell(fake.api);
     const dialog = await openExport(user);
     expect(within(dialog).queryByText(t.docxNote)).toBeNull();
+    expect(within(dialog).queryByRole("radio", { name: t.docxKeepLayout })).toBeNull();
 
     await user.click(within(dialog).getByRole("radio", { name: t.docx }));
     // What it keeps and what it does not is said before anything is written; the resolution is for
-    // images only.
+    // images only. Keep-layout is selected by default.
     expect(within(dialog).getByText(t.docxNote)).toBeInTheDocument();
+    const keepLayoutRadio = within(dialog).getByRole("radio", { name: t.docxKeepLayout });
+    const textOnlyRadio = within(dialog).getByRole("radio", { name: t.docxTextOnly });
+    expect(keepLayoutRadio).toBeChecked();
+    expect(keepLayoutRadio).toHaveAccessibleDescription(t.docxKeepLayoutNote);
+    expect(textOnlyRadio).not.toBeChecked();
+    expect(textOnlyRadio).toHaveAccessibleDescription(t.docxTextOnlyNote);
     expect(within(dialog).getByRole("combobox", { name: t.resolution })).toBeDisabled();
+
     await user.type(within(dialog).getByRole("textbox", { name: strings.print.pages }), "3, 1");
     await user.click(within(dialog).getByRole("button", { name: t.start }));
-    expect(fake.api.exportPages).toHaveBeenCalledWith(5, [0, 2], { kind: "docx" }, expect.any(Function));
+    expect(fake.api.exportPages).toHaveBeenCalledWith(
+      5,
+      [0, 2],
+      { kind: "docx", keepLayout: true },
+      expect.any(Function),
+    );
 
     await fake.progress(2, 2);
     await fake.finish(DONE);
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(statusText()).toContain(t.done(2));
+  });
+
+  it("can switch Word export to text-only and resets to keep-layout when reopened (#877)", async () => {
+    const fake = fakeExportApi();
+    const { user } = renderShell(fake.api);
+    const dialog = await openExport(user);
+    await user.click(within(dialog).getByRole("radio", { name: t.docx }));
+    await user.click(within(dialog).getByRole("radio", { name: t.docxTextOnly }));
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(fake.api.exportPages).toHaveBeenCalledWith(
+      5,
+      demoDocument.pages.map((_, index) => index),
+      { kind: "docx", keepLayout: false },
+      expect.any(Function),
+    );
+    await fake.finish(DONE);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    const reopened = await openExport(user);
+    await user.click(within(reopened).getByRole("radio", { name: t.docx }));
+    expect(within(reopened).getByRole("radio", { name: t.docxKeepLayout })).toBeChecked();
   });
 
   it("stopped, a Word document has no pages written: it is made whole or not at all (B3-02)", async () => {

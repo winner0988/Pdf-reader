@@ -347,6 +347,7 @@ pub fn write_docx(
     request: RequestId,
     doc: DocumentId,
     pages: &[u32],
+    keep_layout: bool,
     file: &Path,
     channel: &Channel<ExportEvent>,
 ) -> Result<(), IpcError> {
@@ -362,10 +363,11 @@ pub fn write_docx(
             total,
         });
         let (handle, pages, file) = (app.clone(), pages.to_vec(), file.to_path_buf());
-        block_on(
-            app.state::<Renderer>()
-                .in_background(move || handle.state::<Documents>().docx_export(doc, &pages, &file)),
-        )
+        block_on(app.state::<Renderer>().in_background(move || {
+            handle
+                .state::<Documents>()
+                .docx_export(doc, &pages, keep_layout, &file)
+        }))
         .ok_or_else(cancelled)??;
         let _ = channel.send(ExportEvent::Progress {
             pages_done: total,
@@ -678,6 +680,12 @@ pub fn write_annotation_summary(file: &Path, content: &str) -> Result<(), IpcErr
 /// Writes the XFDF document `content` (#446) to `file`, whole, UTF-8 without BOM.
 pub fn write_xfdf(file: &Path, content: &str) -> Result<(), IpcError> {
     write_whole(file, content.as_bytes()).map_err(not_written)
+}
+
+/// Writes exported form data bytes (FDF, XFDF, XML, or CSV, B9-05, #905, ADR 0042) to `file`,
+/// atomically via a sibling temporary file and rename.
+pub fn write_form_data(file: &Path, content: &[u8]) -> Result<(), IpcError> {
+    write_whole(file, content).map_err(not_written)
 }
 
 /// Formats a text comparison outcome as Plain text or Markdown (B3-24, E9).

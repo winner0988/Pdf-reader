@@ -16,23 +16,24 @@ use ipc_contract::types::{
     CompareTextArgs, CompareTextResult, CompressArgs, CompressResult, CreateKind, CreateResult,
     DecryptArgs, DocumentFonts, DocumentId, DocumentInfo, DocumentProperties, EditArgs,
     EncryptArgs, ErrorCode, ExplorerCreateStatus, ExportAnnotationSummaryArgs, ExportArgs,
-    ExportCompareTextArgs, ExportCompareTextOutcome, ExportDone, ExportEvent, ExportFormat,
-    ExportXfdfArgs, FileRecordingArgs, FindPersonalDataQuery, FontImport, FontInfo, FormField,
-    ImportXfdfArgs, IndexSearchArgs, IndexSearchEvent, IpcError, LanguageImport, LayersResult,
-    LinkArgs, LinkPreview, MarkCheck, MergeAddOutcome, MergeProgressEvent, MergeRemoveArgs,
-    MergeResult, MergeRunArgs, MergeUnlockArgs, OcrArgs, OcrFocusArgs, OcrLanguages, OpenEvent,
-    OpenIndexedArgs, OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksCopyArgs,
-    PageText, PagesSource, Password, PersonalDataMatches, PrepareSignatureStampArgs,
-    PrepareTextBoxArgs, PreparedTextBox, RecentFile, RecentId, RedactionSummary,
-    RememberedPasswords, RemoteAddressArgs, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs,
-    RequestId, Rotation, SanitizeArgs, SanitizeResult, SaveAttachmentResult, SaveResult,
-    ScanCreateResult, ScanEvent, ScanListResult, ScanPageMoveArgs, ScanPageRemoveArgs,
-    ScanPageRotateArgs, ScanStartArgs, SearchArgs, SearchEvent, SearchableCopyArgs,
-    SearchableCopyResult, SensitiveArgs, SensitiveFile, SensitiveId, Settings, SignArgs, SignCheck,
-    SignResult, SignatureImage, SignatureImageArgs, SignatureReport, SigningFile, SigningFileKey,
-    SigningKey, SigningStoreKey, SpeakArgs, SpeechEvent, SpeechVoice, StampImageInfo,
-    StoreCertificate, TabId, TextBoxInfo, TextIndexStatus, ToggleLayerArgs, UndoArgs, UnlockArgs,
-    UnlockOutcome, UnlockSourceArgs, UpdateCheck, WatermarkContent, XfdfImportOutcome, XfdfOutcome,
+    ExportCompareTextArgs, ExportCompareTextOutcome, ExportDone, ExportEvent, ExportFormDataArgs,
+    ExportFormat, ExportXfdfArgs, FileRecordingArgs, FindPersonalDataQuery, FontImport, FontInfo,
+    FormDataExportOutcome, FormField, ImportXfdfArgs, IndexSearchArgs, IndexSearchEvent, IpcError,
+    LanguageImport, LayersResult, LinkArgs, LinkPreview, MarkCheck, MergeAddOutcome,
+    MergeProgressEvent, MergeRemoveArgs, MergeResult, MergeRunArgs, MergeUnlockArgs, OcrArgs,
+    OcrFocusArgs, OcrLanguages, OpenEvent, OpenIndexedArgs, OutlineLinkArgs, OutlineResult,
+    PageAnnotation, PageLink, PageMarksCopyArgs, PageText, PagesSource, Password,
+    PersonalDataMatches, PrepareSignatureStampArgs, PrepareTextBoxArgs, PreparedTextBox,
+    RecentFile, RecentId, RedactionSummary, RememberedPasswords, RemoteAddressArgs, RemoveFontArgs,
+    RemoveLanguageArgs, RenderPageArgs, RequestId, Rotation, SanitizeArgs, SanitizeResult,
+    SaveAttachmentResult, SaveResult, ScanCreateResult, ScanEvent, ScanListResult,
+    ScanPageMoveArgs, ScanPageRemoveArgs, ScanPageRotateArgs, ScanStartArgs, SearchArgs,
+    SearchEvent, SearchableCopyArgs, SearchableCopyResult, SensitiveArgs, SensitiveFile,
+    SensitiveId, Settings, SignArgs, SignCheck, SignResult, SignatureImage, SignatureImageArgs,
+    SignatureReport, SigningFile, SigningFileKey, SigningKey, SigningStoreKey, SpeakArgs,
+    SpeechEvent, SpeechVoice, StampImageInfo, StoreCertificate, TabId, TextBoxInfo,
+    TextIndexStatus, ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockOutcome, UnlockSourceArgs,
+    UpdateCheck, WatermarkContent, XfdfImportOutcome, XfdfOutcome,
 };
 use ipc_contract::validate::{Validate, check_clipboard_text, check_page_index};
 use tauri::ipc::{Channel, Response};
@@ -1058,6 +1059,22 @@ pub async fn get_page_fields(
     blocking(move || app.state::<Documents>().page_fields(doc, page_index)).await
 }
 
+/// The editable form fields of one page and their current properties, including hidden fields and
+/// unsigned signature fields, or why form fields cannot be edited (B7-05, #687, ADR 0030).
+/// Read-only; never modifies the document.
+#[tauri::command]
+pub async fn get_page_field_properties(
+    app: AppHandle,
+    doc: DocumentId,
+    page_index: u32,
+) -> Result<ipc_contract::types::PageFieldProperties, IpcError> {
+    blocking(move || {
+        app.state::<Documents>()
+            .page_field_properties(doc, page_index)
+    })
+    .await
+}
+
 /// The digital signatures of an open document (B2-14, ADR 0014), verified offline by the
 /// document's own worker: whether each holds, whether the file changed after it, and who signed.
 /// Nothing is fetched from anywhere.
@@ -1399,7 +1416,7 @@ pub async fn export_pages(
                 scans_not_recognised,
             }));
         }
-        ExportFormat::Docx => {
+        ExportFormat::Docx { keep_layout } => {
             let destination = loop {
                 let Some(path) =
                     file_dialog::save_docx_file(&window, format!("{stem}.docx")).await?
@@ -1412,7 +1429,15 @@ pub async fn export_pages(
                 tell_same_file(&window).await;
             };
             blocking(move || {
-                export::write_docx(&app, request, doc, &pages, &destination, &on_event)
+                export::write_docx(
+                    &app,
+                    request,
+                    doc,
+                    &pages,
+                    keep_layout,
+                    &destination,
+                    &on_event,
+                )
             })
             .await?;
         }
@@ -1582,6 +1607,49 @@ pub async fn export_annotations_xfdf(
     Ok(XfdfOutcome::Written {
         count: u32::try_from(exported.items.len()).unwrap_or(u32::MAX),
         skipped: exported.skipped,
+        truncated: exported.truncated,
+    })
+}
+
+/// Exports all listed non-password form field values of `doc` as FDF, XFDF, XML, or CSV
+/// (B9-05, #905, ADR 0042), where the user chooses in the system save dialog, never over the
+/// document's own file.
+///
+/// Disabled when the document author forbids copying content (MVP-19).
+#[tauri::command]
+pub async fn export_form_data(
+    app: AppHandle,
+    window: WebviewWindow,
+    args: ExportFormDataArgs,
+) -> Result<FormDataExportOutcome, IpcError> {
+    let ExportFormDataArgs { doc } = args;
+    let info = copy_allowed(&app, doc)?;
+    let worker_app = app.clone();
+    let exported = blocking(move || worker_app.state::<Documents>().form_data_export(doc)).await?;
+
+    if exported.fields.is_empty() {
+        return Ok(FormDataExportOutcome::Empty);
+    }
+
+    let ui_strings = *app.state::<&'static crate::strings::Strings>();
+    let default_name = ui_strings.form_data_file_name(&export::stem(&info.display_name));
+
+    let (destination, format) = loop {
+        let Some((path, format)) =
+            file_dialog::save_form_data_file(&window, default_name.clone()).await?
+        else {
+            return Ok(FormDataExportOutcome::Cancelled);
+        };
+        if !app.state::<Documents>().is_document_file(doc, &path) {
+            break (path, format);
+        }
+        tell_same_file(&window).await;
+    };
+
+    let bytes = ipc_contract::form_data::serialize(&exported, &info.display_name, format);
+    blocking(move || export::write_form_data(&destination, &bytes)).await?;
+    Ok(FormDataExportOutcome::Written {
+        count: u32::try_from(exported.fields.len()).unwrap_or(u32::MAX),
         truncated: exported.truncated,
     })
 }
@@ -2043,14 +2111,16 @@ pub async fn choose_signing_file(
 /// is asked. Their numbers replace those of the list before.
 #[tauri::command]
 pub async fn list_signing_certificates(app: AppHandle) -> Result<Vec<StoreCertificate>, IpcError> {
-    let found = blocking(|| Ok(signing::store_certificates())).await?;
+    let last_fingerprint = app.state::<SettingsStore>().last_signing_certificate();
+    let found =
+        blocking(move || Ok(signing::store_certificates(last_fingerprint.as_deref()))).await?;
     let numbers = app.state::<ListedCertificates>().list(
         found
             .iter()
             .map(|certificate| certificate.encoded.clone())
             .collect(),
     );
-    Ok(found
+    let certificates: Vec<StoreCertificate> = found
         .into_iter()
         .zip(numbers)
         .map(|(found, certificate)| StoreCertificate {
@@ -2059,8 +2129,41 @@ pub async fn list_signing_certificates(app: AppHandle) -> Result<Vec<StoreCertif
             issuer: found.issuer,
             expires: found.expires,
             problem: found.problem,
+            last_used: found.last_used,
         })
-        .collect())
+        .collect();
+    certificates.validate().map_err(|error| IpcError {
+        code: ErrorCode::Internal,
+        message: error.to_string(),
+    })?;
+    Ok(certificates)
+}
+
+/// Whether a signing certificate from this computer's store is remembered (B9-04, ADR 0020):
+/// answers only yes or no, never the fingerprint or any certificate details.
+#[tauri::command]
+pub async fn has_last_signing_certificate(app: AppHandle) -> Result<bool, IpcError> {
+    blocking(move || {
+        Ok(app
+            .state::<SettingsStore>()
+            .last_signing_certificate()
+            .is_some())
+    })
+    .await
+}
+
+/// Forgets the signing certificate remembered from this computer's store (B9-04, ADR 0020).
+#[tauri::command]
+pub async fn forget_signing_certificate(app: AppHandle) -> Result<(), IpcError> {
+    blocking(move || {
+        app.state::<SettingsStore>()
+            .set_last_signing_certificate(None)
+            .map_err(|_| IpcError {
+                code: ErrorCode::Unreadable,
+                message: "the settings could not be saved".to_owned(),
+            })
+    })
+    .await
 }
 
 /// Signs the document's file (B3-06, ADR 0020, docs/architecture/signing.md) and writes the
@@ -2104,7 +2207,7 @@ pub async fn sign_document(
             id,
         )?);
     }
-    let signer = match key {
+    let (signer, store_fingerprint) = match key {
         SigningKey::File(SigningFileKey { file, password }) => {
             let pfx = app
                 .state::<ChosenCertificate>()
@@ -2113,12 +2216,13 @@ pub async fn sign_document(
                     code: ErrorCode::InvalidArgument,
                     message: "the certificate file is not the one chosen last".to_owned(),
                 })?;
-            blocking(move || {
+            let signer = blocking(move || {
                 let signer = Signer::from_pfx(&pfx, password.as_str());
                 drop(password);
                 signer.map_err(IpcError::from)
             })
-            .await?
+            .await?;
+            (signer, None)
         }
         SigningKey::Store(SigningStoreKey { certificate }) => {
             let encoded = app
@@ -2128,6 +2232,7 @@ pub async fn sign_document(
                     code: ErrorCode::InvalidArgument,
                     message: "the certificate is not one listed last".to_owned(),
                 })?;
+            let fingerprint = signing::certificate_fingerprint(&encoded);
             // A window handle is only a number to another thread; the window outlives signing.
             let owner = window
                 .hwnd()
@@ -2136,7 +2241,10 @@ pub async fn sign_document(
                     message: "the window has no handle".to_owned(),
                 })?
                 .0 as isize;
-            blocking(move || Signer::from_store(&encoded, owner).map_err(IpcError::from)).await?
+            let signer =
+                blocking(move || Signer::from_store(&encoded, owner).map_err(IpcError::from))
+                    .await?;
+            (signer, Some(fingerprint))
         }
     };
     let unix_seconds = std::time::SystemTime::now()
@@ -2197,6 +2305,7 @@ pub async fn sign_document(
         })
         .await?;
     }
+    signing::remember_signed_certificate(&app.state::<SettingsStore>(), store_fingerprint, true);
     open_paths(&app, vec![destination]);
     Ok(Some(SignResult { name }))
 }

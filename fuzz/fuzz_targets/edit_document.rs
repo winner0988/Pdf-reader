@@ -11,11 +11,13 @@ use std::sync::OnceLock;
 
 use ipc_contract::types::{
     AnnotationId, AnnotationImportId, BookmarkId, CalloutLine, CropMargins, Edit,
-    EditableLinesPage, FieldId, HighlightColor, HighlightMark, InkColor, InkWidth, LinkId,
-    NewLinkTarget, PageCorner, PageMarkPages, PageMarkPosition, PageMarks, PageNumberFormat,
-    PageNumberMark, Point, Quad, Rect, Restrictions, Rgb, Rotation, SanitizeOptions, Shape,
-    SourceId, StampImageId, StampName, TextAlign, TextBoxModelId, TextBoxStyle, TextMarkKind,
-    Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
+    EditableLinesPage, FieldBorderStyle, FieldColor, FieldFont, FieldId, FieldKind, FieldMaxLen,
+    FieldOption, FieldPropertiesPatch, HighlightColor, HighlightMark, InkColor, InkWidth, LinkId,
+    NewFieldKind, NewFieldProperties, NewLinkTarget, PageCorner, PageMarkPages, PageMarkPosition,
+    PageMarks, PageNumberFormat, PageNumberMark, Point, Quad, Rect, Restrictions, Rgb, Rotation,
+    SanitizeOptions, Shape, SourceId, StampImageId, StampName, SymbolKind, TextAlign,
+    TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark, WatermarkContent, WatermarkPages,
+    WatermarkPlace,
 };
 use ipc_contract::validate::Validate;
 use ipc_contract::worker::{
@@ -164,7 +166,7 @@ fuzz_target!(|data: &[u8]| {
     let mut applied_edits = Vec::new();
 
     for _ in 0..num_edits {
-        let kind = u.int_in_range(0..=42).unwrap_or(0);
+        let kind = u.int_in_range(0..=48).unwrap_or(0);
         let p = (u.int_in_range(0..=255).unwrap_or(0) as u32) % page_count;
 
         let edit = match kind {
@@ -704,9 +706,202 @@ fuzz_target!(|data: &[u8]| {
                 }
             }
             41 => Edit::ResetForm,
-            _ => Edit::ImportAnnotations {
+            42 => {
+                let symbol = match u.int_in_range(0..=2).unwrap_or(0) {
+                    0 => SymbolKind::Check,
+                    1 => SymbolKind::Cross,
+                    _ => SymbolKind::Dot,
+                };
+                let color = sample_ink_color(&mut u);
+                Edit::AddSymbol {
+                    page: p,
+                    rect: Rect {
+                        x0: 100.0,
+                        y0: 100.0,
+                        x1: 116.0,
+                        y1: 116.0,
+                    },
+                    symbol,
+                    color,
+                    author: None,
+                }
+            }
+            43 => Edit::ImportAnnotations {
                 import: AnnotationImportId(1),
             },
+            44 => {
+                let field_kind = match u.int_in_range(0..=5).unwrap_or(0) {
+                    0 => NewFieldKind::Text,
+                    1 => NewFieldKind::Checkbox,
+                    2 => NewFieldKind::Radio,
+                    3 => NewFieldKind::Combo,
+                    4 => NewFieldKind::List,
+                    _ => NewFieldKind::Signature,
+                };
+                let font = match u.int_in_range(0..=2).unwrap_or(0) {
+                    0 => FieldFont::Helvetica,
+                    1 => FieldFont::Times,
+                    _ => FieldFont::Courier,
+                };
+                let border_style = match u.int_in_range(0..=4).unwrap_or(0) {
+                    0 => FieldBorderStyle::Solid,
+                    1 => FieldBorderStyle::Dashed,
+                    2 => FieldBorderStyle::Beveled,
+                    3 => FieldBorderStyle::Inset,
+                    _ => FieldBorderStyle::Underline,
+                };
+                let name = match u.int_in_range(0..=3).unwrap_or(0) {
+                    0 => None,
+                    1 => Some(format!("FuzzField{}", u.int_in_range(0..=9).unwrap_or(0))),
+                    2 => Some("中文欄位".to_owned()),
+                    _ => Some("bad.name".to_owned()),
+                };
+                let mut props = NewFieldProperties {
+                    name,
+                    tooltip: Some("Fuzz tooltip 提示".to_owned()),
+                    border_color: Some(Rgb { r: 0, g: 0, b: 0 }),
+                    background_color: Some(Rgb {
+                        r: 245,
+                        g: 245,
+                        b: 245,
+                    }),
+                    border_width: u.int_in_range(0..=4).unwrap_or(1) as f32,
+                    border_style,
+                    font,
+                    font_size: if u.int_in_range(0..=1).unwrap_or(0) == 0 {
+                        12.0
+                    } else {
+                        0.0
+                    },
+                    ..NewFieldProperties::default()
+                };
+                match field_kind {
+                    NewFieldKind::Text => {
+                        props.default_value = Some("王小明 Test".to_owned());
+                        let mode = u.int_in_range(0..=2).unwrap_or(0);
+                        if mode == 1 {
+                            props.multiline = true;
+                        } else if mode == 2 {
+                            props.max_len = Some(12);
+                            props.comb = true;
+                        }
+                    }
+                    NewFieldKind::Checkbox => {
+                        props.export_value = Some("Agree".to_owned());
+                        props.checked = u.int_in_range(0..=1).unwrap_or(0) == 1;
+                    }
+                    NewFieldKind::Radio => {
+                        let listed = document.page_fields(p).unwrap_or_default();
+                        if u.int_in_range(0..=1).unwrap_or(0) == 1
+                            && let Some(radio) =
+                                listed.iter().find(|f| f.kind == FieldKind::Radio)
+                        {
+                            props.name = None;
+                            props.radio_group = Some(radio.group);
+                        }
+                        props.export_value =
+                            Some(format!("Opt{}", u.int_in_range(1..=5).unwrap_or(1)));
+                        props.checked = u.int_in_range(0..=1).unwrap_or(0) == 1;
+                    }
+                    NewFieldKind::Combo | NewFieldKind::List => {
+                        props.options = vec![
+                            FieldOption {
+                                value: "a".to_owned(),
+                                label: "選項 A".to_owned(),
+                            },
+                            FieldOption {
+                                value: "b".to_owned(),
+                                label: "選項 B".to_owned(),
+                            },
+                        ];
+                        props.default_value = Some("a".to_owned());
+                        if field_kind == NewFieldKind::Combo {
+                            props.editable = u.int_in_range(0..=1).unwrap_or(0) == 1;
+                        }
+                    }
+                    NewFieldKind::Signature => {}
+                }
+                Edit::AddField {
+                    page: p,
+                    field_kind,
+                    rect: sample_shape_rect(&mut u),
+                    properties: props,
+                }
+            }
+            45 => {
+                let listed = document.page_fields(p).unwrap_or_default();
+                let pick = u.int_in_range(0..=10).unwrap_or(0) as usize;
+                let target = listed
+                    .get(pick % listed.len().max(1))
+                    .map_or(FieldId(pick as u32 + 1), |f| f.id);
+                let mut patch = FieldPropertiesPatch::default();
+                match u.int_in_range(0..=4).unwrap_or(0) {
+                    0 => {
+                        patch.tooltip = Some("Updated 提示".to_owned());
+                        patch.border_color = Some(FieldColor::Rgb(Rgb {
+                            r: 20,
+                            g: 40,
+                            b: 180,
+                        }));
+                    }
+                    1 => {
+                        patch.name = Some(format!("Renamed{}", u.int_in_range(0..=9).unwrap_or(0)));
+                        patch.read_only = Some(u.int_in_range(0..=1).unwrap_or(0) == 1);
+                    }
+                    2 => {
+                        patch.default_value = Some("New value".to_owned());
+                        patch.max_len = Some(FieldMaxLen::Limit(32));
+                    }
+                    3 => {
+                        patch.background_color = Some(FieldColor::Transparent);
+                        patch.border_width = Some(2.0);
+                        patch.border_style = Some(FieldBorderStyle::Dashed);
+                    }
+                    _ => {
+                        patch.checked = Some(u.int_in_range(0..=1).unwrap_or(0) == 1);
+                    }
+                }
+                Edit::UpdateField {
+                    field: target,
+                    properties: patch,
+                }
+            }
+            46 => {
+                let listed = document.page_fields(p).unwrap_or_default();
+                let pick = u.int_in_range(0..=10).unwrap_or(0) as usize;
+                let target = listed
+                    .get(pick % listed.len().max(1))
+                    .map_or(FieldId(pick as u32 + 1), |f| f.id);
+                Edit::MoveField {
+                    field: target,
+                    rect: sample_shape_rect(&mut u),
+                }
+            }
+            47 => {
+                let listed = document.page_fields(p).unwrap_or_default();
+                let pick = u.int_in_range(0..=10).unwrap_or(0) as usize;
+                let target = listed
+                    .get(pick % listed.len().max(1))
+                    .map_or(FieldId(pick as u32 + 1), |f| f.id);
+                Edit::DeleteField { field: target }
+            }
+            _ => {
+                let mut ids: Vec<FieldId> = document
+                    .page_fields(p)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|f| f.id)
+                    .collect();
+                if ids.is_empty() {
+                    ids.push(FieldId(u.int_in_range(1..=10).unwrap_or(1)));
+                } else {
+                    ids.reverse();
+                }
+                Edit::SetTabOrder {
+                    page: p,
+                    fields: ids,
+                }
+            }
         };
 
         if edit.validate().is_err() {

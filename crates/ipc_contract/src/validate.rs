@@ -21,28 +21,29 @@ use crate::types::{
     AnnotationSummaryKind, AttachmentInfo, AttachmentSource, BatchArgs, BatchOperation,
     CalloutLine, CompareTextArgs, CompareTextResult, CompressArgs, CropMargins, DecryptArgs,
     DocumentFontEntry, DocumentFonts, DocumentInfo, DocumentProperties, Edit, EditArgs,
-    EncryptArgs, ExportArgs, ExportCompareTextArgs, ExportFormat, FindPersonalDataQuery,
+    EditableFormField, EncryptArgs, ExportArgs, ExportCompareTextArgs, ExportFormat, FieldId,
+    FieldMaxLen, FieldMaxLenValue, FieldOption, FieldPropertiesPatch, FindPersonalDataQuery,
     FindingKind, FontImport, FontInfo, FormField, IndexSearchArgs, IndexSearchEvent, IndexSnippet,
-    IpcError, LayerEntry, LayerEntryKind, LayersResult, LineEnds, LinkTarget, NewLinkTarget,
-    OcrLanguages, OcrProgress, OpenEvent, OutlineItem, OutlineResult, PageAnnotation, PageLink,
-    PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize,
-    PageText, Password, PdfDate, PersonalDataMatch, PersonalDataMatches, Point,
-    PrepareSignatureStampArgs, PrepareTextBoxArgs, Quad, RasterRegion, RecentFile, Rect,
-    RedactionSummary, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, Restrictions, Rotation,
-    SanitizeArgs, SanitizeOptions, SanitizeReport, SanitizeResult, SaveAttachmentResult,
-    SearchArgs, SearchHit, SearchableCopyArgs, SecurityReport, SensitiveArgs, SensitiveFile,
-    Settings, Shape, SignArgs, SignatureImageArgs, SignatureInfo, SignatureReport, SignatureStatus,
-    SigningFileKey, SigningKey, SpeakArgs, TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine,
-    ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockSourceArgs, Watermark, WatermarkContent,
-    WatermarkPages,
+    IpcError, LayerEntry, LayerEntryKind, LayersResult, LineEnds, LinkTarget, NewFieldKind,
+    NewFieldProperties, NewLinkTarget, OcrLanguages, OcrProgress, OpenEvent, OutlineItem,
+    OutlineResult, PageAnnotation, PageFieldProperties, PageLink, PageMarkPages, PageMarkPosition,
+    PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize, PageText, Password, PdfDate,
+    PersonalDataMatch, PersonalDataMatches, Point, PrepareSignatureStampArgs, PrepareTextBoxArgs,
+    Quad, RasterRegion, RecentFile, Rect, RedactionSummary, RemoveFontArgs, RemoveLanguageArgs,
+    RenderPageArgs, Restrictions, Rotation, SanitizeArgs, SanitizeOptions, SanitizeReport,
+    SanitizeResult, SaveAttachmentResult, SearchArgs, SearchHit, SearchableCopyArgs,
+    SecurityReport, SensitiveArgs, SensitiveFile, Settings, Shape, SignArgs, SignatureImageArgs,
+    SignatureInfo, SignatureReport, SignatureStatus, SigningFileKey, SigningKey, SpeakArgs,
+    StoreCertificate, TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine, ToggleLayerArgs, UndoArgs,
+    UnlockArgs, UnlockSourceArgs, Watermark, WatermarkContent, WatermarkPages,
 };
 use crate::worker::{
-    ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedTextStyle,
-    InsertedTextBox, InspectedFont, OcrOutcome, OpenedDocument, PageBlock, PageBlockSource,
-    ParsedXfdf, ParsedXfdfAnnotation, ParsedXfdfOutcome, PreparedTextBoxModel,
-    PreparedXfdfAnnotation, Raster, SourceTextBox, TextBoxModel, WorkerAttachment,
-    WorkerDocumentProperties, WorkerError, WorkerErrorCode, WorkerPageMarks,
-    WorkerPageNumberFormat, WorkerResponse,
+    ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedFormData,
+    ExportedFormField, ExportedTextStyle, InsertedTextBox, InspectedFont, OcrOutcome,
+    OpenedDocument, PageBlock, PageBlockSource, ParsedXfdf, ParsedXfdfAnnotation,
+    ParsedXfdfOutcome, PreparedTextBoxModel, PreparedXfdfAnnotation, Raster, SourceTextBox,
+    TextBoxModel, WorkerAttachment, WorkerDocumentProperties, WorkerError, WorkerErrorCode,
+    WorkerPageMarks, WorkerPageNumberFormat, WorkerResponse,
 };
 
 /// Maximum length of the worker version string in `Hello`.
@@ -764,12 +765,19 @@ impl Validate for WorkerResponse {
                 let _ = page_index;
                 Ok(())
             }
+            WorkerResponse::PageFieldProperties {
+                page_index, result, ..
+            } => {
+                let _ = page_index;
+                result.validate()
+            }
             WorkerResponse::PageText { text, .. } => text.validate(),
             WorkerResponse::Signatures { report, .. } => report.validate(),
             WorkerResponse::RedactionSummary { summary, .. } => summary.validate(),
             WorkerResponse::AccessibilityReport { report, .. } => report.validate(),
             WorkerResponse::AnnotationSummary { summary, .. } => summary.validate(),
             WorkerResponse::AnnotationExport { annotations, .. } => annotations.validate(),
+            WorkerResponse::FormDataExport { data, .. } => data.validate(),
             WorkerResponse::PersonalDataMatches { matches, .. } => matches.validate(),
             WorkerResponse::TextBoxPrepared { model, .. } => model.validate(),
             WorkerResponse::TextBoxesPrepared { models, .. } => {
@@ -2363,6 +2371,7 @@ impl Validate for AnnotationSummaryItem {
             }
             AnnotationSummaryKind::Ink
             | AnnotationSummaryKind::Stamp
+            | AnnotationSummaryKind::Symbol
             | AnnotationSummaryKind::Rectangle
             | AnnotationSummaryKind::Ellipse
             | AnnotationSummaryKind::Line
@@ -2375,6 +2384,7 @@ impl Validate for AnnotationSummaryItem {
             }
             AnnotationSummaryKind::Ink
             | AnnotationSummaryKind::Stamp
+            | AnnotationSummaryKind::Symbol
             | AnnotationSummaryKind::Rectangle
             | AnnotationSummaryKind::Ellipse
             | AnnotationSummaryKind::Line
@@ -2869,6 +2879,69 @@ impl Validate for ExportedAnnotations {
     }
 }
 
+impl Validate for ExportedFormField {
+    fn validate(&self) -> Result<(), ValidationError> {
+        if self.name.is_empty() {
+            return Err(ValidationError::Invalid {
+                what: "exported form field name",
+                reason: "empty",
+            });
+        }
+        check_text("exported form field name", &self.name, MAX_TEXT_BYTES)?;
+        check_field_text_line("exported form field name", &self.name)?;
+        if self.name.split('.').any(str::is_empty) {
+            return Err(ValidationError::Invalid {
+                what: "exported form field name",
+                reason: "contains an empty hierarchy segment",
+            });
+        }
+        check_field_value(&self.value)?;
+        if matches!(
+            self.kind,
+            crate::types::FieldKind::Checkbox | crate::types::FieldKind::Radio
+        ) {
+            if self.value.is_empty() {
+                return Err(ValidationError::Invalid {
+                    what: "exported form button value",
+                    reason: "empty",
+                });
+            }
+            check_field_text_line("exported form button value", &self.value)?;
+        }
+        Ok(())
+    }
+}
+
+impl Validate for ExportedFormData {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_count(
+            "exported form fields",
+            self.fields.len(),
+            MAX_FORM_DATA_FIELDS,
+        )?;
+        let mut names = HashSet::with_capacity(self.fields.len());
+        let mut total_bytes = 0usize;
+        for field in &self.fields {
+            field.validate()?;
+            if !names.insert(field.name.as_str()) {
+                return Err(ValidationError::Invalid {
+                    what: "exported form field name",
+                    reason: "duplicate field name",
+                });
+            }
+            total_bytes = total_bytes
+                .saturating_add(field.name.len())
+                .saturating_add(field.value.len());
+            check_count(
+                "exported form data bytes",
+                total_bytes,
+                MAX_FORM_DATA_TOTAL_BYTES as u32,
+            )?;
+        }
+        Ok(())
+    }
+}
+
 impl Validate for EditArgs {
     fn validate(&self) -> Result<(), ValidationError> {
         self.edit.validate()
@@ -3061,6 +3134,9 @@ impl Validate for Edit {
                 Ok(())
             }
             Edit::AddStamp {
+                page, rect, author, ..
+            }
+            | Edit::AddSymbol {
                 page, rect, author, ..
             }
             | Edit::AddImageStamp {
@@ -3269,6 +3345,46 @@ impl Validate for Edit {
                 Ok(())
             }
             Edit::ImportAnnotations { import: _ } => Ok(()),
+            Edit::AddField {
+                page,
+                field_kind,
+                rect,
+                properties,
+            } => {
+                check_annotated_page(*page)?;
+                check_field_rect(rect)?;
+                check_new_field_properties(*field_kind, properties)
+            }
+            Edit::UpdateField { field, properties } => {
+                check_field_id(*field)?;
+                check_field_properties_patch(properties)
+            }
+            Edit::MoveField { field, rect } => {
+                check_field_id(*field)?;
+                check_field_rect(rect)
+            }
+            Edit::DeleteField { field } => check_field_id(*field),
+            Edit::SetTabOrder { page, fields } => {
+                check_annotated_page(*page)?;
+                if fields.is_empty() {
+                    return Err(ValidationError::Invalid {
+                        what: "tab order fields",
+                        reason: "empty",
+                    });
+                }
+                check_count("tab order fields", fields.len(), MAX_FIELDS_PER_PAGE)?;
+                let mut seen = HashSet::with_capacity(fields.len());
+                for &field in fields {
+                    check_field_id(field)?;
+                    if !seen.insert(field) {
+                        return Err(ValidationError::Invalid {
+                            what: "tab order fields",
+                            reason: "a field appears twice",
+                        });
+                    }
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -3997,6 +4113,310 @@ pub fn check_field_value(value: &str) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// Checks that a form field identifier is non-zero (B7-05, #687, ADR 0030).
+pub fn check_field_id(field: FieldId) -> Result<(), ValidationError> {
+    if field.0 == 0 {
+        return Err(ValidationError::Invalid {
+            what: "form field",
+            reason: "zero field id",
+        });
+    }
+    Ok(())
+}
+
+/// Checks a form field widget rectangle (B7-05, #687, ADR 0030): finite, upright, within page
+/// coordinate bounds, and at least `MIN_FIELD_SIDE_PT` on each side.
+pub fn check_field_rect(rect: &Rect) -> Result<(), ValidationError> {
+    rect.validate()?;
+    if rect.x1 - rect.x0 < MIN_FIELD_SIDE_PT || rect.y1 - rect.y0 < MIN_FIELD_SIDE_PT {
+        return Err(ValidationError::Invalid {
+            what: "form field rectangle",
+            reason: "too small, or upside down",
+        });
+    }
+    Ok(())
+}
+
+/// Checks a partial form field name (`/T`, B7-05, #687, ADR 0030): non-blank, within
+/// `MAX_FIELD_NAME_BYTES`, without `.`, control characters, or invisible formatting characters.
+pub fn check_field_name(name: &str) -> Result<(), ValidationError> {
+    if name.trim().is_empty() {
+        return Err(ValidationError::Invalid {
+            what: "field name",
+            reason: "is blank",
+        });
+    }
+    check_text("field name", name, MAX_FIELD_NAME_BYTES)?;
+    if name.contains('.') {
+        return Err(ValidationError::Invalid {
+            what: "field name",
+            reason: "contains '.'",
+        });
+    }
+    check_field_text_line("field name", name)
+}
+
+/// Checks a checkbox or radio button export value / on-state name (B7-05, #687, ADR 0030).
+pub fn check_field_export_value(value: &str) -> Result<(), ValidationError> {
+    if value.trim().is_empty() {
+        return Err(ValidationError::Invalid {
+            what: "field export value",
+            reason: "is blank",
+        });
+    }
+    if value == "Off" {
+        return Err(ValidationError::Invalid {
+            what: "field export value",
+            reason: "cannot be Off",
+        });
+    }
+    check_text("field export value", value, MAX_FIELD_NAME_BYTES)?;
+    check_field_text_line("field export value", value)
+}
+
+/// Checks a form field tooltip (`/TU`, B7-05, #687, ADR 0030). Empty string is allowed (removes
+/// `/TU` on update).
+pub fn check_field_tooltip(tooltip: &str) -> Result<(), ValidationError> {
+    check_text("field tooltip", tooltip, MAX_FIELD_TOOLTIP_BYTES)?;
+    check_field_text_line("field tooltip", tooltip)
+}
+
+/// Checks a form field border width (`/BS /W`, B7-05, #687, ADR 0030).
+pub fn check_field_border_width(width: f32) -> Result<(), ValidationError> {
+    if !width.is_finite() {
+        return Err(ValidationError::NotFinite {
+            what: "field border width",
+        });
+    }
+    if !(MIN_FIELD_BORDER_WIDTH_PT..=MAX_FIELD_BORDER_WIDTH_PT).contains(&width) {
+        return Err(ValidationError::OutOfRange {
+            what: "field border width",
+        });
+    }
+    Ok(())
+}
+
+/// Checks a form field font size in `/DA` (`0.0` = auto, or
+/// `MIN_FIELD_FONT_SIZE_PT..=MAX_FIELD_FONT_SIZE_PT`, B7-05, #687, ADR 0030).
+pub fn check_field_font_size(size: f32) -> Result<(), ValidationError> {
+    if !size.is_finite() {
+        return Err(ValidationError::NotFinite {
+            what: "field font size",
+        });
+    }
+    if !(size == 0.0 || (MIN_FIELD_FONT_SIZE_PT..=MAX_FIELD_FONT_SIZE_PT).contains(&size)) {
+        return Err(ValidationError::OutOfRange {
+            what: "field font size",
+        });
+    }
+    Ok(())
+}
+
+/// Checks a text field's `/MaxLen` value (`1..=MAX_FIELD_MAX_LEN`, B7-05, #687, ADR 0030).
+pub fn check_field_max_len(max_len: u32) -> Result<(), ValidationError> {
+    if max_len == 0 || max_len > MAX_FIELD_MAX_LEN {
+        return Err(ValidationError::OutOfRange {
+            what: "field length limit",
+        });
+    }
+    Ok(())
+}
+
+/// Checks a combo box or list box option list (`/Opt`, B7-05, #687, ADR 0030).
+pub fn check_field_options(options: &[FieldOption]) -> Result<(), ValidationError> {
+    check_count("field options", options.len(), MAX_FIELD_OPTIONS)?;
+    for option in options {
+        check_text("field option", &option.value, MAX_TEXT_BYTES)?;
+        check_field_text_line("field option", &option.value)?;
+        check_text("field option label", &option.label, MAX_TEXT_BYTES)?;
+        check_field_text_line("field option label", &option.label)?;
+    }
+    Ok(())
+}
+
+/// Checks [`NewFieldProperties`] for [`Edit::AddField`] (B7-05, #687, ADR 0030).
+pub fn check_new_field_properties(
+    kind: NewFieldKind,
+    properties: &NewFieldProperties,
+) -> Result<(), ValidationError> {
+    if let Some(name) = &properties.name {
+        check_field_name(name)?;
+    }
+    if let Some(tooltip) = &properties.tooltip {
+        check_field_tooltip(tooltip)?;
+    }
+    check_field_border_width(properties.border_width)?;
+    check_field_font_size(properties.font_size)?;
+
+    if let Some(group) = properties.radio_group {
+        if kind != NewFieldKind::Radio {
+            return Err(ValidationError::Invalid {
+                what: "radio group",
+                reason: "only valid for radio fields",
+            });
+        }
+        check_field_id(group)?;
+        if properties.name.is_some() {
+            return Err(ValidationError::Invalid {
+                what: "field name",
+                reason: "cannot rename when joining an existing radio group",
+            });
+        }
+    }
+
+    if kind != NewFieldKind::Text {
+        if properties.multiline
+            || properties.max_len.is_some()
+            || properties.comb
+            || properties.do_not_scroll
+            || properties.do_not_spell_check
+        {
+            return Err(ValidationError::Invalid {
+                what: "text field property",
+                reason: "only valid for text fields",
+            });
+        }
+    } else {
+        if let Some(max_len) = properties.max_len {
+            check_field_max_len(max_len)?;
+        }
+        if properties.comb && (properties.max_len.is_none() || properties.multiline) {
+            return Err(ValidationError::Invalid {
+                what: "comb text field",
+                reason: "requires maxLen and single-line mode",
+            });
+        }
+    }
+
+    if !matches!(kind, NewFieldKind::Checkbox | NewFieldKind::Radio) {
+        if properties.export_value.is_some() || properties.checked {
+            return Err(ValidationError::Invalid {
+                what: "button property",
+                reason: "only valid for checkbox or radio fields",
+            });
+        }
+    } else if let Some(export_value) = &properties.export_value {
+        check_field_export_value(export_value)?;
+    }
+
+    if !matches!(kind, NewFieldKind::Combo | NewFieldKind::List) {
+        if !properties.options.is_empty() {
+            return Err(ValidationError::Invalid {
+                what: "field options",
+                reason: "only valid for combo or list fields",
+            });
+        }
+    } else {
+        check_field_options(&properties.options)?;
+    }
+    if kind != NewFieldKind::Combo && properties.editable {
+        return Err(ValidationError::Invalid {
+            what: "editable",
+            reason: "only valid for combo fields",
+        });
+    }
+
+    if let Some(default_value) = &properties.default_value {
+        check_field_value(default_value)?;
+        match kind {
+            NewFieldKind::Text => {
+                if !properties.multiline && default_value.contains('\n') {
+                    return Err(ValidationError::Invalid {
+                        what: "field default value",
+                        reason: "single-line field cannot contain line breaks",
+                    });
+                }
+                if let Some(max_len) = properties.max_len
+                    && default_value.chars().count() > max_len as usize
+                {
+                    return Err(ValidationError::Invalid {
+                        what: "field default value",
+                        reason: "exceeds maxLen",
+                    });
+                }
+            }
+            NewFieldKind::Combo | NewFieldKind::List => {
+                if default_value.contains('\n') {
+                    return Err(ValidationError::Invalid {
+                        what: "field default value",
+                        reason: "choice field value cannot contain line breaks",
+                    });
+                }
+                if !default_value.is_empty()
+                    && !properties.editable
+                    && !properties
+                        .options
+                        .iter()
+                        .any(|opt| opt.value == *default_value)
+                {
+                    return Err(ValidationError::Invalid {
+                        what: "field default value",
+                        reason: "not one of the field's options",
+                    });
+                }
+            }
+            NewFieldKind::Checkbox | NewFieldKind::Radio | NewFieldKind::Signature => {
+                return Err(ValidationError::Invalid {
+                    what: "field default value",
+                    reason: "not valid for this field kind",
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks [`FieldPropertiesPatch`] for [`Edit::UpdateField`] (B7-05, #687, ADR 0030).
+pub fn check_field_properties_patch(
+    properties: &FieldPropertiesPatch,
+) -> Result<(), ValidationError> {
+    if properties.is_empty() {
+        return Err(ValidationError::Invalid {
+            what: "field properties",
+            reason: "changes nothing",
+        });
+    }
+    if let Some(name) = &properties.name {
+        check_field_name(name)?;
+    }
+    if let Some(tooltip) = &properties.tooltip {
+        check_field_tooltip(tooltip)?;
+    }
+    if let Some(border_width) = properties.border_width {
+        check_field_border_width(border_width)?;
+    }
+    if let Some(font_size) = properties.font_size {
+        check_field_font_size(font_size)?;
+    }
+    if let Some(default_value) = &properties.default_value {
+        check_field_value(default_value)?;
+    }
+    if let Some(FieldMaxLen::Limit(max_len)) = properties.max_len {
+        check_field_max_len(max_len)?;
+    }
+    if properties.comb == Some(true) {
+        if properties.max_len == Some(FieldMaxLen::Unlimited) {
+            return Err(ValidationError::Invalid {
+                what: "comb text field",
+                reason: "requires maxLen",
+            });
+        }
+        if properties.multiline == Some(true) {
+            return Err(ValidationError::Invalid {
+                what: "comb text field",
+                reason: "cannot be multiline",
+            });
+        }
+    }
+    if let Some(export_value) = &properties.export_value {
+        check_field_export_value(export_value)?;
+    }
+    if let Some(options) = &properties.options {
+        check_field_options(options)?;
+    }
+    Ok(())
+}
+
 impl Validate for FormField {
     fn validate(&self) -> Result<(), ValidationError> {
         self.rect.validate()?;
@@ -4027,6 +4447,79 @@ impl Validate for FormField {
     }
 }
 
+impl Validate for EditableFormField {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_field_id(self.id)?;
+        check_field_id(self.group)?;
+        if self.widget_count == 0 || self.widget_count > MAX_PAGE_COUNT {
+            return Err(ValidationError::OutOfRange {
+                what: "field widget count",
+            });
+        }
+        self.rect.validate()?;
+        check_text("field name", &self.name, MAX_FIELD_NAME_BYTES)?;
+        check_field_text_line("field name", &self.name)?;
+        check_text(
+            "field ancestor prefix",
+            &self.ancestor_prefix,
+            MAX_TEXT_BYTES,
+        )?;
+        check_field_text_line("field ancestor prefix", &self.ancestor_prefix)?;
+        check_text("field tooltip", &self.tooltip, MAX_FIELD_TOOLTIP_BYTES)?;
+        check_clean("field tooltip", &self.tooltip)?;
+        if let Some(width) = self.border_width {
+            check_field_border_width(width)?;
+        }
+        if let Some(size) = self.font_size {
+            check_field_font_size(size)?;
+        }
+        check_field_value(&self.default_value)?;
+        if self.password && !self.default_value.is_empty() {
+            return Err(ValidationError::Invalid {
+                what: "password field default value",
+                reason: "must be empty",
+            });
+        }
+        if !self.multiline && self.default_value.contains('\n') {
+            return Err(ValidationError::Invalid {
+                what: "field default value",
+                reason: "single-line field cannot contain line breaks",
+            });
+        }
+        if let FieldMaxLenValue::Limit(max_len) = self.max_len {
+            check_field_max_len(max_len)?;
+        }
+        if let Some(export_value) = &self.export_value {
+            check_text("field export value", export_value, MAX_FIELD_NAME_BYTES)?;
+            check_field_text_line("field export value", export_value)?;
+        }
+        check_field_options(&self.options)?;
+        Ok(())
+    }
+}
+
+impl Validate for PageFieldProperties {
+    fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            PageFieldProperties::Usable { fields } => {
+                check_count("page field properties", fields.len(), MAX_FIELDS_PER_PAGE)?;
+                let mut ids = HashSet::new();
+                for field in fields {
+                    if !ids.insert(field.id) {
+                        return Err(ValidationError::Invalid {
+                            what: "page field properties",
+                            reason: "a field appears twice",
+                        });
+                    }
+                    field.validate()?;
+                }
+                Ok(())
+            }
+            PageFieldProperties::Unusable { .. } => Ok(()),
+        }
+    }
+}
+
 /// One line of text of a field that is not the field's own text: no line breaks either.
 fn check_field_text_line(what: &'static str, text: &str) -> Result<(), ValidationError> {
     if !is_note_text(text) || text.contains('\n') {
@@ -4050,6 +4543,20 @@ impl Validate for PageAnnotation {
                     });
                 }
             }
+        }
+        if self.kind == AnnotationKind::Symbol && self.symbol.is_none() {
+            return Err(ValidationError::Invalid {
+                what: "symbol annotation",
+                reason: "missing symbol kind",
+            });
+        }
+        if (self.symbol.is_some() || self.symbol_color.is_some())
+            && self.kind != AnnotationKind::Symbol
+        {
+            return Err(ValidationError::Invalid {
+                what: "symbol annotation",
+                reason: "only symbol annotations can have symbol kind or color",
+            });
         }
         if let Some(text) = &self.text {
             check_cleaned_note("note text", text, MAX_NOTE_TEXT_BYTES)?;
@@ -4295,6 +4802,39 @@ impl Validate for SensitiveArgs {
 
 /// The farthest a time zone is from UTC, in minutes (UTC+14:00; the farthest west is -12:00).
 const MAX_UTC_OFFSET_MINUTES: i16 = 14 * 60;
+
+impl Validate for StoreCertificate {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_text(
+            "certificate subject",
+            &self.subject,
+            MAX_SIGNATURE_TEXT_BYTES,
+        )?;
+        check_clean("certificate subject", &self.subject)?;
+        check_text("certificate issuer", &self.issuer, MAX_SIGNATURE_TEXT_BYTES)?;
+        check_clean("certificate issuer", &self.issuer)?;
+        Ok(())
+    }
+}
+
+/// The store certificates listed for the signing dialog (B3-06, B9-04): bounded in count, and
+/// at most one is marked as used last.
+impl Validate for [StoreCertificate] {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_count(
+            "store certificates",
+            self.len(),
+            MAX_STORE_CERTIFICATES as u32,
+        )?;
+        if self.iter().filter(|cert| cert.last_used).count() > 1 {
+            return Err(ValidationError::Invalid {
+                what: "store certificates",
+                reason: "more than one certificate is marked as last used",
+            });
+        }
+        self.iter().try_for_each(StoreCertificate::validate)
+    }
+}
 
 impl Validate for SignArgs {
     fn validate(&self) -> Result<(), ValidationError> {
@@ -4747,8 +5287,8 @@ mod tests {
         FontId, HeaderFooterMarks, HighlightColor, HighlightMark, ImageQuality, IndexEntryId,
         IndexPageHits, InkColor, InkWidth, LinkId, NewLinkTarget, PageNumberMark, PictureView,
         RecentId, Recovery, RequestId, Restrictions, Rgb, Rotation, SecurityFinding, SourceId,
-        StampImageId, StampName, TabId, TextAlign, TextBoxInfo, TextBoxModelId, TextMarkKind,
-        UnverifiableReason, WatermarkPages, WatermarkPlace,
+        StampImageId, StampName, SymbolKind, TabId, TextAlign, TextBoxInfo, TextBoxModelId,
+        TextMarkKind, UnverifiableReason, WatermarkPages, WatermarkPlace,
     };
     use crate::worker::{ModelGlyph, WorkerErrorCode};
 
@@ -5288,6 +5828,8 @@ mod tests {
             color: None,
             text: None,
             picture,
+            symbol: None,
+            symbol_color: None,
             line_ends: None,
             shape_color: None,
             shape_width: None,
@@ -7570,7 +8112,14 @@ mod tests {
             image: StampImageId(1),
             author: None,
         };
-        for make in [stamp, moved, picture] {
+        let symbol = |rect: Rect| Edit::AddSymbol {
+            page: 0,
+            rect,
+            symbol: SymbolKind::Check,
+            color: InkColor::Blue,
+            author: None,
+        };
+        for make in [stamp, moved, picture, symbol] {
             assert!(
                 make(rect(10.0, 10.0, 10.0 + side, 10.0 + side))
                     .validate()
@@ -7627,6 +8176,21 @@ mod tests {
             }
         );
 
+        assert_eq!(
+            serde_json::from_value::<Edit>(serde_json::json!({
+                "kind": "addSymbol", "page": 1, "symbol": "cross", "color": "red",
+                "rect": {"x0": 10.0, "y0": 20.0, "x1": 26.0, "y1": 36.0}
+            }))
+            .unwrap(),
+            Edit::AddSymbol {
+                page: 1,
+                rect: rect(10.0, 20.0, 26.0, 36.0),
+                symbol: SymbolKind::Cross,
+                color: InkColor::Red,
+                author: None,
+            }
+        );
+
         // The frontend form.
         assert_eq!(
             serde_json::from_value::<Edit>(serde_json::json!({
@@ -7672,6 +8236,8 @@ mod tests {
             color: None,
             text: text.map(str::to_owned),
             picture: None,
+            symbol: None,
+            symbol_color: None,
             line_ends: None,
             shape_color: None,
             shape_width: None,
@@ -7727,6 +8293,8 @@ mod tests {
             color: None,
             text: None,
             picture: None,
+            symbol: None,
+            symbol_color: None,
             line_ends: None,
             shape_color: None,
             shape_width: None,
@@ -7870,6 +8438,46 @@ mod tests {
             });
             assert!(arrow.validate().is_err(), "out of range to: {out_of_range}");
         }
+    }
+
+    #[test]
+    fn page_annotation_symbols_are_validated() {
+        let mut valid = PageAnnotation {
+            id: AnnotationId(7),
+            kind: AnnotationKind::Symbol,
+            rect: Rect {
+                x0: 10.0,
+                y0: 10.0,
+                x1: 26.0,
+                y1: 26.0,
+            },
+            color: None,
+            text: None,
+            picture: None,
+            symbol: Some(SymbolKind::Check),
+            symbol_color: Some(InkColor::Green),
+            line_ends: None,
+            shape_color: None,
+            shape_width: None,
+            vertices: None,
+            shape_cloudy: false,
+            callout: None,
+            author: None,
+            date: None,
+            replies: Vec::new(),
+        };
+        assert!(valid.validate().is_ok());
+
+        let mut without_color = valid.clone();
+        without_color.symbol_color = None;
+        assert!(without_color.validate().is_ok());
+
+        let mut missing_symbol = valid.clone();
+        missing_symbol.symbol = None;
+        assert!(missing_symbol.validate().is_err());
+
+        valid.kind = AnnotationKind::Stamp;
+        assert!(valid.validate().is_err());
     }
 
     #[test]
@@ -10485,5 +11093,538 @@ mod tests {
         let mut big = vec![b' '; MAX_SOURCE_BYTES + 1];
         big[..5].copy_from_slice(b"%PDF-");
         assert!(make(big, 1).validate().is_err());
+    }
+
+    #[test]
+    fn exported_form_data_validation_checks_names_values_duplicates_and_limits() {
+        use crate::types::FieldKind;
+
+        let ok = ExportedFormData {
+            fields: vec![
+                ExportedFormField {
+                    name: "person.name".to_owned(),
+                    kind: FieldKind::Text,
+                    value: "line 1\nline 2".to_owned(),
+                },
+                ExportedFormField {
+                    name: "agree".to_owned(),
+                    kind: FieldKind::Checkbox,
+                    value: "Yes".to_owned(),
+                },
+            ],
+            truncated: false,
+        };
+        assert!(
+            WorkerResponse::FormDataExport {
+                request: RequestId(1),
+                data: ok.clone(),
+            }
+            .validate()
+            .is_ok()
+        );
+
+        // Empty name rejected.
+        assert!(
+            ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: String::new(),
+                    kind: FieldKind::Text,
+                    value: "v".to_owned(),
+                }],
+                truncated: false,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // Empty hierarchy segment rejected.
+        for bad_name in [".name", "name.", "a..b"] {
+            assert!(
+                ExportedFormData {
+                    fields: vec![ExportedFormField {
+                        name: bad_name.to_owned(),
+                        kind: FieldKind::Text,
+                        value: "v".to_owned(),
+                    }],
+                    truncated: false,
+                }
+                .validate()
+                .is_err(),
+                "expected {bad_name:?} to fail validation"
+            );
+        }
+
+        // Control or invisible chars in name or value rejected.
+        assert!(
+            ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: "bad\nname".to_owned(),
+                    kind: FieldKind::Text,
+                    value: "v".to_owned(),
+                }],
+                truncated: false,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: "ok".to_owned(),
+                    kind: FieldKind::Text,
+                    value: "bad\u{202E}value".to_owned(),
+                }],
+                truncated: false,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // Duplicate field names rejected.
+        assert!(
+            ExportedFormData {
+                fields: vec![
+                    ExportedFormField {
+                        name: "dup".to_owned(),
+                        kind: FieldKind::Text,
+                        value: "1".to_owned(),
+                    },
+                    ExportedFormField {
+                        name: "dup".to_owned(),
+                        kind: FieldKind::Text,
+                        value: "2".to_owned(),
+                    },
+                ],
+                truncated: false,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // Button with empty or multiline value rejected.
+        assert!(
+            ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: "cb".to_owned(),
+                    kind: FieldKind::Checkbox,
+                    value: String::new(),
+                }],
+                truncated: false,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: "rb".to_owned(),
+                    kind: FieldKind::Radio,
+                    value: "a\nb".to_owned(),
+                }],
+                truncated: false,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // Value over MAX_FIELD_VALUE_BYTES rejected.
+        assert!(
+            ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: "big".to_owned(),
+                    kind: FieldKind::Text,
+                    value: "a".repeat(MAX_FIELD_VALUE_BYTES as usize + 1),
+                }],
+                truncated: false,
+            }
+            .validate()
+            .is_err()
+        );
+
+        // Over MAX_FORM_DATA_FIELDS rejected.
+        let too_many = (0..=MAX_FORM_DATA_FIELDS)
+            .map(|i| ExportedFormField {
+                name: format!("f{i}"),
+                kind: FieldKind::Text,
+                value: String::new(),
+            })
+            .collect();
+        assert!(
+            ExportedFormData {
+                fields: too_many,
+                truncated: false,
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn store_certificates_allow_at_most_one_last_used() {
+        let cert = |certificate: u32, last_used: bool| StoreCertificate {
+            certificate,
+            subject: format!("Signer {certificate}"),
+            issuer: "Test CA".to_owned(),
+            expires: crate::types::CertificateDate {
+                year: 2036,
+                month: 1,
+                day: 1,
+            },
+            problem: None,
+            last_used,
+        };
+        assert!([cert(1, false), cert(2, false)].validate().is_ok());
+        assert!([cert(1, true), cert(2, false)].validate().is_ok());
+        assert!([cert(1, true), cert(2, true)].validate().is_err());
+
+        let dirty = StoreCertificate {
+            subject: "Signer\u{202E}Evil".to_owned(),
+            ..cert(1, false)
+        };
+        assert!([dirty].validate().is_err());
+    }
+
+    #[test]
+    fn form_field_edit_validation_and_round_trips() {
+        use crate::types::{FieldBorderStyle, FieldColor, FieldFont, Rgb, TextAlign};
+        use crate::worker::{WorkerEdit, WorkerRequest};
+
+        let rect = Rect {
+            x0: 50.0,
+            y0: 50.0,
+            x1: 200.0,
+            y1: 74.0,
+        };
+
+        // Valid AddField across all 6 kinds
+        let add_text = Edit::AddField {
+            page: 0,
+            field_kind: NewFieldKind::Text,
+            rect,
+            properties: NewFieldProperties {
+                name: Some("姓名".to_owned()),
+                tooltip: Some("請輸入姓名".to_owned()),
+                border_color: Some(Rgb { r: 0, g: 0, b: 0 }),
+                background_color: Some(Rgb {
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                }),
+                border_width: 1.5,
+                border_style: FieldBorderStyle::Dashed,
+                font: FieldFont::Times,
+                font_size: 0.0,
+                text_color: Rgb {
+                    r: 10,
+                    g: 20,
+                    b: 30,
+                },
+                default_value: Some("王小明".to_owned()),
+                max_len: Some(10),
+                comb: true,
+                align: TextAlign::Center,
+                do_not_scroll: true,
+                do_not_spell_check: true,
+                ..NewFieldProperties::default()
+            },
+        };
+        assert!(add_text.validate().is_ok());
+
+        // JSON with omitted optional fields & null fields, plus postcard round-trip.
+        let props_omitted: NewFieldProperties = serde_json::from_str("{}").expect("default props");
+        assert_eq!(props_omitted, NewFieldProperties::default());
+        let props_null: NewFieldProperties =
+            serde_json::from_str(r#"{"name":null,"tooltip":null,"borderColor":null}"#)
+                .expect("null props");
+        assert_eq!(props_null, NewFieldProperties::default());
+        let patch_omitted: FieldPropertiesPatch =
+            serde_json::from_str(r#"{"borderColor":"transparent"}"#).expect("patch");
+        assert_eq!(patch_omitted.border_color, Some(FieldColor::Transparent));
+        assert!(patch_omitted.name.is_none());
+
+        // Postcard round-trip via WorkerRequest::Edit for all 5 new edits.
+        let edits = [
+            add_text.clone(),
+            Edit::UpdateField {
+                field: FieldId(5),
+                properties: patch_omitted,
+            },
+            Edit::MoveField {
+                field: FieldId(5),
+                rect,
+            },
+            Edit::DeleteField { field: FieldId(5) },
+            Edit::SetTabOrder {
+                page: 0,
+                fields: vec![FieldId(5), FieldId(6)],
+            },
+        ];
+        for edit in &edits {
+            assert!(edit.validate().is_ok(), "expected valid edit: {edit:?}");
+            let json = serde_json::to_string(edit).expect("json encode");
+            let from_json: Edit = serde_json::from_str(&json).expect("json decode");
+            assert_eq!(&from_json, edit);
+            let w_edit = WorkerEdit::of(edit, |_| None, |_| None, |_| None, |_| None)
+                .expect("to WorkerEdit");
+            let req = WorkerRequest::Edit {
+                request: crate::types::RequestId(1),
+                doc: crate::types::DocumentId(1),
+                edit: w_edit,
+            };
+            let bytes = crate::frame::encode(&req).expect("postcard encode");
+            let decoded: WorkerRequest = crate::frame::decode(&bytes).expect("postcard decode");
+            assert_eq!(decoded, req);
+        }
+
+        // Invalid cases
+        // 1. Name with '.' or control char or too long
+        for bad_name in [
+            "a.b",
+            "bad\x07name",
+            "line\nbreak",
+            "   ",
+            &*"a".repeat(MAX_FIELD_NAME_BYTES as usize + 1),
+        ] {
+            let e = Edit::AddField {
+                page: 0,
+                field_kind: NewFieldKind::Text,
+                rect,
+                properties: NewFieldProperties {
+                    name: Some(bad_name.to_owned()),
+                    ..NewFieldProperties::default()
+                },
+            };
+            assert!(e.validate().is_err(), "name `{bad_name}` must be rejected");
+        }
+        // 2. Comb without maxLen or with multiline
+        assert!(
+            Edit::AddField {
+                page: 0,
+                field_kind: NewFieldKind::Text,
+                rect,
+                properties: NewFieldProperties {
+                    comb: true,
+                    max_len: None,
+                    ..NewFieldProperties::default()
+                },
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Edit::AddField {
+                page: 0,
+                field_kind: NewFieldKind::Text,
+                rect,
+                properties: NewFieldProperties {
+                    comb: true,
+                    multiline: true,
+                    max_len: Some(4),
+                    ..NewFieldProperties::default()
+                },
+            }
+            .validate()
+            .is_err()
+        );
+        // 3. Rect too small or NaN
+        assert!(
+            Edit::MoveField {
+                field: FieldId(5),
+                rect: Rect {
+                    x0: 10.0,
+                    y0: 10.0,
+                    x1: 15.0,
+                    y1: 20.0,
+                },
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Edit::MoveField {
+                field: FieldId(5),
+                rect: Rect {
+                    x0: f32::NAN,
+                    y0: 10.0,
+                    x1: 100.0,
+                    y1: 30.0,
+                },
+            }
+            .validate()
+            .is_err()
+        );
+        // 4. Font size & border width bounds
+        for bad_size in [-1.0, 2.0, 145.0, f32::INFINITY] {
+            assert!(check_field_font_size(bad_size).is_err());
+        }
+        assert!(check_field_font_size(0.0).is_ok());
+        assert!(check_field_font_size(4.0).is_ok());
+        assert!(check_field_font_size(144.0).is_ok());
+        for bad_w in [-0.1, 12.5, f32::NAN] {
+            assert!(check_field_border_width(bad_w).is_err());
+        }
+        assert!(check_field_border_width(0.0).is_ok());
+        assert!(check_field_border_width(12.0).is_ok());
+        // 5. Export value "Off", empty UpdateField, zero FieldId, duplicate/empty SetTabOrder
+        assert!(check_field_export_value("Off").is_err());
+        assert!(
+            Edit::UpdateField {
+                field: FieldId(5),
+                properties: FieldPropertiesPatch::default(),
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(Edit::DeleteField { field: FieldId(0) }.validate().is_err());
+        assert!(
+            Edit::SetTabOrder {
+                page: 0,
+                fields: vec![],
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Edit::SetTabOrder {
+                page: 0,
+                fields: vec![FieldId(5), FieldId(5)],
+            }
+            .validate()
+            .is_err()
+        );
+        // 6. Options exceeding MAX_FIELD_OPTIONS
+        let too_many_opts: Vec<FieldOption> = (0..=MAX_FIELD_OPTIONS)
+            .map(|i| FieldOption {
+                value: format!("v{i}"),
+                label: format!("l{i}"),
+            })
+            .collect();
+        assert!(
+            Edit::AddField {
+                page: 0,
+                field_kind: NewFieldKind::List,
+                rect,
+                properties: NewFieldProperties {
+                    options: too_many_opts,
+                    ..NewFieldProperties::default()
+                },
+            }
+            .validate()
+            .is_err()
+        );
+        // 7. Signature field cannot take default_value
+        assert!(
+            Edit::AddField {
+                page: 0,
+                field_kind: NewFieldKind::Signature,
+                rect,
+                properties: NewFieldProperties {
+                    default_value: Some("bad".to_owned()),
+                    ..NewFieldProperties::default()
+                },
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn page_field_properties_round_trips_and_validates() {
+        use crate::types::{
+            FieldBorderStyle, FieldColorValue, FieldFont, FieldTextColorValue, FormEditUnusable,
+            Rgb, TextAlign,
+        };
+
+        let sample = EditableFormField {
+            id: FieldId(10),
+            group: FieldId(10),
+            widget_count: 1,
+            kind: NewFieldKind::Text,
+            rect: Rect {
+                x0: 10.0,
+                y0: 20.0,
+                x1: 110.0,
+                y1: 44.0,
+            },
+            has_script: false,
+            password: false,
+            name: "Field1".to_owned(),
+            ancestor_prefix: String::new(),
+            tooltip: "Tooltip".to_owned(),
+            read_only: false,
+            required: true,
+            print: true,
+            hidden: false,
+            border_color: FieldColorValue::Rgb(Rgb { r: 0, g: 0, b: 0 }),
+            background_color: FieldColorValue::Other,
+            border_width: Some(1.0),
+            border_style: Some(FieldBorderStyle::Solid),
+            font: Some(FieldFont::Helvetica),
+            font_size: Some(12.0),
+            text_color: FieldTextColorValue::Rgb(Rgb { r: 0, g: 0, b: 0 }),
+            default_value: "abc".to_owned(),
+            multiline: false,
+            max_len: FieldMaxLenValue::Limit(10),
+            comb: false,
+            align: Some(TextAlign::Left),
+            do_not_scroll: false,
+            do_not_spell_check: false,
+            export_value: None,
+            checked: false,
+            options: Vec::new(),
+            editable: false,
+        };
+        let usable = PageFieldProperties::Usable {
+            fields: vec![sample.clone()],
+        };
+        usable.validate().expect("valid usable");
+
+        // JSON tagged round-trip
+        let json = serde_json::to_string(&usable).expect("json encode");
+        assert!(json.contains("\"status\":\"usable\""));
+        let decoded_json: PageFieldProperties = serde_json::from_str(&json).expect("json decode");
+        assert_eq!(decoded_json, usable);
+
+        // Postcard round-trip via WorkerResponse
+        let resp = WorkerResponse::PageFieldProperties {
+            request: RequestId(1),
+            page_index: 0,
+            result: usable.clone(),
+        };
+        let wire = postcard::to_allocvec(&resp).expect("postcard encode");
+        let decoded_wire: WorkerResponse = postcard::from_bytes(&wire).expect("postcard decode");
+        assert_eq!(decoded_wire, resp);
+        decoded_wire.validate().expect("validate decoded response");
+
+        let unusable = PageFieldProperties::Unusable {
+            reason: FormEditUnusable::Xfa,
+        };
+        let json_u = serde_json::to_string(&unusable).expect("json encode unusable");
+        assert!(json_u.contains("\"status\":\"unusable\""));
+        assert_eq!(
+            serde_json::from_str::<PageFieldProperties>(&json_u).expect("decode unusable"),
+            unusable
+        );
+
+        // Duplicate field ID rejected
+        let dup = PageFieldProperties::Usable {
+            fields: vec![sample.clone(), sample.clone()],
+        };
+        assert!(dup.validate().is_err());
+
+        // Password field with non-empty default_value rejected
+        let mut bad_pw = sample.clone();
+        bad_pw.password = true;
+        assert!(bad_pw.validate().is_err());
+
+        // Zero widget_count rejected
+        let mut zero_count = sample.clone();
+        zero_count.widget_count = 0;
+        assert!(zero_count.validate().is_err());
+
+        // Control char in name rejected
+        let mut bad_name = sample;
+        bad_name.name = "bad\x07name".to_owned();
+        assert!(bad_name.validate().is_err());
     }
 }
