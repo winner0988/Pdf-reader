@@ -13,7 +13,7 @@ use ipc_contract::limits::{
 use ipc_contract::text::clean_note_text;
 use ipc_contract::types::{
     Edit, HighlightColor, HighlightMark, InkColor, InkWidth, Point, Quad, Rect, Shape, StampName,
-    TextMarkKind,
+    SymbolKind, TextMarkKind,
 };
 use ipc_contract::validate::{
     Validate, check_angle, check_annotated_page, check_annotation_rect, check_note_text,
@@ -25,7 +25,7 @@ use mupdf::{Colorspace, ImageFormat, Pixmap};
 
 use super::annotations::{
     has_app_cloudy_border, has_unsupported_shape_features, highlight_color, parse_ink_color,
-    parse_ink_width, parse_stamp_name, read_shape_vertices, square_inner_rect,
+    parse_ink_width, parse_stamp_name, parse_symbol_name, read_shape_vertices, square_inner_rect,
 };
 use super::stamp_image::{entry_of, read_setting};
 use super::text_box::pdf::{KEY as TEXT_BOX_KEY, read_source_text_box_info};
@@ -240,6 +240,12 @@ pub(super) enum ExtractedAnnotation {
         page: u32,
         rect: Rect,
         stamp: StampName,
+    },
+    Symbol {
+        page: u32,
+        rect: Rect,
+        symbol: SymbolKind,
+        color: InkColor,
     },
     PictureStamp {
         page: u32,
@@ -471,6 +477,31 @@ pub(super) fn extract_source_annotations(
                                     page: page_idx,
                                     rect,
                                     stamp,
+                                });
+                            }
+                        } else if let Some(symbol) = name_str.as_deref().and_then(parse_symbol_name)
+                        {
+                            if annot.rect().is_ok_and(|r| r.x1 < r.x0 || r.y1 < r.y0) {
+                                continue;
+                            }
+                            let r = annot.rect().ok().unwrap_or(bounds);
+                            let rect = Rect {
+                                x0: r.x0,
+                                y0: r.y0,
+                                x1: r.x1,
+                                y1: r.y1,
+                            };
+                            let Some(color) =
+                                annot.color().ok().flatten().and_then(parse_ink_color)
+                            else {
+                                continue;
+                            };
+                            if check_annotation_rect(&rect).is_ok() {
+                                extracted.push(ExtractedAnnotation::Symbol {
+                                    page: page_idx,
+                                    rect,
+                                    symbol,
+                                    color,
                                 });
                             }
                         }
@@ -757,6 +788,23 @@ pub(super) fn recreate_annotations(
                 };
                 if edit.validate().is_ok() {
                     let _ = doc.add_stamp(at + page, *rect, *stamp);
+                }
+            }
+            ExtractedAnnotation::Symbol {
+                page,
+                rect,
+                symbol,
+                color,
+            } => {
+                let edit = Edit::AddSymbol {
+                    page: at + page,
+                    rect: *rect,
+                    symbol: *symbol,
+                    color: *color,
+                    author: None,
+                };
+                if edit.validate().is_ok() {
+                    let _ = doc.add_symbol(at + page, *rect, *symbol, *color);
                 }
             }
             ExtractedAnnotation::PictureStamp {

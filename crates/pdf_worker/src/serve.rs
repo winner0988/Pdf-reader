@@ -207,6 +207,25 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
                 },
             }),
+            WorkerRequest::GetPageFieldProperties {
+                request,
+                doc,
+                page_index,
+            } => Some(match documents.get(&doc) {
+                None => error(
+                    request,
+                    WorkerErrorCode::UnknownDocument,
+                    "unknown document",
+                ),
+                Some(document) => match document.page_field_properties(page_index) {
+                    Ok(result) => WorkerResponse::PageFieldProperties {
+                        request,
+                        page_index,
+                        result,
+                    },
+                    Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                },
+            }),
             WorkerRequest::GetPageAnnotations {
                 request,
                 doc,
@@ -248,6 +267,17 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                         request,
                         annotations,
                     },
+                    Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                },
+            }),
+            WorkerRequest::FormDataExport { request, doc } => Some(match documents.get(&doc) {
+                None => error(
+                    request,
+                    WorkerErrorCode::UnknownDocument,
+                    "unknown document",
+                ),
+                Some(document) => match document.form_data_export() {
+                    Ok(data) => WorkerResponse::FormDataExport { request, data },
                     Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
                 },
             }),
@@ -714,13 +744,14 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                 doc,
                 pages,
                 file,
+                keep_layout,
             } => Some(match documents.get(&doc) {
                 None => error(
                     request,
                     WorkerErrorCode::UnknownDocument,
                     "unknown document",
                 ),
-                Some(document) => export_docx(document, request, &pages, file),
+                Some(document) => export_docx(document, request, &pages, keep_layout, file),
             }),
             WorkerRequest::CreatePdf {
                 request,
@@ -1196,6 +1227,15 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
             stamp,
             author,
         } => document.add_stamp_with_author(*page, *rect, *stamp, author.as_deref())?,
+        WorkerEdit::AddSymbol {
+            page,
+            rect,
+            symbol,
+            color,
+            author,
+        } => {
+            document.add_symbol_with_author(*page, *rect, *symbol, *color, author.as_deref())?;
+        }
         WorkerEdit::AddShape {
             page,
             shape,
@@ -1345,6 +1385,26 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
         }
         WorkerEdit::ImportAnnotations { items } => {
             document.import_annotations(items)?;
+        }
+        WorkerEdit::AddField {
+            page,
+            field_kind,
+            rect,
+            properties,
+        } => {
+            let _ = document.add_field(*page, *field_kind, *rect, properties)?;
+        }
+        WorkerEdit::UpdateField { field, properties } => {
+            document.update_field(*field, properties)?;
+        }
+        WorkerEdit::MoveField { field, rect } => {
+            document.move_field(*field, *rect)?;
+        }
+        WorkerEdit::DeleteField { field } => {
+            document.delete_field(*field)?;
+        }
+        WorkerEdit::SetTabOrder { page, fields } => {
+            document.set_tab_order(*page, fields)?;
         }
     }
     document.clear_text_cache();
@@ -1742,6 +1802,7 @@ fn export_docx(
     document: &PdfDocument,
     request: RequestId,
     pages: &[u32],
+    keep_layout: bool,
     file: FileHandle,
 ) -> WorkerResponse {
     let Some(mut file) = handle::take_file(file) else {
@@ -1751,7 +1812,7 @@ fn export_docx(
             "invalid file handle",
         );
     };
-    match document.docx(pages, &mut file) {
+    match document.docx(pages, keep_layout, &mut file) {
         Ok(bytes) => WorkerResponse::Saved {
             request,
             bytes,

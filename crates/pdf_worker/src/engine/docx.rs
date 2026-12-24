@@ -1,19 +1,24 @@
-//! A Word document (.docx) of some pages (B3-02, docs/architecture/docx-export.md): their text, in
-//! the order MuPDF reads it, as paragraphs whose runs keep the font's name, size, weight, slant,
-//! colour, underline and strike-through, and their pictures, one after another where they were
-//! met. Nothing of the page's layout is kept (columns, tables, text boxes and the place of a
-//! picture on the page): a reader who needs that has the PDF.
+//! A Word document (.docx) of some pages (B3-02, ADR 0041, #877,
+//! docs/architecture/docx-export.md): their text, in the order MuPDF reads it, as paragraphs
+//! whose runs keep the font family, size, weight, slant, colour, underline and strike-through,
+//! and their pictures. When `keep_layout` is true, paragraphs (alignment, indents, spacing,
+//! horizontal divider rules) and tables (bordered and borderless) are reconstructed as native
+//! Word elements on a best-effort basis, falling back to plain paragraphs when uncertain or over
+//! limits; when `keep_layout` is false, plain paragraphs and inline pictures are emitted as
+//! before.
 //!
 //! MuPDF has a writer of its own for this, but the binding gives it a file name to write to and
 //! the worker has none by design (ADR 0008): it writes to the handle it is given. So the document
-//! is made here, from the structured text MuPDF extracts for every other use, and nothing of it
-//! comes from outside: no template, no metadata, no author and no date.
+//! is made here, from the structured text and drawings MuPDF extracts, and nothing of it comes
+//! from outside: no template, no metadata, no author and no date.
+
+mod layout;
 
 use std::fmt::Write as _;
 use std::io::Write;
 
 use mupdf::text_page::TextBlockType;
-use mupdf::{ImageFormat, TextBlock, TextChar, TextCharFlags, TextPageFlags};
+use mupdf::{ImageFormat, Page, TextBlock, TextChar, TextCharFlags, TextPageFlags};
 
 use super::{EngineError, PdfDocument};
 use crate::zip::Archive;
@@ -201,6 +206,39 @@ fn escape(text: &str, into: &mut String) {
     }
 }
 
+fn write_run_xml(style: Style, text: &str, xml: &mut String) {
+    xml.push_str("<w:r><w:rPr>");
+    // In the order the schema asks for: fonts, weight, slant, strike, colour, size, underline.
+    let family = style.family.name();
+    let _ = write!(
+        xml,
+        "<w:rFonts w:ascii=\"{family}\" w:hAnsi=\"{family}\" w:cs=\"{family}\"/>"
+    );
+    if style.bold {
+        xml.push_str("<w:b/><w:bCs/>");
+    }
+    if style.italic {
+        xml.push_str("<w:i/><w:iCs/>");
+    }
+    if style.strike {
+        xml.push_str("<w:strike/>");
+    }
+    if style.color != 0 {
+        let _ = write!(xml, "<w:color w:val=\"{:06X}\"/>", style.color);
+    }
+    let _ = write!(
+        xml,
+        "<w:sz w:val=\"{0}\"/><w:szCs w:val=\"{0}\"/>",
+        style.half_points
+    );
+    if style.underline {
+        xml.push_str("<w:u w:val=\"single\"/>");
+    }
+    xml.push_str("</w:rPr><w:t xml:space=\"preserve\">");
+    escape(text, xml);
+    xml.push_str("</w:t></w:r>");
+}
+
 /// A paragraph of text: the XML of its runs, or nothing if it has no letter that shows.
 fn text_paragraph(block: &TextBlock) -> Option<String> {
     let mut runs: Vec<(Style, String)> = Vec::new();
@@ -240,36 +278,7 @@ fn text_paragraph(block: &TextBlock) -> Option<String> {
     }
     let mut xml = String::new();
     for (style, text) in runs.iter().filter(|(_, text)| !text.is_empty()) {
-        xml.push_str("<w:r><w:rPr>");
-        // In the order the schema asks for: fonts, weight, slant, strike, colour, size, underline.
-        let family = style.family.name();
-        let _ = write!(
-            xml,
-            "<w:rFonts w:ascii=\"{family}\" w:hAnsi=\"{family}\" w:cs=\"{family}\"/>"
-        );
-        if style.bold {
-            xml.push_str("<w:b/><w:bCs/>");
-        }
-        if style.italic {
-            xml.push_str("<w:i/><w:iCs/>");
-        }
-        if style.strike {
-            xml.push_str("<w:strike/>");
-        }
-        if style.color != 0 {
-            let _ = write!(xml, "<w:color w:val=\"{:06X}\"/>", style.color);
-        }
-        let _ = write!(
-            xml,
-            "<w:sz w:val=\"{0}\"/><w:szCs w:val=\"{0}\"/>",
-            style.half_points
-        );
-        if style.underline {
-            xml.push_str("<w:u w:val=\"single\"/>");
-        }
-        xml.push_str("</w:rPr><w:t xml:space=\"preserve\">");
-        escape(text, &mut xml);
-        xml.push_str("</w:t></w:r>");
+        write_run_xml(*style, text, &mut xml);
     }
     Some(xml)
 }
@@ -360,11 +369,63 @@ fn paragraph(content: &str, section: Option<&str>) -> String {
     }
 }
 
+fn render_page_plain(
+    page: &Page,
+    width: f32,
+    height: f32,
+    pictures: &mut Pictures,
+    last_page: bool,
+    body: &mut String,
+) -> Result<(), EngineError> {
+    let limit = (width - 2.0 * margin(width, height)).max(36.0);
+    let text = page.to_text_page(TextPageFlags::PRESERVE_IMAGES)?;
+    let mut contents: Vec<String> = Vec::new();
+    let mut pending = 0usize;
+    for block in text.blocks() {
+        let found = match block.r#type() {
+            TextBlockType::Text => text_paragraph(&block),
+            TextBlockType::Image => picture_paragraph(&block, limit, pictures),
+            _ => None,
+        };
+        if let Some(found) = found {
+            pending += found.len();
+            contents.push(found);
+        }
+        if body.len() + pending > MAX_DOCX_BYTES {
+            return Err(EngineError::OutputTooLarge);
+        }
+    }
+    // The last paragraph of a page ends its section, so that the next page starts on a new
+    // page and may be another size; the last page's section is the body's own.
+    let ends = (!last_page).then(|| section(width, height));
+    match contents.pop() {
+        Some(last) => {
+            for content in &contents {
+                body.push_str(&paragraph(content, None));
+            }
+            body.push_str(&paragraph(&last, ends.as_deref()));
+        }
+        // A page with nothing to say is an empty paragraph, which a section needs.
+        None => body.push_str(&paragraph("", ends.as_deref())),
+    }
+    if last_page {
+        body.push_str(&section(width, height));
+    }
+    Ok(())
+}
+
 impl PdfDocument {
     /// Writes to `out` a Word document of `pages` (0-based, no repeats), in the order given: each
-    /// page is a section of its own, the size the page has. Returns the bytes written. The worker
-    /// never writes a file but the one it is handed.
-    pub fn docx(&self, pages: &[u32], out: &mut impl Write) -> Result<u64, EngineError> {
+    /// page is a section of its own, the size the page has. When `keep_layout` is true, paragraphs
+    /// (alignment, indents, spacing, horizontal divider rules) and tables are reconstructed on a
+    /// best-effort basis; when false, plain paragraphs and inline pictures are emitted as before.
+    /// Returns the bytes written. The worker never writes a file but the one it is handed.
+    pub fn docx(
+        &self,
+        pages: &[u32],
+        keep_layout: bool,
+        out: &mut impl Write,
+    ) -> Result<u64, EngineError> {
         if pages.is_empty() {
             return Err(EngineError::InvalidEdit("no pages to export"));
         }
@@ -391,40 +452,17 @@ impl PdfDocument {
                 } else {
                     (612.0, 792.0)
                 };
-            let limit = (width - 2.0 * margin(width, height)).max(36.0);
-            let text = page.to_text_page(TextPageFlags::PRESERVE_IMAGES)?;
-            let mut contents: Vec<String> = Vec::new();
-            let mut pending = 0usize;
-            for block in text.blocks() {
-                let found = match block.r#type() {
-                    TextBlockType::Text => text_paragraph(&block),
-                    TextBlockType::Image => picture_paragraph(&block, limit, &mut pictures),
-                    _ => None,
-                };
-                if let Some(found) = found {
-                    pending += found.len();
-                    contents.push(found);
-                }
-                if body.len() + pending > MAX_DOCX_BYTES {
+            let last_page = position + 1 == pages.len();
+            if keep_layout
+                && let Some(page_xml) =
+                    layout::render_page(&page, width, height, &mut pictures, body.len(), last_page)?
+            {
+                body.push_str(&page_xml);
+                if body.len() > MAX_DOCX_BYTES {
                     return Err(EngineError::OutputTooLarge);
                 }
-            }
-            // The last paragraph of a page ends its section, so that the next page starts on a new
-            // page and may be another size; the last page's section is the body's own.
-            let last_page = position + 1 == pages.len();
-            let ends = (!last_page).then(|| section(width, height));
-            match contents.pop() {
-                Some(last) => {
-                    for content in &contents {
-                        body.push_str(&paragraph(content, None));
-                    }
-                    body.push_str(&paragraph(&last, ends.as_deref()));
-                }
-                // A page with nothing to say is an empty paragraph, which a section needs.
-                None => body.push_str(&paragraph("", ends.as_deref())),
-            }
-            if last_page {
-                body.push_str(&section(width, height));
+            } else {
+                render_page_plain(&page, width, height, &mut pictures, last_page, &mut body)?;
             }
         }
 
@@ -553,9 +591,13 @@ pub(super) mod tests {
     }
 
     fn docx_of(pdf: &[u8], pages: &[u32]) -> Vec<u8> {
+        docx_with_layout(pdf, pages, false)
+    }
+
+    fn docx_with_layout(pdf: &[u8], pages: &[u32], keep_layout: bool) -> Vec<u8> {
         let doc = PdfDocument::from_bytes(pdf).expect("open");
         let mut out = Vec::new();
-        let written = doc.docx(pages, &mut out).expect("exported");
+        let written = doc.docx(pages, keep_layout, &mut out).expect("exported");
         assert_eq!(written, out.len() as u64);
         out
     }
@@ -814,15 +856,15 @@ BT /F4 10 Tf 0 0 1 rg 72 560 Td (code) Tj ET";
         let doc = PdfDocument::from_bytes(&pdf).unwrap();
         let mut out = Vec::new();
         assert!(matches!(
-            doc.docx(&[], &mut out),
+            doc.docx(&[], false, &mut out),
             Err(EngineError::InvalidEdit(_))
         ));
         assert!(matches!(
-            doc.docx(&[0, 5], &mut out),
+            doc.docx(&[0, 5], true, &mut out),
             Err(EngineError::PageOutOfRange(5))
         ));
         assert!(matches!(
-            doc.docx(&[1, 1], &mut out),
+            doc.docx(&[1, 1], true, &mut out),
             Err(EngineError::InvalidEdit(_))
         ));
         assert!(out.is_empty(), "nothing was written");
@@ -1075,5 +1117,316 @@ BT /F1 12 Tf 72 540 Td (hyphen-) Tj 0 -14 Td (ated word) Tj ET";
             heading.contains("<w:b/>") && heading.contains("<w:sz w:val=\"48\"/>"),
             "{heading}"
         );
+    }
+
+    /// Reads the text MuPDF extracts back from a `.docx` package (second reader).
+    fn mupdf_docx_text(docx: &[u8]) -> String {
+        let doc = mupdf::Document::from_bytes(
+            docx,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+        .expect("MuPDF opens docx");
+        let mut text = String::new();
+        for number in 0..doc.page_count().expect("pages") {
+            let page = doc.load_page(number).expect("page");
+            text.push_str(
+                &page
+                    .to_text_page(TextPageFlags::empty())
+                    .unwrap()
+                    .to_text()
+                    .unwrap(),
+            );
+            text.push('\n');
+        }
+        text
+    }
+
+    /// Checks ZIP integrity (Stored, 1980-01-01 timestamps via `zip::read`), well-formed XML for
+    /// every XML part, and no `docProps` or author/timestamp metadata.
+    fn assert_package_invariants(docx: &[u8]) {
+        let files = zip::read(docx);
+        assert!(files.iter().any(|(name, _)| name == "word/document.xml"));
+        for (name, data) in &files {
+            assert!(
+                !name.to_lowercase().contains("docprops"),
+                "unexpected metadata part: {name}"
+            );
+            if name.ends_with(".xml") || name.ends_with(".rels") {
+                let xml = std::str::from_utf8(data).expect("UTF-8 XML");
+                assert_well_formed(xml);
+                let lower = xml.to_lowercase();
+                for forbidden in [
+                    "author",
+                    "creator",
+                    "created",
+                    "modified",
+                    "lastmodifiedby",
+                    "dcterms",
+                ] {
+                    assert!(!lower.contains(forbidden), "{forbidden} in {name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn layout_mode_preserves_paragraph_alignment_indents_spacing_and_rules() {
+        let pdf = corpus("benign/docx-paragraphs.pdf");
+        let layout_docx = docx_with_layout(&pdf, &[0], true);
+        let plain_docx = docx_with_layout(&pdf, &[0], false);
+        assert_package_invariants(&layout_docx);
+        assert_package_invariants(&plain_docx);
+
+        let xml = part(&layout_docx, "word/document.xml");
+        assert!(xml.contains("<w:jc w:val=\"left\"/>"), "{xml}");
+        assert!(xml.contains("<w:jc w:val=\"center\"/>"), "{xml}");
+        assert!(xml.contains("<w:jc w:val=\"right\"/>"), "{xml}");
+        assert!(xml.contains("<w:jc w:val=\"both\"/>"), "{xml}");
+        assert!(xml.contains("w:firstLine="), "{xml}");
+        assert!(xml.contains("w:left="), "{xml}");
+        assert!(xml.contains("<w:spacing "), "{xml}");
+        assert!(xml.contains("<w:pBdr>"), "{xml}");
+        assert!(
+            !xml.contains("<w:tbl>"),
+            "paragraphs must not become a table"
+        );
+
+        for docx in [&layout_docx, &plain_docx] {
+            let back = mupdf_docx_text(docx);
+            for phrase in [
+                "Annual Compliance Summary",
+                "offline verification steps",
+                "first-line indent",
+                "Security boundaries remain enforced",
+                "Justified body text",
+                "Centered Caption Line",
+                "Dated: 2026-12-22",
+            ] {
+                assert!(back.contains(phrase), "missing {phrase:?} in {back:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn layout_mode_reconstructs_bordered_tables_with_shading_grid_span_and_v_merge() {
+        let pdf = corpus("benign/docx-bordered-table.pdf");
+        let layout_docx = docx_with_layout(&pdf, &[0, 1], true);
+        let plain_docx = docx_with_layout(&pdf, &[0, 1], false);
+        assert_package_invariants(&layout_docx);
+        assert_package_invariants(&plain_docx);
+
+        let xml = part(&layout_docx, "word/document.xml");
+        assert_eq!(xml.matches("<w:tbl>").count(), 2, "{xml}");
+        assert!(xml.contains("<w:tblGrid>"), "{xml}");
+        assert!(xml.contains("<w:tcW "), "{xml}");
+        assert!(xml.contains("<w:tcBorders>"), "{xml}");
+        assert!(xml.contains("<w:shd "), "{xml}");
+        assert!(xml.contains("<w:gridSpan w:val=\"3\"/>"), "{xml}");
+        assert!(xml.contains("<w:vMerge w:val=\"restart\"/>"), "{xml}");
+        assert!(xml.contains("<w:vMerge/>"), "{xml}");
+
+        let plain_xml = part(&plain_docx, "word/document.xml");
+        assert!(!plain_xml.contains("<w:tbl>"), "{plain_xml}");
+
+        for docx in [&layout_docx, &plain_docx] {
+            let back = mupdf_docx_text(docx);
+            for phrase in [
+                "Quarterly Expense Summary",
+                "Cloud Compute Nodes",
+                "(Annual Reserve)",
+                "Infrastructure",
+                "$3,200",
+                "Total Approved Budget",
+                "$4,850",
+                "Regional Support Roster",
+                "APAC",
+                "Taipei",
+                "Tokyo",
+                "EMEA",
+                "Frankfurt",
+            ] {
+                assert!(back.contains(phrase), "missing {phrase:?} in {back:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn layout_mode_reconstructs_borderless_tables_and_text_only_has_no_tables() {
+        let pdf = corpus("benign/docx-borderless-table.pdf");
+        let layout_docx = docx_with_layout(&pdf, &[0], true);
+        let plain_docx = docx_with_layout(&pdf, &[0], false);
+        assert_package_invariants(&layout_docx);
+        assert_package_invariants(&plain_docx);
+
+        let xml = part(&layout_docx, "word/document.xml");
+        assert_eq!(xml.matches("<w:tbl>").count(), 1, "{xml}");
+        assert!(xml.contains("<w:tblBorders>"), "{xml}");
+        assert!(xml.contains("w:val=\"none\""), "{xml}");
+        assert_eq!(xml.matches("<w:tr>").count(), 5, "{xml}");
+        assert_eq!(xml.matches("<w:gridCol ").count(), 4, "{xml}");
+
+        let plain_xml = part(&plain_docx, "word/document.xml");
+        assert!(!plain_xml.contains("<w:tbl>"), "{plain_xml}");
+
+        for docx in [&layout_docx, &plain_docx] {
+            let back = mupdf_docx_text(docx);
+            for phrase in [
+                "Server Inventory (No Borders)",
+                "Hostname",
+                "worker-01",
+                "ap-east-1",
+                "archive-01",
+                "verifier-01",
+                "End of borderless table sample.",
+            ] {
+                assert!(back.contains(phrase), "missing {phrase:?} in {back:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_column_articles_are_never_misclassified_as_tables() {
+        let mut content = String::new();
+        content.push_str("BT /F2 18 Tf 156 740 Td (Two-Column Layout Evaluation Report) Tj ET\n");
+        let left_lines = [
+            "PDF files store glyphs at explicit page",
+            "coordinates without semantic columns.",
+            "When exported linearly, left and right",
+            "columns often interleave line by line",
+            "unless horizontal gaps are segmented.",
+        ];
+        let right_lines = [
+            "Word represents multi-column layouts via",
+            "sectPr cols elements so editors can type",
+            "naturally and reflow across the gutter.",
+            "Gutter spacing should mirror the PDF",
+            "column separation of thirty-six points.",
+        ];
+        for (i, line) in left_lines.iter().enumerate() {
+            let y = 660 - (i as i32) * 14;
+            let _ = writeln!(content, "BT /F1 10.5 Tf 72 {y} Td ({line}) Tj ET");
+        }
+        for (i, line) in right_lines.iter().enumerate() {
+            let y = 660 - (i as i32) * 14;
+            let _ = writeln!(content, "BT /F1 10.5 Tf 324 {y} Td ({line}) Tj ET");
+        }
+        let pdf = pdf_of(&[(612, 792, &content)]);
+        let docx = docx_with_layout(&pdf, &[0], true);
+        assert_package_invariants(&docx);
+        let xml = part(&docx, "word/document.xml");
+        assert!(
+            !xml.contains("<w:tbl>"),
+            "two-column prose must not become a table: {xml}"
+        );
+        let back = mupdf_docx_text(&docx);
+        for phrase in [
+            "Two-Column Layout Evaluation Report",
+            "PDF files store glyphs",
+            "Word represents multi-column layouts",
+            "thirty-six points.",
+        ] {
+            assert!(back.contains(phrase), "missing {phrase:?} in {back:?}");
+        }
+    }
+
+    #[test]
+    fn pages_exceeding_layout_limits_fall_back_to_plain_paragraphs() {
+        // 1. Table with MAX_TABLE_COLS + 1 columns (33 cols -> 34 vertical lines).
+        let mut too_many_cols = String::from("0.5 w 0 0 0 RG\n");
+        let cols = layout::MAX_TABLE_COLS + 1;
+        for row_y in [700, 680, 660] {
+            let _ = writeln!(too_many_cols, "40 {row_y} m {} {row_y} l S", 40 + cols * 16);
+        }
+        for c in 0..=cols {
+            let x = 40 + c * 16;
+            let _ = writeln!(too_many_cols, "{x} 700 m {x} 660 l S");
+        }
+        too_many_cols.push_str("BT /F1 8 Tf 44 686 Td (Wide grid fallback marker) Tj ET\n");
+
+        // 2. Page with > MAX_TABLES_PER_PAGE separate bordered tables.
+        let mut too_many_tables = String::from("0.5 w 0 0 0 RG\n");
+        for t in 0..=layout::MAX_TABLES_PER_PAGE {
+            let y_top = 770 - (t as i32) * 42;
+            let y_mid = y_top - 16;
+            let y_bot = y_top - 32;
+            let _ = writeln!(too_many_tables, "72 {y_top} m 272 {y_top} l S");
+            let _ = writeln!(too_many_tables, "72 {y_mid} m 272 {y_mid} l S");
+            let _ = writeln!(too_many_tables, "72 {y_bot} m 272 {y_bot} l S");
+            let _ = writeln!(too_many_tables, "72 {y_top} m 72 {y_bot} l S");
+            let _ = writeln!(too_many_tables, "172 {y_top} m 172 {y_bot} l S");
+            let _ = writeln!(too_many_tables, "272 {y_top} m 272 {y_bot} l S");
+            let _ = writeln!(
+                too_many_tables,
+                "BT /F1 9 Tf 78 {} Td (Tbl{t}) Tj ET",
+                y_top - 12
+            );
+        }
+
+        // 3. Page with > MAX_LAYOUT_DRAWING_SEGMENTS lines.
+        let mut too_many_lines = String::from("0.5 w 0 0 0 RG\n");
+        for i in 0..=layout::MAX_LAYOUT_DRAWING_SEGMENTS {
+            let y = 760.0 - (i as f32) * 0.15;
+            let _ = writeln!(too_many_lines, "72 {y:.2} m 200 {y:.2} l S");
+        }
+        too_many_lines.push_str("BT /F1 11 Tf 72 720 Td (Too many segments fallback) Tj ET\n");
+
+        let pdf = pdf_of(&[
+            (612, 792, &too_many_cols),
+            (612, 792, &too_many_tables),
+            (612, 792, &too_many_lines),
+        ]);
+        let docx = docx_with_layout(&pdf, &[0, 1, 2], true);
+        assert_package_invariants(&docx);
+        let xml = part(&docx, "word/document.xml");
+        assert!(
+            !xml.contains("<w:tbl>"),
+            "over-limit pages must fall back to plain paragraphs: {xml}"
+        );
+        let back = mupdf_docx_text(&docx);
+        for marker in [
+            "Wide grid fallback marker",
+            "Tbl0",
+            "Tbl16",
+            "Too many segments fallback",
+        ] {
+            assert!(back.contains(marker), "missing {marker:?} in {back:?}");
+        }
+    }
+
+    #[test]
+    fn multiple_separate_bordered_tables_on_one_page_are_both_reconstructed() {
+        let mut content = String::from("0.75 w 0 0 0 RG\n");
+        for (y_top, label_a, label_b) in [
+            (720, "FirstTableA", "FirstTableB"),
+            (540, "SecondTableA", "SecondTableB"),
+        ] {
+            for dy in [0, 24, 48] {
+                let _ = writeln!(content, "72 {} m 372 {} l S", y_top - dy, y_top - dy);
+            }
+            for x in [72, 222, 372] {
+                let _ = writeln!(content, "{x} {y_top} m {x} {} l S", y_top - 48);
+            }
+            let _ = writeln!(
+                content,
+                "BT /F1 10 Tf 80 {} Td ({label_a}) Tj ET",
+                y_top - 16
+            );
+            let _ = writeln!(
+                content,
+                "BT /F1 10 Tf 230 {} Td ({label_b}) Tj ET",
+                y_top - 16
+            );
+            let _ = writeln!(content, "BT /F1 10 Tf 80 {} Td (Row2A) Tj ET", y_top - 40);
+            let _ = writeln!(content, "BT /F1 10 Tf 230 {} Td (Row2B) Tj ET", y_top - 40);
+        }
+        let pdf = pdf_of(&[(612, 792, &content)]);
+        let docx = docx_with_layout(&pdf, &[0], true);
+        assert_package_invariants(&docx);
+        let xml = part(&docx, "word/document.xml");
+        assert_eq!(xml.matches("<w:tbl>").count(), 2, "{xml}");
+        let back = mupdf_docx_text(&docx);
+        for word in ["FirstTableA", "FirstTableB", "SecondTableA", "SecondTableB"] {
+            assert!(back.contains(word), "missing {word:?} in {back:?}");
+        }
     }
 }

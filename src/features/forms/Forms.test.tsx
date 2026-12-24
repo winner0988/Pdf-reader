@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { PointerEventsCheckLevel } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import type { ExportApi } from "@/features/export/api";
 import type { FormsApi } from "@/features/forms/source";
 import { ALL_PERMISSIONS } from "@/features/permissions/permissions";
 import { demoDocument } from "@/features/shell/demo";
@@ -117,6 +118,13 @@ async function setup({
   const formsApi = {
     getPageFields: vi.fn((_doc: number, page: number) => Promise.resolve(page === 0 ? FIELDS : [])),
   } satisfies FormsApi;
+  const exportApi = {
+    exportPages: vi.fn<ExportApi["exportPages"]>(),
+    cancel: vi.fn<ExportApi["cancel"]>(() => Promise.resolve()),
+    exportFormData: vi.fn<NonNullable<ExportApi["exportFormData"]>>(() =>
+      Promise.resolve({ kind: "written", count: 10, truncated: false }),
+    ),
+  } satisfies ExportApi;
   const shell = (doc: number, extra: Partial<ShellDocument> = {}) => (
     <ReaderShell
       state={{ kind: "open", document: { ...demoDocument, doc, permissions, hasForm: true, ...document, ...extra } }}
@@ -124,6 +132,7 @@ async function setup({
       loadingDelayMs={0}
       editingApi={editing}
       savingApi={saving}
+      exportApi={exportApi}
       formsApi={formsApi}
       latest={live ? () => ({ ...main }) : undefined}
     />
@@ -139,6 +148,7 @@ async function setup({
   return {
     editing,
     saving,
+    exportApi,
     formsApi,
     main,
     user,
@@ -641,5 +651,80 @@ describe("resetting the form (B8-02)", () => {
     expect(await screen.findByText(t.resetDone)).toBeInTheDocument();
     expect(box("Secret")).toHaveValue("");
     expect(editing.applyEdit).not.toHaveBeenCalled();
+  });
+});
+
+describe("exporting form data (B9-05)", () => {
+  const openMenu = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
+    return screen.findByRole("menuitem", { name: new RegExp(t.exportData.replace("…", "")) });
+  };
+
+  it("exports form data from the menu and announces the field count in the status bar", async () => {
+    const { exportApi, user } = await setup();
+    await user.click(await openMenu(user));
+    await waitFor(() => expect(exportApi.exportFormData).toHaveBeenCalledWith({ doc: 5 }));
+    expect(await screen.findByText(t.exportDone(10))).toBeInTheDocument();
+  });
+
+  it("announces truncation when the exported field list or values were truncated", async () => {
+    const { exportApi, user } = await setup();
+    exportApi.exportFormData.mockResolvedValueOnce({ kind: "written", count: 10000, truncated: true });
+    await user.click(await openMenu(user));
+    expect(await screen.findByText(`${t.exportDone(10000)}${t.exportTruncated}`)).toBeInTheDocument();
+  });
+
+  it("commits pending field edits before calling exportFormData with the latest doc id", async () => {
+    const { editing, exportApi, user, box } = await setup({ live: true });
+    await user.type(box("Your name"), "!");
+    await user.click(await openMenu(user));
+    await waitFor(() => expect(editing.applyEdit).toHaveBeenCalledWith(5, expect.objectContaining({ kind: "setFieldValue" })));
+    await waitFor(() => expect(exportApi.exportFormData).toHaveBeenCalledWith({ doc: 6 }));
+  });
+
+  it("is disabled with reason when the document has no form", async () => {
+    const { exportApi, user } = await setup({ document: { hasForm: false } });
+    const item = await openMenu(user);
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveTextContent(t.resetNoForm);
+    await user.click(item);
+    expect(exportApi.exportFormData).not.toHaveBeenCalled();
+  });
+
+  it("is disabled with reason when the author forbids copying", async () => {
+    const { exportApi, user } = await setup({ permissions: { ...ALL_PERMISSIONS, copy: false } });
+    const item = await openMenu(user);
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveTextContent(strings.permissions.notAllowed);
+    await user.click(item);
+    expect(exportApi.exportFormData).not.toHaveBeenCalled();
+  });
+
+  it("announces empty and disables the menu item when there are no exportable fields", async () => {
+    const { exportApi, user } = await setup();
+    exportApi.exportFormData.mockResolvedValueOnce({ kind: "empty" });
+    await user.click(await openMenu(user));
+    expect(await screen.findByText(t.exportEmpty)).toBeInTheDocument();
+
+    const item = await openMenu(user);
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveTextContent(t.exportNoFields);
+  });
+
+  it("shows an error hint when exportFormData fails", async () => {
+    const { exportApi, user } = await setup();
+    exportApi.exportFormData.mockRejectedValueOnce({ code: "internal", message: "" });
+    await user.click(await openMenu(user));
+    expect(await screen.findByText(t.exportFailed)).toBeInTheDocument();
+  });
+
+  it("can be triggered from the command palette with Chinese or English aliases", async () => {
+    const { exportApi, user } = await setup();
+    await user.keyboard("{Control>}k{/Control}");
+    const input = await screen.findByRole("combobox");
+    await user.type(input, "export form data");
+    const option = await screen.findByRole("option", { name: new RegExp(t.exportData.replace("…", "")) });
+    await user.click(option);
+    await waitFor(() => expect(exportApi.exportFormData).toHaveBeenCalledWith({ doc: 5 }));
   });
 });

@@ -46,6 +46,14 @@ export function usable(listed: readonly StoreCertificate[]): StoreCertificate[] 
   return listed.filter((certificate) => certificate.problem === null);
 }
 
+/**
+ * The certificate selected by default when the dialog opens: the last-used one if it is still
+ * usable, otherwise the first usable certificate.
+ */
+export function defaultCertificate(signers: readonly StoreCertificate[]): StoreCertificate | null {
+  return signers.find((certificate) => certificate.lastUsed) ?? signers[0] ?? null;
+}
+
 /** A certificate's day as dates are written here: `2030-05-14`. */
 export function dateOf({ year, month, day }: CertificateDate): string {
   return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;

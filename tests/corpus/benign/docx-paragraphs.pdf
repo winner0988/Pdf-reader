@@ -1,0 +1,56 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<<  /Length 1355 >>
+stream
+BT /F2 16 Tf 198 740 Td (Annual Compliance Summary) Tj ET
+0.75 w 0.35 0.35 0.35 RG 72 726 m 540 726 l S 0 0 0 RG
+BT /F1 11 Tf 72 704 Td (This report documents offline verification steps performed prior to release.) Tj ET
+BT /F1 11 Tf 72 689 Td (Every check executes locally without network access or external templates.) Tj ET
+BT /F1 11 Tf 96 654 Td (Indented opening paragraphs help readers distinguish formal sections across) Tj ET
+BT /F1 11 Tf 72 639 Td (technical documents. The continuation lines align back to the main left margin) Tj ET
+BT /F1 11 Tf 72 624 Td (so Word reconstructs a single editable paragraph with a first-line indent.) Tj ET
+BT /F3 11 Tf 108 588 Td (Security boundaries remain enforced in the worker regardless of mode.) Tj ET
+BT /F3 11 Tf 108 573 Td (No metadata, timestamps, or PDF font names are written to the package.) Tj ET
+BT /F1 11 Tf 5.48 Tw 72 536 Td (Justified body text aligns cleanly along both the left and right margins across lines) Tj 0 Tw ET
+BT /F1 11 Tf 6.29 Tw 72 521 Td (while leaving the concluding line flush left so paragraphs reflow naturally in Word) Tj 0 Tw ET
+BT /F1 11 Tf 72 506 Td (without relying on fixed coordinate text boxes.) Tj ET
+0.75 w 0.45 0.45 0.45 RG 72 492 m 540 492 l S 0 0 0 RG
+BT /F3 10.5 Tf 250 462 Td (Centered Caption Line) Tj ET
+BT /F1 10.5 Tf 452 434 Td (Dated: 2026-12-22) Tj ET
+
+endstream
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000218 00000 n 
+0000000320 00000 n 
+0000000425 00000 n 
+0000000571 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R /ID [<C48B64C72F63023B3608E0F40531D577> <C48B64C72F63023B3608E0F40531D577>] >>
+startxref
+1979
+%%EOF

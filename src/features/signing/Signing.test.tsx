@@ -10,7 +10,7 @@ import { demoDocument } from "@/features/shell/demo";
 import type { ShellState } from "@/features/shell/model";
 import { ReaderShell } from "@/features/shell/ReaderShell";
 import type { SigningApi } from "@/features/signing/api";
-import { argsOf, dateOf, DEFAULT_FORM, failure, reasonFits, usable } from "@/features/signing/signing";
+import { argsOf, dateOf, DEFAULT_FORM, defaultCertificate, failure, reasonFits, usable } from "@/features/signing/signing";
 import { strings } from "@/i18n";
 import {
   LIMITS,
@@ -30,6 +30,15 @@ const CARD: StoreCertificate = {
   issuer: "內政部憑證管理中心",
   expires: { year: 2030, month: 5, day: 14 },
   problem: null,
+  lastUsed: false,
+};
+const SECOND_CARD: StoreCertificate = {
+  certificate: 9,
+  subject: "王小明（備用卡）",
+  issuer: "內政部憑證管理中心",
+  expires: { year: 2032, month: 8, day: 20 },
+  problem: null,
+  lastUsed: true,
 };
 const EXPIRED: StoreCertificate = {
   certificate: 8,
@@ -37,15 +46,23 @@ const EXPIRED: StoreCertificate = {
   issuer: "內政部憑證管理中心",
   expires: { year: 2024, month: 1, day: 2 },
   problem: "expired",
+  lastUsed: false,
 };
 
 /** The main process, with no certificate on this computer unless `listed` says so. */
-function fakeApi(check: SignCheck = "ready", sign?: SigningApi["sign"], listed: StoreCertificate[] = []) {
+function fakeApi(
+  check: SignCheck = "ready",
+  sign?: SigningApi["sign"],
+  listed: StoreCertificate[] = [],
+  hasLast = false,
+) {
   return {
     check: vi.fn<SigningApi["check"]>(() => Promise.resolve(check)),
     chooseFile: vi.fn<SigningApi["chooseFile"]>(() => Promise.resolve({ file: 3, name: "我的憑證.pfx" })),
     listCertificates: vi.fn<SigningApi["listCertificates"]>(() => Promise.resolve(listed)),
     sign: vi.fn<SigningApi["sign"]>(sign ?? (() => Promise.resolve({ name: "報告（已簽署）.pdf" }))),
+    hasLastCertificate: vi.fn<SigningApi["hasLastCertificate"]>(() => Promise.resolve(hasLast)),
+    forgetCertificate: vi.fn<SigningApi["forgetCertificate"]>(() => Promise.resolve()),
   } satisfies SigningApi;
 }
 
@@ -147,6 +164,9 @@ describe("what is sent to sign (B3-06)", () => {
 
   it("offers the certificates that can sign, and writes their day as dates are written here", () => {
     expect(usable([EXPIRED, CARD])).toEqual([CARD]);
+    expect(defaultCertificate([CARD, SECOND_CARD])).toEqual(SECOND_CARD);
+    expect(defaultCertificate([CARD])).toEqual(CARD);
+    expect(defaultCertificate([])).toBeNull();
     expect(dateOf(CARD.expires)).toBe("2030-05-14");
     expect(dateOf({ year: 2036, month: 12, day: 31 })).toBe("2036-12-31");
   });
@@ -386,6 +406,50 @@ describe("signing with a certificate of this computer (B3-06)", () => {
     expect(within(dialog).getByRole("alert")).toHaveTextContent(t.listFailed);
     await user.click(within(dialog).getByRole("button", { name: t.refresh }));
     expect(await within(dialog).findByText(t.noCertificates)).toBeInTheDocument();
+  });
+
+  it("selects the last used usable certificate by default and marks it", async () => {
+    const api = fakeApi("ready", undefined, [CARD, SECOND_CARD, EXPIRED]);
+    const { user } = renderShell(api);
+    const dialog = await openDialog(user);
+
+    const first = await within(dialog).findByRole("radio", { name: CARD.subject });
+    const second = within(dialog).getByRole("radio", { name: SECOND_CARD.subject });
+    expect(first).not.toBeChecked();
+    expect(second).toBeChecked();
+    expect(within(dialog).getByText(t.lastUsed)).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(sent(api).key).toEqual({ kind: "store", certificate: SECOND_CARD.certificate });
+  });
+
+  it("falls back to the first usable certificate when the last used one cannot sign", async () => {
+    const lastExpired: StoreCertificate = { ...EXPIRED, lastUsed: true };
+    const api = fakeApi("ready", undefined, [CARD, lastExpired]);
+    const { user } = renderShell(api);
+    const dialog = await openDialog(user);
+
+    expect(await within(dialog).findByRole("radio", { name: CARD.subject })).toBeChecked();
+    expect(within(dialog).getByRole("radio", { name: lastExpired.subject })).toBeDisabled();
+    expect(within(dialog).getByText(t.lastUsed)).toBeInTheDocument();
+  });
+
+  it("forgets the remembered certificate from settings", async () => {
+    const api = fakeApi("ready", undefined, [CARD], true);
+    const { user } = renderShell(api);
+    await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
+    await user.click(await screen.findByRole("menuitem", { name: strings.menu.settings }));
+    const settings = await screen.findByRole("dialog", { name: strings.settings.title });
+    const forget = await within(settings).findByRole("button", {
+      name: strings.settings.signatures.forgetLastCertificate,
+    });
+    await waitFor(() => expect(forget).toBeEnabled());
+    await user.click(forget);
+    expect(api.forgetCertificate).toHaveBeenCalledTimes(1);
+    expect(await within(settings).findByRole("status")).toHaveTextContent(
+      strings.settings.signatures.lastCertificateForgotten,
+    );
+    expect(forget).toBeDisabled();
   });
 });
 
