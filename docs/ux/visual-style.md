@@ -264,7 +264,7 @@ app 自己的圖示（exe、安裝檔、捷徑、工作列）。工作卡 UX-03�
 - **怎麼用上**：
   - `build.rs` 把 `pdf-file.ico` 放進 exe，當作編號 32514 的圖示資源。它排在 app 圖示之後，所以 exe 本身仍然顯示藍底。
   - 安裝程式把 `PdfReader.Document` 的 `DefaultIcon` 寫成 `pdf-reader.exe,-32514`，負數代表資源編號（`src-tauri/windows/installer-hooks.nsh`）。
-  - Windows「預設應用程式」頁面上的圖示，以及圖片右鍵選單「用 PDF Reader 建立 PDF」的圖示，代表的是 app，所以仍然用 app 圖示。
+  - Windows「預設應用程式」頁面上的圖示，以及圖片等檔案的右鍵選單「用 PDF Reader 建立 PDF」的圖示，代表的是 app，所以仍然用 app 圖示。
 - **對比度**（WCAG 1.4.11，非文字 ≥ 3:1；文字 ≥ 4.5:1）。檔案總管的底色，淺色是 `#ffffff`，深色是 `#191919`：
 
 | 組合 | 對比度 |

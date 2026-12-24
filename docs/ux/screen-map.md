@@ -320,6 +320,13 @@
 - 選的檔案不能一起（圖片與別的種類、或兩個以上不是圖片的檔案、不支援的副檔名）時，在對話框顯示 create.failures.invalidArgument，沒有檔案被留下。
 - 進行中顯示 create.running（`role="status"`），「選擇檔案…」與「取消」停用，`Esc` 不關閉對話框。關閉任一個系統對話框時回到這個對話框，可以再試；失敗時顯示 create.failures 中該錯誤碼的說明（沒有的錯誤碼用一般的錯誤訊息，都沒有則 create.failed）。
 - 完成後關閉對話框，新的 PDF 在新分頁開啟並成為目前的分頁；在有文件的視窗，狀態列顯示 create.done 4 秒。新的檔案和任何開啟的檔案一樣，依設定記錄在最近開啟的檔案。
+- **從檔案總管開始**（B5-13、B10-03）：安裝後，在檔案總管對可以用的檔案按右鍵選「用 PDF Reader 建立 PDF」（Windows 11 在「顯示更多選項」裡）。圖片可以選很多張；其他格式只在選取一個檔案時有這一項。不顯示上面的對話框，步驟是：
+  - 收集選取的檔案時，畫面下方的提示顯示 create.explorerCollecting，開始後是 create.explorerCreating；
+  - 有檔案不能用（不存在、是資料夾、不支援的格式）時，以訊息方塊說明略過了幾個（explorer_create_skipped_message；剩下的不是圖片時 explorer_create_skipped_other_message）；沒有任何可以用的檔案時顯示 explorer_create_all_skipped_message，到此為止；
+  - 收到不能合在一起的檔案（圖片和別的格式，或兩個以上不是圖片的檔案）時顯示 explorer_create_mixed_message，不建立 PDF；圖片超過 200 張時顯示 explorer_create_too_many_message，也不建立；
+  - Office 文件：以訊息方塊顯示和對話框相同的 create.experimentalTitle／create.experimental；
+  - 另存對話框，建議檔名 `<第一個檔名>.pdf`；取消就結束，不留下檔案；
+  - 完成後新的 PDF 在新分頁開啟，提示顯示 create.done（有略過時 create.explorerDoneSkipped），失敗時顯示 create.failures；8 秒後消失，也可以按關閉。
 
 ### 機敏文件（B3-05）
 
@@ -1415,6 +1422,9 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | create.start／create.cancel | 選擇檔案…／取消 |
 | create.running | 正在建立 PDF… |
 | create.done(pages) | 已建立 <N> 頁的 PDF，並在新分頁開啟。 |
+| create.explorerCollecting(count, skipped) | 正在收集檔案（已收到 <N> 個，略過 <M> 個）…；沒有略過時「正在收集檔案（已收到 <N> 個）…」，全部略過時「正在收集檔案（已略過 <M> 個）…」 |
+| create.explorerCreating(count) | 正在從 <N> 個檔案建立 PDF… |
+| create.explorerDoneSkipped(pages, skipped) | 已建立 <N> 頁的 PDF，並在新分頁開啟（已略過 <M> 個檔案）。 |
 | create.failures.invalidArgument | 選的檔案不能一起轉成 PDF：圖片可以一次選很多張，其他格式一次只能選一個檔案；其他副檔名的檔案也不能用。 |
 | create.failures.corrupted | 選的檔案打不開，或不是它的副檔名所說的格式，沒有建立 PDF。 |
 | create.failures.tooLarge | 選的檔案太大，每個檔案最多 64 MB。 |
@@ -1423,6 +1433,13 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | create.failures.workerTimeout | 轉換花了太久，已經停止。檔案可能太大或太複雜。 |
 | create.failures.workerCrashed | 轉換時 PDF 引擎意外結束，沒有建立 PDF。 |
 | create.failed | 無法建立 PDF，請再試一次。 |
+| explorer_create_mixed_title／explorer_create_mixed_message（主行程） | 這些檔案不能合在一起／只有圖片可以合在一起建立 PDF；網頁、純文字、電子書、XPS、SVG 和 Office 文件一次只能用一個檔案。這次同時收到了不能合在一起的檔案，所以沒有建立 PDF。請只選取圖片，或一次用一個檔案再試一次。 |
+| explorer_create_skipped_title／explorer_create_skipped_message（主行程，剩下的是圖片） | 部分檔案已略過／已略過 <M> 個檔案：只支援存在的一般圖片檔（PNG、JPEG、GIF、BMP、TIFF）。接下來會用其餘 <N> 張圖片建立 PDF。 |
+| explorer_create_skipped_other_message（主行程，剩下的是其他格式） | 已略過 <M> 個檔案。<explorer_create_supported>接下來會用剩下的 1 個檔案建立 PDF。 |
+| explorer_create_all_skipped_title／explorer_create_all_skipped_message（主行程） | 無法建立 PDF／已略過 <M> 個檔案，沒有可以用來建立 PDF 的檔案。<explorer_create_supported> |
+| explorer_create_supported（主行程） | 只支援存在的一般檔案，格式是圖片（PNG、JPEG、GIF、BMP、TIFF）、網頁（HTML）、純文字（TXT）、電子書（EPUB）、XPS、SVG、Word（DOCX）、Excel（XLSX）或 PowerPoint（PPTX）。 |
+| explorer_create_too_many_title／explorer_create_too_many_message（主行程） | 圖片數量超過上限／一次最多只能使用 200 張圖片建立 PDF，請減少選取的圖片後再試一次。 |
+| create_office_experimental_title／create_office_experimental_message（主行程） | 與 create.experimentalTitle／create.experimental 相同 |
 | CREATE_SOURCES_DIALOG_TITLE（主行程） | 選擇要建立 PDF 的檔案 |
 | CREATE_ALL_FILTER_NAME／CREATE_IMAGES_FILTER_NAME（主行程） | 所有可以建立 PDF 的檔案／圖片（PNG、JPEG、GIF、BMP、TIFF） |
 | CREATE_HTML_FILTER_NAME／CREATE_TEXT_FILTER_NAME（主行程） | 網頁（HTML）／純文字（TXT） |

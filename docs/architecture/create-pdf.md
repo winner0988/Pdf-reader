@@ -56,15 +56,19 @@ sequenceDiagram
 
 - 命令 `create_pdf` **沒有參數**：要哪些檔案、放在哪裡都是主行程的系統對話框問的。回傳 `CreateResult`（`pages`、`kind`；見 [ipc-contract.md](ipc-contract.md)）或 `null`。同一時間只有一次：進行中再呼叫立即回 `null`。
 
-### 從檔案總管右鍵選單開始（B5-13，#450）
+### 從檔案總管右鍵選單開始（B5-13，#450；圖片以外的格式 B10-03，#933）
 
-- **入口**：安裝程式為七種圖片副檔名登錄右鍵動詞，呼叫 `"pdf-reader.exe" --create-pdf-from "%1"`（見 [packaging.md](packaging.md)）。`src-tauri/src/cli.rs` 將 `--create-pdf-from` 之後的非選項參數分開解析到 `Launch::create_from`，不當成要開啟的 PDF；第二次啟動由 `tauri-plugin-single-instance` 以該次工作目錄展開相對路徑後交給執行中的主行程。
+- **入口**：安裝程式為上表的每一個副檔名登錄右鍵動詞（圖片可以多選，其他格式只在選取一個檔案時出現），呼叫 `"pdf-reader.exe" --create-pdf-from "%1"`（見 [packaging.md](packaging.md)）。`src-tauri/src/cli.rs` 將 `--create-pdf-from` 之後的非選項參數分開解析到 `Launch::create_from`，不當成要開啟的 PDF；第二次啟動由 `tauri-plugin-single-instance` 以該次工作目錄展開相對路徑後交給執行中的主行程。
 - **收集規則**（`src-tauri/src/explorer_create.rs`）：
   - 檔案總管多選時可能每張各啟動一次，主行程將短時間內到達的路徑收進同一批：最後一個檔案到達後 `COLLECT_IDLE`（1.5 秒）沒有新檔案就開始；從第一個檔案起最多等 `COLLECT_MAX_WAIT`（60 秒）。
   - 開始之後才到的路徑成為新的一批，排在後面；與 `create_pdf` 共用互斥鎖（`CREATE_LOCK`），一次只有一批進行建立。
-  - 每個路徑須為存在的一般檔案且副檔名屬於七種圖片（不分大小寫）；其餘略過並計數。同一檔案（`same_file`）只算一次。
+  - 每個路徑須為存在的一般檔案，而且副檔名是 `create_pdf::extensions` 的其中一個（不分大小寫）；其餘略過並計數。同一檔案（`same_file`）只算一次。
+  - **只有圖片可以合在一起**。其他格式的動詞一次只給一個檔案，但兩次啟動間隔很短時仍然會收進同一批。一批裡只要有圖片以外的檔案，又不只一個可以用的檔案，就標成 `ReadyBatch::mixed`：以訊息方塊說明只有圖片可以合在一起，**不建立任何 PDF**，不猜使用者要的是哪一個，也不默默丟掉其中一個。間隔夠長的兩次啟動是兩批，各建立一份。
   - 依檔名自然排序（與 `sources_of` 共用同一套排序）。超過 `MAX_CREATE_SOURCES`（200）張時以訊息方塊說明上限、不建立 PDF。
   - 路徑只在主行程，透過既有 `subscribe_open_events` 通道的 `OpenEvent::ExplorerCreate` 只傳送張數、略過數與狀態給前端（ADR 0008），不新增 Tauri 命令。
+- **副檔名的清單**：NSIS 讀不到 Rust 的 `create_pdf::extensions`，所以 `installer-hooks.nsh` 裡是第二份。`create_pdf.rs` 的測試 `the_installer_puts_the_same_extensions_in_explorers_menu` 比對兩份，也比對哪些可以多選（只有圖片）：只改一邊就失敗。
+- **Office 格式**：在另存對話框之前，先以訊息方塊顯示和 app 內對話框相同的實驗性說明（`create.experimentalTitle`、`create.experimental`；主行程的 `strings.rs` 有同樣的兩段文字，由測試比對兩種語言）。
+- **進度提示**：前端只拿到數量、略過數與狀態，不知道檔案的種類，所以提示一律說「檔案」，圖片也是。
 - **建立流程**：有略過的檔案時，在另存對話框前先以訊息方塊說明略過數量與原因（全部略過則不開另存對話框）；接著直接進入與 `create_pdf` 共用的 `create_pdf_from_sources`（顯示另存對話框、檢查 `same_file`、啟動專用沙盒 worker 轉換、在新分頁開啟）。網路共用路徑（UNC）照命令列開檔的既有做法，不額外加規則。
 - **為什麼用專用的 worker**：沒有文件開著也要能轉換（開始畫面），而且轉換是不受信任的檔案進到 MuPDF 的新入口，不該和使用者正在讀的文件共用一個行程（ADR 0012 的精神）。worker 在轉換結束時隨著 `WorkerHost` 一起結束，MuPDF 的狀態（樣式表、快取）不會留到下一次。
 - worker 請求 `CreatePdf`：與 `Save` 相同，worker 只拿到唯讀 handle（來源）與只能寫入的 handle（輸出），**看不到路徑**；沒有開啟任何文件。一次只在記憶體中放一個來源檔（圖片除外，見下）。
@@ -140,9 +144,9 @@ MuPDF 除了副檔名，也看**內容**決定怎麼讀。所以把 PDF 改名�
 
 - `pdf_worker/src/engine/create.rs`（單元）：每個種類；文字的編碼；網頁不執行不連網；Office 不帶作者；圖片只留像素（沒有 EXIF）、方向轉正、多張一起、頁面大小的規則；讀不了的來源是錯誤而不是半成品；所有圖片的像素合計有上限；PDF 給成別的種類不帶出主動內容；每個輸出都沒有 `/Info`。`jpeg.rs`：拿掉的與留下的區段、方向、壞檔回 `None`。
 - `pdf_worker/tests/create_pdf.rs`（真正的 worker、真正的沙盒）：八種格式的樣本（文字都在、作者與連結與腳本都不在）；圖片一起；圖片與文件不能一起、太多檔案、沒有檔案；不是它說的格式、巨大的圖片、太大的來源檔（都是錯誤，worker 繼續服務）；兩個炸彈。
-- 主行程：`create_pdf.rs`（副檔名到種類、哪些可以一起、檔名排序），`documents.rs`（用真的 worker 做出 PDF 再開啟、不能蓋掉來源檔、失敗時目的檔原封不動且沒有留下臨時檔、不存在的檔案／資料夾／太大／唯讀的目的檔、炸彈），`file_dialog.rs`（對話框的選項與篩選器）。
+- 主行程：`create_pdf.rs`（副檔名到種類、哪些可以一起、檔名排序、安裝程式的副檔名清單相同），`explorer_create.rs`（收集的時間、略過、去重、上限、每個副檔名、不能合在一起的批次），`documents.rs`（用真的 worker 做出 PDF 再開啟、不能蓋掉來源檔、失敗時目的檔原封不動且沒有留下臨時檔、不存在的檔案／資料夾／太大／唯讀的目的檔、炸彈），`file_dialog.rs`（對話框的選項與篩選器）。
 - 前端：`Create.test.tsx`（對話框說明格式與實驗性、沒有主行程時不提供、選單項目、進行中不能關閉、關閉系統對話框回到對話框、失敗說明）、無障礙（axe）。
-- E2E（`tests/e2e/create-pdf.spec.ts`，真正的 app，系統對話框以 UI Automation 回答）：Word 檔到分頁；兩張圖片；網頁；取消；損壞與炸彈的錯誤之後 app 繼續用；開著文件時從選單。
+- E2E（`tests/e2e/create-pdf.spec.ts`，真正的 app，系統對話框以 UI Automation 回答）：Word 檔到分頁；兩張圖片；網頁；取消；損壞與炸彈的錯誤之後 app 繼續用；開著文件時從選單。`tests/e2e/create-from-explorer.spec.ts`（`--create-pdf-from`）：三張圖片分三次啟動合成一份；略過不支援的檔案；圖片以外的每個副檔名各一個（大小寫混用），由命令列走到新分頁；不能合在一起的檔案與不存在的檔案只有說明、不留下檔案；英文的 Office 說明。
 - fuzz：`fuzz/fuzz_targets/create_pdf.rs`（第一個位元組決定種類，其餘是檔案；種子是上面的樣本），CI 的 `Fuzz` 工作每週與 PR 都跑；見 [fuzzing.md](../security/fuzzing.md)。
 
 ## 已知限制

@@ -1342,18 +1342,14 @@ export const strings: Strings = {
     cancel: "Cancel",
     running: "Creating PDF…",
     done: (pages: number) => `Created ${pages === 1 ? "1 page" : `${pages} pages`} PDF, opened in new tab.`,
-    explorerCollecting: (count: number, skipped: number) => {
-      const imgs = count === 1 ? "1 image" : `${count} images`;
-      const skips = skipped === 1 ? "1 file skipped" : `${skipped} files skipped`;
-      if (skipped > 0) {
-        return count > 0
-          ? `Collecting images (${imgs} received, ${skips})…`
-          : `Collecting images (${skips})…`;
-      }
-      return `Collecting images (${imgs} received)…`;
-    },
+    explorerCollecting: (count: number, skipped: number) =>
+      skipped > 0
+        ? count > 0
+          ? `Collecting files (${count} received, ${skipped} skipped)…`
+          : `Collecting files (${skipped} skipped)…`
+        : `Collecting files (${count} received)…`,
     explorerCreating: (count: number) =>
-      `Creating PDF from ${count === 1 ? "1 image" : `${count} images`}…`,
+      `Creating PDF from ${count === 1 ? "1 file" : `${count} files`}…`,
     explorerDoneSkipped: (pages: number, skipped: number) =>
       `Created ${pages === 1 ? "1 page" : `${pages} pages`} PDF, opened in new tab (${skipped === 1 ? "1 file skipped" : `${skipped} files skipped`}).`,
     failures: {

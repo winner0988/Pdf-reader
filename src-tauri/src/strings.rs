@@ -78,6 +78,10 @@ pub struct Strings {
     pub create_books_filter_name: &'static str,
     pub create_svg_filter_name: &'static str,
     pub create_office_filter_name: &'static str,
+    /// Shown before an Office file from Explorer is converted (B10-03): the same words as the
+    /// in-app dialog's `create.experimentalTitle` and `create.experimental` in `src/i18n/`.
+    pub create_office_experimental_title: &'static str,
+    pub create_office_experimental_message: &'static str,
     pub create_pdf_dialog_title: &'static str,
     pub create_pdf_same_file_title: &'static str,
     pub create_pdf_same_file_message: &'static str,
@@ -105,6 +109,12 @@ pub struct Strings {
     pub explorer_create_all_skipped_title: &'static str,
     explorer_create_all_skipped_prefix: &'static str,
     explorer_create_all_skipped_suffix: &'static str,
+    explorer_create_skipped_other_middle: &'static str,
+    explorer_create_skipped_other_suffix: &'static str,
+    /// Which files Explorer's context menu can make a PDF of.
+    explorer_create_supported: &'static str,
+    pub explorer_create_mixed_title: &'static str,
+    pub explorer_create_mixed_message: &'static str,
 
     pub language_dialog_title: &'static str,
     pub language_filter_name: &'static str,
@@ -377,8 +387,27 @@ impl Strings {
             self.explorer_create_skipped_files_other_suffix,
         );
         format!(
-            "{}{skipped_phrase}{}",
-            self.explorer_create_all_skipped_prefix, self.explorer_create_all_skipped_suffix,
+            "{}{skipped_phrase}{}{}",
+            self.explorer_create_all_skipped_prefix,
+            self.explorer_create_all_skipped_suffix,
+            self.explorer_create_supported,
+        )
+    }
+
+    /// Like [`Self::explorer_create_skipped_message`], when the file that is left is not a
+    /// picture: it is always the only one.
+    pub fn explorer_create_skipped_other_message(&self, skipped: usize) -> String {
+        let skipped_phrase = counted_phrase(
+            skipped,
+            self.explorer_create_skipped_files_one,
+            self.explorer_create_skipped_files_other_suffix,
+        );
+        format!(
+            "{}{skipped_phrase}{}{}{}",
+            self.explorer_create_skipped_prefix,
+            self.explorer_create_skipped_other_middle,
+            self.explorer_create_supported,
+            self.explorer_create_skipped_other_suffix,
         )
     }
 
@@ -763,6 +792,8 @@ pub static ZH_TW: Strings = Strings {
     create_books_filter_name: "電子書與固定版面（EPUB、XPS）",
     create_svg_filter_name: "SVG 向量圖",
     create_office_filter_name: "Office 文件（DOCX、XLSX、PPTX；實驗性）",
+    create_office_experimental_title: "Office 文件是實驗性的",
+    create_office_experimental_message: "轉換用的是 PDF 引擎內建的功能，不是 Office：版面、字型、圖表和格式可能和原本不同，也不是每個功能都支援。重要的文件請在轉好後逐頁檢查。",
     create_pdf_dialog_title: "建立 PDF：選擇 PDF 的位置",
     create_pdf_same_file_title: "請選擇其他檔案",
     create_pdf_same_file_message: "建立 PDF 不會改動原本的檔案。請選擇原檔以外的位置或檔名。",
@@ -789,7 +820,12 @@ pub static ZH_TW: Strings = Strings {
     explorer_create_skipped_suffix: "建立 PDF。",
     explorer_create_all_skipped_title: "無法建立 PDF",
     explorer_create_all_skipped_prefix: "已略過 ",
-    explorer_create_all_skipped_suffix: "，沒有可以用來建立 PDF 的圖片。\n\n只支援存在的一般圖片檔（PNG、JPEG、GIF、BMP、TIFF）。",
+    explorer_create_all_skipped_suffix: "，沒有可以用來建立 PDF 的檔案。\n\n",
+    explorer_create_skipped_other_middle: "。",
+    explorer_create_skipped_other_suffix: "\n\n接下來會用剩下的 1 個檔案建立 PDF。",
+    explorer_create_supported: "只支援存在的一般檔案，格式是圖片（PNG、JPEG、GIF、BMP、TIFF）、網頁（HTML）、純文字（TXT）、電子書（EPUB）、XPS、SVG、Word（DOCX）、Excel（XLSX）或 PowerPoint（PPTX）。",
+    explorer_create_mixed_title: "這些檔案不能合在一起",
+    explorer_create_mixed_message: "只有圖片可以合在一起建立 PDF；網頁、純文字、電子書、XPS、SVG 和 Office 文件一次只能用一個檔案。\n\n這次同時收到了不能合在一起的檔案，所以沒有建立 PDF。請只選取圖片，或一次用一個檔案再試一次。",
 
     language_dialog_title: "匯入 OCR 語言資料",
     language_filter_name: "Tesseract 語言資料（.traineddata）",
@@ -1013,6 +1049,8 @@ pub static EN: Strings = Strings {
     create_books_filter_name: "E-books and fixed-layout (EPUB, XPS)",
     create_svg_filter_name: "SVG vector graphics",
     create_office_filter_name: "Office documents (DOCX, XLSX, PPTX; experimental)",
+    create_office_experimental_title: "Office document conversion is experimental",
+    create_office_experimental_message: "Conversion uses built-in engine rendering, not Microsoft Office: layout, fonts, charts, and formatting may differ, and not all features are supported. Please inspect important documents page by page after conversion.",
     create_pdf_dialog_title: "Create PDF: Choose Destination for PDF",
     create_pdf_same_file_title: "Please Choose Another File",
     create_pdf_same_file_message: "Creating a PDF does not modify the source files. Please choose a different location or filename.",
@@ -1039,7 +1077,12 @@ pub static EN: Strings = Strings {
     explorer_create_skipped_suffix: ".",
     explorer_create_all_skipped_title: "Cannot Create PDF",
     explorer_create_all_skipped_prefix: "Skipped ",
-    explorer_create_all_skipped_suffix: "; no usable images found to create a PDF.\n\nOnly existing regular image files (PNG, JPEG, GIF, BMP, TIFF) are supported.",
+    explorer_create_all_skipped_suffix: "; no usable files found to create a PDF.\n\n",
+    explorer_create_skipped_other_middle: ". ",
+    explorer_create_skipped_other_suffix: "\n\nA PDF will be created with the 1 remaining file.",
+    explorer_create_supported: "Only existing regular files of these formats are supported: images (PNG, JPEG, GIF, BMP, TIFF), web pages (HTML), plain text (TXT), e-books (EPUB), XPS, SVG, Word (DOCX), Excel (XLSX), and PowerPoint (PPTX).",
+    explorer_create_mixed_title: "These Files Cannot Be Combined",
+    explorer_create_mixed_message: "Only images can be combined into one PDF; web pages, plain text, e-books, XPS, SVG, and Office documents must be converted one file at a time.\n\nFiles that cannot be combined arrived together, so no PDF was created. Please select only images, or try again with one file at a time.",
 
     language_dialog_title: "Import OCR Language Data",
     language_filter_name: "Tesseract language data (.traineddata)",
@@ -1191,6 +1234,8 @@ PDF Reader never downloads anything on its own.",
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+
+    use ipc_contract::types::CreateKind;
 
     use super::{BatchOperation, BatchOutcome, EN, ErrorCode, Strings, ZH_TW, for_language};
 
@@ -1345,6 +1390,14 @@ mod tests {
             ("create_books_filter_name", s.create_books_filter_name),
             ("create_svg_filter_name", s.create_svg_filter_name),
             ("create_office_filter_name", s.create_office_filter_name),
+            (
+                "create_office_experimental_title",
+                s.create_office_experimental_title,
+            ),
+            (
+                "create_office_experimental_message",
+                s.create_office_experimental_message,
+            ),
             ("create_pdf_dialog_title", s.create_pdf_dialog_title),
             ("scan_save_dialog_title", s.scan_save_dialog_title),
             ("scan_default_file_name", s.scan_default_file_name),
@@ -1414,6 +1467,20 @@ mod tests {
             (
                 "explorer_create_all_skipped_suffix",
                 s.explorer_create_all_skipped_suffix,
+            ),
+            (
+                "explorer_create_skipped_other_middle",
+                s.explorer_create_skipped_other_middle,
+            ),
+            (
+                "explorer_create_skipped_other_suffix",
+                s.explorer_create_skipped_other_suffix,
+            ),
+            ("explorer_create_supported", s.explorer_create_supported),
+            ("explorer_create_mixed_title", s.explorer_create_mixed_title),
+            (
+                "explorer_create_mixed_message",
+                s.explorer_create_mixed_message,
             ),
             ("language_dialog_title", s.language_dialog_title),
             ("language_filter_name", s.language_filter_name),
@@ -1626,6 +1693,8 @@ mod tests {
             s.explorer_create_skipped_message(2, 3),
             s.explorer_create_all_skipped_message(1),
             s.explorer_create_all_skipped_message(4),
+            s.explorer_create_skipped_other_message(1),
+            s.explorer_create_skipped_other_message(2),
             s.annotation_summary_file_name("report", true),
             s.xfdf_file_name("report"),
             s.form_data_file_name("report"),
@@ -1718,6 +1787,44 @@ mod tests {
             assert!(skipped.contains("2") && skipped.contains("3"));
             let all_skipped = s.explorer_create_all_skipped_message(4);
             assert!(all_skipped.contains("4"));
+            let other = s.explorer_create_skipped_other_message(5);
+            assert!(other.contains("5"));
+            // Both say which files can be used, every kind of them.
+            for kind in crate::create_pdf::KINDS {
+                for name in match kind {
+                    CreateKind::Image => &["PNG", "JPEG", "GIF", "BMP", "TIFF"][..],
+                    CreateKind::Html => &["HTML"],
+                    CreateKind::Text => &["TXT"],
+                    CreateKind::Epub => &["EPUB"],
+                    CreateKind::Xps => &["XPS"],
+                    CreateKind::Svg => &["SVG"],
+                    CreateKind::Docx => &["DOCX"],
+                    CreateKind::Xlsx => &["XLSX"],
+                    CreateKind::Pptx => &["PPTX"],
+                } {
+                    assert!(all_skipped.contains(name) && other.contains(name), "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_office_file_from_explorer_gets_the_words_of_the_in_app_dialog() {
+        for (s, source) in [
+            (&ZH_TW, include_str!("../../src/i18n/zh-TW.ts")),
+            (&EN, include_str!("../../src/i18n/en.ts")),
+        ] {
+            for (key, text) in [
+                ("experimentalTitle", s.create_office_experimental_title),
+                ("experimental", s.create_office_experimental_message),
+            ] {
+                let entry = format!("{key}: \"{text}\",");
+                assert!(
+                    // The longer text is on a line of its own.
+                    source.replace(":\n      \"", ": \"").contains(&entry),
+                    "src/i18n has no {entry}"
+                );
+            }
         }
     }
 

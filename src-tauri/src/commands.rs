@@ -2592,9 +2592,11 @@ async fn create_pdf_from_sources(
     Ok(Some(created))
 }
 
-/// Runs one settled batch of images from Explorer's context menu (`--create-pdf-from`, B5-13, #450)
-/// through the shared PDF creation flow, showing native notices for over-limit or skipped files
-/// before the save dialog.
+/// Runs one settled batch of files from Explorer's context menu (`--create-pdf-from`, B5-13, #450;
+/// B10-03, #933) through the shared PDF creation flow, showing native notices before the save
+/// dialog: for skipped files, and for an Office file, whose conversion is experimental. A batch
+/// that cannot be one PDF (over the limit, or files that do not go together) ends in a notice, and
+/// nothing is made of any part of it.
 pub async fn create_pdf_from_explorer(
     app: &AppHandle,
     batch: ReadyBatch,
@@ -2606,6 +2608,19 @@ pub async fn create_pdf_from_explorer(
         return ExplorerCreateStatus::Idle;
     };
     let ui_strings = *app.state::<&'static crate::strings::Strings>();
+
+    if batch.mixed {
+        on_status(ExplorerCreateStatus::Idle);
+        rfd::AsyncMessageDialog::new()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title(ui_strings.explorer_create_mixed_title)
+            .set_description(ui_strings.explorer_create_mixed_message)
+            .set_buttons(rfd::MessageButtons::Ok)
+            .set_parent(&window)
+            .show()
+            .await;
+        return ExplorerCreateStatus::Idle;
+    }
 
     if batch.too_many {
         on_status(ExplorerCreateStatus::Idle);
@@ -2639,23 +2654,39 @@ pub async fn create_pdf_from_explorer(
     let skipped = u32::try_from(batch.skipped).unwrap_or(u32::MAX);
     on_status(ExplorerCreateStatus::Creating { count, skipped });
 
+    let sources = match create_pdf::sources_of(batch.files) {
+        Ok(sources) => sources,
+        Err(error) => return ExplorerCreateStatus::Failed { code: error.code },
+    };
+    // Only pictures go together, so the first file's kind is that of all.
+    let kind = sources[0].1;
+
     if batch.skipped > 0 {
+        let description = if kind == CreateKind::Image {
+            ui_strings.explorer_create_skipped_message(batch.skipped, sources.len())
+        } else {
+            ui_strings.explorer_create_skipped_other_message(batch.skipped)
+        };
         rfd::AsyncMessageDialog::new()
             .set_level(rfd::MessageLevel::Info)
             .set_title(ui_strings.explorer_create_skipped_title)
-            .set_description(
-                ui_strings.explorer_create_skipped_message(batch.skipped, batch.files.len()),
-            )
+            .set_description(description)
             .set_buttons(rfd::MessageButtons::Ok)
             .set_parent(&window)
             .show()
             .await;
     }
 
-    let sources = match create_pdf::sources_of(batch.files) {
-        Ok(sources) => sources,
-        Err(error) => return ExplorerCreateStatus::Failed { code: error.code },
-    };
+    if create_pdf::is_experimental(kind) {
+        rfd::AsyncMessageDialog::new()
+            .set_level(rfd::MessageLevel::Info)
+            .set_title(ui_strings.create_office_experimental_title)
+            .set_description(ui_strings.create_office_experimental_message)
+            .set_buttons(rfd::MessageButtons::Ok)
+            .set_parent(&window)
+            .show()
+            .await;
+    }
 
     match create_pdf_from_sources(app, &window, sources).await {
         Ok(Some(created)) => ExplorerCreateStatus::Done {
