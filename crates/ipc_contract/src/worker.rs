@@ -171,6 +171,24 @@ pub struct ExportedAnnotations {
     pub truncated: bool,
 }
 
+/// One form field exported from the document for FDF/XFDF/XML/CSV (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedFormField {
+    /// Fully qualified PDF field name (partial `/T` names joined with `.`).
+    pub name: String,
+    pub kind: crate::types::FieldKind,
+    /// Current value (including unsaved edits): text for text/choice fields, state name
+    /// (`onValue` or `Off`) for check boxes and radio buttons.
+    pub value: String,
+}
+
+/// Form fields exported across the document (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedFormData {
+    pub fields: Vec<ExportedFormField>,
+    pub truncated: bool,
+}
+
 /// One annotation parsed from an untrusted XFDF file in the sandboxed worker (B5-10, #447, ADR 0033).
 /// Coordinates are already converted to the app's page space. Text boxes do not yet have a font
 /// subset model; the main process prepares those before applying the import.
@@ -1860,6 +1878,12 @@ pub enum WorkerRequest {
         request: RequestId,
         doc: DocumentId,
     },
+    /// Collects exportable form field values across all pages for FDF/XFDF/XML/CSV export
+    /// (B9-05, #905, ADR 0042).
+    FormDataExport {
+        request: RequestId,
+        doc: DocumentId,
+    },
     /// Traverses pages and Form XObjects to list fonts (B5-04).
     GetDocumentFonts {
         request: RequestId,
@@ -2236,6 +2260,11 @@ pub enum WorkerResponse {
     AnnotationExport {
         request: RequestId,
         annotations: ExportedAnnotations,
+    },
+    /// Exported form fields from `FormDataExport` (B9-05, #905, ADR 0042).
+    FormDataExport {
+        request: RequestId,
+        data: ExportedFormData,
     },
     /// Fonts list from `GetDocumentFonts` (B5-04).
     DocumentFonts {
@@ -3472,6 +3501,36 @@ mod tests {
         let bytes = postcard::to_allocvec(&pic_worker_edit).unwrap();
         let back = postcard::from_bytes::<WorkerEdit>(&bytes).unwrap();
         assert_eq!(back, pic_worker_edit);
+    }
+
+    #[test]
+    fn form_data_export_survives_round_trip_through_postcard() {
+        let request = WorkerRequest::FormDataExport {
+            request: RequestId(43),
+            doc: DocumentId(9),
+        };
+        let bytes = postcard::to_stdvec(&request).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<WorkerRequest>(&bytes).unwrap(),
+            request
+        );
+
+        let response = WorkerResponse::FormDataExport {
+            request: RequestId(43),
+            data: ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: "person.name".to_owned(),
+                    kind: crate::types::FieldKind::Text,
+                    value: "林小明".to_owned(),
+                }],
+                truncated: false,
+            },
+        };
+        let resp_bytes = postcard::to_stdvec(&response).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<WorkerResponse>(&resp_bytes).unwrap(),
+            response
+        );
     }
 
     #[test]

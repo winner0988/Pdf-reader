@@ -342,6 +342,22 @@ export function createCommands(opts: CommandOptions): Command[] {
       run: () => opts.onResetForm?.(),
     },
     {
+      id: "exportFormData",
+      name: strings.forms.exportData,
+      aliases: [...aliases.exportFormData],
+      shortcutBadge: opts.exportFormDataBlocked,
+      fromMenu: true,
+      menuSection: "actions",
+      menuKind: "item",
+      visibleInMenu: true,
+      menuDisabled: !opts.onExportFormData,
+      enabled: hasDoc && Boolean(opts.onExportFormData && !opts.exportFormDataBlocked),
+      disabledReason: !hasDoc
+        ? strings.commands.noDocument
+        : opts.exportFormDataBlocked,
+      run: () => opts.onExportFormData?.(),
+    },
+    {
       id: "export",
       name: menu.export,
       aliases: [...aliases.export],

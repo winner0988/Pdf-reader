@@ -259,6 +259,10 @@ export type ToolbarProps = {
   onResetForm?: () => void;
   /** Why resetting the form cannot be used: no form, or the author forbids filling forms. */
   resetFormBlocked?: string;
+  /** Exports listed non-password form field values as FDF, XFDF, XML, or CSV (B9-05, #905). */
+  onExportFormData?: () => void;
+  /** Why exporting form data cannot be used: no form, no exportable fields, or copying forbidden. */
+  exportFormDataBlocked?: string;
   /**
    * Recognises the text of the document's scanned pages now (B2-10); given only where the main
    * process can (not for demo data). `running` while it is doing so.
@@ -885,6 +889,7 @@ function MoreMenu(props: ToolbarProps) {
         {renderItem("editFormFields")}
         {props.flatten && renderItem("flatten")}
         {renderItem("resetForm")}
+        {renderItem("exportFormData")}
         {renderItem("export")}
         {renderItem("exportAnnotations")}
         {renderItem("exportXfdf")}

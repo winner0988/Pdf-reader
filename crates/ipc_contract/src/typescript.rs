@@ -258,6 +258,8 @@ pub fn bindings() -> String {
         AnnotationSummaryOutcome,
         ExportXfdfArgs,
         XfdfOutcome,
+        ExportFormDataArgs,
+        FormDataExportOutcome,
         AnnotationImportId,
         ImportXfdfArgs,
         XfdfSkipCounts,
@@ -308,7 +310,7 @@ pub fn bindings() -> String {
         ScanCreateResult,
     );
 
-    let limits: [(&str, String); 125] = [
+    let limits: [(&str, String); 126] = [
         ("maxPageCount", MAX_PAGE_COUNT.to_string()),
         ("maxSourceBytes", MAX_SOURCE_BYTES.to_string()),
         ("maxSourcesBytes", MAX_SOURCES_BYTES.to_string()),
@@ -499,6 +501,7 @@ pub fn bindings() -> String {
         ("maxXfdfBytes", MAX_XFDF_BYTES.to_string()),
         ("maxXfdfDepth", MAX_XFDF_DEPTH.to_string()),
         ("maxXfdfImportBytes", MAX_XFDF_IMPORT_BYTES.to_string()),
+        ("maxFormDataFields", MAX_FORM_DATA_FIELDS.to_string()),
         ("protocolVersion", crate::PROTOCOL_VERSION.to_string()),
     ];
     out.push_str(

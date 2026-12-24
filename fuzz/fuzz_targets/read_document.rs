@@ -68,6 +68,13 @@ fn exercise_document(document: &PdfDocument) {
         }
     }
     let _ = document.annotation_summary();
+    if let Ok(data) = document.form_data_export() {
+        let response = WorkerResponse::FormDataExport {
+            request: RequestId(1),
+            data,
+        };
+        assert!(response.validate().is_ok(), "{response:?}");
+    }
     let query = FindPersonalDataQuery {
         categories: vec![
             PersonalDataCategory::TaiwanId,

@@ -977,6 +977,29 @@ export function ReaderShell({
       showHint(strings.exportXfdf.failed());
     }
   };
+  const [noExportableFieldsDoc, setNoExportableFieldsDoc] = useState<DocumentId | null>(null);
+  const exportFormData = () => {
+    const fallbackDoc = document_?.doc;
+    if (!exportApi?.exportFormData || fallbackDoc === undefined) return;
+    edits.whenSettled(async () => {
+      const currentDoc = latestDocument()?.doc ?? fallbackDoc;
+      try {
+        const outcome = await exportApi.exportFormData!({ doc: currentDoc });
+        if (outcome.kind === "written") {
+          let text = strings.forms.exportDone(outcome.count);
+          if (outcome.truncated) {
+            text += strings.forms.exportTruncated;
+          }
+          showDoneHint(text);
+        } else if (outcome.kind === "empty") {
+          setNoExportableFieldsDoc(currentDoc);
+          showHint(strings.forms.exportEmpty);
+        }
+      } catch {
+        showHint(strings.forms.exportFailed);
+      }
+    });
+  };
   const [importXfdfOutcome, setImportXfdfOutcome] = useState<VisibleXfdfImportOutcome | null>(null);
   const importXfdf = async () => {
     const currentDoc = latestDocument()?.doc ?? document_?.doc;
@@ -2780,6 +2803,24 @@ export function ReaderShell({
           : !permissions.fillForms
             ? strings.permissions.notAllowed
             : undefined,
+    onExportFormData:
+      exportApi?.exportFormData &&
+      doc !== undefined &&
+      document_?.hasForm &&
+      permissions.copy &&
+      noExportableFieldsDoc !== doc
+        ? exportFormData
+        : undefined,
+    exportFormDataBlocked:
+      doc === undefined || exportApi?.exportFormData === undefined
+        ? undefined
+        : !document_?.hasForm
+          ? strings.forms.resetNoForm
+          : !permissions.copy
+            ? strings.permissions.notAllowed
+            : noExportableFieldsDoc === doc
+              ? strings.forms.exportNoFields
+              : undefined,
     sensitive:
       sensitiveApi && doc !== undefined
         ? { marked: document_?.sensitive === true, onClick: () => setDialog("sensitive") }
