@@ -294,6 +294,20 @@ export function createCommands(opts: CommandOptions): Command[] {
       run: () => opts.onEditPageText?.(),
     },
     {
+      id: "editFormFields",
+      name: menu.editFormFields,
+      aliases: [...aliases.editFormFields],
+      shortcutBadge: opts.editFormFieldsBlocked,
+      fromMenu: true,
+      menuSection: "actions",
+      menuKind: "item",
+      visibleInMenu: true,
+      menuDisabled: !opts.onEditFormFields,
+      enabled: hasDoc && Boolean(opts.onEditFormFields && !opts.editFormFieldsBlocked),
+      disabledReason: !hasDoc ? strings.commands.noDocument : opts.editFormFieldsBlocked,
+      run: () => opts.onEditFormFields?.(),
+    },
+    {
       id: "flatten",
       name: strings.forms.flatten,
       aliases: [...aliases.flatten],
@@ -326,6 +340,22 @@ export function createCommands(opts: CommandOptions): Command[] {
         ? strings.commands.noDocument
         : opts.resetFormBlocked,
       run: () => opts.onResetForm?.(),
+    },
+    {
+      id: "exportFormData",
+      name: strings.forms.exportData,
+      aliases: [...aliases.exportFormData],
+      shortcutBadge: opts.exportFormDataBlocked,
+      fromMenu: true,
+      menuSection: "actions",
+      menuKind: "item",
+      visibleInMenu: true,
+      menuDisabled: !opts.onExportFormData,
+      enabled: hasDoc && Boolean(opts.onExportFormData && !opts.exportFormDataBlocked),
+      disabledReason: !hasDoc
+        ? strings.commands.noDocument
+        : opts.exportFormDataBlocked,
+      run: () => opts.onExportFormData?.(),
     },
     {
       id: "export",

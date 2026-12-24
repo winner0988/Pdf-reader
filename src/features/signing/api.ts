@@ -14,7 +14,14 @@ import type {
   StoreCertificate,
 } from "@/ipc/generated/contract";
 
-export type SigningApi = {
+export type CertificateMemoryApi = {
+  /** Whether a certificate of this computer's store is currently remembered. */
+  hasLastCertificate(): Promise<boolean>;
+  /** Forgets the remembered certificate of this computer's store. */
+  forgetCertificate(): Promise<void>;
+};
+
+export type SigningApi = CertificateMemoryApi & {
   /** Whether the document can be signed, or the first reason it cannot. */
   check(doc: DocumentId): Promise<SignCheck>;
   /** Asks for the certificate file in the system's open dialog: `null` if it was closed. */
@@ -38,4 +45,6 @@ export const tauriSigningApi: SigningApi = {
   chooseFile: () => invoke<SigningFile | null>("choose_signing_file"),
   listCertificates: () => invoke<StoreCertificate[]>("list_signing_certificates"),
   sign: (args) => invoke<SignResult | null>("sign_document", { args }),
+  hasLastCertificate: () => invoke<boolean>("has_last_signing_certificate"),
+  forgetCertificate: () => invoke<void>("forget_signing_certificate"),
 };

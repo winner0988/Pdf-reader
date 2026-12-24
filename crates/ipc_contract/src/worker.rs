@@ -16,13 +16,14 @@ use crate::types::{
     FindPersonalDataQuery, FontRefusal, FormField, HeaderFooterMarks, HighlightColor,
     HighlightMark, ImageQuality, InkColor, InkWidth, LayersResult, LinkId, MergeSourceId,
     NewFieldKind, NewFieldProperties, NewLinkTarget, OutlineResult, PageAnnotation, PageCorner,
-    PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksError, PageNumberFormat,
-    PageNumberMark, PageSize, PageText, Password, PdfDate, PersonalDataMatches, Point, Quad,
-    RasterRegion, Rect, RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb, Rotation,
-    SanitizeOptions, SanitizeReport, SearchHit, SearchableSkippedPage, SecurityReport, Shape,
-    SignatureReport, SourceId, StampImageId, StampName, SymbolKind, TextBoxInfo, TextBoxModelId,
-    TextBoxStyle, TextLine, TextMarkKind, Watermark, WatermarkContent, WatermarkPages,
-    WatermarkPlace, XfdfRefusalReason, XfdfSkipCounts, format_bates_value, resolve_marked_pages,
+    PageFieldProperties, PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksError,
+    PageNumberFormat, PageNumberMark, PageSize, PageText, Password, PdfDate, PersonalDataMatches,
+    Point, Quad, RasterRegion, Rect, RedactionCheck, RedactionSummary, RequestId, Restrictions,
+    Rgb, Rotation, SanitizeOptions, SanitizeReport, SearchHit, SearchableSkippedPage,
+    SecurityReport, Shape, SignatureReport, SourceId, StampImageId, StampName, SymbolKind,
+    TextBoxInfo, TextBoxModelId, TextBoxStyle, TextLine, TextMarkKind, Watermark, WatermarkContent,
+    WatermarkPages, WatermarkPlace, XfdfRefusalReason, XfdfSkipCounts, format_bates_value,
+    resolve_marked_pages,
 };
 
 /// A block of a page, in the order MuPDF reads them, as the Markdown export takes it (ADR 0040,
@@ -167,6 +168,24 @@ pub struct ExportedAnnotation {
 pub struct ExportedAnnotations {
     pub items: Vec<ExportedAnnotation>,
     pub skipped: u32,
+    pub truncated: bool,
+}
+
+/// One form field exported from the document for FDF/XFDF/XML/CSV (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedFormField {
+    /// Fully qualified PDF field name (partial `/T` names joined with `.`).
+    pub name: String,
+    pub kind: crate::types::FieldKind,
+    /// Current value (including unsaved edits): text for text/choice fields, state name
+    /// (`onValue` or `Off`) for check boxes and radio buttons.
+    pub value: String,
+}
+
+/// Form fields exported across the document (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedFormData {
+    pub fields: Vec<ExportedFormField>,
     pub truncated: bool,
 }
 
@@ -1515,6 +1534,14 @@ pub enum WorkerRequest {
         doc: DocumentId,
         page_index: u32,
     },
+    /// One page's editable form fields and their current properties, including hidden fields and
+    /// unsigned signature fields, or why form fields cannot be edited (B7-05, #687, ADR 0030).
+    /// Read-only; never modifies the document. Answered by `PageFieldProperties`.
+    GetPageFieldProperties {
+        request: RequestId,
+        doc: DocumentId,
+        page_index: u32,
+    },
     /// Verifies the signatures of the document as its file has them (B2-14, ADR 0014): offline,
     /// with Windows' own cryptography and what Windows has on this computer. Answered by
     /// `Signatures`.
@@ -1873,6 +1900,12 @@ pub enum WorkerRequest {
         request: RequestId,
         doc: DocumentId,
     },
+    /// Collects exportable form field values across all pages for FDF/XFDF/XML/CSV export
+    /// (B9-05, #905, ADR 0042).
+    FormDataExport {
+        request: RequestId,
+        doc: DocumentId,
+    },
     /// Traverses pages and Form XObjects to list fonts (B5-04).
     GetDocumentFonts {
         request: RequestId,
@@ -2049,6 +2082,12 @@ pub enum WorkerResponse {
         request: RequestId,
         page_index: u32,
         fields: Vec<FormField>,
+    },
+    /// The answer to `GetPageFieldProperties` (B7-05, #687, ADR 0030).
+    PageFieldProperties {
+        request: RequestId,
+        page_index: u32,
+        result: PageFieldProperties,
     },
     Signatures {
         request: RequestId,
@@ -2243,6 +2282,11 @@ pub enum WorkerResponse {
     AnnotationExport {
         request: RequestId,
         annotations: ExportedAnnotations,
+    },
+    /// Exported form fields from `FormDataExport` (B9-05, #905, ADR 0042).
+    FormDataExport {
+        request: RequestId,
+        data: ExportedFormData,
     },
     /// Fonts list from `GetDocumentFonts` (B5-04).
     DocumentFonts {
@@ -3479,6 +3523,36 @@ mod tests {
         let bytes = postcard::to_allocvec(&pic_worker_edit).unwrap();
         let back = postcard::from_bytes::<WorkerEdit>(&bytes).unwrap();
         assert_eq!(back, pic_worker_edit);
+    }
+
+    #[test]
+    fn form_data_export_survives_round_trip_through_postcard() {
+        let request = WorkerRequest::FormDataExport {
+            request: RequestId(43),
+            doc: DocumentId(9),
+        };
+        let bytes = postcard::to_stdvec(&request).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<WorkerRequest>(&bytes).unwrap(),
+            request
+        );
+
+        let response = WorkerResponse::FormDataExport {
+            request: RequestId(43),
+            data: ExportedFormData {
+                fields: vec![ExportedFormField {
+                    name: "person.name".to_owned(),
+                    kind: crate::types::FieldKind::Text,
+                    value: "林小明".to_owned(),
+                }],
+                truncated: false,
+            },
+        };
+        let resp_bytes = postcard::to_stdvec(&response).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<WorkerResponse>(&resp_bytes).unwrap(),
+            response
+        );
     }
 
     #[test]

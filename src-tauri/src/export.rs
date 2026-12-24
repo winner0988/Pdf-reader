@@ -682,6 +682,12 @@ pub fn write_xfdf(file: &Path, content: &str) -> Result<(), IpcError> {
     write_whole(file, content.as_bytes()).map_err(not_written)
 }
 
+/// Writes exported form data bytes (FDF, XFDF, XML, or CSV, B9-05, #905, ADR 0042) to `file`,
+/// atomically via a sibling temporary file and rename.
+pub fn write_form_data(file: &Path, content: &[u8]) -> Result<(), IpcError> {
+    write_whole(file, content).map_err(not_written)
+}
+
 /// Formats a text comparison outcome as Plain text or Markdown (B3-24, E9).
 pub fn compare_text_file(
     result: &CompareTextResult,

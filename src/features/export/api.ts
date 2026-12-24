@@ -11,8 +11,10 @@ import type {
   ExportArgs,
   ExportDone,
   ExportEvent,
+  ExportFormDataArgs,
   ExportFormat,
   ExportXfdfArgs,
+  FormDataExportOutcome,
   ImportXfdfArgs,
   RequestId,
   XfdfImportOutcome,
@@ -49,6 +51,11 @@ export type ExportApi = {
    */
   exportAnnotationsXfdf?: (args: ExportXfdfArgs) => Promise<XfdfOutcome>;
   /**
+   * Exports listed non-password form field values as FDF, XFDF, XML, or CSV (B9-05, #905, ADR 0042).
+   * Without it, the menu item is disabled.
+   */
+  exportFormData?: (args: ExportFormDataArgs) => Promise<FormDataExportOutcome>;
+  /**
    * Picks and parses an XFDF file for importing annotations into the open document (#447, ADR 0033).
    * Without it, the menu item is disabled.
    */
@@ -69,5 +76,6 @@ export const tauriExportApi: ExportApi = {
   cancel: (request) => invoke<void>("cancel", { request }),
   exportAnnotationSummary: (args) => invoke<AnnotationSummaryOutcome>("export_annotation_summary", { args }),
   exportAnnotationsXfdf: (args) => invoke<XfdfOutcome>("export_annotations_xfdf", { args }),
+  exportFormData: (args) => invoke<FormDataExportOutcome>("export_form_data", { args }),
   pickXfdfImport: (args) => invoke<XfdfImportOutcome>("pick_xfdf_import", { args }),
 };
