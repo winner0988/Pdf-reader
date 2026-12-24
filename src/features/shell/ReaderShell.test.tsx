@@ -613,6 +613,216 @@ describe("shortcuts", () => {
       expect(linksApi.describeLink).not.toHaveBeenCalled();
       expect(linksApi.openLink).not.toHaveBeenCalled();
     });
+
+    describe("editing links", () => {
+      const deferred = <T,>() => {
+        let resolve!: (value: T | PromiseLike<T>) => void;
+        let reject!: (reason?: unknown) => void;
+        const promise = new Promise<T>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        return { promise, resolve, reject };
+      };
+
+      const setupEdit = (applyEdit = vi.fn().mockResolvedValue(undefined)) => {
+        const linksApi = {
+          getPageLinks: vi.fn((_doc: number, pageIndex: number) => Promise.resolve(pageIndex === 0 ? pageLinks : [])),
+          describeLink: vi.fn(() => Promise.resolve(preview)),
+          openLink: vi.fn(() => Promise.resolve()),
+          describeOutlineLink: vi.fn(() => Promise.resolve(preview)),
+          openOutlineLink: vi.fn(() => Promise.resolve()),
+          describeRemoteAddress: vi.fn(() => Promise.resolve(beacon)),
+          openRemoteAddress: vi.fn(() => Promise.resolve()),
+        } satisfies LinksApi;
+        const editingApi: EditingApi = {
+          applyEdit,
+          undo: vi.fn().mockResolvedValue(undefined),
+          redo: vi.fn().mockResolvedValue(undefined),
+          recover: vi.fn().mockResolvedValue(undefined),
+          discardRecovered: vi.fn().mockResolvedValue(undefined),
+        };
+        const utils = renderShell(
+          { kind: "open", document: { ...demoDocument, doc: 5, session: 1 } },
+          { linksApi, editingApi },
+        );
+        return { ...utils, applyEdit, linksApi };
+      };
+
+      const openAddDialog = async (user: ReturnType<typeof userEvent.setup>) => {
+        const linkTool = screen.getByRole("button", { name: strings.links.tool });
+        await user.click(linkTool);
+        await user.keyboard("{Enter}");
+        return screen.findByRole("dialog", { name: strings.links.addTitle });
+      };
+
+      const openEditDialog = async (user: ReturnType<typeof userEvent.setup>) => {
+        const linkTool = screen.getByRole("button", { name: strings.links.tool });
+        await user.click(linkTool);
+        const uriLink = await screen.findByRole("button", { name: "https://example.invalid/docs" });
+        await user.click(uriLink);
+        await user.keyboard("{Enter}");
+        return screen.findByRole("dialog", { name: strings.links.editTitle });
+      };
+
+      it("rejects the default https:// without calling applyEdit and keeps the dialog open", async () => {
+        const { user, applyEdit } = setupEdit();
+        const dialog = await openAddDialog(user);
+
+        await user.click(within(dialog).getByRole("tab", { name: strings.links.targetUri }));
+        await user.click(within(dialog).getByRole("button", { name: strings.links.add }));
+
+        expect(screen.getByRole("dialog", { name: strings.links.addTitle })).toBeInTheDocument();
+        expect(within(dialog).getByRole("alert")).toHaveTextContent(strings.links.uriEmptyHost);
+        expect(applyEdit).not.toHaveBeenCalled();
+      });
+
+      it("keeps input and tab on applyEdit rejection in add mode, then closes when retry succeeds", async () => {
+        const applyEdit = vi
+          .fn()
+          .mockRejectedValueOnce(new Error("boom"))
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(new Error("boom"))
+          .mockResolvedValueOnce(undefined);
+        const { user } = setupEdit(applyEdit);
+
+        // Add mode (page): preserves page input and tab on rejection, closes on retry success.
+        const pageDialog = await openAddDialog(user);
+        const pageInput = within(pageDialog).getByLabelText(strings.links.pageNumber);
+        fireEvent.change(pageInput, { target: { value: "4" } });
+        await user.click(within(pageDialog).getByRole("button", { name: strings.links.add }));
+
+        expect(await within(pageDialog).findByRole("alert")).toHaveTextContent(strings.links.addFailed);
+        expect(within(pageDialog).getByRole("tab", { name: strings.links.targetPage })).toHaveAttribute("aria-selected", "true");
+        expect(within(pageDialog).getByLabelText(strings.links.pageNumber)).toHaveValue(4);
+
+        await user.click(within(pageDialog).getByRole("button", { name: strings.links.add }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+        // Add mode (URI): preserves input and tab on rejection, closes on retry success.
+        const addDialog = await openAddDialog(user);
+        await user.click(within(addDialog).getByRole("tab", { name: strings.links.targetUri }));
+        const addUriInput = within(addDialog).getByLabelText(strings.links.uriLabel);
+        fireEvent.change(addUriInput, { target: { value: "https://example.org/keep-me" } });
+        await user.click(within(addDialog).getByRole("button", { name: strings.links.add }));
+
+        expect(await within(addDialog).findByRole("alert")).toHaveTextContent(strings.links.addFailed);
+        expect(within(addDialog).getByRole("tab", { name: strings.links.targetUri })).toHaveAttribute("aria-selected", "true");
+        expect(within(addDialog).getByLabelText(strings.links.uriLabel)).toHaveValue("https://example.org/keep-me");
+
+        await user.click(within(addDialog).getByRole("button", { name: strings.links.add }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      });
+
+      it("keeps input and tab on applyEdit rejection in edit mode, then closes when retry succeeds", async () => {
+        const applyEdit = vi
+          .fn()
+          .mockRejectedValueOnce(new Error("boom"))
+          .mockResolvedValueOnce(undefined);
+        const { user } = setupEdit(applyEdit);
+
+        const editDialog = await openEditDialog(user);
+        const editUriInput = within(editDialog).getByLabelText(strings.links.uriLabel);
+        fireEvent.change(editUriInput, { target: { value: "https://example.org/edited" } });
+        await user.click(within(editDialog).getByRole("button", { name: strings.links.save }));
+
+        expect(await within(editDialog).findByRole("alert")).toHaveTextContent(strings.links.editFailed);
+        expect(within(editDialog).getByRole("tab", { name: strings.links.targetUri })).toHaveAttribute("aria-selected", "true");
+        expect(within(editDialog).getByLabelText(strings.links.uriLabel)).toHaveValue("https://example.org/edited");
+
+        await user.click(within(editDialog).getByRole("button", { name: strings.links.save }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      });
+
+      it("blocks duplicate submissions while applyEdit is pending in both add and edit modes", async () => {
+        const first = deferred<void>();
+        const second = deferred<void>();
+        const applyEdit = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+        const { user } = setupEdit(applyEdit);
+
+        // Add mode: double submit before settlement calls applyEdit once.
+        const addDialog = await openAddDialog(user);
+        const addForm = addDialog.querySelector("form")!;
+        fireEvent.submit(addForm);
+        fireEvent.submit(addForm);
+        expect(applyEdit).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(within(addDialog).getByRole("button", { name: strings.links.add })).toBeDisabled());
+        first.resolve();
+        await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+        // Edit mode: double submit before settlement calls applyEdit once and disables Delete.
+        const editDialog = await openEditDialog(user);
+        const editForm = editDialog.querySelector("form")!;
+        fireEvent.submit(editForm);
+        fireEvent.submit(editForm);
+        expect(applyEdit).toHaveBeenCalledTimes(2);
+        await waitFor(() => {
+          expect(within(editDialog).getByRole("button", { name: strings.links.save })).toBeDisabled();
+          expect(within(editDialog).getByRole("button", { name: strings.links.delete })).toBeDisabled();
+        });
+        second.resolve();
+        await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      });
+
+      it("ignores stale pending results after cancelling and opening a new dialog, or switching documents", async () => {
+        const first = deferred<void>();
+        const second = deferred<void>();
+        const third = deferred<void>();
+        const applyEdit = vi
+          .fn()
+          .mockReturnValueOnce(first.promise)
+          .mockReturnValueOnce(second.promise)
+          .mockReturnValueOnce(third.promise);
+        const { user, rerender } = setupEdit(applyEdit);
+
+        // Cancel while pending -> shows hint on late rejection when no new dialog is open.
+        const firstDialog = await openAddDialog(user);
+        await user.click(within(firstDialog).getByRole("button", { name: strings.links.add }));
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+        first.reject(new Error("late failure"));
+        await waitFor(() => expect(statusText()).toContain(strings.annotations.failed));
+
+        // Cancel while pending, open a second dialog (edit mode) -> stale success must not close it.
+        const addAgain = await openAddDialog(user);
+        await user.click(within(addAgain).getByRole("button", { name: strings.links.add }));
+        await user.click(within(addAgain).getByRole("button", { name: strings.links.cancel }));
+        const editDialog = await openEditDialog(user);
+        second.resolve();
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(screen.getByRole("dialog", { name: strings.links.editTitle })).toBeInTheDocument();
+
+        // Cancel while pending on doc 1, switch to doc 2, open dialog on doc 2 -> old rejection must not affect doc 2.
+        await user.click(within(editDialog).getByRole("button", { name: strings.links.save }));
+        rerender(
+          <ReaderShell
+            state={{ kind: "open", document: { ...demoDocument, doc: 99, session: 2 } }}
+            onOpen={vi.fn()}
+            loadingDelayMs={0}
+            editingApi={{
+              applyEdit,
+              undo: vi.fn().mockResolvedValue(undefined),
+              redo: vi.fn().mockResolvedValue(undefined),
+              recover: vi.fn().mockResolvedValue(undefined),
+              discardRecovered: vi.fn().mockResolvedValue(undefined),
+            }}
+          />,
+        );
+        await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+        const doc2Dialog = await openAddDialog(user);
+        third.reject(new Error("stale doc 1 error"));
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(screen.getByRole("dialog", { name: strings.links.addTitle })).toBeInTheDocument();
+        expect(within(doc2Dialog).queryByRole("alert")).not.toBeInTheDocument();
+        expect(screen.getByRole("contentinfo", { hidden: true }).textContent ?? "").not.toContain(
+          strings.annotations.failed,
+        );
+      });
+    });
   });
 
   it("on narrow windows the sidebar starts closed, floats, and closes when the page is used", async () => {
