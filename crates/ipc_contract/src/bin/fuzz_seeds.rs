@@ -734,6 +734,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             request,
             jpeg: b"\xFF\xD8\xFF\xE0JFIF".to_vec(),
         },
+        WorkerResponse::Tiff {
+            request,
+            tiff: b"II\x2A\0\x08\0\0\0".to_vec(),
+        },
         WorkerResponse::StampImage {
             request,
             png: stamp_png(),
@@ -1362,6 +1366,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             scale: 150.0 / 72.0,
         },
         WorkerRequest::RenderJpeg {
+            request,
+            doc,
+            page_index: 0,
+            scale: 300.0 / 72.0,
+        },
+        WorkerRequest::RenderTiff {
             request,
             doc,
             page_index: 0,

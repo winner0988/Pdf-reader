@@ -117,7 +117,7 @@
 | 匯出 Excel | H | P1 | 中 |  | 沿用 [#877] 的表格 |
 | 匯出 PowerPoint | H | P2 | 中 |  | 沿用 Word 的版面 |
 | 匯出 RTF、HTML、XML | H | P2 | 中 |  | HTML 不寫指令碼，不引用遠端資源 |
-| 匯出 TIFF | H | P2 | 小 |  |  |
+| 匯出 TIFF | H | P2 | 小 | [#930] |  |
 | 匯出 PostScript、EPS | H | P2 | 中 |  |  |
 | 取出文件裡所有的圖片 | H | P2 | 小 |  | 先決定原始圖片的 EXIF、GPS 要不要清 |
 | 用電子郵件寄出（交給郵件程式） | H | P2 | 小 |  | app 自己不連網；機敏文件先提醒 |
@@ -360,7 +360,7 @@
 | 匯出 Excel | 沒有 | — | P1 | |
 | 匯出 PowerPoint | 沒有 | — | P2 | |
 | 匯出頁面圖片（PNG、JPEG） | 有：72、150、300 dpi | — | P1 | |
-| 匯出 TIFF | 沒有 | — | P2 | |
+| 匯出 TIFF | 有：每頁一個檔案，72、150、300 dpi，無失真（PackBits） | — | P2 | [#930] |
 | 匯出純文字 | 有 | — | P1 | |
 | 匯出 RTF、HTML、XML | 沒有 | — | P2 | |
 | 匯出 PostScript、EPS | 沒有 | — | P2 | |
@@ -590,3 +590,4 @@
 [#880]: https://github.com/winner0988/Pdf-reader/pull/880
 [#881]: https://github.com/winner0988/Pdf-reader/pull/881
 [#882]: https://github.com/winner0988/Pdf-reader/issues/882
+[#930]: https://github.com/winner0988/Pdf-reader/issues/930

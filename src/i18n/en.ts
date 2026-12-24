@@ -1499,6 +1499,7 @@ export const strings: Strings = {
       "Scanned pages are recognised first with OCR (on this computer; it may take a while). The recognised text may be wrong, and the file says so. Unchecked, a scanned page gets only a line saying so.",
     png: "Page images (PNG, one file per page)",
     jpg: "Page images (JPG, smaller files, one per page)",
+    tiff: "Page images (TIFF, lossless, larger files, one per page)",
     pdf: "PDF document (save selected pages as a new file)",
     pdfEvery: "PDF document (split every N pages into a file)",
     perFile: "Pages per file",

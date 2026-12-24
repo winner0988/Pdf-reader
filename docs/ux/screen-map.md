@@ -212,7 +212,7 @@
 ### 匯出（B2-04）
 
 - 「⋯」→「匯出…」開啟匯出對話框（沒有開啟文件時停用；作者禁止複製時停用並標示 permissions.notAllowed）。
-- **格式**：純文字（.txt，預設）、Word 文件（export.docx，B3-02；選了之後下面多一行說明 export.docxNote：保留文字與圖片、不保留版面）、或頁面圖片：PNG 或 JPG（#111），每頁一個檔案；解析度 72／150（預設）／300 dpi，兩種圖片共用，只有選圖片時可用。還有兩種 PDF 格式（B2-06，見 [split.md](../architecture/split.md)）：export.pdf（選的頁面存成一個新檔案）與 export.pdfEvery（每幾頁存成一個檔案，旁邊的輸入框填頁數，預設 10；在輸入框打字就選了這一種）。加密的文件停用兩種 PDF 格式並顯示 export.encryptedNote。
+- **格式**：純文字（.txt，預設）、Word 文件（export.docx，B3-02；選了之後下面多一行說明 export.docxNote：保留文字與圖片、不保留版面）、或頁面圖片：PNG、JPG（#111）或 TIFF（#930），每頁一個檔案；解析度 72／150（預設）／300 dpi，三種圖片共用，只有選圖片時可用。還有兩種 PDF 格式（B2-06，見 [split.md](../architecture/split.md)）：export.pdf（選的頁面存成一個新檔案）與 export.pdfEvery（每幾頁存成一個檔案，旁邊的輸入框填頁數，預設 10；在輸入框打字就選了這一種）。加密的文件停用兩種 PDF 格式並顯示 export.encryptedNote。
 - **頁面**：與列印相同的範圍（全部、目前頁、頁碼）；文字與圖片一次最多 1,000 頁，超過時顯示 export.tooMany；PDF 格式可以是整份文件的頁數。每個檔案的頁數不是 1 以上的整數時顯示 export.perFileInvalid，拆出的檔案超過 1,000 個時顯示 export.tooManyFiles。
 - **匯出…**：主行程顯示系統的對話框：
   - 純文字：另存新檔，建議檔名 `<原檔名>.txt`，已存在時由對話框詢問是否取代；
@@ -1098,6 +1098,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | export.recogniseScansNote | 掃描頁會先用 OCR 辨識（在這台電腦上，可能要一點時間），辨識出的字可能有誤，檔案中會註明。不勾選時，掃描頁只寫一行說明。 |
 | export.png | 頁面圖片（PNG，每頁一個檔案） |
 | export.jpg | 頁面圖片（JPG，每頁一個檔案，檔案較小） |
+| export.tiff | 頁面圖片（TIFF，每頁一個檔案，無失真，檔案較大） |
 | export.pdf | PDF 檔案（選的頁面存成一個新檔案） |
 | export.pdfEvery | PDF 檔案（每幾頁存成一個檔案） |
 | export.perFile | 每個檔案的頁數（輸入框的可讀名稱） |

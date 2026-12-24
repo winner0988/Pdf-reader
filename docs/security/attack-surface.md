@@ -156,7 +156,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 命令 | 做什麼 | 主行程的檢查與上限 | 對話框、寫入、行程 | 測試 |
 |---|---|---|---|---|
-| `export_pages` | 匯出頁面：純文字、Markdown、Word、PNG、JPEG、PDF（拆分） | `ExportArgs`：頁面不得為空、不重複、≤ 1000（PDF ≤ 100,000）；dpi 只能是 72、150、300；每 N 頁一個檔時 N > 0、≤ 1000 個檔；作者禁止複製時拒絕；加密文件不能拆成 PDF | 純文字、Markdown、Word、PDF：另存對話框，擋文件自己的檔案（#423）。圖片、每 N 頁一個檔：選資料夾，已有的檔案要確認取代。`GetPageBlocks`、`RenderPng`、`RenderJpeg`、`ExportDocx`、`SavePages`。Markdown 由主行程寫出，文件的每個字（包括 OCR 辨識的字）都跳脫（ADR 0040，`markdown.rs`）；勾選 `recognise` 時先以 `OcrPage`、`OcrLoad`、`OcrPoll` 辨識掃描頁（與 OCR 排程相同的語言、資料與限制），結果交給分頁的 OCR 工作階段；回傳沒有辨識出文字的掃描頁數 | `export.spec.ts`（含純文字不能取代原檔、掃描頁辨識與不辨識）、`split.spec.ts`；`export.rs` 9 個；`markdown.rs`（以 CommonMark／GFM 解析器讀回）；`ocr.rs`（`recognise_for_export`、`deliver`）；worker `docx.rs`、`blocks.rs` |
+| `export_pages` | 匯出頁面：純文字、Markdown、Word、PNG、JPEG、TIFF、PDF（拆分） | `ExportArgs`：頁面不得為空、不重複、≤ 1000（PDF ≤ 100,000）；dpi 只能是 72、150、300；每 N 頁一個檔時 N > 0、≤ 1000 個檔；作者禁止複製時拒絕；加密文件不能拆成 PDF | 純文字、Markdown、Word、PDF：另存對話框，擋文件自己的檔案（#423）。圖片、每 N 頁一個檔：選資料夾，已有的檔案要確認取代。`GetPageBlocks`、`RenderPng`、`RenderJpeg`、`RenderTiff`、`ExportDocx`、`SavePages`。Markdown 由主行程寫出，文件的每個字（包括 OCR 辨識的字）都跳脫（ADR 0040，`markdown.rs`）；勾選 `recognise` 時先以 `OcrPage`、`OcrLoad`、`OcrPoll` 辨識掃描頁（與 OCR 排程相同的語言、資料與限制），結果交給分頁的 OCR 工作階段；回傳沒有辨識出文字的掃描頁數 | `export.spec.ts`（含純文字不能取代原檔、掃描頁辨識與不辨識）、`split.spec.ts`；`export.rs` 9 個；`markdown.rs`（以 CommonMark／GFM 解析器讀回）；`ocr.rs`（`recognise_for_export`、`deliver`）；worker `docx.rs`、`blocks.rs` |
 | `export_annotation_summary` | 註解摘要寫成純文字或 Markdown | 作者禁止複製時拒絕 | 另存對話框，擋文件自己的檔案；`AnnotationSummary` | `annotation-summary.spec.ts`；`export.rs` |
 | `export_annotations_xfdf` | 註解匯出成 ISO 19444-1 XFDF 檔（B5-09） | 作者禁止複製時拒絕 | 另存對話框，擋文件自己的檔案；`AnnotationExport`；不含路徑、作者、時間、ID | `annotation-summary.spec.ts`；`xfdf.rs` |
 | `export_form_data` | 匯出目前文件已列出的非密碼表單欄位資料為 FDF、XFDF、XML 或 CSV（B9-05、#905、ADR 0042） | 作者禁止複製時拒絕；worker 回應經 `ExportedFormData::validate` 檢查（≤ 10,000 個欄位、名稱不重複且無空層級、值 ≤ `MAX_FIELD_VALUE_BYTES`、合計 ≤ 16 MiB） | 另存對話框（`.fdf`、`.xfdf`、`.xml`、`.csv`，建議 `<原檔名>.fdf`），擋文件自己的檔案；`FormDataExport`；主行程產生內容並原子化寫檔；不含密碼／隱藏／按鈕／簽章欄位，不含路徑、`/ID`、`<ids>`、作者、時間、動作與腳本；CSV 擋公式（ADR 0043） | `forms.spec.ts`；`Forms.test.tsx`；`documents.rs`；`ipc_contract` `form_data.rs`；worker `form_data_export.rs` |
@@ -294,7 +294,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | Windows CryptoAPI（`crypt.rs`） | 簽章的 CMS 與憑證；憑證鏈只用本機的快取 | Windows | 沒有：Linux 的 fuzz 跑不到（#426 只 fuzz 讀簽章欄位） |
 | jpeg-encoder 0.7.1 | 只編碼 worker 自己渲染的像素，不解析輸入 | 純 Rust（不開 `simd`） | 不需要 |
 
-### 2.4 worker 的請求（70 個）
+### 2.4 worker 的請求（71 個）
 
 除了另外註明的，請求都送到那個分頁自己的 worker（ADR 0012）。用新的 worker 的有：驗證剛簽好的副本、批次的每個檔案、`CreatePdf`、`InspectFont`、批次的浮水印圖片、多份合併專用 worker（`MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite`），以及掃描專用 worker（`ScanAddPage`、`ScanAppendPage`、`ScanWritePdf`、`ScanBuildSource`）。
 
@@ -302,7 +302,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 |---|---|---|---|---|
 | `Open` | PDF（唯讀代號）與可能的密碼；開啟時掃描主動內容 | `engine.rs`、`scan.rs`、`owner_password.rs` | worker `isolation.rs`、`encryption.rs`、`corpus_crypto.rs`、`active_content.rs`、`password_key.rs` | `open_document`（無密碼）；`read_document`（帶密碼路徑，#426） |
 | `Render`、`RenderRegion` | 頁面的內容 | `engine.rs` | worker `isolation.rs`；`viewer.spec.ts` | `open_document` |
-| `RenderPng`、`RenderJpeg` | 同上，再編成 PNG 或 JPEG | `engine.rs`、`jpeg.rs` | `export.spec.ts`；`jpeg.rs` | 渲染的部分：`open_document` |
+| `RenderPng`、`RenderJpeg`、`RenderTiff` | 同上，再編成 PNG、JPEG 或 TIFF（TIFF 只寫不讀，輸入是 worker 自己畫的像素，#930） | `engine.rs`、`jpeg.rs`、`tiff.rs` | `export.spec.ts`；`jpeg.rs`；`tiff.rs` | 渲染的部分：`open_document` |
 | `GetOutline` | 目錄 | `engine/outline.rs` | worker `outline.rs` | `open_document` |
 | `GetLayers`、`ToggleLayer` | `/OCProperties` 與圖層清單（只用 `mupdf` 安全 API，無 `unsafe`）；切換只改記憶體狀態並清文字快取（B5-05、#442） | `engine/layers.rs` | worker `layers.rs`；`documents.rs`；`layers.spec.ts` | `worker_messages` |
 | `GetPageLinks` | 連結與它們的 URI | `engine.rs` | worker `links.rs` | `open_document` |

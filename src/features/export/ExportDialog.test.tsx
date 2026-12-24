@@ -282,6 +282,20 @@ describe("export (B2-04)", () => {
     expect(fake.api.exportPages).toHaveBeenCalledWith(5, pages, { kind: "jpg", dpi: 72 }, expect.any(Function));
   });
 
+  it("exports pages as TIFF at the resolution the images share (#930)", async () => {
+    const fake = fakeExportApi();
+    const { user } = renderShell(fake.api);
+    const dialog = await openExport(user);
+    const resolution = within(dialog).getByRole("combobox", { name: t.resolution });
+
+    await user.click(within(dialog).getByRole("radio", { name: t.tiff }));
+    expect(resolution).toBeEnabled();
+    await user.selectOptions(resolution, "300");
+    await user.type(within(dialog).getByRole("textbox", { name: strings.print.pages }), "2-3");
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(fake.api.exportPages).toHaveBeenCalledWith(5, [1, 2], { kind: "tiff", dpi: 300 }, expect.any(Function));
+  });
+
   it("saves the pages chosen as one PDF file (B2-06)", async () => {
     const fake = fakeExportApi();
     const { user } = renderShell(fake.api);

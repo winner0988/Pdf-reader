@@ -833,6 +833,7 @@ impl Validate for WorkerResponse {
             }
             WorkerResponse::Png { png, .. } => check_png(png),
             WorkerResponse::Jpeg { jpeg, .. } => check_jpeg(jpeg),
+            WorkerResponse::Tiff { tiff, .. } => check_tiff(tiff),
             WorkerResponse::PageSearched { hits, .. } => {
                 check_count("search hits", hits.len(), MAX_SEARCH_HITS)?;
                 hits.iter().try_for_each(SearchHit::validate)
@@ -2244,6 +2245,21 @@ fn check_jpeg(jpeg: &[u8]) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// The first bytes of every little-endian TIFF file, the only kind the worker makes.
+pub const TIFF_SIGNATURE: [u8; 4] = [b'I', b'I', 42, 0];
+
+/// An exported page (#930): a TIFF file of at most `MAX_TIFF_BYTES`.
+fn check_tiff(tiff: &[u8]) -> Result<(), ValidationError> {
+    check_count("TIFF bytes", tiff.len(), MAX_TIFF_BYTES as u32)?;
+    if !tiff.starts_with(&TIFF_SIGNATURE) {
+        return Err(ValidationError::Invalid {
+            what: "TIFF",
+            reason: "does not start with the TIFF signature",
+        });
+    }
+    Ok(())
+}
+
 impl Validate for ExportArgs {
     fn validate(&self) -> Result<(), ValidationError> {
         if self.pages.is_empty() {
@@ -2274,7 +2290,8 @@ impl Validate for ExportArgs {
                 reason: "a page appears twice",
             });
         }
-        if let ExportFormat::Png { dpi } | ExportFormat::Jpg { dpi } = self.format
+        if let ExportFormat::Png { dpi } | ExportFormat::Jpg { dpi } | ExportFormat::Tiff { dpi } =
+            self.format
             && !matches!(dpi, 72 | 150 | 300)
         {
             return Err(ValidationError::OutOfRange { what: "export dpi" });
@@ -6962,6 +6979,16 @@ mod tests {
                 .validate()
                 .is_err()
         );
+        for (dpi, valid) in [
+            (72, true),
+            (150, true),
+            (300, true),
+            (0, false),
+            (600, false),
+        ] {
+            let tiff = args(vec![0], ExportFormat::Tiff { dpi });
+            assert_eq!(tiff.validate().is_ok(), valid, "{dpi}");
+        }
         let too_many = (0..=MAX_EXPORT_PAGES).collect();
         assert!(matches!(
             args(too_many, ExportFormat::Text).validate(),
@@ -7075,6 +7102,27 @@ mod tests {
         let mut huge = JPEG_SIGNATURE.to_vec();
         huge.resize(MAX_JPEG_BYTES + 1, 0);
         assert!(jpeg(huge).validate().is_err());
+    }
+
+    #[test]
+    fn exported_pages_are_tiff_files_of_bounded_size() {
+        let tiff = |tiff: Vec<u8>| WorkerResponse::Tiff {
+            request: RequestId(1),
+            tiff,
+        };
+        let mut file = TIFF_SIGNATURE.to_vec();
+        file.extend_from_slice(b"rest of the file");
+        assert!(tiff(file).validate().is_ok());
+        assert!(tiff(PNG_SIGNATURE.to_vec()).validate().is_err());
+        // Big-endian, BigTIFF, and cut short.
+        for wrong in [&b"MM\0\x2A\0\0"[..], b"II\x2B\0\x08\0", b"II\x2A", b""] {
+            assert!(tiff(wrong.to_vec()).validate().is_err());
+        }
+        let mut huge = TIFF_SIGNATURE.to_vec();
+        huge.resize(MAX_TIFF_BYTES, 0);
+        assert!(tiff(huge.clone()).validate().is_ok());
+        huge.push(0);
+        assert!(tiff(huge).validate().is_err());
     }
 
     #[test]

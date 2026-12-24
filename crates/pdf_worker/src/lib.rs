@@ -24,5 +24,6 @@ pub mod serve;
 mod signatures;
 pub mod text_cache;
 pub mod text_layer;
+mod tiff;
 mod unlink;
 mod zip;

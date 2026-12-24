@@ -355,6 +355,7 @@ fn toggle_clears_text_cache_and_verifies_hidden_layer_feature_behavior() {
         .expect("find_personal_data before");
     let png_before = doc.render_png(0, 1.0).expect("render_png before");
     let jpeg_before = doc.render_jpeg(0, 1.0).expect("render_jpeg before");
+    let tiff_before = doc.render_tiff(0, 1.0).expect("render_tiff before");
     let (ocr_pic_before, _, _) = doc.ocr_picture(0).expect("ocr_picture before");
 
     // Verify default hidden layer text is NOT returned by MuPDF structured text / search / personal data:
@@ -402,6 +403,7 @@ fn toggle_clears_text_cache_and_verifies_hidden_layer_feature_behavior() {
         .expect("find_personal_data after");
     let png_after = doc.render_png(0, 1.0).expect("render_png after");
     let jpeg_after = doc.render_jpeg(0, 1.0).expect("render_jpeg after");
+    let tiff_after = doc.render_tiff(0, 1.0).expect("render_tiff after");
     let (ocr_pic_after, _, _) = doc.ocr_picture(0).expect("ocr_picture after");
 
     assert_eq!(
@@ -420,6 +422,7 @@ fn toggle_clears_text_cache_and_verifies_hidden_layer_feature_behavior() {
     );
     assert_ne!(png_before, png_after, "render_png follows layer toggle");
     assert_ne!(jpeg_before, jpeg_after, "render_jpeg follows layer toggle");
+    assert_ne!(tiff_before, tiff_after, "render_tiff follows layer toggle");
     assert_ne!(
         ocr_pic_before.grey, ocr_pic_after.grey,
         "OCR grayscale rendering follows layer toggle"

@@ -141,6 +141,20 @@ fn render_region_png_jpeg_on_malformed_predictor_colors_report_corrupted() {
         ref other => panic!("expected HostError::Worker(Corrupted), got: {other:?}"),
     }
 
+    // RenderTiff
+    let tiff_res = host.request(|request| WorkerRequest::RenderTiff {
+        request,
+        doc,
+        page_index: 0,
+        scale: 1.0,
+    });
+    match tiff_res {
+        Err(HostError::Worker(ref error)) => {
+            assert_eq!(error.code, WorkerErrorCode::Corrupted);
+        }
+        ref other => panic!("expected HostError::Worker(Corrupted), got: {other:?}"),
+    }
+
     assert!(host.is_running());
 }
 

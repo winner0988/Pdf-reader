@@ -11,6 +11,7 @@ use std::io::{self, Write};
 use ipc_contract::limits::{
     MAX_DOCUMENT_BYTES, MAX_JPEG_BYTES, MAX_NEW_PASSWORD_BYTES, MAX_OUTLINE_DEPTH,
     MAX_OUTLINE_ITEMS, MAX_PAGE_COUNT, MAX_PASSWORD_BYTES, MAX_PNG_BYTES, MAX_SOURCE_BYTES,
+    MAX_TIFF_BYTES,
 };
 use ipc_contract::raster::check_region;
 use ipc_contract::types::{
@@ -32,6 +33,7 @@ use crate::owner_password;
 use crate::scan::{self, ScanBudget};
 use crate::search::{PageSearch, PageText};
 use crate::text_layer::TextLayerBuilder;
+use crate::tiff;
 use thiserror::Error;
 
 /// The deepest page tree a document's edits may walk (ADR 0013, Issue #544).
@@ -854,6 +856,30 @@ impl PdfDocument {
             return Err(too_large());
         }
         Ok(jpeg)
+    }
+
+    /// The page as a TIFF file, unturned, for exporting (#930): the same pixels as the PNG, without
+    /// loss ([`tiff`]). It says the resolution the page is drawn at, which is lower than the one
+    /// asked for when the page is too large for it. The worker never writes a file.
+    pub fn render_tiff(&self, index: u32, scale: f32) -> Result<Vec<u8>, EngineError> {
+        let pixmap = self.pixmap(index, scale, 0)?;
+        if pixmap.n() != 3 {
+            return Err(EngineError::Encode("the page is not RGB".to_owned()));
+        }
+        let picture = tiff::Picture {
+            samples: pixmap.samples(),
+            stride: usize::try_from(pixmap.stride()).unwrap_or(0),
+            width: pixmap.width(),
+            height: pixmap.height(),
+            dots_per_inch: f64::from(scale) * 72.0,
+        };
+        tiff::encode(&picture, MAX_TIFF_BYTES).map_err(|error| match error {
+            tiff::Error::TooLarge => EngineError::TooLarge {
+                width: u64::from(picture.width),
+                height: u64::from(picture.height),
+            },
+            tiff::Error::Invalid => EngineError::Encode("the page is not a picture".to_owned()),
+        })
     }
 
     /// The page drawn at `scale` and `rotation`, opaque RGB on white. Oversized pages are refused
@@ -3057,6 +3083,48 @@ mod tests {
         assert!(matches!(
             doc.render_jpeg(0, 1000.0),
             Err(EngineError::InvalidScale)
+        ));
+    }
+
+    #[test]
+    fn exports_a_page_as_a_tiff_file_with_the_pixels_of_the_png() {
+        use crate::tiff::tests::{decode, mupdf_rgb};
+
+        // Text and vector graphics, a photograph, a scan.
+        for (name, scale, dpi) in [
+            ("benign/mixed-text-zh-en.pdf", 1.0, [72, 1]),
+            ("benign/photo-exif.pdf", 150.0 / 72.0, [150, 1]),
+            ("benign/scanned-text.pdf", 300.0 / 72.0, [300, 1]),
+            // A resolution a page too large for the limits may come down to, and an odd width.
+            ("benign/mixed-text-zh-en.pdf", 0.7513, [54_094, 1000]),
+        ] {
+            let doc = PdfDocument::from_bytes(&corpus(name)).unwrap();
+            let tiff = doc.render_tiff(0, scale).unwrap();
+            assert!(tiff.starts_with(&ipc_contract::validate::TIFF_SIGNATURE));
+            let decoded = decode(&tiff);
+            let (width, height, png) = mupdf_rgb(&doc.render_png(0, scale).unwrap());
+            assert_eq!((decoded.width, decoded.height), (width, height), "{name}");
+            assert!(decoded.rgb == png, "{name}: the pixels of the PNG");
+            assert!(mupdf_rgb(&tiff) == (width, height, png), "{name}: MuPDF");
+            assert!(decoded.rgb.iter().any(|&value| value < 128), "{name}");
+            // The resolution is the one drawn at, and gives the page its size back.
+            for tag in [282, 283] {
+                let [over, under] = decoded.tag(tag)[..] else {
+                    panic!("a fraction")
+                };
+                assert_eq!(over * dpi[1], dpi[0] * under, "{name}");
+            }
+        }
+
+        let doc = PdfDocument::from_bytes(&two_page_pdf()).unwrap();
+        assert!(matches!(
+            doc.render_tiff(0, 1000.0),
+            Err(EngineError::InvalidScale)
+        ));
+        // Past the raster limits: refused before anything is drawn.
+        assert!(matches!(
+            doc.render_tiff(0, 60.0),
+            Err(EngineError::TooLarge { .. })
         ));
     }
 

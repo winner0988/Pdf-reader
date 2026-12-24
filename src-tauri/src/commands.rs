@@ -1441,11 +1441,11 @@ pub async fn export_pages(
             })
             .await?;
         }
-        ExportFormat::Png { dpi } | ExportFormat::Jpg { dpi } => {
-            let kind = if matches!(format, ExportFormat::Png { .. }) {
-                ImageKind::Png
-            } else {
-                ImageKind::Jpeg
+        ExportFormat::Png { dpi } | ExportFormat::Jpg { dpi } | ExportFormat::Tiff { dpi } => {
+            let kind = match format {
+                ExportFormat::Jpg { .. } => ImageKind::Jpeg,
+                ExportFormat::Tiff { .. } => ImageKind::Tiff,
+                _ => ImageKind::Png,
             };
             let Some(folder) =
                 file_dialog::pick_folder(&window, ui_strings.export_images_dialog_title).await?
