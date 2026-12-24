@@ -24,7 +24,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 邊界 | 不可信的一方 | 通道 | 主要的防線 |
 |---|---|---|---|
-| WebView → 主行程 | 前端頁面（假設可能被注入程式碼） | Tauri IPC（`ipc:`、`http://ipc.localhost`） | capability 只開放 app 自己的 129 個命令（§4）；每個命令檢查參數（§1）；前端只拿得到代號，拿不到路徑 |
+| WebView → 主行程 | 前端頁面（假設可能被注入程式碼） | Tauri IPC（`ipc:`、`http://ipc.localhost`） | capability 只開放 app 自己的 131 個命令（§4）；每個命令檢查參數（§1）；前端只拿得到代號，拿不到路徑 |
 | worker → 主行程 | `pdf_worker`（假設已被惡意檔案控制） | worker 標準輸入、輸出上的 postcard frame，每個 ≤ `MAX_FRAME_BYTES`（80 MiB） | 沙盒（§2.1）；每個回應都先驗證（§2.2）；逾時 |
 | 掃描器 → 主行程 → 專用 worker | WIA 2.0 驅動程式送來的影像位元組（含 Windows `stisvc` 轉接的 WSD／eSCL 區域網路掃描器） | 專用 MTA 執行緒上的記憶體 `IStream`（不寫暫存檔）→ 專用沙盒 worker | `IStream::Write` 實收位元組上限 64 MiB／合計 256 MiB／200 頁／單頁逾時 300 秒；影像只在沙盒 worker 解碼並去中繼資料；主行程與 worker 不連網 |
 | 檔案 → worker | PDF 與其他要讀的檔案 | 主行程開好的唯讀檔案代號，或主行程讀好的位元組 | 沙盒；程式庫見 §2.3 |
@@ -39,9 +39,9 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 3. 寫到使用者的檔案時，先寫同一個資料夾裡新建的暫存檔，寫完（存檔還要再檢查）才改名取代。批次只寫新的檔名，不取代任何檔案（§6）。
 4. 只有 `src-tauri/src/update_check.rs` 會連網，而且只在使用者按「檢查更新」時（ADR 0009，§5）。
 
-## 1. 前端能呼叫的命令（129 個）
+## 1. 前端能呼叫的命令（131 個）
 
-- **數目一致**：`generate_handler!`、`src-tauri/build.rs` 的 `AppManifest::commands`、`src-tauri/capabilities/main.json` 的 `allow-*` 都是同樣的 129 個（整理時以 diff 確認）。CI 的 `scripts/ci/check-security-config.mjs` 檢查前兩者一致，也檢查 capability 只用它允許清單裡的權限。每個權限的用途寫在那份允許清單裡，下表不再重複。
+- **數目一致**：`generate_handler!`、`src-tauri/build.rs` 的 `AppManifest::commands`、`src-tauri/capabilities/main.json` 的 `allow-*` 都是同樣的 131 個（整理時以 diff 確認）。CI 的 `scripts/ci/check-security-config.mjs` 檢查前兩者一致，也檢查 capability 只用它允許清單裡的權限。每個權限的用途寫在那份允許清單裡，下表不再重複。
 - **自由文字**：沒有命令接受路徑或 URI。會帶自由文字的只有這些參數：密碼、剪貼簿的文字、搜尋字串、個資的關鍵字、註解與文字方塊的文字、表單欄位的值、書籤標題、浮水印與頁面標記的文字、簽章的理由、朗讀的純文字與語音代號、設定、OCR 語言代碼。
 - **參數檢查**：參數先由 serde 解碼成固定的型別，型別不對就拒絕；再由 `crates/ipc_contract/src/validate.rs` 檢查（表中寫成 `XxxArgs`）。上限都在 `crates/ipc_contract/src/limits.rs`。主行程沒有另外限制一個 IPC 訊息的大小，參數整個解碼後才檢查（§9）。
 - **對話框**：都是 Windows 的 `IFileDialog`（`src-tauri/src/file_dialog.rs`），一律加 `FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT`，只能選真的檔案，也不記入 Windows 的最近使用。另存的對話框再加 `FOS_OVERWRITEPROMPT`。
@@ -182,14 +182,16 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `run_merge_pdfs` | 依序放入每一份、重建目錄、寫出新 PDF 並在新分頁開啟（B5-03、ADR 0032） | `MergeRunArgs`：2–100 份、不重複、書籤標題過 `check_clean`（非空、≤ `MAX_TEXT_BYTES`）；目的地不得是任何來源檔（`same_file`）；機敏標記須由新分頁 worker 讀回相符識別碼才記入 `sensitive.json` | 另存對話框（`*.pdf`）；專用 worker 逐份 `PrepareTextBoxes`、`MergeAppend`、最後 `MergeWrite` 到暫存檔再取代，完成即結束專用 worker | `merge_pdfs.rs`；worker `merge_many.rs`；`merge-many.spec.ts`；fuzz `merge_pdfs` |
 | `cancel_merge_pdfs` | 合併進行中於兩份之間取消，或關閉對話框時結束專用 worker（B5-03、ADR 0032） | 沒有參數 | 取消寫入並刪暫存檔，或直接結束專用 worker | `merge_pdfs.rs` |
 
-### 1.10 簽章（4 個）
+### 1.10 簽章（6 個）
 
 | 命令 | 做什麼 | 主行程的檢查與上限 | 對話框、寫入、行程 | 測試 |
 |---|---|---|---|---|
 | `check_signing` | 文件能不能簽 | 文件代號 | — | `signing.spec.ts`；`documents.rs`（`what_cannot_be_signed_is_said_before_the_user_is_asked_anything`） |
 | `choose_signing_file` | 選一個 PKCS #12 檔（B3-06） | 檔案 ≤ `MAX_CERTIFICATE_FILE_BYTES`（1 MiB） | 開啟對話框（`*.pfx;*.p12`）；位元組留在主行程的記憶體，前端只拿到編號與檔名 | `signing.spec.ts` |
-| `list_signing_certificates` | 使用者「個人」存放區裡有私密金鑰的憑證（唯讀，ADR 0020） | ≤ `MAX_STORE_CERTIFICATES`（100） | 不開啟金鑰 | `signing.spec.ts` |
-| `sign_document` | 做一份簽章的副本 | `SignArgs`：憑證檔的密碼過 `check_password`；理由 ≤ 256 bytes、只有一行；時區在 ±14 小時內；`place.signatureImage` 只能帶在可見簽章（結構上拒絕不可見帶圖）；憑證檔必須是上次選的那個，存放區的憑證必須是上次列出的 | 另存對話框，擋文件自己的檔案；若帶簽名圖片，主行程解密進 `Zeroizing<Vec<u8>>`、在記憶體交給 worker（不寫暫存 PNG）並於丟棄後清除，缺失回 `SignatureImageUnavailable`。PFX 由 Windows 匯入（§3）；worker 加上簽章欄位（`PrepareSignature`）；主行程寫入 CMS；新的 worker 驗證這份副本（`VerifySignatures`），再開成新分頁。智慧卡由 Windows 問 PIN | `signing.spec.ts`；`signing.rs` 12 個；`documents.rs`（`a_signed_copy_verifies_and_one_changed_byte_breaks_it`、`a_saved_signature_picture_is_decrypted_for_visible_and_refused_when_missing` 等） |
+| `list_signing_certificates` | 使用者「個人」存放區裡有私密金鑰的憑證（唯讀，ADR 0020） | ≤ `MAX_STORE_CERTIFICATES`（100）；回傳過 `Validate`（最多一張 `lastUsed: true`，指紋本身不送出） | 不開啟金鑰 | `signing.spec.ts`；`signing.rs` |
+| `has_last_signing_certificate` | 設定檔是否記住一張這台電腦的簽署憑證指紋（B9-04、ADR 0020） | 沒有參數；只回傳布林值，不回傳指紋或憑證資訊 | 讀 `settings.json` | `signing.spec.ts`；`SignaturesSection.test.tsx`；`settings.rs` |
+| `forget_signing_certificate` | 清除設定檔記住的這台電腦簽署憑證指紋（B9-04、ADR 0020） | 沒有參數 | 寫 `settings.json` | `signing.spec.ts`；`SignaturesSection.test.tsx`；`signing.rs`；`settings.rs` |
+| `sign_document` | 做一份簽章的副本 | `SignArgs`：憑證檔的密碼過 `check_password`；理由 ≤ 256 bytes、只有一行；時區在 ±14 小時內；`place.signatureImage` 只能帶在可見簽章（結構上拒絕不可見帶圖）；憑證檔必須是上次選的那個，存放區的憑證必須是上次列出的 | 另存對話框，擋文件自己的檔案；若帶簽名圖片，主行程解密進 `Zeroizing<Vec<u8>>`、在記憶體交給 worker（不寫暫存 PNG）並於丟棄後清除，缺失回 `SignatureImageUnavailable`。PFX 由 Windows 匯入（§3）；worker 加上簽章欄位（`PrepareSignature`）；主行程寫入 CMS；新的 worker 驗證這份副本（`VerifySignatures`），再開成新分頁；只有使用這台電腦的憑證並簽署成功後，主行程寫入憑證 DER 的 SHA-256 指紋進 `settings.json`。智慧卡由 Windows 問 PIN | `signing.spec.ts`；`signing.rs` 13 個；`documents.rs`（`a_signed_copy_verifies_and_one_changed_byte_breaks_it`、`a_saved_signature_picture_is_decrypted_for_visible_and_refused_when_missing` 等） |
 
 ### 1.11 字型與文字方塊（7 個）
 
@@ -323,10 +325,8 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `CheckEditableLine` | 再列一次、比對原文字，判斷原字型能否寫新字（讀 `ToUnicode` ≤ 1 MiB、`CIDToGIDMap`）；掃描行（含僅記憶體 OCR 頁）一律回報不用原字型 | `engine/edit_text.rs` | worker `edit_text_line.rs`、`edit_scanned_text.rs` | `worker_messages` |
 | `GetOcrPageText` | 僅由主行程在套用 `EditTextLine` 前查詢該頁是否為「無自有文字且有記憶體 OCR」並取回辨識文字（`recognised: true`、≤ `MAX_OCR_EDIT_LINES` 行、≤ `MAX_PAGE_TEXT_CHARS` 字元），只讀不改（ADR 0037） | `engine/edit_text.rs` | worker `edit_scanned_text.rs`；`documents.rs` | `worker_messages` |
 | `GetTextBox` | 文字方塊註解 | `engine/text_box.rs` | worker `text_box_worker.rs` | `read_document`（前兩頁，#426） |
-| `ExportDocx` | 頁面的文字與圖片，寫成 .docx | `engine/docx.rs` | worker `docx.rs` | `open_document` |
 | `Edit` | 48 種編輯（§2.5） | `engine.rs`、`engine/form_edits.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs`、`replies.rs`、`xfdf_import.rs`、`form_field_edits.rs` | `edit_document`（48 種） |
 | `ExportDocx` | 頁面的文字、圖片與（`keep_layout = true` 時）段落／表格版面，寫成 .docx（#877） | `engine/docx.rs`、`engine/docx/layout.rs` | worker `docx.rs` | `open_document`（兩種 `keep_layout` 值） |
-| `Edit` | 43 種編輯（§2.5） | `engine.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs`、`replies.rs`、`xfdf_import.rs` | `edit_document`（42 種） |
 | `Revert` | 從保留的位元組重新開啟，再做一次編輯 | `engine.rs` | worker `saving.rs`、`merge.rs` | `edit_document` |
 | `Rebase` | 把剛存的檔案當成 undo 的起點；只保留位元組，不解析 | `serve.rs` | worker `saving.rs` | 不需要 |
 | `Save` | 寫出整份文件；已簽章的文件以增量更新 | `engine.rs` | worker `saving.rs`、`save_poc.rs` | `text_box_font`、`edit_document` |
@@ -404,7 +404,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 項目 | 設定 | 檢查 |
 |---|---|---|
-| capability | `src-tauri/capabilities/main.json`：只給 `main` 視窗；129 個 `allow-*`；沒有 `core:*`、`dialog`、`fs`；沒有 `remote`，外部網頁拿不到 IPC | `check-security-config.mjs`（靜態）；`refused-commands.spec.ts`（#425） |
+| capability | `src-tauri/capabilities/main.json`：只給 `main` 視窗；131 個 `allow-*`；沒有 `core:*`、`dialog`、`fs`；沒有 `remote`，外部網頁拿不到 IPC | `check-security-config.mjs`（靜態）；`refused-commands.spec.ts`（#425） |
 | CSP | `default-src 'self'`、`script-src 'self'`、`style-src 'self'`、`img-src 'self' data: blob:`、`font-src 'self'`、`connect-src ipc: http://ipc.localhost`、`object-src`／`base-uri`／`form-action`／`frame-src` 都是 `'none'` | `check-security-config.mjs`（正式版與 `vite.config.ts` 的開發用 CSP）；`check-dist.mjs`（建置產物不引用外部資源）；`csp.spec.ts`（#613） |
 | 全域 API | `withGlobalTauri: false` | — |
 | 開發人員工具 | `tauri` 沒有開 `devtools` 功能，正式版沒有開發人員工具 | 人工檢查（manual-checks §3） |

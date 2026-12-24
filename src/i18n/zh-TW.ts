@@ -961,6 +961,7 @@ export const strings = {
     refresh: "重新整理",
     /** Below a certificate's name: who issued it, and its last day. */
     certificateDetail: (issuer: string, expires: string) => `簽發者：${issuer}；有效到 ${expires}`,
+    lastUsed: "上次使用",
     /** Why a certificate of this computer cannot be chosen. */
     problems: {
       expired: "已過期",
@@ -2071,7 +2072,7 @@ export const strings = {
     dataTitle: "這台電腦上保存的資料",
     dataItems: [
       "最近開啟的檔案：完整路徑，只在這台電腦上；畫面只顯示檔名",
-      "設定：外觀、顯示名稱、是否記錄最近開啟的檔案、本機全文索引、掃描頁的文字辨識",
+      "設定：外觀、顯示名稱、是否記錄最近開啟的檔案、本機全文索引、掃描頁的文字辨識、上次使用的憑證指紋",
       "本機全文索引（開啟時才有）：開過的檔案的文字，加密保存，只有你的 Windows 帳號讀得到",
       "機敏文件：在這台電腦上標記為機敏的檔名，不含路徑（標記本身在檔案裡）",
       "OCR 語言資料：你匯入的 .traineddata 檔案（內附的在安裝資料夾）",
@@ -2152,6 +2153,10 @@ export const strings = {
       cancel: "取消",
       allRemoved: "已刪除所有簽名。",
       failed: "無法刪除簽名，請再試一次。",
+      forgetLastCertificate: "忘記上次用的憑證",
+      lastCertificateForgotten: "已忘記上次使用的憑證。",
+      forgetCertificateFailed: "無法忘記上次使用的憑證，請再試一次。",
+      certificateStatusFailed: "無法讀取上次使用的憑證狀態，請再試一次。",
     },
     updates: "更新",
     checkUpdates: "檢查更新",

@@ -939,6 +939,7 @@ export const strings: Strings = {
     noCertificates: "No usable signing certificates found on this computer. When using cards, insert card into reader and click \"Refresh\"; or use a certificate file.",
     refresh: "Refresh",
     certificateDetail: (issuer: string, expires: string) => `Issuer: ${issuer}; Valid until ${expires}`,
+    lastUsed: "Last used",
     problems: {
       expired: "Expired",
       notYetValid: "Not yet valid",
@@ -2056,7 +2057,7 @@ export const strings: Strings = {
     dataTitle: "Data saved on this computer",
     dataItems: [
       "Recent files: full paths, local only; UI displays filenames only",
-      "Settings: appearance, display name, recent file recording, text index, OCR preferences",
+      "Settings: appearance, display name, recent file recording, text index, OCR preferences, last used signing certificate fingerprint",
       "Local text index (when enabled): indexed document text, encrypted, accessible only to your Windows user account",
       "Sensitive documents: filenames marked sensitive on this computer (without paths; mark itself is in file)",
       "OCR language data: imported .traineddata files (bundled files are in installation folder)",
@@ -2137,6 +2138,10 @@ export const strings: Strings = {
       cancel: "Cancel",
       allRemoved: "All signatures deleted.",
       failed: "Could not delete signatures. Please try again.",
+      forgetLastCertificate: "Forget last used certificate",
+      lastCertificateForgotten: "Forgot the last used signing certificate.",
+      forgetCertificateFailed: "Could not forget the last used signing certificate. Please try again.",
+      certificateStatusFailed: "Could not check the last used signing certificate status. Please try again.",
     },
     updates: "Updates",
     checkUpdates: "Check for updates",
