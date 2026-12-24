@@ -687,7 +687,7 @@ arrow: boolean, };
  * A change to an open document (ADR 0013), applied in its worker. Pages are 0-based and are
  * those of the document as it is before the edit.
  */
-export type Edit = { "kind": "rotatePages", pages: Array<number>, by: Rotation, } | { "kind": "deletePages", pages: Array<number>, } | { "kind": "movePages", pages: Array<number>, before: number, } | { "kind": "insertBlankPage", at: number, like: number, } | { "kind": "insertPages", at: number, source: SourceId, } | { "kind": "addHighlight", markKind: TextMarkKind, marks: Array<HighlightMark>, color: HighlightColor, } | { "kind": "addNote", page: number, at: Point, text: string, } | { "kind": "addReply", page: number, inReplyTo: AnnotationId, text: string, } | { "kind": "deleteAnnotation", page: number, annotation: AnnotationId, } | { "kind": "setHighlightColor", page: number, annotation: AnnotationId, color: HighlightColor, } | { "kind": "setNoteText", page: number, annotation: AnnotationId, text: string, } | { "kind": "addInk", page: number, strokes: Array<Array<Point>>, color: InkColor, width: InkWidth, } | { "kind": "addStamp", page: number, rect: Rect, stamp: StampName, } | { "kind": "addSymbol", page: number, rect: Rect, symbol: SymbolKind, color: InkColor, } | { "kind": "addImageStamp", page: number, rect: Rect, image: StampImageId, } | { "kind": "addTextBox", page: number, rect: Rect, model: TextBoxModelId, style: TextBoxStyle, callout?: CalloutLine, } | { "kind": "setTextBox", page: number, annotation: AnnotationId, model: TextBoxModelId | null, style: TextBoxStyle, rect?: Rect, } | { "kind": "setTextBoxCallout", page: number, annotation: AnnotationId, callout: CalloutLine | null, } | { "kind": "setAnnotationRect", page: number, annotation: AnnotationId, rect: Rect, } | { "kind": "setPictureAngle", page: number, annotation: AnnotationId, degrees: number, } | { "kind": "addShape", page: number, shape: Shape, color: InkColor, width: InkWidth, } | { "kind": "setLineEnds", page: number, annotation: AnnotationId, from: Point, to: Point, } | { "kind": "setShapeStyle", page: number, annotation: AnnotationId, color: InkColor, width: InkWidth, } | { "kind": "setShapeVertices", page: number, annotation: AnnotationId, vertices: Array<Point>, } | { "kind": "setShapeCloudy", page: number, annotation: AnnotationId, cloudy: boolean, } | { "kind": "setFieldValue", page: number, field: FieldId, value: string, } | { "kind": "flattenForm" } | { "kind": "resetForm" } | { "kind": "addRedaction", page: number, rect: Rect, } | { "kind": "addRedactionGroup", page: number, rects: Array<Rect>, } | { "kind": "applyRedactions" } | { "kind": "addBookmark", parent: BookmarkId | null, index: number, title: string, page: number, } | { "kind": "renameBookmark", id: BookmarkId, title: string, } | { "kind": "deleteBookmark", id: BookmarkId, } | { "kind": "moveBookmark", id: BookmarkId, parent: BookmarkId | null, index: number, } | { "kind": "cropPages", pages: Array<number>, margins: CropMargins, } | { "kind": "addWatermark", pages: Array<number>, watermark: Watermark, image: StampImageId | null, } | { "kind": "replacePages", first: number, count: number, source: SourceId, from: number, to: number, } | { "kind": "addLink", page: number, rect: Rect, target: NewLinkTarget, } | { "kind": "setLinkTarget", link: LinkId, target: NewLinkTarget, } | { "kind": "deleteLink", link: LinkId, } | { "kind": "correctRecognisedText", page: number, word: number, expected: string, text: string, } | { "kind": "editTextLine", page: number, line: number, expected: string, text: string, model: TextBoxModelId | null, } | { "kind": "importAnnotations", import: AnnotationImportId, } | { "kind": "addField", page: number, fieldKind: NewFieldKind, rect: Rect, properties: NewFieldProperties, } | { "kind": "updateField", field: FieldId, properties: FieldPropertiesPatch, } | { "kind": "moveField", field: FieldId, rect: Rect, } | { "kind": "deleteField", field: FieldId, } | { "kind": "setTabOrder", page: number, fields: Array<FieldId>, };
+export type Edit = { "kind": "rotatePages", pages: Array<number>, by: Rotation, } | { "kind": "deletePages", pages: Array<number>, } | { "kind": "movePages", pages: Array<number>, before: number, } | { "kind": "insertBlankPage", at: number, like: number, } | { "kind": "insertPages", at: number, source: SourceId, } | { "kind": "addHighlight", markKind: TextMarkKind, marks: Array<HighlightMark>, color: HighlightColor, } | { "kind": "addNote", page: number, at: Point, text: string, } | { "kind": "addReply", page: number, inReplyTo: AnnotationId, text: string, } | { "kind": "deleteAnnotation", page: number, annotation: AnnotationId, } | { "kind": "setHighlightColor", page: number, annotation: AnnotationId, color: HighlightColor, } | { "kind": "setNoteText", page: number, annotation: AnnotationId, text: string, } | { "kind": "addInk", page: number, strokes: Array<Array<Point>>, color: InkColor, width: InkWidth, } | { "kind": "addStamp", page: number, rect: Rect, stamp: StampName, } | { "kind": "addSymbol", page: number, rect: Rect, symbol: SymbolKind, color: InkColor, } | { "kind": "addImageStamp", page: number, rect: Rect, image: StampImageId, } | { "kind": "addTextBox", page: number, rect: Rect, model: TextBoxModelId, style: TextBoxStyle, callout?: CalloutLine, } | { "kind": "setTextBox", page: number, annotation: AnnotationId, model: TextBoxModelId | null, style: TextBoxStyle, rect?: Rect, } | { "kind": "setTextBoxCallout", page: number, annotation: AnnotationId, callout: CalloutLine | null, } | { "kind": "setAnnotationRect", page: number, annotation: AnnotationId, rect: Rect, } | { "kind": "setPictureAngle", page: number, annotation: AnnotationId, degrees: number, } | { "kind": "addShape", page: number, shape: Shape, color: InkColor, width: InkWidth, } | { "kind": "setLineEnds", page: number, annotation: AnnotationId, from: Point, to: Point, } | { "kind": "setShapeStyle", page: number, annotation: AnnotationId, color: InkColor, width: InkWidth, } | { "kind": "setShapeVertices", page: number, annotation: AnnotationId, vertices: Array<Point>, } | { "kind": "setShapeCloudy", page: number, annotation: AnnotationId, cloudy: boolean, } | { "kind": "setFieldValue", page: number, field: FieldId, value: string, } | { "kind": "setFieldValues", changes: Array<ChangedField>, } | { "kind": "flattenForm" } | { "kind": "resetForm" } | { "kind": "addRedaction", page: number, rect: Rect, } | { "kind": "addRedactionGroup", page: number, rects: Array<Rect>, } | { "kind": "applyRedactions" } | { "kind": "addBookmark", parent: BookmarkId | null, index: number, title: string, page: number, } | { "kind": "renameBookmark", id: BookmarkId, title: string, } | { "kind": "deleteBookmark", id: BookmarkId, } | { "kind": "moveBookmark", id: BookmarkId, parent: BookmarkId | null, index: number, } | { "kind": "cropPages", pages: Array<number>, margins: CropMargins, } | { "kind": "addWatermark", pages: Array<number>, watermark: Watermark, image: StampImageId | null, } | { "kind": "replacePages", first: number, count: number, source: SourceId, from: number, to: number, } | { "kind": "addLink", page: number, rect: Rect, target: NewLinkTarget, } | { "kind": "setLinkTarget", link: LinkId, target: NewLinkTarget, } | { "kind": "deleteLink", link: LinkId, } | { "kind": "correctRecognisedText", page: number, word: number, expected: string, text: string, } | { "kind": "editTextLine", page: number, line: number, expected: string, text: string, model: TextBoxModelId | null, } | { "kind": "importAnnotations", import: AnnotationImportId, } | { "kind": "addField", page: number, fieldKind: NewFieldKind, rect: Rect, properties: NewFieldProperties, } | { "kind": "updateField", field: FieldId, properties: FieldPropertiesPatch, } | { "kind": "moveField", field: FieldId, rect: Rect, } | { "kind": "deleteField", field: FieldId, } | { "kind": "setTabOrder", page: number, fields: Array<FieldId>, };
 
 /**
  * The kind of text markup annotation (B2-07, B4-04).
@@ -1315,9 +1315,15 @@ editable: boolean, multiSelect: boolean,
  */
 maxLen: number | null, 
 /**
- * The field has scripts (to calculate, format, check or react to keys), which are never run.
+ * The field has scripts (to calculate, format, check or react to keys, or a button's). They
+ * only run once the user agreed (`get_form_scripts`, ADR 0021), a button's never.
  */
-hasScript: boolean, };
+hasScript: boolean, 
+/**
+ * What the field shows for `value` when a format script said something else since the
+ * document was opened (`40.00` for `40`; #238).
+ */
+shown?: string | null, };
 
 /**
  * Current properties of one editable form field widget on a page (B7-05, #687, ADR 0030).
@@ -2366,6 +2372,89 @@ export type ExportFormDataArgs = { doc: DocumentId, };
 export type FormDataExportOutcome = { "kind": "empty" } | { "kind": "cancelled" } | { "kind": "written", count: number, truncated: boolean, };
 
 /**
+ * Whether the scripts of a document's form can be run (ADR 0021).
+ */
+export type FormScriptsState = "none" | "off" | "tooLarge" | "notAllowed" | "on";
+
+/**
+ * What `get_form_scripts` says of a document. Only the keystroke, format, validate and calculate
+ * scripts of form fields count; no other script of a document is ever offered to the user.
+ */
+export type FormScripts = { state: FormScriptsState, 
+/**
+ * The fields with such a script of their own (or of a field above them): `FormField.id`, on
+ * any page. Empty when `state` is `tooLarge`.
+ */
+fields: Array<FieldId>, 
+/**
+ * Some field is calculated from others: filling in a field that has no script of its own may
+ * change it.
+ */
+calculates: boolean, };
+
+/**
+ * Arguments of `enable_form_scripts`. Call it only when the user has agreed.
+ */
+export type EnableFormScriptsArgs = { doc: DocumentId, };
+
+/**
+ * Something the user did in a form field, for its scripts to act on.
+ */
+export type FieldEvent = { "kind": "keystroke", value: string, change: string, selStart: number, selEnd: number, } | { "kind": "commit", value: string, };
+
+/**
+ * Arguments of `run_field_event`.
+ */
+export type FieldEventArgs = { doc: DocumentId, page: number, field: FieldId, event: FieldEvent, };
+
+/**
+ * What the keystroke script made of a keystroke it accepted: put `change` in place of the
+ * characters from `sel_start` up to `sel_end` of `value`.
+ */
+export type KeystrokeResult = { value: string, change: string, selStart: number, selEnd: number, };
+
+/**
+ * The value a field got: what the user typed, or what a script gave it.
+ */
+export type ChangedField = { page: number, field: FieldId, 
+/**
+ * As `FormField.value`.
+ */
+value: string, 
+/**
+ * What the field shows for it, when its format script says something else (`40.00` for `40`).
+ */
+shown: string | null, };
+
+/**
+ * What a script asked the app to do outside the form. Nothing was done: only that it was asked
+ * is reported, never its words or addresses.
+ */
+export type BlockedScriptAction = "alert" | "print" | "launchUrl" | "mailDocument" | "submitForm" | "menuCommand";
+
+/**
+ * Why the scripts were stopped, and the document's worker with them.
+ */
+export type FormScriptsStop = "timeout" | "workerFailed";
+
+/**
+ * What came of `enable_form_scripts` and `run_field_event`.
+ */
+export type FormScriptOutcome = { "kind": "done", 
+/**
+ * `false`: a script refused the keystroke or the value; nothing was changed.
+ */
+accepted: boolean, 
+/**
+ * For an accepted `keystroke` event.
+ */
+keystroke: KeystrokeResult | null, 
+/**
+ * Includes the field the user filled in, if its value is new.
+ */
+changedFields: Array<ChangedField>, blockedActions: Array<BlockedScriptAction>, } | { "kind": "stopped", reason: FormScriptsStop, } | { "kind": "tooManyChanges", blockedActions: Array<BlockedScriptAction>, } | { "kind": "notEnabled" };
+
+/**
  * An opaque id of a prepared XFDF annotation import kept by the main process (B5-10, #447, ADR 0033).
  */
 export type AnnotationImportId = number;
@@ -3084,6 +3173,9 @@ export const LIMITS = {
   maxXfdfDepth: 32,
   maxXfdfImportBytes: 3145728,
   maxFormDataFields: 10000,
+  maxFormScriptBytes: 1048576,
+  maxChangedFields: 1000,
+  formScriptTimeoutMillis: 2000,
   protocolVersion: 0,
 } as const;
 

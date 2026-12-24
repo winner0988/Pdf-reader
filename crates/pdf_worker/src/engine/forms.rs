@@ -1614,6 +1614,7 @@ fn read_field(widget: &PdfWidget) -> Result<Option<FormField>, EngineError> {
         multi_select,
         max_len,
         has_script: has_script(&object)?,
+        shown: None,
     }))
 }
 
