@@ -88,6 +88,8 @@ fn main() {
         "check_signing",
         "choose_signing_file",
         "list_signing_certificates",
+        "has_last_signing_certificate",
+        "forget_signing_certificate",
         "sign_document",
         "get_ocr_languages",
         "get_fonts",
