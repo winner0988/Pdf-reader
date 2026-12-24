@@ -366,6 +366,20 @@ export const strings: Strings = {
   },
   forms: {
     scriptNotRun: "This field contains scripts (auto-calculation, formatting, or validation) which will not be executed.",
+    scripts: {
+      title: "Run this form's scripts?",
+      question:
+        "This form has scripts that calculate automatically. Run them in the sandbox? They can only read and write the fields of this form.",
+      run: "Run",
+      decline: "Don't run",
+      bannerLabel: "Form scripts notice",
+      dismiss: "Dismiss form scripts notice",
+      notices: {
+        tooLarge: "This form's scripts are over 1 MB in total and will not run. You can still fill in the fields.",
+        timedOut: "The form's scripts took too long and were stopped",
+        failed: "The form's scripts could not be run. You can still fill in the fields.",
+      },
+    },
     passwordNotSaved: "Values entered in password fields are not saved to the file.",
     notAllowed: "The document author does not permit filling out forms",
     readOnly: "This field is read-only",
@@ -1868,10 +1882,24 @@ export const strings: Strings = {
     label: "Blocked content alert",
     summary: (total: number, kinds: string[], more: boolean) =>
       `Blocked ${total === 1 ? "1 item" : `${total} items`} in this document: ${kinds.join(", ")}${more ? ", etc." : ""}. These items will not execute.`,
+    summaryScriptsRunning: (total: number, kinds: string[], more: boolean) =>
+      `Blocked ${total === 1 ? "1 item" : `${total} items`} in this document: ${kinds.join(", ")}${more ? ", etc." : ""}. Apart from the form scripts you allowed to run in the sandbox, these items will not execute.`,
+    formScriptsNotRun: "This form has scripts that calculate automatically; they have not been run.",
+    formActionsBlocked: (actions: string[]) => `Blocked what the form's scripts tried to do: ${actions.join(", ")}.`,
+    formActions: {
+      alert: "show a message",
+      print: "print",
+      launchUrl: "open a web address",
+      mailDoc: "send the document by email",
+      submitForm: "submit the form",
+      menuItem: "run a menu command",
+    },
     details: "Details",
     dismiss: "Dismiss alert",
     detailsTitle: "Blocked Content",
     detailsNote: "These items will never execute in this program; there is no \"Allow\" option.",
+    detailsNoteFormScripts:
+      "Scripts of form fields run in the sandbox only after you agree, and can only read and write the fields of this form. The other items will never execute in this program; there is no \"Allow\" option.",
     detailsCount: (count: number) => (count === 1 ? "1 item" : `${count.toLocaleString("en-US")} items`),
     detailsClose: "Close blocked content details",
     scanIncomplete: "Document too large; scan incomplete; unlisted items may exist.",

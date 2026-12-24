@@ -366,6 +366,20 @@ export const strings = {
   /** Filling in forms (B2-09). */
   forms: {
     scriptNotRun: "這個欄位有腳本（自動計算、格式化或檢查），本程式不會執行它。",
+    /** Asking before a form's scripts run, and why they are off (#908, ADR 0021). */
+    scripts: {
+      title: "要執行表單的腳本嗎？",
+      question: "這份表單有自動計算的腳本。要在沙盒中執行嗎？它只能讀寫這份表單的欄位。",
+      run: "執行",
+      decline: "不要",
+      bannerLabel: "表單腳本提示",
+      dismiss: "關閉表單腳本提示",
+      notices: {
+        tooLarge: "這份表單的腳本合計超過 1 MB，不會執行；欄位仍可填寫。",
+        timedOut: "表單的腳本執行太久，已停止",
+        failed: "無法執行表單的腳本；欄位仍可填寫。",
+      },
+    },
     passwordNotSaved: "密碼欄位的值不會存進檔案。",
     notAllowed: "文件作者不允許填寫表單",
     readOnly: "這個欄位是唯讀的",
@@ -1876,10 +1890,26 @@ export const strings = {
     label: "已封鎖內容警示",
     summary: (total: number, kinds: string[], more: boolean) =>
       `已封鎖此文件中的 ${total} 項內容：${kinds.join("、")}${more ? "等" : ""}。這些內容不會執行。`,
+    /** As `summary`, once the user let the form's scripts run (#908). */
+    summaryScriptsRunning: (total: number, kinds: string[], more: boolean) =>
+      `已封鎖此文件中的 ${total} 項內容：${kinds.join("、")}${more ? "等" : ""}。除了你同意在沙盒中執行的表單腳本，這些內容不會執行。`,
+    formScriptsNotRun: "這份表單有自動計算的腳本，還沒有執行。",
+    formActionsBlocked: (actions: string[]) => `表單的腳本想要${actions.join("、")}，已封鎖。`,
+    /** What a form's script tried to do, after 「想要」. */
+    formActions: {
+      alert: "顯示訊息",
+      print: "列印",
+      launchUrl: "開啟網址",
+      mailDoc: "寄出文件",
+      submitForm: "傳送表單",
+      menuItem: "執行選單指令",
+    },
     details: "詳細資訊",
     dismiss: "關閉警示",
     detailsTitle: "已封鎖的內容",
     detailsNote: "這些內容在本程式中永遠不會執行，也沒有「允許」選項。",
+    detailsNoteFormScripts:
+      "表單欄位的腳本只有在你同意後才會在沙盒中執行，而且只能讀寫這份表單的欄位。其他內容在本程式中永遠不會執行，也沒有「允許」選項。",
     detailsCount: (count: number) => `${count.toLocaleString("en-US")} 項`,
     detailsClose: "關閉已封鎖的內容",
     scanIncomplete: "文件太大，掃描未完成；可能還有未列出的項目。",

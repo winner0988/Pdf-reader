@@ -2,7 +2,12 @@ import { ShieldAlert, X } from "lucide-react";
 import type { Ref } from "react";
 
 import { Button } from "@/components/ui/button";
-import { bannerSummary } from "@/features/security-banner/summary";
+import {
+  bannerSummary,
+  formScriptsSummary,
+  scriptsRunning,
+  type BannerFormScripts,
+} from "@/features/security-banner/summary";
 import { strings } from "@/i18n";
 import type { SecurityFinding } from "@/ipc/generated/contract";
 
@@ -11,6 +16,8 @@ const t = strings.banner;
 type SecurityBannerProps = {
   findings: SecurityFinding[];
   scanComplete: boolean;
+  /** The form's scripts (#908): whether they wait for the user, run, or tried something else. */
+  formScripts?: BannerFormScripts;
   detailsOpen: boolean;
   /** The details panel's id: every tab has its own (MVP-14). */
   detailsId: string;
@@ -22,17 +29,21 @@ type SecurityBannerProps = {
 
 /**
  * Shown when a document contains blocked content (or could not be scanned completely). There is
- * deliberately no way to allow or run anything (ADR 0001, 0002).
+ * deliberately no way to allow or run anything here (ADR 0001, 0002); a form's scripts are asked
+ * about when the user fills in a field that has some (ADR 0021).
  */
 export function SecurityBanner({
   findings,
   scanComplete,
+  formScripts,
   detailsOpen,
   detailsId,
   onToggleDetails,
   onDismiss,
   detailsButtonRef,
 }: SecurityBannerProps) {
+  const summary = bannerSummary(findings, scanComplete, scriptsRunning(formScripts));
+  const scripts = formScriptsSummary(formScripts);
   return (
     <div
       role="region"
@@ -41,7 +52,17 @@ export function SecurityBanner({
       className="flex shrink-0 items-center gap-2 border-b border-amber-300 bg-amber-50 px-3 py-1.5 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
     >
       <ShieldAlert className="size-4 shrink-0" aria-hidden />
-      <p className="min-w-0 flex-1">{bannerSummary(findings, scanComplete)}</p>
+      <div className="min-w-0 flex-1">
+        {summary !== "" && <p>{summary}</p>}
+        {/* Says what a script tried while the user fills in the form, so it is announced. */}
+        {formScripts && (
+          <div role="status">
+            {scripts.map((sentence) => (
+              <p key={sentence}>{sentence}</p>
+            ))}
+          </div>
+        )}
+      </div>
       <Button
         ref={detailsButtonRef}
         variant="outline"

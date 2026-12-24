@@ -14,6 +14,8 @@ type SecurityDetailsProps = {
   id: string;
   findings: SecurityFinding[];
   scanComplete: boolean;
+  /** The form has scripts that run if the user agrees (#908, ADR 0021). */
+  hasFormScripts?: boolean;
   /** Web addresses of remote references (B3-08, ADR 0022), as the PDF has them. */
   addresses?: readonly string[];
   /** Asks to open the address at `index` in the browser; the confirmation comes first. */
@@ -36,6 +38,7 @@ export function SecurityDetails({
   id,
   findings,
   scanComplete,
+  hasFormScripts = false,
   addresses = [],
   onOpenAddress,
   hiddenLayerCount = 0,
@@ -73,7 +76,9 @@ export function SecurityDetails({
         </Button>
       </div>
       <div className="min-h-0 flex-1 overflow-auto px-4 py-3">
-        <p className="text-sm text-muted-foreground">{t.detailsNote}</p>
+        <p className="text-sm text-muted-foreground">
+          {hasFormScripts ? t.detailsNoteFormScripts : t.detailsNote}
+        </p>
         <ul className="mt-2 divide-y">
           {orderedFindings(findings).map((finding) => {
             const text = strings.findings[finding.kind];
