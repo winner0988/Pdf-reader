@@ -687,7 +687,7 @@ arrow: boolean, };
  * A change to an open document (ADR 0013), applied in its worker. Pages are 0-based and are
  * those of the document as it is before the edit.
  */
-export type Edit = { "kind": "rotatePages", pages: Array<number>, by: Rotation, } | { "kind": "deletePages", pages: Array<number>, } | { "kind": "movePages", pages: Array<number>, before: number, } | { "kind": "insertBlankPage", at: number, like: number, } | { "kind": "insertPages", at: number, source: SourceId, } | { "kind": "addHighlight", markKind: TextMarkKind, marks: Array<HighlightMark>, color: HighlightColor, } | { "kind": "addNote", page: number, at: Point, text: string, } | { "kind": "addReply", page: number, inReplyTo: AnnotationId, text: string, } | { "kind": "deleteAnnotation", page: number, annotation: AnnotationId, } | { "kind": "setHighlightColor", page: number, annotation: AnnotationId, color: HighlightColor, } | { "kind": "setNoteText", page: number, annotation: AnnotationId, text: string, } | { "kind": "addInk", page: number, strokes: Array<Array<Point>>, color: InkColor, width: InkWidth, } | { "kind": "addStamp", page: number, rect: Rect, stamp: StampName, } | { "kind": "addSymbol", page: number, rect: Rect, symbol: SymbolKind, color: InkColor, } | { "kind": "addImageStamp", page: number, rect: Rect, image: StampImageId, } | { "kind": "addTextBox", page: number, rect: Rect, model: TextBoxModelId, style: TextBoxStyle, callout?: CalloutLine, } | { "kind": "setTextBox", page: number, annotation: AnnotationId, model: TextBoxModelId | null, style: TextBoxStyle, rect?: Rect, } | { "kind": "setTextBoxCallout", page: number, annotation: AnnotationId, callout: CalloutLine | null, } | { "kind": "setAnnotationRect", page: number, annotation: AnnotationId, rect: Rect, } | { "kind": "setPictureAngle", page: number, annotation: AnnotationId, degrees: number, } | { "kind": "addShape", page: number, shape: Shape, color: InkColor, width: InkWidth, } | { "kind": "setLineEnds", page: number, annotation: AnnotationId, from: Point, to: Point, } | { "kind": "setShapeStyle", page: number, annotation: AnnotationId, color: InkColor, width: InkWidth, } | { "kind": "setShapeVertices", page: number, annotation: AnnotationId, vertices: Array<Point>, } | { "kind": "setShapeCloudy", page: number, annotation: AnnotationId, cloudy: boolean, } | { "kind": "setFieldValue", page: number, field: FieldId, value: string, } | { "kind": "flattenForm" } | { "kind": "resetForm" } | { "kind": "addRedaction", page: number, rect: Rect, } | { "kind": "addRedactionGroup", page: number, rects: Array<Rect>, } | { "kind": "applyRedactions" } | { "kind": "addBookmark", parent: BookmarkId | null, index: number, title: string, page: number, } | { "kind": "renameBookmark", id: BookmarkId, title: string, } | { "kind": "deleteBookmark", id: BookmarkId, } | { "kind": "moveBookmark", id: BookmarkId, parent: BookmarkId | null, index: number, } | { "kind": "cropPages", pages: Array<number>, margins: CropMargins, } | { "kind": "addWatermark", pages: Array<number>, watermark: Watermark, image: StampImageId | null, } | { "kind": "replacePages", first: number, count: number, source: SourceId, from: number, to: number, } | { "kind": "addLink", page: number, rect: Rect, target: NewLinkTarget, } | { "kind": "setLinkTarget", link: LinkId, target: NewLinkTarget, } | { "kind": "deleteLink", link: LinkId, } | { "kind": "correctRecognisedText", page: number, word: number, expected: string, text: string, } | { "kind": "editTextLine", page: number, line: number, expected: string, text: string, model: TextBoxModelId | null, } | { "kind": "importAnnotations", import: AnnotationImportId, } | { "kind": "addField", page: number, fieldKind: NewFieldKind, rect: Rect, properties: NewFieldProperties, } | { "kind": "updateField", field: FieldId, properties: FieldPropertiesPatch, } | { "kind": "moveField", field: FieldId, rect: Rect, } | { "kind": "deleteField", field: FieldId, } | { "kind": "setTabOrder", page: number, fields: Array<FieldId>, };
+export type Edit = { "kind": "rotatePages", pages: Array<number>, by: Rotation, } | { "kind": "deletePages", pages: Array<number>, } | { "kind": "movePages", pages: Array<number>, before: number, } | { "kind": "insertBlankPage", at: number, like: number, } | { "kind": "insertPages", at: number, source: SourceId, } | { "kind": "addHighlight", markKind: TextMarkKind, marks: Array<HighlightMark>, color: HighlightColor, } | { "kind": "addNote", page: number, at: Point, text: string, } | { "kind": "addReply", page: number, inReplyTo: AnnotationId, text: string, } | { "kind": "deleteAnnotation", page: number, annotation: AnnotationId, } | { "kind": "setHighlightColor", page: number, annotation: AnnotationId, color: HighlightColor, } | { "kind": "setNoteText", page: number, annotation: AnnotationId, text: string, } | { "kind": "addInk", page: number, strokes: Array<Array<Point>>, color: InkColor, width: InkWidth, } | { "kind": "addStamp", page: number, rect: Rect, stamp: StampName, } | { "kind": "addSymbol", page: number, rect: Rect, symbol: SymbolKind, color: InkColor, } | { "kind": "addImageStamp", page: number, rect: Rect, image: StampImageId, } | { "kind": "addTextBox", page: number, rect: Rect, model: TextBoxModelId, style: TextBoxStyle, callout?: CalloutLine, } | { "kind": "setTextBox", page: number, annotation: AnnotationId, model: TextBoxModelId | null, style: TextBoxStyle, rect?: Rect, } | { "kind": "setTextBoxCallout", page: number, annotation: AnnotationId, callout: CalloutLine | null, } | { "kind": "setAnnotationRect", page: number, annotation: AnnotationId, rect: Rect, } | { "kind": "setPictureAngle", page: number, annotation: AnnotationId, degrees: number, } | { "kind": "addShape", page: number, shape: Shape, color: InkColor, width: InkWidth, } | { "kind": "setLineEnds", page: number, annotation: AnnotationId, from: Point, to: Point, } | { "kind": "setShapeStyle", page: number, annotation: AnnotationId, color: InkColor, width: InkWidth, } | { "kind": "setShapeVertices", page: number, annotation: AnnotationId, vertices: Array<Point>, } | { "kind": "setShapeCloudy", page: number, annotation: AnnotationId, cloudy: boolean, } | { "kind": "setFieldValue", page: number, field: FieldId, value: string, } | { "kind": "flattenForm" } | { "kind": "resetForm" } | { "kind": "addRedaction", page: number, rect: Rect, } | { "kind": "addRedactionGroup", page: number, rects: Array<Rect>, } | { "kind": "applyRedactions" } | { "kind": "addBookmark", parent: BookmarkId | null, index: number, title: string, page: number, } | { "kind": "renameBookmark", id: BookmarkId, title: string, } | { "kind": "deleteBookmark", id: BookmarkId, } | { "kind": "moveBookmark", id: BookmarkId, parent: BookmarkId | null, index: number, } | { "kind": "cropPages", pages: Array<number>, margins: CropMargins, } | { "kind": "addWatermark", pages: Array<number>, watermark: Watermark, image: StampImageId | null, } | { "kind": "replacePages", first: number, count: number, source: SourceId, from: number, to: number, } | { "kind": "addLink", page: number, rect: Rect, target: NewLinkTarget, } | { "kind": "setLinkTarget", link: LinkId, target: NewLinkTarget, } | { "kind": "deleteLink", link: LinkId, } | { "kind": "correctRecognisedText", page: number, word: number, expected: string, text: string, } | { "kind": "editTextLine", page: number, line: number, expected: string, text: string, model: TextBoxModelId | null, } | { "kind": "importAnnotations", import: AnnotationImportId, } | { "kind": "importFormData", import: FormDataImportId, } | { "kind": "addField", page: number, fieldKind: NewFieldKind, rect: Rect, properties: NewFieldProperties, } | { "kind": "updateField", field: FieldId, properties: FieldPropertiesPatch, } | { "kind": "moveField", field: FieldId, rect: Rect, } | { "kind": "deleteField", field: FieldId, } | { "kind": "setTabOrder", page: number, fields: Array<FieldId>, };
 
 /**
  * The kind of text markup annotation (B2-07, B4-04).
@@ -2364,6 +2364,83 @@ export type ExportFormDataArgs = { doc: DocumentId, };
  * What came of exporting form field values (B9-05, #905, ADR 0042).
  */
 export type FormDataExportOutcome = { "kind": "empty" } | { "kind": "cancelled" } | { "kind": "written", count: number, truncated: boolean, };
+
+/**
+ * An opaque id of a prepared form data import kept by the main process (B9-05, #905, ADR 0042).
+ */
+export type FormDataImportId = number;
+
+/**
+ * Arguments for choosing and parsing a form data file to import into `doc` (B9-05, #905,
+ * ADR 0042).
+ */
+export type ImportFormDataArgs = { doc: DocumentId, };
+
+/**
+ * Fields of a form data file that are not filled in, counted by reason (B9-05, #905, ADR 0042).
+ */
+export type FormDataSkipCounts = { 
+/**
+ * The document has no field with this full name.
+ */
+unknownField: number, 
+/**
+ * The field is hidden.
+ */
+hidden: number, 
+/**
+ * The field is read-only, or the app cannot change it (a list that allows several choices).
+ */
+readOnly: number, 
+/**
+ * The field is a push button.
+ */
+button: number, 
+/**
+ * The field is a signature field.
+ */
+signature: number, 
+/**
+ * The field is a password field: its value is never written to a file (#864).
+ */
+password: number, 
+/**
+ * The field cannot have this value: too long, several lines in one, not one of the options,
+ * not a state of the check box.
+ */
+invalidValue: number, };
+
+/**
+ * Why a form data file was rejected as a whole before importing (B9-05, #905, ADR 0042).
+ */
+export type FormDataRefusalReason = "unreadable" | "notRegularFile" | "tooLargeFile" | "unknownFormat" | "unsupportedEncoding" | "docTypeForbidden" | "entityForbidden" | "depthExceeded" | "malformed" | "notFormData" | "streamForbidden" | "encrypted" | "brokenReference" | "notOneRow" | "unevenRows" | "duplicateField" | "tooManyFields" | "valueTooLong" | "tooMuchData";
+
+/**
+ * Result of `pick_form_data_import`: the main process picks and reads the file, and the
+ * document's worker parses it, without showing any path, raw content or value to the frontend
+ * (B9-05, #905, ADR 0042).
+ */
+export type FormDataImportOutcome = { "kind": "cancelled" } | { "kind": "ready", import: FormDataImportId, 
+/**
+ * Fields that will be filled in.
+ */
+count: number, skipped: FormDataSkipCounts, 
+/**
+ * Scripts, actions, annotations and other parts of an FDF file that were not read.
+ */
+ignored: number, 
+/**
+ * Cleaned base name of the PDF the file says it belongs to, if any (never a path).
+ */
+sourceName: string | null, 
+/**
+ * Current document's display name (never a path).
+ */
+documentName: string, 
+/**
+ * Whether `source_name` is present and differs from `document_name` (case-insensitive).
+ */
+nameMismatch: boolean, } | { "kind": "empty", skipped: FormDataSkipCounts, ignored: number, } | { "kind": "refused", reason: FormDataRefusalReason, };
 
 /**
  * An opaque id of a prepared XFDF annotation import kept by the main process (B5-10, #447, ADR 0033).

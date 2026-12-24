@@ -37,6 +37,10 @@ import {
   nextRadioButtonRect,
 } from "@/features/forms/formEditModel";
 import type { FormEditSession } from "@/features/forms/PageEditableFields";
+import {
+  ImportFormDataDialog,
+  type VisibleFormDataImportOutcome,
+} from "@/features/forms/ImportFormDataDialog";
 import { ResetFormDialog } from "@/features/forms/ResetFormDialog";
 import { createFormSource, type FormsApi } from "@/features/forms/source";
 import { BlockedLinkDialog, LinkConfirmDialog } from "@/features/links/LinkDialogs";
@@ -1013,6 +1017,22 @@ export function ReaderShell({
     } catch {
       showHint(strings.importXfdf.failed);
     }
+  };
+  const [importFormDataOutcome, setImportFormDataOutcome] =
+    useState<VisibleFormDataImportOutcome | null>(null);
+  const importFormData = () => {
+    const fallbackDoc = document_?.doc;
+    if (!exportApi?.pickFormDataImport || fallbackDoc === undefined) return;
+    // A value still being typed goes in first: an edit after the file is read makes it stale.
+    edits.whenSettled(async () => {
+      const currentDoc = latestDocument()?.doc ?? fallbackDoc;
+      try {
+        const outcome = await exportApi.pickFormDataImport!({ doc: currentDoc });
+        if (outcome.kind !== "cancelled") setImportFormDataOutcome(outcome);
+      } catch {
+        showHint(strings.importFormData.failed);
+      }
+    });
   };
   /** Pages chosen in the thumbnails to be saved as a file of their own (B2-06). */
   const [exportPreset, setExportPreset] = useState<number[] | null>(null);
@@ -2836,6 +2856,22 @@ export function ReaderShell({
             : noExportableFieldsDoc === doc
               ? strings.forms.exportNoFields
               : undefined,
+    onImportFormData:
+      exportApi?.pickFormDataImport &&
+      editingApi !== undefined &&
+      doc !== undefined &&
+      document_?.hasForm &&
+      permissions.fillForms
+        ? importFormData
+        : undefined,
+    importFormDataBlocked:
+      doc === undefined || exportApi?.pickFormDataImport === undefined
+        ? undefined
+        : !document_?.hasForm
+          ? strings.forms.resetNoForm
+          : !permissions.fillForms
+            ? strings.permissions.notAllowed
+            : undefined,
     sensitive:
       sensitiveApi && doc !== undefined
         ? { marked: document_?.sensitive === true, onClick: () => setDialog("sensitive") }
@@ -3869,6 +3905,19 @@ export function ReaderShell({
           onConfirm={(importId) =>
             editingApi.applyEdit(latestDocument()?.doc ?? doc, {
               kind: "importAnnotations",
+              import: importId,
+            })
+          }
+          onFinished={showDoneHint}
+        />
+      )}
+      {editingApi !== undefined && doc !== undefined && (
+        <ImportFormDataDialog
+          outcome={importFormDataOutcome}
+          onClose={() => setImportFormDataOutcome(null)}
+          onConfirm={(importId) =>
+            editingApi.applyEdit(latestDocument()?.doc ?? doc, {
+              kind: "importFormData",
               import: importId,
             })
           }

@@ -125,3 +125,24 @@ path = "fuzz_targets/xfdf_import.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "form_data_fdf"
+path = "fuzz_targets/form_data_fdf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "form_data_xml"
+path = "fuzz_targets/form_data_xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "form_data_csv"
+path = "fuzz_targets/form_data_csv.rs"
+test = false
+doc = false
+bench = false
