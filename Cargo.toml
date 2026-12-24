@@ -31,17 +31,20 @@ codegen-units = 1
 lto = true
 strip = true
 
-# mupdf and mupdf-sys are patched to our fork branch v0.8.0-mupdf-1.28, which upgrades
-# MuPDF to 1.28.7 (#799), compiles out the Markdown reader (FZ_ENABLE_MD=0, #572), and applies
-# upstream Tesseract model-loading bounds checks (#563, #577) and recognition fixes (#580),
-# and upstream FreeType 2.15.0 fixes (#626). It also adds safe wrappers of MuPDF's content
-# filter (pdf_filter_page_contents with a sanitize filter that asks a callback about each glyph,
-# PdfPage::filter_text, #748), for editing text already on a page without deleting the links and
-# annotations over it as pdf_redact_page does, and safe wrappers of the layer configuration UI
-# (pdf_count_layer_config_ui, pdf_layer_config_ui_info and pdf_toggle_layer_config_ui, #442) and
-# of pdf_set_annot_hidden_for_editing (#445, ADR 0035). A patch of MuPDF's content filter and
-# redaction lets a redaction also remove /ActualText, /Alt and /E from the inline property lists
-# of BDC and DP (PdfRedactOptions::remove_marked_content_alt_text), and
+# mupdf and mupdf-sys are patched to our fork branch pdf-reader-238-form-scripts (branched from
+# v0.8.0-mupdf-1.28 at 3add151), which upgrades MuPDF to 1.28.7 (#799), compiles out the Markdown
+# reader (FZ_ENABLE_MD=0, #572), and applies upstream Tesseract model-loading bounds checks
+# (#563, #577) and recognition fixes (#580), and upstream FreeType 2.15.0 fixes (#626). It also
+# adds safe wrappers of MuPDF's content filter (pdf_filter_page_contents with a sanitize filter
+# that asks a callback about each glyph, PdfPage::filter_text, #748), for editing text already on
+# a page without deleting the links and annotations over it as pdf_redact_page does, safe wrappers
+# of the layer configuration UI (pdf_count_layer_config_ui, pdf_layer_config_ui_info and
+# pdf_toggle_layer_config_ui, #442) and of pdf_set_annot_hidden_for_editing (#445, ADR 0035), and
+# safe wrappers of form field JS events and document events (pdf_field_event_keystroke,
+# pdf_field_event_format, pdf_field_event_validate, pdf_field_event_calculate, and
+# pdf_set_doc_event_callback, #907, ADR 0021). A patch of MuPDF's content filter and redaction
+# lets a redaction also remove /ActualText, /Alt and /E from the inline property lists of BDC and
+# DP (PdfRedactOptions::remove_marked_content_alt_text), and
 # PdfPage::inline_marked_content_alt_text reads them without changing anything (#803, ADR 0038).
 # Font::name no longer panics on a name that is not UTF-8 (Big5 or GBK /BaseFont, or cut at 31
 # bytes inside a character): it replaces such bytes, and Font::name_bytes gives the bytes (#858).
@@ -51,5 +54,5 @@ strip = true
 # of mupdf and mupdf-sys bundle a MuPDF that includes Tesseract 5.5.4 and
 # FreeType 2.15.0 or later.
 [patch.crates-io]
-mupdf = { git = "https://github.com/winner0988/mupdf-rs", rev = "3add151ab69942749e794e46358a02f8d34a2f45" }
-mupdf-sys = { git = "https://github.com/winner0988/mupdf-rs", rev = "3add151ab69942749e794e46358a02f8d34a2f45" }
+mupdf = { git = "https://github.com/winner0988/mupdf-rs", rev = "612fe5514e0627e209a3687dec0d3bacece39064" }
+mupdf-sys = { git = "https://github.com/winner0988/mupdf-rs", rev = "612fe5514e0627e209a3687dec0d3bacece39064" }
