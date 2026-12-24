@@ -360,13 +360,21 @@ fn twips(points: f32) -> i64 {
 }
 
 /// The properties of the section a page is, in the size the page has.
-fn section(width: f32, height: f32, hdr_rid: Option<&str>, ftr_rid: Option<&str>) -> String {
+fn section(
+    width: f32,
+    height: f32,
+    hdr_rid: Option<&str>,
+    ftr_rid: Option<&str>,
+    pg_num_start: Option<u32>,
+) -> String {
     let (w, h, m) = (twips(width), twips(height), twips(margin(width, height)));
     let orientation = if width > height {
         " w:orient=\"landscape\""
     } else {
         ""
     };
+    // OOXML CT_SectPr child order (matching `layout::render_sect_pr`):
+    // headerReference, footerReference, pgSz, pgMar, pgNumType.
     let mut out = String::from("<w:sectPr>");
     if let Some(rid) = hdr_rid {
         let _ = write!(
@@ -383,8 +391,12 @@ fn section(width: f32, height: f32, hdr_rid: Option<&str>, ftr_rid: Option<&str>
     let _ = write!(
         out,
         "<w:pgSz w:w=\"{w}\" w:h=\"{h}\"{orientation}/>\
-<w:pgMar w:top=\"{m}\" w:right=\"{m}\" w:bottom=\"{m}\" w:left=\"{m}\" w:header=\"{m}\" w:footer=\"{m}\" w:gutter=\"0\"/></w:sectPr>"
+<w:pgMar w:top=\"{m}\" w:right=\"{m}\" w:bottom=\"{m}\" w:left=\"{m}\" w:header=\"{m}\" w:footer=\"{m}\" w:gutter=\"0\"/>"
     );
+    if let Some(start) = pg_num_start {
+        let _ = write!(out, "<w:pgNumType w:start=\"{start}\"/>");
+    }
+    out.push_str("</w:sectPr>");
     out
 }
 
@@ -405,6 +417,7 @@ fn render_page_plain(
     image_rid_base: usize,
     hdr_rid: Option<&str>,
     ftr_rid: Option<&str>,
+    pg_num_start: Option<u32>,
     last_page: bool,
     body: &mut String,
 ) -> Result<(), EngineError> {
@@ -428,7 +441,7 @@ fn render_page_plain(
     }
     // The last paragraph of a page ends its section, so that the next page starts on a new
     // page and may be another size; the last page's section is the body's own.
-    let ends = (!last_page).then(|| section(width, height, hdr_rid, ftr_rid));
+    let ends = (!last_page).then(|| section(width, height, hdr_rid, ftr_rid, pg_num_start));
     match contents.pop() {
         Some(last) => {
             for content in &contents {
@@ -440,7 +453,7 @@ fn render_page_plain(
         None => body.push_str(&paragraph("", ends.as_deref())),
     }
     if last_page {
-        body.push_str(&section(width, height, hdr_rid, ftr_rid));
+        body.push_str(&section(width, height, hdr_rid, ftr_rid, pg_num_start));
     }
     Ok(())
 }
@@ -566,6 +579,7 @@ impl PdfDocument {
                 } else {
                     None
                 };
+                let plain_pg_start = keep_layout.then_some(dir.pg_num_start).flatten();
                 render_page_plain(
                     &page,
                     width,
@@ -574,6 +588,7 @@ impl PdfDocument {
                     hf_plan.image_rid_base,
                     plain_hdr,
                     plain_ftr,
+                    plain_pg_start,
                     last_page,
                     &mut body,
                 )?;
@@ -2682,5 +2697,321 @@ BT /F1 11 Tf 72 680 Td (Normal body page three.) Tj ET\n";
                 .any(|(n, _)| n.contains("header") || n.contains("footer"))
         );
         assert!(assert_readback_accounting(&dist_pdf, &[0, 1, 2], &dist_docx).is_empty());
+    }
+
+    #[test]
+    fn header_and_footer_page_numbers_with_mid_doc_restart_keep_longer_group() {
+        // Case A: header numbers every page "Page 1 of 6" .. "Page 6 of 6", while footer restarts
+        // at "1", "2", "3" from page 4 onward. Word has only one page counter, so keeping both
+        // would make the header show "Page 1 of 6" on page 4. The longer group (header) stays
+        // promoted and the footer numbers stay literal in the body.
+        let mut specs: Vec<(u32, u32, String)> = Vec::new();
+        for i in 0..6 {
+            let n = i + 1;
+            let mut content = format!(
+                "BT /F1 9 Tf 460 758 Td (Page {n} of 6) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Document body paragraph for page {n}.) Tj ET\n"
+            );
+            if i >= 3 {
+                let sub = i - 2;
+                let _ = writeln!(content, "BT /F1 9 Tf 298 42 Td ({sub}) Tj ET");
+            }
+            specs.push((612, 792, content));
+        }
+        let refs: Vec<(u32, u32, &str)> =
+            specs.iter().map(|(w, h, s)| (*w, *h, s.as_str())).collect();
+        let pdf = pdf_of(&refs);
+        let pages = [0, 1, 2, 3, 4, 5];
+        let docx = docx_with_layout(&pdf, &pages, true);
+        assert_package_invariants(&docx);
+
+        let fields = assert_readback_accounting(&pdf, &pages, &docx);
+        assert_eq!(
+            fields,
+            vec![
+                (0, "PAGE", 1),
+                (0, "NUMPAGES", 6),
+                (1, "PAGE", 2),
+                (1, "NUMPAGES", 6),
+                (2, "PAGE", 3),
+                (2, "NUMPAGES", 6),
+                (3, "PAGE", 4),
+                (3, "NUMPAGES", 6),
+                (4, "PAGE", 5),
+                (4, "NUMPAGES", 6),
+                (5, "PAGE", 6),
+                (5, "NUMPAGES", 6),
+            ]
+        );
+        let files = zip::read(&docx);
+        assert!(
+            files.iter().any(|(n, _)| n == "word/header1.xml"),
+            "longer header group should stay promoted"
+        );
+        assert!(
+            !files.iter().any(|(n, _)| n.contains("footer")),
+            "conflicting shorter footer group must not create a footer part"
+        );
+        let doc_xml = part(&docx, "word/document.xml");
+        assert!(
+            !doc_xml.contains("<w:pgNumType"),
+            "demoted footer must not leave w:pgNumType behind: {doc_xml}"
+        );
+
+        // Reverse coverage: footer covers all 6 pages ("Page 1 of 6" .. "Page 6 of 6") while
+        // header only covers pages 4..6 ("Page 1" .. "Page 3"). Footer covers more pages, so
+        // footer stays promoted and header stays in body.
+        let mut rev_specs: Vec<(u32, u32, String)> = Vec::new();
+        for i in 0..6 {
+            let n = i + 1;
+            let mut content = format!(
+                "BT /F1 11 Tf 72 680 Td (Reverse coverage body for page {n}.) Tj ET\n\
+BT /F1 9 Tf 460 42 Td (Page {n} of 6) Tj ET\n"
+            );
+            if i >= 3 {
+                let sub = i - 2;
+                let _ = writeln!(content, "BT /F1 9 Tf 488 758 Td (Page {sub}) Tj ET");
+            }
+            rev_specs.push((612, 792, content));
+        }
+        let rev_refs: Vec<(u32, u32, &str)> = rev_specs
+            .iter()
+            .map(|(w, h, s)| (*w, *h, s.as_str()))
+            .collect();
+        let rev_pdf = pdf_of(&rev_refs);
+        let rev_docx = docx_with_layout(&rev_pdf, &pages, true);
+        assert_package_invariants(&rev_docx);
+
+        let rev_files = zip::read(&rev_docx);
+        assert!(
+            !rev_files.iter().any(|(n, _)| n.contains("header")),
+            "conflicting shorter header group must not create a header part"
+        );
+        assert!(
+            rev_files.iter().any(|(n, _)| n == "word/footer1.xml"),
+            "longer footer group should stay promoted"
+        );
+        let rev_fields = assert_readback_accounting(&rev_pdf, &pages, &rev_docx);
+        assert_eq!(
+            rev_fields,
+            vec![
+                (0, "PAGE", 1),
+                (0, "NUMPAGES", 6),
+                (1, "PAGE", 2),
+                (1, "NUMPAGES", 6),
+                (2, "PAGE", 3),
+                (2, "NUMPAGES", 6),
+                (3, "PAGE", 4),
+                (3, "NUMPAGES", 6),
+                (4, "PAGE", 5),
+                (4, "NUMPAGES", 6),
+                (5, "PAGE", 6),
+                (5, "NUMPAGES", 6),
+            ]
+        );
+    }
+
+    #[test]
+    fn header_and_footer_page_numbers_with_different_offsets_keep_header_on_tie() {
+        // Case B: header has "Page 101".."Page 103" (needs w:start="101") and footer has
+        // "1".."3" (needs no w:start on its own). Both cover 3 pages, so the tie keeps the
+        // header and demotes the footer back to the body.
+        let pdf = pdf_of(&[
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 480 758 Td (Page 101) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (First offset body.) Tj ET\n\
+BT /F1 9 Tf 298 42 Td (1) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 480 758 Td (Page 102) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Second offset body.) Tj ET\n\
+BT /F1 9 Tf 298 42 Td (2) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 480 758 Td (Page 103) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Third offset body.) Tj ET\n\
+BT /F1 9 Tf 298 42 Td (3) Tj ET\n",
+            ),
+        ]);
+        let docx = docx_with_layout(&pdf, &[0, 1, 2], true);
+        assert_package_invariants(&docx);
+
+        let fields = assert_readback_accounting(&pdf, &[0, 1, 2], &docx);
+        assert_eq!(
+            fields,
+            vec![(0, "PAGE", 101), (1, "PAGE", 102), (2, "PAGE", 103)]
+        );
+        let files = zip::read(&docx);
+        assert!(files.iter().any(|(n, _)| n == "word/header1.xml"));
+        assert!(
+            !files.iter().any(|(n, _)| n.contains("footer")),
+            "conflicting footer on tie must stay in body"
+        );
+        let doc_xml = part(&docx, "word/document.xml");
+        assert!(
+            doc_xml.contains("<w:pgNumType w:start=\"101\"/>"),
+            "{doc_xml}"
+        );
+
+        // Symmetric tie: header has "Page 1".."Page 3" and footer has "Page 101".."Page 103".
+        // Header wins on tie, footer is demoted, and no w:pgNumType is emitted.
+        let sym_pdf = pdf_of(&[
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 480 758 Td (Page 1) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Symmetric first body.) Tj ET\n\
+BT /F1 9 Tf 480 42 Td (Page 101) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 480 758 Td (Page 2) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Symmetric second body.) Tj ET\n\
+BT /F1 9 Tf 480 42 Td (Page 102) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 480 758 Td (Page 3) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Symmetric third body.) Tj ET\n\
+BT /F1 9 Tf 480 42 Td (Page 103) Tj ET\n",
+            ),
+        ]);
+        let sym_docx = docx_with_layout(&sym_pdf, &[0, 1, 2], true);
+        assert_package_invariants(&sym_docx);
+        let sym_files = zip::read(&sym_docx);
+        assert!(sym_files.iter().any(|(n, _)| n == "word/header1.xml"));
+        assert!(!sym_files.iter().any(|(n, _)| n.contains("footer")));
+        let sym_doc = part(&sym_docx, "word/document.xml");
+        assert!(!sym_doc.contains("<w:pgNumType"), "{sym_doc}");
+        assert!(sym_doc.contains("Page 101"), "{sym_doc}");
+        let sym_fields = assert_readback_accounting(&sym_pdf, &[0, 1, 2], &sym_docx);
+        assert_eq!(
+            sym_fields,
+            vec![(0, "PAGE", 1), (1, "PAGE", 2), (2, "PAGE", 3)]
+        );
+    }
+
+    #[test]
+    fn plain_fallback_page_preserves_pg_num_start_for_following_pages() {
+        // Case C: page 0 exceeds MAX_TABLE_ROWS so layout::render_page returns None and falls
+        // back to render_page_plain, while original page numbers start at 5 ("Page 5".."Page 7").
+        // Page 0's plain section must still emit <w:pgNumType w:start="5"/> so pages 1 and 2
+        // display 6 and 7 instead of 2 and 3.
+        let rows = layout::MAX_TABLE_ROWS + 1;
+        let mut p0 = String::from("0.5 w 0 0 0 RG\n");
+        let y_top = 700;
+        let y_bot = y_top - (rows as i32) * 3;
+        for r in 0..=rows {
+            let y = y_top - (r as i32) * 3;
+            let _ = writeln!(p0, "72 {y} m 272 {y} l S");
+        }
+        for x in [72, 172, 272] {
+            let _ = writeln!(p0, "{x} {y_top} m {x} {y_bot} l S");
+        }
+        p0.push_str(
+            "BT /F1 8 Tf 80 690 Td (Tall table fallback cell) Tj ET\n\
+BT /F1 9 Tf 488 42 Td (Page 5) Tj ET\n",
+        );
+        let p1 = "BT /F1 11 Tf 72 680 Td (Second page normal body.) Tj ET\n\
+BT /F1 9 Tf 488 42 Td (Page 6) Tj ET\n";
+        let p2 = "BT /F1 11 Tf 72 680 Td (Third page normal body.) Tj ET\n\
+BT /F1 9 Tf 488 42 Td (Page 7) Tj ET\n";
+
+        let pdf = pdf_of(&[(612, 792, &p0), (612, 792, p1), (612, 792, p2)]);
+        let docx = docx_with_layout(&pdf, &[0, 1, 2], true);
+        assert_package_invariants(&docx);
+
+        let doc_xml = part(&docx, "word/document.xml");
+        // Confirm page 0 actually fell back to render_page_plain (no table, literal "Page 5" in
+        // body, and no footerReference on page 0's sectPr).
+        assert!(!doc_xml.contains("<w:tbl>"), "{doc_xml}");
+        assert!(doc_xml.contains("Page 5"), "{doc_xml}");
+        let first_sect = doc_xml
+            .split("<w:sectPr>")
+            .nth(1)
+            .and_then(|s| s.split("</w:sectPr>").next())
+            .expect("first sectPr");
+        assert!(
+            !first_sect.contains("<w:footerReference"),
+            "page 0 should have fallen back to render_page_plain without a footerReference: {first_sect}"
+        );
+        let fields = assert_readback_accounting(&pdf, &[0, 1, 2], &docx);
+        assert_eq!(fields, vec![(1, "PAGE", 6), (2, "PAGE", 7)]);
+        assert!(
+            first_sect.contains("<w:pgNumType w:start=\"5\"/>"),
+            "plain fallback page 0 must emit w:pgNumType w:start=\"5\": {first_sect}"
+        );
+        // Verify CT_SectPr child order: pgMar comes before pgNumType.
+        let pg_mar_pos = first_sect.find("<w:pgMar ").expect("pgMar");
+        let pg_num_pos = first_sect.find("<w:pgNumType ").expect("pgNumType");
+        assert!(pg_mar_pos < pg_num_pos, "{first_sect}");
+
+        // Text-only mode (keep_layout = false) must never emit w:pgNumType.
+        let plain_docx = docx_with_layout(&pdf, &[0, 1, 2], false);
+        assert!(!part(&plain_docx, "word/document.xml").contains("<w:pgNumType"));
+    }
+
+    #[test]
+    fn same_offset_alternating_page_number_groups_are_both_promoted() {
+        // Odd exported pages have right-aligned "Page 5", "Page 7"; even exported pages have
+        // left-aligned "Page 6", "Page 8". Both share the exact same offset (+5), so both groups
+        // must be promoted to PAGE fields.
+        let pdf = pdf_of(&[
+            (
+                612,
+                792,
+                "BT /F1 11 Tf 72 680 Td (Odd page one body.) Tj ET\n\
+BT /F1 9 Tf 488 42 Td (Page 5) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 11 Tf 72 680 Td (Even page two body.) Tj ET\n\
+BT /F1 9 Tf 72 42 Td (Page 6) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 11 Tf 72 680 Td (Odd page three body.) Tj ET\n\
+BT /F1 9 Tf 488 42 Td (Page 7) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 11 Tf 72 680 Td (Even page four body.) Tj ET\n\
+BT /F1 9 Tf 72 42 Td (Page 8) Tj ET\n",
+            ),
+        ]);
+        let docx = docx_with_layout(&pdf, &[0, 1, 2, 3], true);
+        assert_package_invariants(&docx);
+
+        let files = zip::read(&docx);
+        assert!(files.iter().any(|(n, _)| n == "word/footer1.xml"));
+        assert!(files.iter().any(|(n, _)| n == "word/footer2.xml"));
+        let doc_xml = part(&docx, "word/document.xml");
+        assert_eq!(
+            doc_xml.matches("<w:pgNumType w:start=\"5\"/>").count(),
+            1,
+            "{doc_xml}"
+        );
+        assert_eq!(doc_xml.matches("<w:pgNumType").count(), 1, "{doc_xml}");
+        let fields = assert_readback_accounting(&pdf, &[0, 1, 2, 3], &docx);
+        assert_eq!(
+            fields,
+            vec![
+                (0, "PAGE", 5),
+                (1, "PAGE", 6),
+                (2, "PAGE", 7),
+                (3, "PAGE", 8),
+            ]
+        );
     }
 }

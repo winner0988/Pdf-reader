@@ -840,14 +840,14 @@ fn count_visual_lines(segs: &[TextSeg], height_pt: f32, is_top: bool) -> usize {
     lines
 }
 
-/// Analyzes one zone (top or bottom) across all pages and returns per-page promoted segments plus
-/// any required `<w:pgNumType w:start="..."/>` directives.
+/// Analyzes one zone (top or bottom) across all pages and returns per-page candidate promoted
+/// segments (static text and page-number patterns). Page-number start values and cross-zone
+/// conflicts are resolved jointly across headers and footers in `analyze_headers_footers`.
 fn analyze_zone(
     summaries: &[PageZoneSummary],
     is_top: bool,
     src_doc_page_count: u32,
     next_group_id: &mut usize,
-    pg_num_starts: &mut [Option<u32>],
 ) -> Vec<Vec<PromotedEntry>> {
     let n = summaries.len();
     let mut promoted: Vec<Vec<PromotedEntry>> = vec![Vec::new(); n];
@@ -1035,19 +1035,6 @@ fn analyze_zone(
         });
         if !contiguous_ascending {
             continue;
-        }
-
-        // Check if `w:pgNumType w:start` is needed on `first_pos` and doesn't conflict with an
-        // existing directive on that page.
-        let needed_start = (first_num != (first_pos + 1) as u32).then_some(first_num);
-        if let Some(start_v) = needed_start
-            && let Some(existing) = pg_num_starts[first_pos]
-            && existing != start_v
-        {
-            continue;
-        }
-        if let Some(start_v) = needed_start {
-            pg_num_starts[first_pos] = Some(start_v);
         }
 
         // Only replace total with `NUMPAGES` when Word's `NUMPAGES` (= exported page count) equals
@@ -1345,6 +1332,158 @@ fn render_hf_part_xml(spec: &HfPartSpec) -> String {
     out
 }
 
+struct PageNumberGroup {
+    group_id: usize,
+    is_top: bool,
+    /// Sorted by exported page position ascending, with distinct positions.
+    hits: Vec<(usize, u32)>,
+}
+
+fn collect_page_number_groups(
+    top_promoted: &[Vec<PromotedEntry>],
+    bot_promoted: &[Vec<PromotedEntry>],
+) -> Vec<PageNumberGroup> {
+    let mut map: BTreeMap<usize, (bool, Vec<(usize, u32)>)> = BTreeMap::new();
+    for (pos, entries) in top_promoted.iter().enumerate() {
+        for e in entries {
+            if let PromotedSegKind::PageNumber { parsed, .. } = &e.kind {
+                map.entry(e.group_id)
+                    .or_insert_with(|| (true, Vec::new()))
+                    .1
+                    .push((pos, parsed.page_num));
+            }
+        }
+    }
+    for (pos, entries) in bot_promoted.iter().enumerate() {
+        for e in entries {
+            if let PromotedSegKind::PageNumber { parsed, .. } = &e.kind {
+                map.entry(e.group_id)
+                    .or_insert_with(|| (false, Vec::new()))
+                    .1
+                    .push((pos, parsed.page_num));
+            }
+        }
+    }
+    map.into_iter()
+        .map(|(group_id, (is_top, hits))| PageNumberGroup {
+            group_id,
+            is_top,
+            hits,
+        })
+        .collect()
+}
+
+/// Computes per-page `<w:pgNumType w:start="..."/>` directives for `groups` and simulates Word's
+/// single document page counter from page 0 to `page_count - 1` (incrementing by 1 each page and
+/// resetting whenever `w:start` is set). Returns `Some(pg_num_starts)` if and only if every
+/// promoted `PAGE` occurrence in `groups` evaluates to its exact original PDF page number.
+fn simulate_word_page_numbers(
+    page_count: usize,
+    groups: &[&PageNumberGroup],
+) -> Option<Vec<Option<u32>>> {
+    let mut first_page_target: Vec<Option<u32>> = vec![None; page_count];
+    let mut expected_by_page: Vec<Vec<u32>> = vec![Vec::new(); page_count];
+
+    for g in groups {
+        let Some(&(first_pos, first_num)) = g.hits.first() else {
+            continue;
+        };
+        if let Some(existing) = first_page_target[first_pos] {
+            if existing != first_num {
+                return None;
+            }
+        } else {
+            first_page_target[first_pos] = Some(first_num);
+        }
+        for &(pos, num) in &g.hits {
+            expected_by_page[pos].push(num);
+        }
+    }
+
+    let mut pg_num_starts: Vec<Option<u32>> = vec![None; page_count];
+    let mut counter: u32 = 0;
+    for pos in 0..page_count {
+        let natural = counter.saturating_add(1);
+        if let Some(target) = first_page_target[pos] {
+            if target != natural {
+                pg_num_starts[pos] = Some(target);
+                counter = target;
+            } else {
+                counter = natural;
+            }
+        } else {
+            counter = natural;
+        }
+
+        if expected_by_page[pos].iter().any(|&exp| exp != counter) {
+            return None;
+        }
+    }
+
+    Some(pg_num_starts)
+}
+
+/// Jointly resolves all promoted page-number groups across headers and footers against Word's
+/// single page counter. When two groups conflict, keeps the group covering more pages (breaking
+/// ties in favour of headers) and demotes the conflicting group back to the page body. Returns the
+/// verified per-page `pg_num_starts` and whether any group was demoted.
+fn resolve_page_number_conflicts(
+    page_count: usize,
+    top_promoted: &mut [Vec<PromotedEntry>],
+    bot_promoted: &mut [Vec<PromotedEntry>],
+) -> (Vec<Option<u32>>, bool) {
+    let mut groups = collect_page_number_groups(top_promoted, bot_promoted);
+    if groups.is_empty() {
+        return (vec![None; page_count], false);
+    }
+
+    let all_refs: Vec<&PageNumberGroup> = groups.iter().collect();
+    if let Some(starts) = simulate_word_page_numbers(page_count, &all_refs) {
+        return (starts, false);
+    }
+
+    groups.sort_by(|a, b| {
+        b.hits
+            .len()
+            .cmp(&a.hits.len())
+            .then_with(|| b.is_top.cmp(&a.is_top))
+            .then_with(|| {
+                a.hits
+                    .first()
+                    .map(|h| h.0)
+                    .cmp(&b.hits.first().map(|h| h.0))
+            })
+            .then_with(|| a.group_id.cmp(&b.group_id))
+    });
+
+    let mut accepted: Vec<&PageNumberGroup> = Vec::new();
+    let mut accepted_starts = vec![None; page_count];
+    let mut rejected_ids: BTreeSet<usize> = BTreeSet::new();
+
+    for g in &groups {
+        accepted.push(g);
+        if let Some(starts) = simulate_word_page_numbers(page_count, &accepted) {
+            accepted_starts = starts;
+        } else {
+            accepted.pop();
+            rejected_ids.insert(g.group_id);
+        }
+    }
+
+    if rejected_ids.is_empty() {
+        return (accepted_starts, false);
+    }
+
+    for pos in 0..page_count {
+        top_promoted[pos].retain(|e| !rejected_ids.contains(&e.group_id));
+        bot_promoted[pos].retain(|e| !rejected_ids.contains(&e.group_id));
+    }
+
+    let final_starts = simulate_word_page_numbers(page_count, &accepted)
+        .expect("accepted page-number groups must satisfy Word counter");
+    (final_starts, true)
+}
+
 /// Runs Pass 1 across `pages` (when `2 <= pages.len() <= MAX_HF_ANALYSIS_PAGES`) and produces a
 /// complete `HfPlan` of deduplicated `header*.xml` / `footer*.xml` parts and per-page stripping
 /// directives. Falls back cleanly to `HfPlan::empty` if limits are exceeded.
@@ -1371,62 +1510,55 @@ pub(super) fn analyze_headers_footers(
     }
 
     let mut next_group_id = 0usize;
-    let mut pg_num_starts: Vec<Option<u32>> = vec![None; pages.len()];
-    let mut top_promoted = analyze_zone(
-        &summaries,
-        true,
-        src_doc_page_count,
-        &mut next_group_id,
-        &mut pg_num_starts,
-    );
-    let mut bot_promoted = analyze_zone(
-        &summaries,
-        false,
-        src_doc_page_count,
-        &mut next_group_id,
-        &mut pg_num_starts,
-    );
+    let mut top_promoted = analyze_zone(&summaries, true, src_doc_page_count, &mut next_group_id);
+    let mut bot_promoted = analyze_zone(&summaries, false, src_doc_page_count, &mut next_group_id);
 
-    // Safety guard: never allow header/footer promotion to leave any page's body completely empty.
-    for pos in 0..pages.len() {
-        let s = &summaries[pos];
-        let rem_top = s.top_segs.len().saturating_sub(top_promoted[pos].len());
-        let rem_bot = s.bot_segs.len().saturating_sub(bot_promoted[pos].len());
-        if s.body_item_count + rem_top + rem_bot == 0
-            && (!top_promoted[pos].is_empty() || !bot_promoted[pos].is_empty())
-        {
-            top_promoted[pos].clear();
-            bot_promoted[pos].clear();
-            pg_num_starts[pos] = None;
-        }
-    }
+    // Jointly resolve page-number counter conflicts across headers and footers, enforce the
+    // non-empty body guard and >= 2 surviving pages rule, and loop until a verified fixed point
+    // is reached. Demoted groups are removed here before part building, stripping, and MAX_HF_PARTS
+    // accounting.
+    let pg_num_starts = loop {
+        let (starts, demoted_any) =
+            resolve_page_number_conflicts(pages.len(), &mut top_promoted, &mut bot_promoted);
+        let mut changed = demoted_any;
 
-    // Drop any group that ended up with fewer than 2 surviving pages after the empty-page guard.
-    let mut group_surviving: BTreeMap<usize, usize> = BTreeMap::new();
-    for pos in 0..pages.len() {
-        for e in top_promoted[pos].iter().chain(&bot_promoted[pos]) {
-            *group_surviving.entry(e.group_id).or_insert(0) += 1;
-        }
-    }
-    for pos in 0..pages.len() {
-        top_promoted[pos].retain(|e| group_surviving.get(&e.group_id).copied().unwrap_or(0) >= 2);
-        bot_promoted[pos].retain(|e| group_surviving.get(&e.group_id).copied().unwrap_or(0) >= 2);
-    }
-
-    // Recompute `pg_num_starts` on the first surviving page of each surviving PageNumber group so
-    // an empty-page guard drop on page 0 still starts page numbering accurately on page 1.
-    pg_num_starts.fill(None);
-    let mut seen_pn_groups: BTreeSet<usize> = BTreeSet::new();
-    for pos in 0..pages.len() {
-        for e in top_promoted[pos].iter().chain(&bot_promoted[pos]) {
-            if let PromotedSegKind::PageNumber { parsed, .. } = &e.kind
-                && seen_pn_groups.insert(e.group_id)
-                && parsed.page_num != (pos + 1) as u32
+        // Safety guard: never allow header/footer promotion to leave any page's body completely empty.
+        for pos in 0..pages.len() {
+            let s = &summaries[pos];
+            let rem_top = s.top_segs.len().saturating_sub(top_promoted[pos].len());
+            let rem_bot = s.bot_segs.len().saturating_sub(bot_promoted[pos].len());
+            if s.body_item_count + rem_top + rem_bot == 0
+                && (!top_promoted[pos].is_empty() || !bot_promoted[pos].is_empty())
             {
-                pg_num_starts[pos] = Some(parsed.page_num);
+                top_promoted[pos].clear();
+                bot_promoted[pos].clear();
+                changed = true;
             }
         }
-    }
+
+        // Drop any group that ended up with fewer than 2 surviving pages.
+        let mut group_surviving: BTreeMap<usize, usize> = BTreeMap::new();
+        for pos in 0..pages.len() {
+            for e in top_promoted[pos].iter().chain(&bot_promoted[pos]) {
+                *group_surviving.entry(e.group_id).or_insert(0) += 1;
+            }
+        }
+        for pos in 0..pages.len() {
+            let before_top = top_promoted[pos].len();
+            let before_bot = bot_promoted[pos].len();
+            top_promoted[pos]
+                .retain(|e| group_surviving.get(&e.group_id).copied().unwrap_or(0) >= 2);
+            bot_promoted[pos]
+                .retain(|e| group_surviving.get(&e.group_id).copied().unwrap_or(0) >= 2);
+            if top_promoted[pos].len() != before_top || bot_promoted[pos].len() != before_bot {
+                changed = true;
+            }
+        }
+
+        if !changed {
+            break starts;
+        }
+    };
 
     // Build per-page HfPartSpecs and deduplicate identical specs.
     let mut specs: Vec<HfPartSpec> = Vec::new();
