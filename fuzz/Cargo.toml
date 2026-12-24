@@ -19,7 +19,7 @@ mupdf-sys = { version = "=0.8.0", default-features = false, features = ["tessera
 [workspace]
 members = ["."]
 
-# The same source of mupdf and mupdf-sys as the main workspace (see its Cargo.toml, #563, #572, #577, #580, #626, #748, #799, #442, #445, #803, #858 and #907): a patch only
+# The same source of mupdf and mupdf-sys as the main workspace (see its Cargo.toml, #563, #572, #577, #580, #626, #748, #799, #442, #445, #803, #858, #907 and #928): a patch only
 # counts in the workspace that declares it.
 [patch.crates-io]
 mupdf = { git = "https://github.com/winner0988/mupdf-rs", rev = "4ba654f52147af6d70c31d96a397574b60de3f69" }

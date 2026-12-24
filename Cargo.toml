@@ -31,8 +31,8 @@ codegen-units = 1
 lto = true
 strip = true
 
-# mupdf and mupdf-sys are patched to our fork branch pdf-reader-238-form-scripts (branched from
-# v0.8.0-mupdf-1.28 at 3add151), which upgrades MuPDF to 1.28.7 (#799), compiles out the Markdown
+# mupdf and mupdf-sys are patched to our fork branch fix/pdf-reader-device-names-appearance-loops
+# (on top of pdf-reader-238-form-scripts, branched from v0.8.0-mupdf-1.28 at 3add151), which upgrades MuPDF to 1.28.7 (#799), compiles out the Markdown
 # reader (FZ_ENABLE_MD=0, #572), and applies upstream Tesseract model-loading bounds checks
 # (#563, #577) and recognition fixes (#580), and upstream FreeType 2.15.0 fixes (#626). It also
 # adds safe wrappers of MuPDF's content filter (pdf_filter_page_contents with a sanitize filter

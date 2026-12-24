@@ -77,7 +77,7 @@
     - C 的膠水在 `mupdf-sys/wrapper/pdf_form_scripts.c`（以及 `internal.h`、`pdf_document.c` 的 panic 檢查），每個呼叫都在 `fz_try` 裡，例外照 `ffi_try!` 變成 `Error::MuPdf`。沒有編入 `js` 功能時照樣編譯，驗證欄位後回傳無動作／空結果（worker 的 `js` 功能在 #907 尚未打開，仍由 `javascript_is_compiled_out` 守住）；
     - 測試在 fork 的 `tests/test_form_scripts.rs`（開 `js`：計算 `15 + 25 = 40` 與格式化 `40.00`、按鍵與驗證拒絕／改寫、文件事件轉固定列舉、回呼 panic 轉 `Error::MuPdf`、腳本例外／語法錯誤／無窮迴圈安全終止、非欄位與已刪除／跨文件物件回傳錯誤；不開 `js`：全部 API 編譯通過且回傳無動作結果）與 `src/pdf/form_scripts.rs` 單元測試（6 種文件事件含 `Submit` 與未知事件、空指標拒絕、Drop panic 攔截）。
   - 裝置收到的名稱（#928）：`src/device/native.rs` 原本以 `CStr::to_str().unwrap()` 讀 MuPDF 交給裝置的圖層名稱、結構標籤與替代文字，不是 UTF-8 就 panic；panic 發生在 `extern "C"` 的回呼裡，行程會直接結束。`Page::drawings`（匯出 Word 保留版面用它找框線）會呼叫它們，舊的中文檔案常用 Big5 或 GBK 命名圖層與標籤。現在把這些位元組換成 U+FFFD，空指標當成空字串，寫法和上游 mupdf-rs `ffaf28f5` 一樣。測試在 fork 的 `tests/drawings.rs` 與這個 repo 的 `crates/pdf_worker/tests/docx.rs`。
-  - 註解外觀的上限（#928），是我們自己寫的 MuPDF 修補（上游的 1.28.x 與 master 到 2026-12-25 都沒有）；和上面的修補一樣，找不到未修正、也找不到修正後的寫法時，建置失敗。`source/pdf/pdf-appearance.c` 替沒有外觀的註解畫外觀時，有三個迴圈的步距或次數直接來自檔案。現在每個註解有固定的額度，遠高於一般頁面用得到的；超過時畫得比較簡單，不會拒絕，頁面照樣打得開：
+  - 註解外觀的上限（#928），是我們自己寫的 MuPDF 修補（上游的 1.28.x 與 master 到 2026-12-25 都沒有）；和上面的修補一樣，找不到未修正、也找不到修正後的寫法時，建置失敗。`source/pdf/pdf-appearance.c` 替沒有外觀的註解畫外觀時，有三個迴圈的步距或次數直接來自檔案。現在每個註解有固定的額度，遠高於一般頁面用得到的；超過時那個註解畫得比較簡單，不會拒絕。這是每個註解的上限，不是整頁的上限；整頁的時間仍由 worker 的逾時把關：
     - 波浪線：每個註解最多 262,144 個折點，不夠畫的那一段改成直線；
     - 雲形邊框：每個註解最多 65,536 個弧，不夠畫的那一邊只留兩端的弧；
     - 格狀（comb）文字欄位：`/MaxLen` 超過 4,096 時不畫分隔線。
@@ -91,7 +91,7 @@
   - 內容過濾的包裝（#748）也要上游的 `mupdf` crate 有同樣的 API 才能拿掉，否則 `crates/pdf_worker/tests/text_filter.rs` 編譯不過。
   - 圖層與註解的包裝（#442、#445）也一樣，否則 `crates/pdf_worker/tests/layers_and_hidden_annotations.rs` 編譯不過。
   - 標記內容替代文字的修補（#803）也要上游有同樣的選項才能拿掉，否則 worker 編譯不過（`APPLY` 用了 `remove_marked_content_alt_text`），`crates/pdf_worker/tests/redaction_alt_text_poc.rs` 的 A1a、A1b、A1c、A3、A6 也會失敗。
-  - 裝置名稱的修正（#928）要等 crates.io 上的 `mupdf` 帶有上游 `ffaf28f5`；註解外觀的上限（#928）要等上游有同樣的保護。
+  - 裝置名稱的修正（#928）要等 crates.io 上的 `mupdf` 帶有上游 `ffaf28f5`；註解外觀的上限（#928）要等上游有同樣的保護，否則 `crates/pdf_worker/tests/annotation_appearance.rs` 會失敗。
   - 表單腳本的包裝（#907，給 #238 用）也要上游的 `mupdf` crate 有同樣的欄位與文件事件安全 API 才能拿掉。
 - **之後要升到更新的 1.28.x**：在分支加 commit 改 gitlink；檢查建置輸出（`<run>/output`）沒有 `Unable to patch`；Tesseract 與 FreeType 的差異和這裡寫的相同；照 #561 的規則更新 `bundled-libraries.md`，並由 Claude Code 私下對照已知問題；加上 `needs-security-review`。
 
