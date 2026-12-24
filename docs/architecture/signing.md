@@ -11,7 +11,6 @@
 - 簽章是 `adbe.pkcs7.detached`：CMS、SHA-256，帶簽署時間屬性與憑證鏈。時間是這台電腦的時間，**沒有時間戳記**。
 - **完全離線**：不查 OCSP／CRL、不下載中繼憑證。組憑證鏈時要 Windows 只用快取、不自動更新根憑證（`CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL`、`CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE`）。
 - **不做**：
-  - 記住上次用哪一張憑證（ADR 0020 允許記住憑證指紋，之後再做）；
   - 時間戳記（RFC 3161）、內嵌撤銷資訊（DSS／LTV）、PAdES 的基準等級；
   - 認證簽章（DocMDP），以及簽署文件裡既有的空白簽章欄位：一律加一個新的欄位；
   - 已加密的文件、還沒儲存的變更；
@@ -28,8 +27,8 @@ sequenceDiagram
   F->>M: check_signing { doc }
   M-->>F: SignCheck（ready、encrypted、unsaved、certified）
   F->>M: list_signing_certificates
-  M->>M: 讀「個人」存放區（不開金鑰、不碰卡片）
-  M-->>F: StoreCertificate[]（號碼、主旨、簽發者、到期日、不能用的原因）
+  M->>M: 讀「個人」存放區（不開金鑰、不碰卡片），比對設定檔指紋
+  M-->>F: StoreCertificate[]（號碼、主旨、簽發者、到期日、不能用的原因、lastUsed）
   alt 憑證檔
     F->>M: choose_signing_file
     M->>F: （系統的開啟對話框，只列 .pfx、.p12）
@@ -50,16 +49,16 @@ sequenceDiagram
   M->>M: 檢查預留的空間，簽其他所有位元組（卡片可能在這時要 PIN），寫進空間
   M->>V: Open（副本）、VerifySignatures
   V-->>M: SignatureReport
-  M->>M: 新的簽章有效，才取代目的檔
+  M->>M: 新的簽章有效，才取代目的檔；若用這台電腦的憑證，將憑證 DER 的 SHA-256 寫入設定檔
   M-->>F: SignResult { name }（使用者關閉另存對話框則 null）；副本在新分頁開啟
 ```
 
 1. 對話框一開啟就呼叫 `check_signing`，不能簽的文件在問使用者任何事之前就說明原因（見下方「拒絕的文件」）。
-2. 對話框同時呼叫 `list_signing_certificates`，列出這台電腦的憑證；有可以簽署的，就預設用這台電腦的憑證，否則預設用憑證檔。
+2. 對話框同時呼叫 `list_signing_certificates`，列出這台電腦的憑證；有可以簽署的，就預設用這台電腦的憑證（若上次用的憑證在清單裡且可以簽署，預設選它並標示「上次使用」，否則預設選第一張可以簽署的），否則預設用憑證檔。
 3. 選憑證檔時，`choose_signing_file`：主行程顯示開啟對話框，讀進憑證檔的位元組，回給頁面一個號碼與檔名，**沒有路徑**。
 4. `sign_document` 的參數是 `SignArgs`（見 [ipc-contract.md](ipc-contract.md)）：文件代號、`key`（憑證檔的號碼與密碼，或這台電腦的憑證的號碼）、位置（頁碼與角落及選用的已存簽名圖片代號 `signatureImage`，或 `null`）、原因與這台電腦的時區。若有選簽名圖片，主行程會在問憑證與開啟另存對話框前先確認可解密，已刪除或讀不到時回報 `signatureImageUnavailable`（不寫任何檔案）；接著取得憑證與私鑰，密碼不對或憑證不能用時，也在另存對話框出現**之前**就說，什麼都沒寫。
 5. 主行程顯示另存對話框。不能選文件自己的檔案：以訊息方塊說明（`SIGNED_COPY_SAME_FILE_MESSAGE`）後再問一次。
-6. 文件自己的 worker 準備副本（`PrepareSignature`），主行程簽署並填入簽章，**另一個新的 worker** 驗證副本，有效才取代目的檔，副本在新分頁開啟。任何一步失敗都只留下原本的目的檔（如果有的話），暫存檔刪除。
+6. 文件自己的 worker 準備副本（`PrepareSignature`），主行程簽署並填入簽章，**另一個新的 worker** 驗證副本，有效才取代目的檔，副本在新分頁開啟。只有以這台電腦的憑證簽署成功（驗證有效且目的檔已取代）以後，主行程才把該憑證 DER 的 SHA-256（64 個小寫十六進位字元）存進 `settings.json` 的 `lastSigningCertificate`；取消、失敗或使用憑證檔簽署都不寫也不改。任何一步失敗都只留下原本的目的檔（如果有的話），暫存檔刪除。
 
 ## 誰做什麼
 
@@ -106,7 +105,10 @@ sequenceDiagram
 - `list_signing_certificates` 只**讀**目前使用者的「個人」存放區（`CertOpenStore`，`CERT_SYSTEM_STORE_CURRENT_USER`，唯讀）：
   - 列出有私鑰的憑證，也就是 Windows 知道私鑰在哪裡的（`CERT_KEY_PROV_INFO_PROP_ID`）：在使用者的金鑰存放區，或在卡片上。卡片插著時，Windows 會把卡片上的憑證放進這個存放區；
   - 不開啟任何金鑰、不碰卡片、不詢問任何事；
-  - 每張給：號碼、主旨與簽發者（CN，沒有的話用 Windows 顯示的名稱；清理後最多 256 bytes）、到期日（UTC 的日期）、不能用的原因（`expired`、`notYetValid`、`notForSigning`），可以簽署的排在前面；最多 `MAX_STORE_CERTIFICATES`（100）張。
+  - 每張給：號碼、主旨與簽發者（CN，沒有的話用 Windows 顯示的名稱；清理後最多 256 bytes）、到期日（UTC 的日期）、不能用的原因（`expired`、`notYetValid`、`notForSigning`）、是否為上次使用的憑證（`lastUsed`，只比對 DER 的 SHA-256 指紋，指紋本身不送給頁面），可以簽署的排在前面；最多 `MAX_STORE_CERTIFICATES`（100）張。
+- 記住上次用的憑證（B9-04、ADR 0020）：
+  - 以這台電腦的憑證簽署**成功**（新的 worker 驗證有效且目的檔已取代）以後，主行程將那張憑證 DER 的 SHA-256 以 64 個小寫十六進位字元寫入 `settings.json` 的 `lastSigningCertificate`（只存指紋，不存主旨、簽發者、到期日或任何其他憑證資料；憑證檔與密碼一律不記，也不覆寫已記住的值）；
+  - 設定頁的「簽名」區塊提供「忘記上次用的憑證」（沒有記住時停用），由 `has_last_signing_certificate` 查詢（只回布林值）並以 `forget_signing_certificate` 清除。
 - 頁面只拿到號碼。主行程保管最後一次列出的憑證（它們的 DER，是公開的資料）；再列一次時號碼全部換新，舊號碼找不到東西。
 - `sign_document` 用這台電腦的憑證時：
   - 在存放區裡找到同一張憑證（`CERT_FIND_EXISTING`），**不匯入、不複製**任何東西；找不到時是 `certificateUnavailable`（例如卡片已拔出）；
@@ -149,9 +151,10 @@ sequenceDiagram
   - 第二個簽章叫 `Signature2`；
   - 加密、DocMDP `/P 1`、修復過的檔案被拒絕，而且沒有寫出任何東西；
   - 日期的時區寫法。
-- **主行程**（`signing.rs`、`documents.rs`）：
+- **主行程**（`signing.rs`、`settings.rs`、`documents.rs`）：
   - 時區換算、填入與檢查空間、只認最後選的憑證檔與最後列出的號碼；
   - 到期日的寫法；PIN 沒給（`cancelled`）、卡片拔出（`certificateUnavailable`）與其他失敗分得開；
+  - 指紋格式與讀寫（不合格的指紋當成沒有、只存指紋）、成功才記（取消、失敗、憑證檔簽署不記也不改）、忘記以後清單沒有標記；
   - 已存簽名圖片解密傳遞與刪除後事前拒絕（`signatureImageUnavailable`），以及不寫入路徑或 EXIF 到副本；
   - 準備好的副本只在空間裡被簽，其他位元組不動；
   - 不能簽的文件在問使用者任何事之前就說。
@@ -162,16 +165,16 @@ sequenceDiagram
   - 簽好的副本（含純文字與帶簽名圖片）通過新 worker 的驗證，改一個位元組就不成立，且不留下任何暫存圖片檔；
   - 放進「個人」存放區的測試憑證（CNG 與舊式 CSP 的私鑰各一次）：列得出來、可以簽、簽章成立；過期的與只能加密的列出來並說明原因、被拒絕；移除後是 `Unavailable`；使用者的金鑰資料夾在全部移除後與開始前一樣。
 - **契約**（`validate.rs`、`worker.rs`）：`SignArgs` 的密碼、原因、時區與 `place.signatureImage`（不允許帶於 `place: null`）；這台電腦的憑證只用號碼，帶密碼、PIN 或其他欄位都被拒絕；`SignaturePrepared` 的空間大小與位置；`VisibleSignature` 帶圖往返與 `Debug` 遮罩圖片位元組。
-- **畫面**（`src/features/signing/Signing.test.tsx`）：
+- **畫面**（`src/features/signing/Signing.test.tsx`、`src/features/settings/SignaturesSection.test.tsx`）：
   - 送出的參數、原因的長度、錯誤的說明（含 `signatureImageUnavailable`）；
   - 選單與各種拒絕、簽署成功、換角落、看不見的簽章；
   - 簽名圖片與文字選項：列出與預覽已存簽名、無圖片時開啟建立對話框並自動選取、選「不顯示在頁面上」時停用圖片選項與不送出圖片、鍵盤操作與焦點保留；
   - 失敗時清空密碼、關閉另存對話框後可以再試、每次開啟都重新開始；
-  - 這台電腦的憑證：預設選第一張可以簽署的、不要密碼、只送號碼；不能用的憑證停用並說明原因；沒有可以簽署的憑證時改用憑證檔；重新整理；PIN 沒給時不說話，卡片拔出時說明；讀取失敗時可以再試；
-  - `AccessibilityComponents.test.tsx` 的 axe 檢查（含展開簽名圖片選項的 `SignDialog`）。
+  - 這台電腦的憑證：預設選上次用的（`lastUsed`）並標示「上次使用」、上次用的不能用或不在時照第一張可用憑證的預設、不要密碼、只送號碼；不能用的憑證停用並說明原因；沒有可以簽署的憑證時改用憑證檔；重新整理；PIN 沒給時不說話，卡片拔出時說明；讀取失敗時可以再試；設定頁的「忘記上次用的憑證」按鈕；
+  - `AccessibilityComponents.test.tsx` 的 axe 檢查（含展開簽名圖片選項及標示「上次使用」的 `SignDialog`）。
 - **真的 app**（`tests/e2e/signing.spec.ts`）：
   - 有未儲存變更的文件說明原因、已加密的文件停用選單；
-  - **只在 CI 上做**：以 PowerShell 把 `signer.pfx` 放進「個人」存放區，在對話框選這張憑證、不用密碼簽署，副本在新分頁開啟、簽章有效；結束時連同私鑰移除；
+  - **只在 CI 上做**：以 PowerShell 把 `signer.pfx` 放進「個人」存放區，在對話框選這張憑證、不用密碼簽署，副本在新分頁開啟、簽章有效；接著再開簽署對話框確認預設選同一張並標示「上次使用」，再到設定頁忘記後確認不再標示；結束時連同私鑰移除；
   - **只在 CI 上做**（`E2E_SIGNING=1` 才在本機做）：用 `tests/corpus/certificates/signer.pfx` 簽署（含純文字與在簽署對話框手繪建立並套用簽名圖片），副本在新分頁開啟、簽章有效但無法確認簽署者，原檔的雜湊不變、副本以原檔的位元組開頭，檔案與頁面裡都沒有密碼；密碼不對與過期的憑證各說一句，沒有寫出檔案。
 - **手動，由負責人做**：
   - 以 Adobe Acrobat Reader 開啟簽好的副本（含純文字與帶簽名圖片），確認簽章有效、看到圖片與文字且只是不信任簽署者（ADR 0020 POC 第 2 項）；

@@ -2375,6 +2375,50 @@ impl Documents {
         })
     }
 
+    /// The editable form fields of one page together with their current properties (including
+    /// hidden fields and unsigned signature fields), or why the document's form fields cannot be
+    /// edited (B7-05, #687, ADR 0030). Strictly read-only.
+    pub fn page_field_properties(
+        &self,
+        doc: DocumentId,
+        page_index: u32,
+    ) -> Result<ipc_contract::types::PageFieldProperties, IpcError> {
+        use ipc_contract::types::{FormEditUnusable, PageFieldProperties};
+
+        self.with_document(doc, |document| {
+            let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+            check_page_index(page_index, page_count).map_err(invalid_argument)?;
+            let permissions = document.info.permissions;
+            if !(permissions.modify && permissions.annotate) {
+                return Ok(PageFieldProperties::Unusable {
+                    reason: FormEditUnusable::NotAllowed,
+                });
+            }
+            let response = request(document, |request, doc| {
+                WorkerRequest::GetPageFieldProperties {
+                    request,
+                    doc,
+                    page_index,
+                }
+            })?;
+            let WorkerResponse::PageFieldProperties {
+                page_index: answered,
+                result,
+                ..
+            } = response
+            else {
+                return Err(unexpected_on(document, "GetPageFieldProperties"));
+            };
+            if answered != page_index {
+                return Err(IpcError {
+                    code: ErrorCode::ProtocolViolation,
+                    message: "page field properties do not match the requested page".to_owned(),
+                });
+            }
+            Ok(result)
+        })
+    }
+
     /// Whether pages may be put into `doc` (B2-06): its author allows changing its pages. The
     /// user is not asked for a file otherwise.
     pub fn check_can_insert_pages(&self, doc: DocumentId) -> Result<(), IpcError> {
@@ -11082,6 +11126,73 @@ mod with_worker {
         assert!(fields[1].required);
         assert!(!fields[0].required);
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn page_field_properties_reports_fields_and_respects_permissions() {
+        use ipc_contract::types::{
+            FormEditUnusable, NewFieldKind, NewFieldProperties, PageFieldProperties,
+        };
+
+        let (documents, info, path) = open_form("props-query");
+        let mut doc = info.doc;
+
+        // Editable document returns Usable with all fields including hidden/signature.
+        let PageFieldProperties::Usable { fields } =
+            documents.page_field_properties(doc, 0).unwrap()
+        else {
+            panic!("expected Usable on open form");
+        };
+        assert!(!fields.is_empty());
+
+        // Add a hidden signature field and confirm it appears in page_field_properties.
+        edited_pages(
+            &documents,
+            &mut doc,
+            Edit::AddField {
+                page: 0,
+                field_kind: NewFieldKind::Signature,
+                rect: Rect {
+                    x0: 72.0,
+                    y0: 700.0,
+                    x1: 220.0,
+                    y1: 740.0,
+                },
+                properties: NewFieldProperties {
+                    name: Some("HiddenSig".to_owned()),
+                    hidden: true,
+                    ..NewFieldProperties::default()
+                },
+            },
+        );
+        let PageFieldProperties::Usable { fields: after } =
+            documents.page_field_properties(doc, 0).unwrap()
+        else {
+            panic!("expected Usable after AddField");
+        };
+        assert!(
+            after
+                .iter()
+                .any(|f| f.name == "HiddenSig" && f.kind == NewFieldKind::Signature && f.hidden)
+        );
+        std::fs::remove_file(path).ok();
+
+        // Restricted document (no modify/annotate permission) returns Unusable(NotAllowed).
+        let restricted_source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/corpus/benign/restricted-no-modify.pdf");
+        let (restricted, restricted_info, restricted_path) = open_bytes(
+            "props-restricted",
+            &std::fs::read(restricted_source).unwrap(),
+        );
+        assert_eq!(
+            restricted
+                .page_field_properties(restricted_info.doc, 0)
+                .unwrap(),
+            PageFieldProperties::Unusable {
+                reason: FormEditUnusable::NotAllowed,
+            }
+        );
+        std::fs::remove_file(restricted_path).ok();
     }
 
     /// A copy of the form sample in a file of its own, opened in a window of its own.

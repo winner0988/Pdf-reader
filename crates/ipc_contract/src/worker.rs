@@ -16,13 +16,14 @@ use crate::types::{
     FindPersonalDataQuery, FontRefusal, FormField, HeaderFooterMarks, HighlightColor,
     HighlightMark, ImageQuality, InkColor, InkWidth, LayersResult, LinkId, MergeSourceId,
     NewFieldKind, NewFieldProperties, NewLinkTarget, OutlineResult, PageAnnotation, PageCorner,
-    PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksError, PageNumberFormat,
-    PageNumberMark, PageSize, PageText, Password, PdfDate, PersonalDataMatches, Point, Quad,
-    RasterRegion, Rect, RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb, Rotation,
-    SanitizeOptions, SanitizeReport, SearchHit, SearchableSkippedPage, SecurityReport, Shape,
-    SignatureReport, SourceId, StampImageId, StampName, TextBoxInfo, TextBoxModelId, TextBoxStyle,
-    TextLine, TextMarkKind, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
-    XfdfRefusalReason, XfdfSkipCounts, format_bates_value, resolve_marked_pages,
+    PageFieldProperties, PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksError,
+    PageNumberFormat, PageNumberMark, PageSize, PageText, Password, PdfDate, PersonalDataMatches,
+    Point, Quad, RasterRegion, Rect, RedactionCheck, RedactionSummary, RequestId, Restrictions,
+    Rgb, Rotation, SanitizeOptions, SanitizeReport, SearchHit, SearchableSkippedPage,
+    SecurityReport, Shape, SignatureReport, SourceId, StampImageId, StampName, TextBoxInfo,
+    TextBoxModelId, TextBoxStyle, TextLine, TextMarkKind, Watermark, WatermarkContent,
+    WatermarkPages, WatermarkPlace, XfdfRefusalReason, XfdfSkipCounts, format_bates_value,
+    resolve_marked_pages,
 };
 
 /// A block of a page, in the order MuPDF reads them, as the Markdown export takes it (ADR 0040,
@@ -1511,6 +1512,14 @@ pub enum WorkerRequest {
         doc: DocumentId,
         page_index: u32,
     },
+    /// One page's editable form fields and their current properties, including hidden fields and
+    /// unsigned signature fields, or why form fields cannot be edited (B7-05, #687, ADR 0030).
+    /// Read-only; never modifies the document. Answered by `PageFieldProperties`.
+    GetPageFieldProperties {
+        request: RequestId,
+        doc: DocumentId,
+        page_index: u32,
+    },
     /// Verifies the signatures of the document as its file has them (B2-14, ADR 0014): offline,
     /// with Windows' own cryptography and what Windows has on this computer. Answered by
     /// `Signatures`.
@@ -2051,6 +2060,12 @@ pub enum WorkerResponse {
         request: RequestId,
         page_index: u32,
         fields: Vec<FormField>,
+    },
+    /// The answer to `GetPageFieldProperties` (B7-05, #687, ADR 0030).
+    PageFieldProperties {
+        request: RequestId,
+        page_index: u32,
+        result: PageFieldProperties,
     },
     Signatures {
         request: RequestId,

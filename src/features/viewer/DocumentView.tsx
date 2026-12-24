@@ -50,6 +50,7 @@ import { PageRecognisedWords } from "@/features/ocr/PageRecognisedWords";
 import { PageDrawing } from "@/features/annotations/PageDrawing";
 import { linkRectAt, pictureRectAt, redactionRectAt, stampRectAt, type Tool } from "@/features/annotations/tools";
 import type { AnnotationsApi, AnnotationSource } from "@/features/annotations/source";
+import { PageEditableFields, type FormEditSession } from "@/features/forms/PageEditableFields";
 import { PageFields } from "@/features/forms/PageFields";
 import type { FormSource } from "@/features/forms/source";
 import { linkHoverText } from "@/features/links/text";
@@ -121,6 +122,8 @@ export type DocumentViewHandle = {
   pageAt(clientX: number, clientY: number): { page: number; point: Point } | null;
   /** Chooses an annotation, setting it as chosen and focusing its outline once loaded (B4-06). */
   chooseAnnotation(target: { page: number; id: AnnotationId }): void;
+  /** Center of the currently visible part of `pageIndex` in page space (for keyboard field creation, #687). */
+  visiblePageCenter(pageIndex: number): Point | null;
 };
 
 type DocumentViewProps = {
@@ -206,6 +209,8 @@ type DocumentViewProps = {
    * it (or without `onAnnotationEdit`) it selects text and chooses annotations.
    */
   tool?: Tool;
+  /** Form Edit Mode session (B7-05, #687, ADR 0030); when active, replaces fillable PageFields. */
+  formEdit?: FormEditSession;
   /** A stamp was put down: the tool is done. */
   onToolDone?: () => void;
   /** Page layout arrangement: single, twoPage, or twoPageCover. */
@@ -346,6 +351,7 @@ export function DocumentView({
   onDeleteLink,
   tool,
   onToolDone,
+  formEdit,
   forms,
   onFieldEdit,
   onFieldScript,
@@ -816,6 +822,16 @@ export function DocumentView({
   const chooseAt = (event: ReactMouseEvent<HTMLDivElement>) => {
     const from = pressed.current;
     pressed.current = null;
+    if (formEdit?.active) {
+      if (
+        from &&
+        Math.hypot(event.clientX - from.x, event.clientY - from.y) <= CLICK_SLOP_PX &&
+        !(event.target instanceof Element && event.target.closest("[data-editable-field], [data-field-handles], [data-form-place-page]"))
+      ) {
+        formEdit.onSelect(null);
+      }
+      return;
+    }
     if (!annotations || doc === undefined || !from) return;
     if (Math.hypot(event.clientX - from.x, event.clientY - from.y) > CLICK_SLOP_PX) return;
     // Links, the page's own buttons and the form's fields keep their clicks.
@@ -966,10 +982,21 @@ export function DocumentView({
       chooseAnnotation(target) {
         setChosen({ page: target.page, id: target.id });
       },
+      visiblePageCenter(pageIndex) {
+        const page = pages[pageIndex];
+        const box = layout.boxes[pageIndex];
+        if (!page || !box) return null;
+        const left = pageLeft(box, width);
+        const vis = visiblePart(box, left, shown);
+        const centerBox = vis
+          ? { x: vis.left + vis.width / 2, y: vis.top + vis.height / 2 }
+          : { x: box.width / 2, y: box.height / 2 };
+        return boxToPage(centerBox, page, rotation, box);
+      },
     }),
     // `locate` reads the layout and the view's position, both already listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [fullLayout, continuous, layoutMode, scrollContainer, unmeasured, pages, rotation, viewport.width, viewport.height, viewport.left, textSelection.hasSelection, textSelection.selectedText, textSelection.selectedQuads],
+    [fullLayout, layout, width, shown, continuous, layoutMode, scrollContainer, unmeasured, pages, rotation, viewport.width, viewport.height, viewport.left, textSelection.hasSelection, textSelection.selectedText, textSelection.selectedQuads],
   );
 
   // The first renders use the measured scale right away. After that, a new resolution is
@@ -1073,26 +1100,45 @@ export function DocumentView({
       );
     }
     if (forms && doc !== undefined) {
-      slots.push(
-        <PageFields
-          key={`fields-${index}`}
-          source={forms}
-          doc={doc}
-          index={index}
-          page={pages[index]!}
-          rotation={rotation}
-          box={box}
-          left={left}
-          delayMs={delay}
-          allowed={onFieldEdit !== undefined}
-          onEdit={onFieldEdit ?? (() => Promise.reject(new Error("the fields cannot be changed")))}
-          onScript={() => onFieldScript?.()}
-          passwordValues={passwordFieldValues}
-          passwordCleared={passwordFieldsCleared}
-          onPasswordChange={onPasswordFieldChange}
-          onPassword={onFieldPassword}
-        />,
-      );
+      if (formEdit?.active) {
+        slots.push(
+          <PageEditableFields
+            key={`editable-fields-${index}`}
+            source={forms}
+            session={formEdit}
+            doc={doc}
+            index={index}
+            page={pages[index]!}
+            rotation={rotation}
+            box={box}
+            left={left}
+            view={visiblePart(box, left, shown)}
+            isCurrentPage={index === currentPage - 1}
+            delayMs={delay}
+          />,
+        );
+      } else {
+        slots.push(
+          <PageFields
+            key={`fields-${index}`}
+            source={forms}
+            doc={doc}
+            index={index}
+            page={pages[index]!}
+            rotation={rotation}
+            box={box}
+            left={left}
+            delayMs={delay}
+            allowed={onFieldEdit !== undefined}
+            onEdit={onFieldEdit ?? (() => Promise.reject(new Error("the fields cannot be changed")))}
+            onScript={() => onFieldScript?.()}
+            passwordValues={passwordFieldValues}
+            passwordCleared={passwordFieldsCleared}
+            onPasswordChange={onPasswordFieldChange}
+            onPassword={onFieldPassword}
+          />,
+        );
+      }
     }
     const isLinkTool = tool?.kind === "link";
     const pageLinksElement =

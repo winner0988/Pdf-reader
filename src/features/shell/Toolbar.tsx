@@ -283,6 +283,12 @@ export type ToolbarProps = {
   editPageTextActive?: boolean;
   /** Why "edit text" cannot be used: a signed document, or one whose author forbids changes. */
   editPageTextBlocked?: string;
+  /** Enters or leaves Form Edit Mode (B7-05, #687, ADR 0030). */
+  onEditFormFields?: () => void;
+  /** Whether Form Edit Mode is active. */
+  editFormFieldsActive?: boolean;
+  /** Why Form Edit Mode is disabled: missing permissions, signed document, or XFA form. */
+  editFormFieldsBlocked?: string;
   /** The "⋯" menu opened. */
   onMoreMenuOpen?: () => void;
   /**
@@ -880,6 +886,7 @@ function MoreMenu(props: ToolbarProps) {
         {renderItem("searchableCopy")}
         {renderItem("correctRecognisedText")}
         {renderItem("editPageText")}
+        {renderItem("editFormFields")}
         {props.flatten && renderItem("flatten")}
         {renderItem("resetForm")}
         {renderItem("exportFormData")}

@@ -1012,9 +1012,32 @@ export type FieldBorderStyle = "solid" | "dashed" | "beveled" | "inset" | "under
 export type FieldColor = "transparent" | { "rgb": Rgb };
 
 /**
+ * Border or background color read from an existing widget's `/MK` (B7-05, #687, ADR 0030).
+ * `Other` represents a color the editor does not write (such as CMYK), shown as "Other (unchanged)".
+ */
+export type FieldColorValue = "transparent" | { "rgb": Rgb } | "other";
+
+/**
+ * Text color read from a widget's `/DA` (B7-05, #687, ADR 0030).
+ * `Other` represents a missing, unparseable, or non-RGB/gray color (such as CMYK).
+ */
+export type FieldTextColorValue = { "rgb": Rgb } | "other";
+
+/**
  * `/MaxLen` update for a text form field (B7-05, #687, ADR 0030).
  */
 export type FieldMaxLen = "unlimited" | { "limit": number };
+
+/**
+ * `/MaxLen` read from an existing text field (B7-05, #687, ADR 0030).
+ * `Other` represents an out-of-range or non-integer `/MaxLen`.
+ */
+export type FieldMaxLenValue = "unlimited" | { "limit": number } | "other";
+
+/**
+ * Why form fields of a document cannot be edited (B7-05, #687, ADR 0030).
+ */
+export type FormEditUnusable = "notAllowed" | "signed" | "xfa" | "malformed";
 
 /**
  * One choice of a combo box or list box (B2-09): what is stored and what is shown.
@@ -1281,6 +1304,93 @@ maxLen: number | null,
  * The field has scripts (to calculate, format, check or react to keys), which are never run.
  */
 hasScript: boolean, };
+
+/**
+ * Current properties of one editable form field widget on a page (B7-05, #687, ADR 0030).
+ * Read-only query result for form edit mode; includes hidden fields and unsigned signature fields.
+ */
+export type EditableFormField = { id: FieldId, 
+/**
+ * The field head the widget belongs to (shared across radio buttons or multi-widget fields).
+ */
+group: FieldId, 
+/**
+ * Number of widgets belonging to `group` across the document (`>= 1`).
+ */
+widgetCount: number, kind: NewFieldKind, 
+/**
+ * Where the widget is on the page (page space).
+ */
+rect: Rect, 
+/**
+ * Whether the field or any ancestor has `/A` or `/AA` JavaScript actions (never run).
+ */
+hasScript: boolean, 
+/**
+ * Whether an existing text field has the Password flag (`/Ff` bit 14).
+ */
+password: boolean, 
+/**
+ * Partial name (`/T`) of the field head, cleaned.
+ */
+name: string, 
+/**
+ * Ancestor dotted prefix above the field head (`""` for top-level fields), cleaned.
+ */
+ancestorPrefix: string, 
+/**
+ * Tooltip / accessible name (`/TU`) of the field head, cleaned (`""` if absent).
+ */
+tooltip: string, readOnly: boolean, required: boolean, print: boolean, hidden: boolean, borderColor: FieldColorValue, backgroundColor: FieldColorValue, 
+/**
+ * Border thickness in points (`/BS /W`); `None` means "Other (unchanged)".
+ */
+borderWidth: number | null, 
+/**
+ * Border style (`/BS /S`); `None` means "Other (unchanged)".
+ */
+borderStyle: FieldBorderStyle | null, 
+/**
+ * Standard PDF font from `/DA`; `None` means "Other (unchanged)" (or N/A for signature).
+ */
+font: FieldFont | null, 
+/**
+ * Font size from `/DA` (`0.0` = auto, or `4.0..=144.0`); `None` means "Other (unchanged)".
+ */
+fontSize: number | null, 
+/**
+ * Text color from `/DA`; `Other` when missing, CMYK, or N/A for signature.
+ */
+textColor: FieldTextColorValue, 
+/**
+ * Default value (`/DV`, cleaned; always empty for password, button, and signature fields).
+ */
+defaultValue: string, multiline: boolean, maxLen: FieldMaxLenValue, comb: boolean, 
+/**
+ * Horizontal alignment (`/Q`); `None` means "Other (unchanged)".
+ */
+align: TextAlign | null, doNotScroll: boolean, doNotSpellCheck: boolean, 
+/**
+ * Export value / on-state name (checkbox and radio only); `None` if absent/unreadable.
+ */
+exportValue: string | null, 
+/**
+ * Whether this checkbox or radio button is checked/selected by default.
+ */
+checked: boolean, 
+/**
+ * Choices (`/Opt`) for combo and list fields.
+ */
+options: Array<FieldOption>, 
+/**
+ * Whether a combo box allows custom text (`/Ff` Edit).
+ */
+editable: boolean, };
+
+/**
+ * Editable form fields on one page, or why form fields cannot be edited (B7-05, #687, ADR 0030).
+ */
+export type PageFieldProperties = { "status": "usable", fields: Array<EditableFormField>, } | { "status": "unusable", reason: FormEditUnusable, };
 
 /**
  * Arguments of `apply_edit` (B2-02). Any other field is rejected.
@@ -1754,7 +1864,11 @@ expires: CertificateDate,
 /**
  * Why it cannot sign; none: it can.
  */
-problem: CertificateProblem | null, };
+problem: CertificateProblem | null, 
+/**
+ * Whether this certificate was the one used last to sign (B9-04, ADR 0020).
+ */
+lastUsed: boolean, };
 
 /**
  * A day of a certificate's validity (B3-06), in UTC.

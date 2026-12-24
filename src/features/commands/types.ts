@@ -21,6 +21,7 @@ export type CommandId =
   | "searchableCopy"
   | "correctRecognisedText"
   | "editPageText"
+  | "editFormFields"
   | "flatten"
   | "resetForm"
   | "exportFormData"

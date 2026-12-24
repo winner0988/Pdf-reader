@@ -10,9 +10,11 @@ use std::path::PathBuf;
 use common::{build_pdf, check_qpdf_bytes, one_page, without_trailer_id};
 use ipc_contract::limits::MAX_FIELD_OPTIONS;
 use ipc_contract::types::{
-    FieldBorderStyle, FieldColor, FieldFont, FieldId, FieldKind, FieldOption, FieldPropertiesPatch,
-    NewFieldKind, NewFieldProperties, Rect, Rgb, TextAlign,
+    EditableFormField, FieldBorderStyle, FieldColor, FieldColorValue, FieldFont, FieldId,
+    FieldKind, FieldMaxLenValue, FieldOption, FieldPropertiesPatch, FieldTextColorValue,
+    FormEditUnusable, NewFieldKind, NewFieldProperties, PageFieldProperties, Rect, Rgb, TextAlign,
 };
+use ipc_contract::validate::Validate;
 use mupdf::pdf::{PdfDocument as MuPdf, PdfObject};
 use pdf_worker::engine::{EngineError, PdfDocument};
 
@@ -1494,4 +1496,807 @@ fn malformed_acroform_corpus_samples_are_handled_safely() {
         )
         .is_err()
     );
+}
+
+// ============================================================================
+// Read-only `page_field_properties` query tests (B7-05, #687 UI PR)
+// ============================================================================
+
+#[test]
+fn page_field_properties_round_trips_every_property_of_every_field_kind() {
+    let mut doc = PdfDocument::from_bytes(&one_page("")).expect("open blank");
+
+    let text_rect = Rect {
+        x0: 50.0,
+        y0: 50.0,
+        x1: 260.0,
+        y1: 80.0,
+    };
+    let text_id = doc
+        .add_field(
+            0,
+            NewFieldKind::Text,
+            text_rect,
+            &NewFieldProperties {
+                name: Some("EmpCode".into()),
+                tooltip: Some("員工編號".into()),
+                read_only: true,
+                required: true,
+                print: false,
+                hidden: true,
+                border_color: Some(Rgb {
+                    r: 10,
+                    g: 20,
+                    b: 30,
+                }),
+                background_color: Some(Rgb {
+                    r: 240,
+                    g: 245,
+                    b: 250,
+                }),
+                border_width: 2.5,
+                border_style: FieldBorderStyle::Dashed,
+                font: FieldFont::Times,
+                font_size: 14.0,
+                text_color: Rgb {
+                    r: 12,
+                    g: 34,
+                    b: 56,
+                },
+                default_value: Some("AB12".into()),
+                multiline: false,
+                max_len: Some(6),
+                comb: true,
+                align: TextAlign::Center,
+                do_not_scroll: true,
+                do_not_spell_check: true,
+                ..NewFieldProperties::default()
+            },
+        )
+        .expect("add text");
+
+    let multi_rect = Rect {
+        x0: 50.0,
+        y0: 90.0,
+        x1: 260.0,
+        y1: 150.0,
+    };
+    let multi_id = doc
+        .add_field(
+            0,
+            NewFieldKind::Text,
+            multi_rect,
+            &NewFieldProperties {
+                name: Some("Notes".into()),
+                tooltip: Some("備註".into()),
+                border_width: 0.0,
+                border_style: FieldBorderStyle::Underline,
+                font: FieldFont::Courier,
+                font_size: 0.0,
+                text_color: Rgb { r: 0, g: 0, b: 0 },
+                default_value: Some("第一行\n第二行".into()),
+                multiline: true,
+                align: TextAlign::Right,
+                ..NewFieldProperties::default()
+            },
+        )
+        .expect("add multiline text");
+
+    let check_rect = Rect {
+        x0: 50.0,
+        y0: 165.0,
+        x1: 70.0,
+        y1: 185.0,
+    };
+    let check_id = doc
+        .add_field(
+            0,
+            NewFieldKind::Checkbox,
+            check_rect,
+            &NewFieldProperties {
+                name: Some("Agree".into()),
+                tooltip: Some("我同意".into()),
+                required: true,
+                border_color: Some(Rgb { r: 5, g: 6, b: 7 }),
+                background_color: Some(Rgb {
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                }),
+                border_width: 1.5,
+                border_style: FieldBorderStyle::Inset,
+                font: FieldFont::Helvetica,
+                font_size: 11.0,
+                text_color: Rgb { r: 8, g: 9, b: 10 },
+                export_value: Some("Agreed".into()),
+                checked: true,
+                ..NewFieldProperties::default()
+            },
+        )
+        .expect("add checkbox");
+
+    let radio1_rect = Rect {
+        x0: 50.0,
+        y0: 200.0,
+        x1: 70.0,
+        y1: 220.0,
+    };
+    let radio1_id = doc
+        .add_field(
+            0,
+            NewFieldKind::Radio,
+            radio1_rect,
+            &NewFieldProperties {
+                name: Some("Plan".into()),
+                tooltip: Some("方案".into()),
+                required: true,
+                border_color: Some(Rgb {
+                    r: 30,
+                    g: 40,
+                    b: 50,
+                }),
+                border_width: 1.0,
+                border_style: FieldBorderStyle::Beveled,
+                font: FieldFont::Helvetica,
+                font_size: 10.0,
+                text_color: Rgb { r: 0, g: 0, b: 0 },
+                export_value: Some("Basic".into()),
+                checked: false,
+                ..NewFieldProperties::default()
+            },
+        )
+        .expect("add radio 1");
+
+    let radio2_rect = Rect {
+        x0: 90.0,
+        y0: 200.0,
+        x1: 110.0,
+        y1: 220.0,
+    };
+    let radio2_id = doc
+        .add_field(
+            0,
+            NewFieldKind::Radio,
+            radio2_rect,
+            &NewFieldProperties {
+                radio_group: Some(radio1_id),
+                export_value: Some("Pro".into()),
+                checked: true,
+                ..NewFieldProperties::default()
+            },
+        )
+        .expect("add radio 2");
+
+    let combo_rect = Rect {
+        x0: 50.0,
+        y0: 240.0,
+        x1: 220.0,
+        y1: 266.0,
+    };
+    let combo_opts = vec![
+        FieldOption {
+            value: "TW".into(),
+            label: "臺灣".into(),
+        },
+        FieldOption {
+            value: "JP".into(),
+            label: "日本".into(),
+        },
+    ];
+    let combo_id = doc
+        .add_field(
+            0,
+            NewFieldKind::Combo,
+            combo_rect,
+            &NewFieldProperties {
+                name: Some("Country".into()),
+                tooltip: Some("國家".into()),
+                border_color: Some(Rgb {
+                    r: 60,
+                    g: 70,
+                    b: 80,
+                }),
+                background_color: Some(Rgb {
+                    r: 250,
+                    g: 250,
+                    b: 250,
+                }),
+                border_width: 1.0,
+                border_style: FieldBorderStyle::Solid,
+                font: FieldFont::Times,
+                font_size: 12.0,
+                text_color: Rgb {
+                    r: 20,
+                    g: 30,
+                    b: 40,
+                },
+                options: combo_opts.clone(),
+                editable: true,
+                default_value: Some("TW".into()),
+                ..NewFieldProperties::default()
+            },
+        )
+        .expect("add combo");
+
+    let list_rect = Rect {
+        x0: 50.0,
+        y0: 280.0,
+        x1: 220.0,
+        y1: 360.0,
+    };
+    let list_opts = vec![
+        FieldOption {
+            value: "a".into(),
+            label: "蘋果".into(),
+        },
+        FieldOption {
+            value: "b".into(),
+            label: "香蕉".into(),
+        },
+    ];
+    let list_id = doc
+        .add_field(
+            0,
+            NewFieldKind::List,
+            list_rect,
+            &NewFieldProperties {
+                name: Some("Fruit".into()),
+                tooltip: Some("水果".into()),
+                border_color: Some(Rgb { r: 1, g: 2, b: 3 }),
+                border_width: 2.0,
+                border_style: FieldBorderStyle::Solid,
+                font: FieldFont::Courier,
+                font_size: 10.5,
+                text_color: Rgb {
+                    r: 15,
+                    g: 25,
+                    b: 35,
+                },
+                options: list_opts.clone(),
+                default_value: Some("b".into()),
+                ..NewFieldProperties::default()
+            },
+        )
+        .expect("add list");
+
+    let sig_rect = Rect {
+        x0: 50.0,
+        y0: 380.0,
+        x1: 240.0,
+        y1: 430.0,
+    };
+    let sig_id = doc
+        .add_field(
+            0,
+            NewFieldKind::Signature,
+            sig_rect,
+            &NewFieldProperties {
+                name: Some("Signer".into()),
+                tooltip: Some("簽名欄".into()),
+                read_only: false,
+                required: true,
+                print: true,
+                hidden: false,
+                border_color: Some(Rgb {
+                    r: 80,
+                    g: 90,
+                    b: 100,
+                }),
+                background_color: Some(Rgb {
+                    r: 245,
+                    g: 245,
+                    b: 245,
+                }),
+                border_width: 1.0,
+                border_style: FieldBorderStyle::Dashed,
+                ..NewFieldProperties::default()
+            },
+        )
+        .expect("add signature");
+
+    // Save before querying so we can assert read-only invariance.
+    let before_bytes = bytes_without_id(&save_pdf(&doc));
+    let result = doc.page_field_properties(0).expect("page_field_properties");
+    result.validate().expect("validate page_field_properties");
+    let after_bytes = bytes_without_id(&save_pdf(&doc));
+    assert_eq!(
+        before_bytes, after_bytes,
+        "read-only page_field_properties must not modify the document"
+    );
+
+    // `page_fields` still excludes hidden fields (EmpCode) and signature fields (Signer).
+    let fillable = doc.page_fields(0).expect("page_fields");
+    assert!(!fillable.iter().any(|f| f.id == text_id));
+    assert!(!fillable.iter().any(|f| f.id == sig_id));
+
+    let PageFieldProperties::Usable { fields } = result else {
+        panic!("expected Usable, got {result:?}");
+    };
+    assert_eq!(fields.len(), 8);
+
+    // 1. Text (hidden, comb, every property checked)
+    let f_text = &fields[0];
+    assert_eq!(
+        *f_text,
+        EditableFormField {
+            id: text_id,
+            group: text_id,
+            widget_count: 1,
+            kind: NewFieldKind::Text,
+            rect: text_rect,
+            has_script: false,
+            password: false,
+            name: "EmpCode".into(),
+            ancestor_prefix: String::new(),
+            tooltip: "員工編號".into(),
+            read_only: true,
+            required: true,
+            print: false,
+            hidden: true,
+            border_color: FieldColorValue::Rgb(Rgb {
+                r: 10,
+                g: 20,
+                b: 30,
+            }),
+            background_color: FieldColorValue::Rgb(Rgb {
+                r: 240,
+                g: 245,
+                b: 250,
+            }),
+            border_width: Some(2.5),
+            border_style: Some(FieldBorderStyle::Dashed),
+            font: Some(FieldFont::Times),
+            font_size: Some(14.0),
+            text_color: FieldTextColorValue::Rgb(Rgb {
+                r: 12,
+                g: 34,
+                b: 56,
+            }),
+            default_value: "AB12".into(),
+            multiline: false,
+            max_len: FieldMaxLenValue::Limit(6),
+            comb: true,
+            align: Some(TextAlign::Center),
+            do_not_scroll: true,
+            do_not_spell_check: true,
+            export_value: None,
+            checked: false,
+            options: Vec::new(),
+            editable: false,
+        }
+    );
+
+    // 2. Multiline Text (auto font size 0, transparent colors)
+    let f_multi = &fields[1];
+    assert_eq!(
+        *f_multi,
+        EditableFormField {
+            id: multi_id,
+            group: multi_id,
+            widget_count: 1,
+            kind: NewFieldKind::Text,
+            rect: multi_rect,
+            has_script: false,
+            password: false,
+            name: "Notes".into(),
+            ancestor_prefix: String::new(),
+            tooltip: "備註".into(),
+            read_only: false,
+            required: false,
+            print: true,
+            hidden: false,
+            border_color: FieldColorValue::Transparent,
+            background_color: FieldColorValue::Transparent,
+            border_width: Some(0.0),
+            border_style: Some(FieldBorderStyle::Underline),
+            font: Some(FieldFont::Courier),
+            font_size: Some(0.0),
+            text_color: FieldTextColorValue::Rgb(Rgb { r: 0, g: 0, b: 0 }),
+            default_value: "第一行\n第二行".into(),
+            multiline: true,
+            max_len: FieldMaxLenValue::Unlimited,
+            comb: false,
+            align: Some(TextAlign::Right),
+            do_not_scroll: false,
+            do_not_spell_check: false,
+            export_value: None,
+            checked: false,
+            options: Vec::new(),
+            editable: false,
+        }
+    );
+
+    // 3. Checkbox
+    let f_check = &fields[2];
+    assert_eq!(
+        *f_check,
+        EditableFormField {
+            id: check_id,
+            group: check_id,
+            widget_count: 1,
+            kind: NewFieldKind::Checkbox,
+            rect: check_rect,
+            has_script: false,
+            password: false,
+            name: "Agree".into(),
+            ancestor_prefix: String::new(),
+            tooltip: "我同意".into(),
+            read_only: false,
+            required: true,
+            print: true,
+            hidden: false,
+            border_color: FieldColorValue::Rgb(Rgb { r: 5, g: 6, b: 7 }),
+            background_color: FieldColorValue::Rgb(Rgb {
+                r: 255,
+                g: 255,
+                b: 255,
+            }),
+            border_width: Some(1.5),
+            border_style: Some(FieldBorderStyle::Inset),
+            font: Some(FieldFont::Helvetica),
+            font_size: Some(11.0),
+            text_color: FieldTextColorValue::Rgb(Rgb { r: 8, g: 9, b: 10 }),
+            default_value: String::new(),
+            multiline: false,
+            max_len: FieldMaxLenValue::Unlimited,
+            comb: false,
+            align: None,
+            do_not_scroll: false,
+            do_not_spell_check: false,
+            export_value: Some("Agreed".into()),
+            checked: true,
+            options: Vec::new(),
+            editable: false,
+        }
+    );
+
+    // 4 & 5. Radio buttons sharing group and widget_count = 2
+    let f_r1 = &fields[3];
+    let f_r2 = &fields[4];
+    assert_eq!(f_r1.id, radio1_id);
+    assert_eq!(f_r2.id, radio2_id);
+    assert_eq!(f_r1.group, f_r2.group);
+    assert_ne!(f_r1.group, radio1_id);
+    assert_eq!(
+        *f_r1,
+        EditableFormField {
+            id: radio1_id,
+            group: f_r1.group,
+            widget_count: 2,
+            kind: NewFieldKind::Radio,
+            rect: radio1_rect,
+            has_script: false,
+            password: false,
+            name: "Plan".into(),
+            ancestor_prefix: String::new(),
+            tooltip: "方案".into(),
+            read_only: false,
+            required: true,
+            print: true,
+            hidden: false,
+            border_color: FieldColorValue::Rgb(Rgb {
+                r: 30,
+                g: 40,
+                b: 50,
+            }),
+            background_color: FieldColorValue::Transparent,
+            border_width: Some(1.0),
+            border_style: Some(FieldBorderStyle::Beveled),
+            font: Some(FieldFont::Helvetica),
+            font_size: Some(10.0),
+            text_color: FieldTextColorValue::Rgb(Rgb { r: 0, g: 0, b: 0 }),
+            default_value: String::new(),
+            multiline: false,
+            max_len: FieldMaxLenValue::Unlimited,
+            comb: false,
+            align: None,
+            do_not_scroll: false,
+            do_not_spell_check: false,
+            export_value: Some("Basic".into()),
+            checked: false,
+            options: Vec::new(),
+            editable: false,
+        }
+    );
+    assert_eq!(
+        *f_r2,
+        EditableFormField {
+            id: radio2_id,
+            group: f_r1.group,
+            widget_count: 2,
+            kind: NewFieldKind::Radio,
+            rect: radio2_rect,
+            has_script: false,
+            password: false,
+            name: "Plan".into(),
+            ancestor_prefix: String::new(),
+            tooltip: "方案".into(),
+            read_only: false,
+            required: true,
+            print: true,
+            hidden: false,
+            border_color: FieldColorValue::Transparent,
+            background_color: FieldColorValue::Transparent,
+            border_width: Some(1.0),
+            border_style: Some(FieldBorderStyle::Solid),
+            font: Some(FieldFont::Helvetica),
+            font_size: Some(12.0),
+            text_color: FieldTextColorValue::Rgb(Rgb { r: 0, g: 0, b: 0 }),
+            default_value: String::new(),
+            multiline: false,
+            max_len: FieldMaxLenValue::Unlimited,
+            comb: false,
+            align: None,
+            do_not_scroll: false,
+            do_not_spell_check: false,
+            export_value: Some("Pro".into()),
+            checked: true,
+            options: Vec::new(),
+            editable: false,
+        }
+    );
+
+    // 6. Combo box
+    let f_combo = &fields[5];
+    assert_eq!(
+        *f_combo,
+        EditableFormField {
+            id: combo_id,
+            group: combo_id,
+            widget_count: 1,
+            kind: NewFieldKind::Combo,
+            rect: combo_rect,
+            has_script: false,
+            password: false,
+            name: "Country".into(),
+            ancestor_prefix: String::new(),
+            tooltip: "國家".into(),
+            read_only: false,
+            required: false,
+            print: true,
+            hidden: false,
+            border_color: FieldColorValue::Rgb(Rgb {
+                r: 60,
+                g: 70,
+                b: 80,
+            }),
+            background_color: FieldColorValue::Rgb(Rgb {
+                r: 250,
+                g: 250,
+                b: 250,
+            }),
+            border_width: Some(1.0),
+            border_style: Some(FieldBorderStyle::Solid),
+            font: Some(FieldFont::Times),
+            font_size: Some(12.0),
+            text_color: FieldTextColorValue::Rgb(Rgb {
+                r: 20,
+                g: 30,
+                b: 40,
+            }),
+            default_value: "TW".into(),
+            multiline: false,
+            max_len: FieldMaxLenValue::Unlimited,
+            comb: false,
+            align: None,
+            do_not_scroll: false,
+            do_not_spell_check: false,
+            export_value: None,
+            checked: false,
+            options: combo_opts,
+            editable: true,
+        }
+    );
+
+    // 7. List box
+    let f_list = &fields[6];
+    assert_eq!(
+        *f_list,
+        EditableFormField {
+            id: list_id,
+            group: list_id,
+            widget_count: 1,
+            kind: NewFieldKind::List,
+            rect: list_rect,
+            has_script: false,
+            password: false,
+            name: "Fruit".into(),
+            ancestor_prefix: String::new(),
+            tooltip: "水果".into(),
+            read_only: false,
+            required: false,
+            print: true,
+            hidden: false,
+            border_color: FieldColorValue::Rgb(Rgb { r: 1, g: 2, b: 3 }),
+            background_color: FieldColorValue::Transparent,
+            border_width: Some(2.0),
+            border_style: Some(FieldBorderStyle::Solid),
+            font: Some(FieldFont::Courier),
+            font_size: Some(10.5),
+            text_color: FieldTextColorValue::Rgb(Rgb {
+                r: 15,
+                g: 25,
+                b: 35,
+            }),
+            default_value: "b".into(),
+            multiline: false,
+            max_len: FieldMaxLenValue::Unlimited,
+            comb: false,
+            align: None,
+            do_not_scroll: false,
+            do_not_spell_check: false,
+            export_value: None,
+            checked: false,
+            options: list_opts,
+            editable: false,
+        }
+    );
+
+    // 8. Signature field (no fonts)
+    let f_sig = &fields[7];
+    assert_eq!(
+        *f_sig,
+        EditableFormField {
+            id: sig_id,
+            group: sig_id,
+            widget_count: 1,
+            kind: NewFieldKind::Signature,
+            rect: sig_rect,
+            has_script: false,
+            password: false,
+            name: "Signer".into(),
+            ancestor_prefix: String::new(),
+            tooltip: "簽名欄".into(),
+            read_only: false,
+            required: true,
+            print: true,
+            hidden: false,
+            border_color: FieldColorValue::Rgb(Rgb {
+                r: 80,
+                g: 90,
+                b: 100,
+            }),
+            background_color: FieldColorValue::Rgb(Rgb {
+                r: 245,
+                g: 245,
+                b: 245,
+            }),
+            border_width: Some(1.0),
+            border_style: Some(FieldBorderStyle::Dashed),
+            font: None,
+            font_size: None,
+            text_color: FieldTextColorValue::Other,
+            default_value: String::new(),
+            multiline: false,
+            max_len: FieldMaxLenValue::Unlimited,
+            comb: false,
+            align: None,
+            do_not_scroll: false,
+            do_not_spell_check: false,
+            export_value: None,
+            checked: false,
+            options: Vec::new(),
+            editable: false,
+        }
+    );
+}
+
+#[test]
+fn page_field_properties_reports_other_for_unrecognized_values_and_handles_existing_and_malformed_forms()
+ {
+    // 1. Unrecognized values (custom font, out-of-range size, CMYK colors, unknown border style,
+    //    out-of-range border width, out-of-range MaxLen, unknown /Q) -> Other / None.
+    let exotic_pdf = build_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R] >>".to_owned(),
+        "<< /Fields [5 0 R] >>".to_owned(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Exotic) /Rect [50 650 250 680] /F 6 \
+            /MK << /BC [0 1 1 0] /BG [1 0 0 0] >> \
+            /BS << /W 25 /S /X >> \
+            /DA (/MyCustomFont 2 Tf 0 1 0 0 k) \
+            /MaxLen 99999 /Q 9 /P 3 0 R >>"
+            .to_owned(),
+    ]);
+    let exotic = PdfDocument::from_bytes(&exotic_pdf).expect("open exotic");
+    let before = bytes_without_id(&save_pdf(&exotic));
+    let res = exotic.page_field_properties(0).expect("query exotic");
+    res.validate().expect("validate exotic");
+    assert_eq!(before, bytes_without_id(&save_pdf(&exotic)));
+    let PageFieldProperties::Usable { fields } = res else {
+        panic!("expected Usable for exotic PDF");
+    };
+    assert_eq!(fields.len(), 1);
+    let f = &fields[0];
+    assert_eq!(f.name, "Exotic");
+    assert!(f.hidden);
+    assert!(f.print);
+    assert_eq!(f.border_color, FieldColorValue::Other);
+    assert_eq!(f.background_color, FieldColorValue::Other);
+    assert_eq!(f.border_width, None);
+    assert_eq!(f.border_style, None);
+    assert_eq!(f.font, None);
+    assert_eq!(f.font_size, None);
+    assert_eq!(f.text_color, FieldTextColorValue::Other);
+    assert_eq!(f.max_len, FieldMaxLenValue::Other);
+    assert_eq!(f.align, None);
+
+    // 2. Existing benign form-fields.pdf and malicious/field-aa.pdf (has_script = true)
+    let existing =
+        PdfDocument::from_bytes(&corpus_bytes("benign/form-fields.pdf")).expect("open form-fields");
+    let before = bytes_without_id(&save_pdf(&existing));
+    let res = existing.page_field_properties(0).expect("query existing");
+    res.validate().expect("validate existing");
+    assert_eq!(before, bytes_without_id(&save_pdf(&existing)));
+    let PageFieldProperties::Usable { fields } = res else {
+        panic!("expected Usable for benign/form-fields.pdf");
+    };
+    assert!(!fields.is_empty());
+
+    let scripted =
+        PdfDocument::from_bytes(&corpus_bytes("malicious/field-aa.pdf")).expect("open field-aa");
+    let PageFieldProperties::Usable { fields } =
+        scripted.page_field_properties(0).expect("query field-aa")
+    else {
+        panic!("expected Usable for field-aa.pdf");
+    };
+    assert!(fields.iter().any(|f| f.has_script));
+
+    // 3. XFA document -> Unusable(Xfa)
+    let xfa_pdf = build_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /XFA (xfa) >> >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".to_owned(),
+    ]);
+    let xfa_doc = PdfDocument::from_bytes(&xfa_pdf).expect("open xfa");
+    assert_eq!(
+        xfa_doc.page_field_properties(0).expect("query xfa"),
+        PageFieldProperties::Unusable {
+            reason: FormEditUnusable::Xfa
+        }
+    );
+
+    // 4. Signed document -> Unusable(Signed)
+    let signed_pdf = build_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /SigFlags 1 /Fields [] >> >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".to_owned(),
+    ]);
+    let signed_doc = PdfDocument::from_bytes(&signed_pdf).expect("open signed");
+    assert_eq!(
+        signed_doc.page_field_properties(0).expect("query signed"),
+        PageFieldProperties::Unusable {
+            reason: FormEditUnusable::Signed
+        }
+    );
+
+    // 5. All four malformed form corpus samples: safe, valid, and read-only invariant.
+    for sample in [
+        "malformed/form-kids-parent-cycle.pdf",
+        "malformed/form-fields-not-array.pdf",
+        "malformed/form-orphan-widget.pdf",
+        "malformed/form-dotted-and-duplicate-names.pdf",
+    ] {
+        let doc = PdfDocument::from_bytes(&corpus_bytes(sample)).expect(sample);
+        let before = bytes_without_id(&save_pdf(&doc));
+        let res = doc.page_field_properties(0).expect(sample);
+        res.validate().expect(sample);
+        let after = bytes_without_id(&save_pdf(&doc));
+        assert_eq!(
+            before, after,
+            "querying {sample} must not modify saved bytes"
+        );
+        if matches!(
+            sample,
+            "malformed/form-kids-parent-cycle.pdf" | "malformed/form-fields-not-array.pdf"
+        ) {
+            assert_eq!(
+                res,
+                PageFieldProperties::Unusable {
+                    reason: FormEditUnusable::Malformed
+                },
+                "{sample} should be reported Malformed"
+            );
+        }
+    }
 }

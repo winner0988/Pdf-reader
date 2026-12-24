@@ -2,7 +2,7 @@
 // points either to a page in the document (1-based in UI, 0-based in IPC)
 // or to a web/email address (http, https, or mailto).
 
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -15,13 +15,13 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { strings } from "@/i18n";
 import type { NewLinkTarget } from "@/ipc/generated/contract";
-import { validateLinkPage, validateLinkUri } from "./validation";
+import { trimLinkUri, validateLinkPage, validateLinkUri } from "./validation";
 
 export type LinkEditDialogProps = {
   mode: "add" | "edit";
   pageCount: number;
   initialTarget?: NewLinkTarget;
-  onConfirm: (target: NewLinkTarget) => void;
+  onConfirm: (target: NewLinkTarget) => void | Promise<void>;
   onDelete?: () => void;
   onCancel: () => void;
 };
@@ -45,12 +45,25 @@ export function LinkEditDialog({
   const [pageInput, setPageInput] = useState(initialPage);
   const [uriInput, setUriInput] = useState(initialUri);
   const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const mountedRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const pageId = useId();
   const uriId = useId();
 
-  const handleSubmit = (event: FormEvent) => {
+  const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (submittingRef.current) return;
+
+    let target: NewLinkTarget;
     if (targetType === "page") {
       const err = validateLinkPage(pageInput, pageCount);
       if (err) {
@@ -58,14 +71,30 @@ export function LinkEditDialog({
         return;
       }
       const pageNum = parseInt(pageInput.trim(), 10);
-      onConfirm({ kind: "page", page: pageNum - 1 });
+      target = { kind: "page", page: pageNum - 1 };
     } else {
       const err = validateLinkUri(uriInput);
       if (err) {
         setError(err);
         return;
       }
-      onConfirm({ kind: "uri", uri: uriInput.trim() });
+      target = { kind: "uri", uri: trimLinkUri(uriInput) };
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await onConfirm(target);
+    } catch {
+      if (mountedRef.current) {
+        setError(mode === "add" ? t.addFailed : t.editFailed);
+      }
+    } finally {
+      if (mountedRef.current) {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
     }
   };
 
@@ -139,7 +168,10 @@ export function LinkEditDialog({
               <Button
                 type="button"
                 variant="destructive"
-                onClick={onDelete}
+                disabled={submitting}
+                onClick={() => {
+                  if (!submittingRef.current) onDelete();
+                }}
                 data-delete-link-button=""
               >
                 {t.delete}
@@ -151,7 +183,7 @@ export function LinkEditDialog({
               <Button type="button" variant="outline" onClick={onCancel}>
                 {t.cancel}
               </Button>
-              <Button type="submit" data-confirm-link-button="">
+              <Button type="submit" disabled={submitting} data-confirm-link-button="">
                 {mode === "add" ? t.add : t.save}
               </Button>
             </div>
