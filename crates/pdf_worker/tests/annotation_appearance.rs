@@ -22,7 +22,9 @@ fn lines_across_comb_field(cells: u32) -> usize {
     let page = doc.render(0, 1.0, 0).expect("render");
     let (width, row) = (page.width as usize, page.height as usize / 2);
     let dark: Vec<bool> = page.rgba[row * width * 4..][..width * 4]
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|pixel| pixel[0] < 200)
         .collect();
     dark.windows(2).filter(|pair| !pair[0] && pair[1]).count()
