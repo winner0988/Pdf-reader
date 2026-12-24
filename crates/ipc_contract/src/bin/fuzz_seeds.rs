@@ -454,6 +454,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     multi_select: false,
                     max_len: Some(40),
                     has_script: true,
+                    shown: None,
                 },
                 FormField {
                     id: FieldId(22),
@@ -486,6 +487,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     multi_select: false,
                     max_len: None,
                     has_script: false,
+                    shown: None,
                 },
             ],
         },

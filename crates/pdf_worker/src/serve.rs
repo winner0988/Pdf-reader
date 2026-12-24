@@ -281,6 +281,14 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
                 },
             }),
+            WorkerRequest::GetFormScripts { request, .. }
+            | WorkerRequest::PrepareFormScripts { request, .. }
+            | WorkerRequest::EnableFormScripts { request, .. }
+            | WorkerRequest::RunFieldEvent { request, .. } => Some(error(
+                request,
+                WorkerErrorCode::Internal,
+                "unsupported: form scripts are not implemented yet",
+            )),
             WorkerRequest::GetPageBlocks {
                 request,
                 doc,
@@ -1206,6 +1214,9 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
         } => document.set_note_text(*page, *annotation, text)?,
         WorkerEdit::SetFieldValue { page, field, value } => {
             document.set_field_value(*page, *field, value)?;
+        }
+        WorkerEdit::SetFieldValues { .. } => {
+            return Err(EngineError::InvalidEdit("unsupported"));
         }
         WorkerEdit::FlattenForm => document.flatten_form()?,
         WorkerEdit::ResetForm => document.reset_form()?,

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use ts_rs::{Config, TS};
 
+use crate::form_scripts::*;
 use crate::limits::*;
 use crate::raster::{RASTER_FORMAT_RGBA8, RASTER_HEADER_BYTES, RASTER_MAGIC};
 use crate::types::*;
@@ -261,6 +262,16 @@ pub fn bindings() -> String {
         XfdfOutcome,
         ExportFormDataArgs,
         FormDataExportOutcome,
+        FormScriptsState,
+        FormScripts,
+        EnableFormScriptsArgs,
+        FieldEvent,
+        FieldEventArgs,
+        KeystrokeResult,
+        ChangedField,
+        BlockedScriptAction,
+        FormScriptsStop,
+        FormScriptOutcome,
         AnnotationImportId,
         ImportXfdfArgs,
         XfdfSkipCounts,
@@ -311,7 +322,7 @@ pub fn bindings() -> String {
         ScanCreateResult,
     );
 
-    let limits: [(&str, String); 126] = [
+    let limits: [(&str, String); 129] = [
         ("maxPageCount", MAX_PAGE_COUNT.to_string()),
         ("maxSourceBytes", MAX_SOURCE_BYTES.to_string()),
         ("maxSourcesBytes", MAX_SOURCES_BYTES.to_string()),
@@ -503,6 +514,12 @@ pub fn bindings() -> String {
         ("maxXfdfDepth", MAX_XFDF_DEPTH.to_string()),
         ("maxXfdfImportBytes", MAX_XFDF_IMPORT_BYTES.to_string()),
         ("maxFormDataFields", MAX_FORM_DATA_FIELDS.to_string()),
+        ("maxFormScriptBytes", MAX_FORM_SCRIPT_BYTES.to_string()),
+        ("maxChangedFields", MAX_CHANGED_FIELDS.to_string()),
+        (
+            "formScriptTimeoutMillis",
+            FORM_SCRIPT_TIMEOUT_MILLIS.to_string(),
+        ),
         ("protocolVersion", crate::PROTOCOL_VERSION.to_string()),
     ];
     out.push_str(

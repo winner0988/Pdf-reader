@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::PROTOCOL_VERSION;
+use crate::form_scripts::{ChangedField, FormScriptResult, FoundFormScripts, WorkerFieldEvent};
 use crate::types::{
     AccessibilityReport, AnnotationId, AnnotationImportId, AnnotationSummary, AttachmentId,
     AttachmentSource, BatesMark, BookmarkId, CalloutLine, CreateKind, CropMargins, DocumentFonts,
@@ -857,6 +858,9 @@ pub enum WorkerEdit {
         field: FieldId,
         value: String,
     },
+    /// As [`Edit::SetFieldValues`]: also sets fields the user cannot (read-only and hidden ones),
+    /// as a calculated total is.
+    SetFieldValues { changes: Vec<ChangedField> },
     /// As [`Edit::FlattenForm`].
     FlattenForm,
     /// As [`Edit::ResetForm`].
@@ -1190,6 +1194,9 @@ impl WorkerEdit {
                 page: *page,
                 field: *field,
                 value: value.clone(),
+            },
+            Edit::SetFieldValues { changes } => WorkerEdit::SetFieldValues {
+                changes: changes.clone(),
             },
             Edit::FlattenForm => WorkerEdit::FlattenForm,
             Edit::ResetForm => WorkerEdit::ResetForm,
@@ -1906,6 +1913,35 @@ pub enum WorkerRequest {
         request: RequestId,
         doc: DocumentId,
     },
+    /// Which form fields have scripts that could be run, and whether they are within the limits
+    /// (B3-07, #238, ADR 0021). Runs nothing. Answered by `FormScripts`.
+    GetFormScripts {
+        request: RequestId,
+        doc: DocumentId,
+    },
+    /// Makes the copy of the document its form scripts are to run in, as the document is now, in
+    /// place of an earlier one (#238). Runs nothing. `LimitExceeded` when the scripts are over the
+    /// limits or the document is too large to copy. Answered by `FormScriptsPrepared`.
+    PrepareFormScripts {
+        request: RequestId,
+        doc: DocumentId,
+    },
+    /// The user agreed: enables scripts in the prepared copy, which runs the document's own
+    /// scripts there (#238). Answered by `FormScriptsRan`; the document itself does not change.
+    EnableFormScripts {
+        request: RequestId,
+        doc: DocumentId,
+    },
+    /// Runs the scripts for something the user did in field `field` of page `page`, in the copy
+    /// with scripts enabled, brought up to the document's values first (#238). Answered by
+    /// `FormScriptsRan`; the document itself does not change.
+    RunFieldEvent {
+        request: RequestId,
+        doc: DocumentId,
+        page: u32,
+        field: FieldId,
+        event: WorkerFieldEvent,
+    },
     /// Traverses pages and Form XObjects to list fonts (B5-04).
     GetDocumentFonts {
         request: RequestId,
@@ -2287,6 +2323,20 @@ pub enum WorkerResponse {
     FormDataExport {
         request: RequestId,
         data: ExportedFormData,
+    },
+    /// The answer to `GetFormScripts` (#238).
+    FormScripts {
+        request: RequestId,
+        found: FoundFormScripts,
+    },
+    /// The answer to `PrepareFormScripts` (#238).
+    FormScriptsPrepared {
+        request: RequestId,
+    },
+    /// The answer to `EnableFormScripts` and `RunFieldEvent` (#238).
+    FormScriptsRan {
+        request: RequestId,
+        result: FormScriptResult,
     },
     /// Fonts list from `GetDocumentFonts` (B5-04).
     DocumentFonts {

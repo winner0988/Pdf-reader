@@ -13,6 +13,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 use ipc_contract::attachments::{attachment_extension, clean_attachment_name};
+use ipc_contract::form_scripts::{
+    EnableFormScriptsArgs, FieldEventArgs, FormScriptOutcome, FormScripts,
+};
 use ipc_contract::limits::{
     MAX_CREATE_SOURCES, MAX_DISPLAY_NAME_BYTES, MAX_PAGE_COUNT, MAX_SCAN_PAGES, MAX_SOURCE_BYTES,
     MAX_STAMP_SOURCE_BYTES, MAX_TABS, MAX_TEXT_BYTES, MAX_UNDO_EDITS, MAX_XFDF_IMPORT_BYTES,
@@ -659,6 +662,11 @@ impl Documents {
         ) {
             return Err(invalid_argument(
                 "recognised text lines cannot be supplied by the caller",
+            ));
+        }
+        if matches!(&args.edit, Edit::SetFieldValues { .. }) {
+            return Err(invalid_argument(
+                "values given by form scripts cannot be supplied by the caller",
             ));
         }
         if args.edit.has_author() {
@@ -2375,6 +2383,28 @@ impl Documents {
         })
     }
 
+    /// What form scripts `doc` has and whether they are on (#238, ADR 0021). Runs nothing.
+    pub fn form_scripts(&self, doc: DocumentId) -> Result<FormScripts, IpcError> {
+        self.with_document(doc, |_| Err(scripts_unsupported()))
+    }
+
+    /// Enables the form scripts of `doc`, once the user agreed (#238, ADR 0021).
+    pub fn enable_form_scripts(
+        &self,
+        args: EnableFormScriptsArgs,
+    ) -> Result<(FormScriptOutcome, Option<OpenEvent>), IpcError> {
+        self.with_document(args.doc, |_| Err(scripts_unsupported()))
+    }
+
+    /// Runs the scripts for something the user did in a form field (#238, ADR 0021).
+    pub fn run_field_event(
+        &self,
+        args: FieldEventArgs,
+    ) -> Result<(FormScriptOutcome, Option<OpenEvent>), IpcError> {
+        args.validate().map_err(invalid_argument)?;
+        self.with_document(args.doc, |_| Err(scripts_unsupported()))
+    }
+
     /// The editable form fields of one page together with their current properties (including
     /// hidden fields and unsigned signature fields), or why the document's form fields cannot be
     /// edited (B7-05, #687, ADR 0030). Strictly read-only.
@@ -4087,6 +4117,15 @@ fn pages_after(
         check_page_index(*page, page_count).map_err(invalid_argument)?;
         return Ok(page_count);
     }
+    if let Edit::SetFieldValues { changes } = edit {
+        if !permissions.fill_forms {
+            return Err(not_allowed());
+        }
+        for change in changes {
+            check_page_index(change.page, page_count).map_err(invalid_argument)?;
+        }
+        return Ok(page_count);
+    }
     if let Edit::FlattenForm | Edit::ResetForm = edit {
         if !permissions.fill_forms {
             return Err(not_allowed());
@@ -4221,6 +4260,7 @@ fn pages_after(
         | Edit::SetShapeVertices { .. }
         | Edit::SetShapeCloudy { .. }
         | Edit::SetFieldValue { .. }
+        | Edit::SetFieldValues { .. }
         | Edit::FlattenForm
         | Edit::ResetForm
         | Edit::AddRedaction { .. }
@@ -4582,6 +4622,13 @@ fn reopen(document: &mut OpenDocument) -> Result<DocumentId, IpcError> {
         });
     }
     Ok(doc)
+}
+
+fn scripts_unsupported() -> IpcError {
+    IpcError {
+        code: ErrorCode::Internal,
+        message: "unsupported: form scripts are not implemented yet".to_owned(),
+    }
 }
 
 fn unknown_document() -> IpcError {
