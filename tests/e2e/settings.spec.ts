@@ -36,6 +36,7 @@ test("settings survive a restart, and a closed recent files list records nothing
       speechVoiceId: null,
       speechRate: 1,
       authorName: "",
+      lastSigningCertificate: null,
     });
 
   // Ended at once, with nothing saved on the way out; started again with the same data folder.

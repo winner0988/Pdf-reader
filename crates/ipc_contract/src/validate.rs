@@ -34,8 +34,8 @@ use crate::types::{
     SanitizeResult, SaveAttachmentResult, SearchArgs, SearchHit, SearchableCopyArgs,
     SecurityReport, SensitiveArgs, SensitiveFile, Settings, Shape, SignArgs, SignatureImageArgs,
     SignatureInfo, SignatureReport, SignatureStatus, SigningFileKey, SigningKey, SpeakArgs,
-    TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine, ToggleLayerArgs, UndoArgs, UnlockArgs,
-    UnlockSourceArgs, Watermark, WatermarkContent, WatermarkPages,
+    StoreCertificate, TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine, ToggleLayerArgs, UndoArgs,
+    UnlockArgs, UnlockSourceArgs, Watermark, WatermarkContent, WatermarkPages,
 };
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedTextStyle,
@@ -4719,6 +4719,39 @@ impl Validate for SensitiveArgs {
 
 /// The farthest a time zone is from UTC, in minutes (UTC+14:00; the farthest west is -12:00).
 const MAX_UTC_OFFSET_MINUTES: i16 = 14 * 60;
+
+impl Validate for StoreCertificate {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_text(
+            "certificate subject",
+            &self.subject,
+            MAX_SIGNATURE_TEXT_BYTES,
+        )?;
+        check_clean("certificate subject", &self.subject)?;
+        check_text("certificate issuer", &self.issuer, MAX_SIGNATURE_TEXT_BYTES)?;
+        check_clean("certificate issuer", &self.issuer)?;
+        Ok(())
+    }
+}
+
+/// The store certificates listed for the signing dialog (B3-06, B9-04): bounded in count, and
+/// at most one is marked as used last.
+impl Validate for [StoreCertificate] {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_count(
+            "store certificates",
+            self.len(),
+            MAX_STORE_CERTIFICATES as u32,
+        )?;
+        if self.iter().filter(|cert| cert.last_used).count() > 1 {
+            return Err(ValidationError::Invalid {
+                what: "store certificates",
+                reason: "more than one certificate is marked as last used",
+            });
+        }
+        self.iter().try_for_each(StoreCertificate::validate)
+    }
+}
 
 impl Validate for SignArgs {
     fn validate(&self) -> Result<(), ValidationError> {
@@ -10909,6 +10942,31 @@ mod tests {
         let mut big = vec![b' '; MAX_SOURCE_BYTES + 1];
         big[..5].copy_from_slice(b"%PDF-");
         assert!(make(big, 1).validate().is_err());
+    }
+
+    #[test]
+    fn store_certificates_allow_at_most_one_last_used() {
+        let cert = |certificate: u32, last_used: bool| StoreCertificate {
+            certificate,
+            subject: format!("Signer {certificate}"),
+            issuer: "Test CA".to_owned(),
+            expires: crate::types::CertificateDate {
+                year: 2036,
+                month: 1,
+                day: 1,
+            },
+            problem: None,
+            last_used,
+        };
+        assert!([cert(1, false), cert(2, false)].validate().is_ok());
+        assert!([cert(1, true), cert(2, false)].validate().is_ok());
+        assert!([cert(1, true), cert(2, true)].validate().is_err());
+
+        let dirty = StoreCertificate {
+            subject: "Signer\u{202E}Evil".to_owned(),
+            ..cert(1, false)
+        };
+        assert!([dirty].validate().is_err());
     }
 
     #[test]
