@@ -354,6 +354,8 @@ pub fn bindings() -> String {
         ("maxExportPages", MAX_EXPORT_PAGES.to_string()),
         ("maxBatchFiles", MAX_BATCH_FILES.to_string()),
         ("maxSplitFiles", MAX_SPLIT_FILES.to_string()),
+        ("minSplitFileBytes", MIN_SPLIT_FILE_BYTES.to_string()),
+        ("maxSplitFileBytes", MAX_SPLIT_FILE_BYTES.to_string()),
         ("maxAnnotationQuads", MAX_ANNOTATION_QUADS.to_string()),
         ("maxHighlightPages", MAX_HIGHLIGHT_PAGES.to_string()),
         ("maxNoteTextBytes", MAX_NOTE_TEXT_BYTES.to_string()),

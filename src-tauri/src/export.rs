@@ -6,16 +6,18 @@
 //! Pages are fetched as background work on the render thread, as search does, so the view keeps
 //! up during a long export.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use ipc_contract::file_names::title_in_file_name;
+use ipc_contract::limits::{MAX_SPLIT_FILES, MAX_SPLIT_TITLE_BYTES};
 use ipc_contract::types::{
-    AnnotationSummary, CompareTextResult, DocumentId, ErrorCode, ExportEvent, IpcError, PageText,
-    RequestId, TabId,
+    AnnotationSummary, CompareTextResult, DocumentId, ErrorCode, ExportDone, ExportEvent, IpcError,
+    LinkTarget, OutlineResult, PageText, RequestId, TabId,
 };
 use ipc_contract::worker::{OcrPageState, PageBlock, PageBlockSource};
 use tauri::async_runtime::block_on;
@@ -333,6 +335,267 @@ pub fn write_pdfs(
         }
         Ok(())
     })();
+    exports.finish(request);
+    result
+}
+
+/// A part of a document split by its bookmarks (B11-01).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BookmarkPart {
+    /// The title of the bookmark that starts it: untrusted text. `None` for the pages before the
+    /// first bookmark.
+    pub title: Option<String>,
+    pub pages: Vec<u32>,
+}
+
+/// The parts the bookmarks of a document of `page_count` pages split it into (B11-01): each
+/// top-level bookmark that goes to a page starts one there, which ends before the next. Parts are
+/// in the order of the pages, whatever the order of the bookmarks; of several bookmarks that go to
+/// the same page, the first in the outline names the part. The pages before the first bookmark are
+/// a part too, so that every page is in exactly one. Empty when no bookmark can start a part.
+pub fn bookmark_parts(outline: &OutlineResult, page_count: u32) -> Vec<BookmarkPart> {
+    let mut starts: BTreeMap<u32, &str> = BTreeMap::new();
+    for item in outline.items.iter().filter(|item| item.depth == 0) {
+        if let Some(LinkTarget::Page { page_index, .. }) = item.target
+            && page_index < page_count
+        {
+            starts.entry(page_index).or_insert(&item.title);
+        }
+    }
+    let Some(&first) = starts.keys().next() else {
+        return Vec::new();
+    };
+    let mut parts = Vec::with_capacity(starts.len() + 1);
+    if first > 0 {
+        parts.push(BookmarkPart {
+            title: None,
+            pages: (0..first).collect(),
+        });
+    }
+    let ends = starts.keys().copied().skip(1).chain([page_count]);
+    for ((&start, &title), end) in starts.iter().zip(ends) {
+        parts.push(BookmarkPart {
+            title: Some(title.to_owned()),
+            pages: (start..end).collect(),
+        });
+    }
+    parts
+}
+
+/// Where the parts of a document split by its bookmarks go, in `folder`: named by the number of
+/// the part and the bookmark's title, made into something that can only be a file name. The number
+/// also keeps parts with the same title apart. A part without a title is named by its pages.
+pub fn bookmark_targets(
+    folder: &Path,
+    stem: &str,
+    parts: Vec<BookmarkPart>,
+    strings: &crate::strings::Strings,
+) -> Vec<SplitFile> {
+    let width = parts.len().to_string().len();
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(index, part)| {
+            let title = title_in_file_name(
+                part.title.as_deref().unwrap_or_default(),
+                MAX_SPLIT_TITLE_BYTES,
+            );
+            let name = if title.is_empty() {
+                strings.split_file_name(stem, &part.pages)
+            } else {
+                format!("{title}.pdf")
+            };
+            SplitFile {
+                path: folder.join(format!("{:0width$}-{name}", index + 1)),
+                pages: part.pages,
+            }
+        })
+        .collect()
+}
+
+/// The files in `folder` with a name that a split by size of a document of `page_count` pages may
+/// write (B11-01): `<stem>-p<page>.pdf` or `<stem>-p<first>-<last>.pdf`, in any case, as Windows
+/// compares names. Which pages go together is only known once they are written, so the user is
+/// asked about all of these first.
+pub fn files_a_split_by_size_may_replace(
+    folder: &Path,
+    stem: &str,
+    page_count: u32,
+) -> Result<Vec<PathBuf>, IpcError> {
+    let prefix = format!("{stem}-p").to_lowercase();
+    // A page's number as it is written: no sign, no leading zero.
+    let number = |text: &str| -> Option<u32> {
+        let number = text.parse().ok()?;
+        ((1..=page_count).contains(&number) && number.to_string() == text).then_some(number)
+    };
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).map_err(not_written)? {
+        let entry = entry.map_err(not_written)?;
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        let Some(pages) = name
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.strip_suffix(".pdf"))
+        else {
+            continue;
+        };
+        let taken = match pages.split_once('-') {
+            None => number(pages).is_some(),
+            Some((first, last)) => {
+                matches!((number(first), number(last)), (Some(first), Some(last)) if first < last)
+            }
+        };
+        if taken {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
+}
+
+/// How many trial writes of a file split by size go where the sizes measured so far point, before
+/// each one halves what is left to try (B11-01, docs/architecture/split.md).
+const ESTIMATED_TRIALS: u32 = 4;
+
+/// Finds how many of the `left` pages that follow go into one file of at most `max_bytes` (B11-01):
+/// `trial(count)` writes the first `count` of them and gives the size of the file and the file. The
+/// answer is the largest count that fits, as long as more pages never make a smaller file, and the
+/// file that trial wrote: it is measured, never estimated. A first page that does not fit is
+/// alone, whatever its size. `first` is the count to try first.
+///
+/// The first trials follow the sizes measured, which is nearly always enough: pages of about the
+/// same size take two or three. The rest halve what is left, so there are never more than
+/// [`ESTIMATED_TRIALS`] and the binary logarithm of the pages left, rounded up. Every file but
+/// the best so far is dropped at once.
+fn fill_file<T>(
+    left: u32,
+    max_bytes: u64,
+    first: u32,
+    mut trial: impl FnMut(u32) -> Result<(u64, T), IpcError>,
+) -> Result<(u32, u64, T), IpcError> {
+    // `fits` pages fit; `over` do not, or are more than there are.
+    let (mut fits, mut fits_bytes) = (0u32, 0u64);
+    let (mut over, mut over_bytes) = (left.saturating_add(1), None::<u64>);
+    let mut best = None;
+    let mut trials = 0;
+    let mut count = first.clamp(1, left.max(1));
+    loop {
+        let (bytes, file) = trial(count)?;
+        trials += 1;
+        if bytes <= max_bytes {
+            (fits, fits_bytes) = (count, bytes);
+            best = Some((count, bytes, file));
+        } else {
+            (over, over_bytes) = (count, Some(bytes));
+            if count == 1 {
+                return Ok((1, bytes, file));
+            }
+        }
+        if over - fits <= 1
+            && let Some(best) = best.take()
+        {
+            return Ok(best);
+        }
+        count = if trials < ESTIMATED_TRIALS {
+            // How much each page adds: between the two sizes measured, or on average so far.
+            let (pages, added) = match over_bytes {
+                Some(over_bytes) => (over - fits, over_bytes - fits_bytes),
+                None => (fits, fits_bytes),
+            };
+            let room = u128::from(max_bytes - fits_bytes);
+            let more = room * u128::from(pages) / u128::from(added.max(1));
+            fits.saturating_add(u32::try_from(more).unwrap_or(u32::MAX))
+        } else {
+            fits + (over - fits) / 2
+        }
+        .clamp(fits + 1, over - 1);
+    }
+}
+
+/// Splits a document of `page_count` pages into files of at most `max_bytes` each, one after the
+/// other (B11-01): `trial` writes some pages to a file that has no name of its own yet and gives
+/// its size, and `place` gives the one that is kept its name. Stops at the first error; the files
+/// placed before it stay. So do they when there would be more than `MAX_SPLIT_FILES`, which is
+/// only known by then.
+pub fn split_by_size<T>(
+    page_count: u32,
+    max_bytes: u64,
+    mut trial: impl FnMut(&[u32]) -> Result<(u64, T), IpcError>,
+    mut place: impl FnMut(T, u32) -> Result<(), IpcError>,
+) -> Result<ExportDone, IpcError> {
+    let mut done = ExportDone::default();
+    let mut start = 0;
+    // The whole document first: it may fit, and says how large its pages are.
+    let mut first = page_count;
+    while start < page_count {
+        if done.split_files == MAX_SPLIT_FILES {
+            return Err(IpcError {
+                code: ErrorCode::TooManyFiles,
+                message: "the split would make too many files".to_owned(),
+            });
+        }
+        let (count, bytes, file) = fill_file(page_count - start, max_bytes, first, |count| {
+            trial(&(start..start + count).collect::<Vec<u32>>())
+        })?;
+        start += count;
+        place(file, start)?;
+        done.split_files += 1;
+        if bytes > max_bytes {
+            done.split_files_over_size += 1;
+        }
+        // The next pages are likely much like these.
+        first = count;
+    }
+    Ok(done)
+}
+
+/// Splits the whole of `doc`, `page_count` pages, into files of at most `max_bytes` each in
+/// `folder` (B11-01), named by their pages. As [`write_pdfs`]: background work on the render
+/// thread, with progress in pages, and files written before a cancel or a failure stay. A cancel
+/// takes effect before the next trial write. Blocks: call it on the blocking pool.
+#[allow(clippy::too_many_arguments)]
+pub fn write_pdfs_by_size(
+    app: &AppHandle,
+    request: RequestId,
+    doc: DocumentId,
+    page_count: u32,
+    max_bytes: u32,
+    folder: &Path,
+    stem: &str,
+    channel: &Channel<ExportEvent>,
+) -> Result<ExportDone, IpcError> {
+    let strings = *app.state::<&'static crate::strings::Strings>();
+    let exports = app.state::<Exports>();
+    let stop = exports.start(request);
+    let progress = |pages_done| {
+        // Nobody listening any more is no reason to stop writing.
+        let _ = channel.send(ExportEvent::Progress {
+            pages_done,
+            total: page_count,
+        });
+    };
+    progress(0);
+    let result = split_by_size(
+        page_count,
+        u64::from(max_bytes),
+        |pages| {
+            if stop.load(Ordering::SeqCst) {
+                return Err(cancelled());
+            }
+            let destination = folder.join(strings.split_file_name(stem, pages));
+            let (handle, pages) = (app.clone(), pages.to_vec());
+            let file = block_on(app.state::<Renderer>().in_background(move || {
+                handle
+                    .state::<Documents>()
+                    .pages_file(doc, &pages, &destination)
+            }))
+            .ok_or_else(cancelled)??;
+            Ok((file.bytes(), file))
+        },
+        |file, pages_done| {
+            file.place()?;
+            progress(pages_done);
+            Ok(())
+        },
+    );
     exports.finish(request);
     result
 }

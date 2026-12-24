@@ -18,6 +18,7 @@
 //! - Every collection and string coming from the worker has an upper bound in [`limits`].
 
 pub mod attachments;
+pub mod file_names;
 pub mod form_data;
 pub mod frame;
 pub mod limits;
