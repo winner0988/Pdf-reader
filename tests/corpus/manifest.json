@@ -341,6 +341,19 @@
       "sha256": "d479b452e448c65d6b220fc969719c062df80b5508ca207df57c36ca223af053"
     },
     {
+      "path": "benign/form-data-export.pdf",
+      "category": "benign",
+      "purpose": "One page with text, multi-line, check boxes (including special-character state name), radio group, combo box, list box, CJK and special-character dotted hierarchical names, plus excluded password, hidden, NoView, push-button, and blank signature fields (B9-05, #905, ADR 0042).",
+      "expected": "Opens; 1 page; exporting form data emits only the 10 listed non-password fields in FDF/XFDF/XML/CSV.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Form data export sample"
+      ],
+      "bytes": 6306,
+      "sha256": "10c077fe0b96e25dd187c61a29bcf5fe723a4ce29e1dbb7f0116faaf4e7fd5e4"
+    },
+    {
       "path": "benign/tagged-form-two-pages.pdf",
       "category": "benign",
       "purpose": "Two tagged pages (a paragraph, then a figure with alt text), each with a filled text field.",

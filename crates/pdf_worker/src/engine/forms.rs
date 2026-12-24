@@ -5,15 +5,17 @@
 //! changed (`ignore_trigger_events`), and a field's scripts only make `FormField::has_script` true,
 //! so the page can say that they will not run.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use ipc_contract::limits::{
-    MAX_FIELD_OPTIONS, MAX_FIELD_VALUE_BYTES, MAX_FIELDS_PER_PAGE, MAX_TEXT_BYTES,
+    MAX_FIELD_OPTIONS, MAX_FIELD_VALUE_BYTES, MAX_FIELDS_PER_PAGE, MAX_FORM_DATA_FIELDS,
+    MAX_FORM_DATA_TOTAL_BYTES, MAX_TEXT_BYTES,
 };
 use ipc_contract::text::{clean_display_text, clean_field_text};
 use ipc_contract::types::{FieldId, FieldKind, FieldOption, FormField, Rect};
 use ipc_contract::validate::check_field_value;
+use ipc_contract::worker::{ExportedFormData, ExportedFormField};
 use mupdf::color::AnnotationColor;
 use mupdf::pdf::{
     AnnotationFlags, AnnotationTextAlign, FieldFlags, PdfObject, PdfWidget, WidgetType,
@@ -45,6 +47,104 @@ impl PdfDocument {
             }
         }
         Ok(fields)
+    }
+
+    /// Collects every exportable form field across the document for FDF/XFDF/XML/CSV export
+    /// (B9-05, #905, ADR 0042).
+    ///
+    /// Lists the same fields the app shows (text fields, check boxes, radio buttons, combo boxes,
+    /// and list boxes), excluding hidden fields, push buttons, signature fields, and password
+    /// fields. Values reflect the current in-memory document, including unsaved edits.
+    ///
+    /// Bounded to `MAX_FORM_DATA_FIELDS` fields, `MAX_FIELD_VALUE_BYTES` per value, and
+    /// `MAX_FORM_DATA_TOTAL_BYTES` total; sets `truncated = true` when any limit is hit.
+    pub fn form_data_export(&self) -> Result<ExportedFormData, EngineError> {
+        let page_count = self.page_count()?;
+        let mut fields: Vec<ExportedFormField> = Vec::new();
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        let mut total_bytes = 0usize;
+        let mut truncated = false;
+
+        'pages: for page_index in 0..page_count {
+            let page = self.pdf_page(page_index)?;
+            let mut page_listed = 0usize;
+            for widget in page.widgets() {
+                let Ok(Some(listed)) = read_field(&widget) else {
+                    continue;
+                };
+                if page_listed == MAX_FIELDS_PER_PAGE as usize {
+                    truncated = true;
+                    break;
+                }
+                page_listed += 1;
+                if listed.password {
+                    continue;
+                }
+                let object = widget.annotation().object();
+                let Some(name) = full_field_name(&object)? else {
+                    continue;
+                };
+                if name.len() > MAX_TEXT_BYTES as usize {
+                    truncated = true;
+                    continue;
+                }
+                let value = match listed.kind {
+                    FieldKind::Checkbox | FieldKind::Radio => listed.value,
+                    FieldKind::Text | FieldKind::Combo | FieldKind::List => {
+                        let raw = widget.value()?.unwrap_or_default();
+                        let (cleaned, was_cut) = clean_field_text(
+                            &raw,
+                            MAX_FIELD_VALUE_BYTES as usize,
+                            listed.multiline,
+                        );
+                        if was_cut {
+                            truncated = true;
+                        }
+                        cleaned
+                    }
+                };
+
+                if let Some(&idx) = seen.get(&name) {
+                    // For a radio button or check box group with multiple widgets, an active
+                    // state wins over `"Off"`.
+                    if matches!(listed.kind, FieldKind::Checkbox | FieldKind::Radio)
+                        && matches!(fields[idx].kind, FieldKind::Checkbox | FieldKind::Radio)
+                        && fields[idx].value == "Off"
+                        && value != "Off"
+                    {
+                        let next_total = total_bytes
+                            .saturating_sub(fields[idx].value.len())
+                            .saturating_add(value.len());
+                        if next_total <= MAX_FORM_DATA_TOTAL_BYTES {
+                            total_bytes = next_total;
+                            fields[idx].value = value;
+                        } else {
+                            truncated = true;
+                        }
+                    }
+                    continue;
+                }
+
+                if fields.len() == MAX_FORM_DATA_FIELDS as usize {
+                    truncated = true;
+                    break 'pages;
+                }
+                let entry_bytes = name.len().saturating_add(value.len());
+                if total_bytes.saturating_add(entry_bytes) > MAX_FORM_DATA_TOTAL_BYTES {
+                    truncated = true;
+                    break 'pages;
+                }
+                total_bytes += entry_bytes;
+                seen.insert(name.clone(), fields.len());
+                fields.push(ExportedFormField {
+                    name,
+                    kind: listed.kind,
+                    value,
+                });
+            }
+        }
+
+        Ok(ExportedFormData { fields, truncated })
     }
 
     /// Sets the value of field `field` of page `index` (see `Edit::SetFieldValue`). A field the
@@ -1612,7 +1712,7 @@ pub(super) fn raw_options(widget: &PdfObject) -> Result<Vec<(String, FieldOption
 /// Whether the field has scripts, or is made of an action that is one: in the widget or any field
 /// above it (`/AA` to format, check, calculate or react to keys; `/A` of a button). They are
 /// never run, MuPDF having no JavaScript; the page says so.
-fn has_script(widget: &PdfObject) -> Result<bool, EngineError> {
+pub(super) fn has_script(widget: &PdfObject) -> Result<bool, EngineError> {
     let mut node = widget.try_clone()?;
     for _ in 0..MAX_FIELD_DEPTH {
         if let Some(triggers) = node.get_dict("AA")?
@@ -1662,6 +1762,45 @@ pub(super) fn set_button_state(widget: &PdfObject, name: &str) -> Result<(), Eng
     set_states(&head, name, 0, &mut budget)?;
     head.dict_put("V", PdfObject::new_name(name)?)?;
     Ok(())
+}
+
+/// Constructs the fully qualified PDF field name (ISO 32000-1 §12.7.3.2) by walking `/Parent`
+/// up to `MAX_FIELD_DEPTH` levels (with cycle detection) and joining non-empty cleaned `/T`
+/// segments with `.`. Returns `Ok(None)` if the widget and its ancestors have no usable `/T`.
+fn full_field_name(widget: &PdfObject) -> Result<Option<String>, EngineError> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut visited: HashSet<i32> = HashSet::new();
+    let mut node = widget.try_clone()?;
+
+    for _ in 0..MAX_FIELD_DEPTH {
+        if node.is_indirect()? {
+            let xref = node.as_indirect()?;
+            if !visited.insert(xref) {
+                break;
+            }
+        }
+        if let Some(t) = node.get_dict("T")?
+            && t.is_string()?
+            && let Ok(raw) = t.as_string()
+        {
+            let (cleaned, _) = clean_field_text(&raw, MAX_TEXT_BYTES as usize, false);
+            // Partial names must not produce empty hierarchy segments (e.g. leading/trailing `.`).
+            let segs: Vec<&str> = cleaned.split('.').filter(|s| !s.is_empty()).collect();
+            for seg in segs.into_iter().rev() {
+                parts.push(seg.to_owned());
+            }
+        }
+        match node.get_dict("Parent")? {
+            Some(parent) if parent.is_dict()? => node = parent,
+            _ => break,
+        }
+    }
+
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    parts.reverse();
+    Ok(Some(parts.join(".")))
 }
 
 /// The field a widget belongs to: the first of it and its parents that has a name (`/T`).

@@ -15,8 +15,9 @@ use ipc_contract::types::{
     FieldOption, FieldPropertiesPatch, HighlightColor, HighlightMark, InkColor, InkWidth, LinkId,
     NewFieldKind, NewFieldProperties, NewLinkTarget, PageCorner, PageMarkPages, PageMarkPosition,
     PageMarks, PageNumberFormat, PageNumberMark, Point, Quad, Rect, Restrictions, Rgb, Rotation,
-    SanitizeOptions, Shape, SourceId, StampImageId, StampName, TextAlign, TextBoxModelId,
-    TextBoxStyle, TextMarkKind, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
+    SanitizeOptions, Shape, SourceId, StampImageId, StampName, SymbolKind, TextAlign,
+    TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark, WatermarkContent, WatermarkPages,
+    WatermarkPlace,
 };
 use ipc_contract::validate::Validate;
 use ipc_contract::worker::{
@@ -165,7 +166,7 @@ fuzz_target!(|data: &[u8]| {
     let mut applied_edits = Vec::new();
 
     for _ in 0..num_edits {
-        let kind = u.int_in_range(0..=47).unwrap_or(0);
+        let kind = u.int_in_range(0..=48).unwrap_or(0);
         let p = (u.int_in_range(0..=255).unwrap_or(0) as u32) % page_count;
 
         let edit = match kind {
@@ -705,10 +706,30 @@ fuzz_target!(|data: &[u8]| {
                 }
             }
             41 => Edit::ResetForm,
-            42 => Edit::ImportAnnotations {
+            42 => {
+                let symbol = match u.int_in_range(0..=2).unwrap_or(0) {
+                    0 => SymbolKind::Check,
+                    1 => SymbolKind::Cross,
+                    _ => SymbolKind::Dot,
+                };
+                let color = sample_ink_color(&mut u);
+                Edit::AddSymbol {
+                    page: p,
+                    rect: Rect {
+                        x0: 100.0,
+                        y0: 100.0,
+                        x1: 116.0,
+                        y1: 116.0,
+                    },
+                    symbol,
+                    color,
+                    author: None,
+                }
+            }
+            43 => Edit::ImportAnnotations {
                 import: AnnotationImportId(1),
             },
-            43 => {
+            44 => {
                 let field_kind = match u.int_in_range(0..=5).unwrap_or(0) {
                     0 => NewFieldKind::Text,
                     1 => NewFieldKind::Checkbox,
@@ -807,7 +828,7 @@ fuzz_target!(|data: &[u8]| {
                     properties: props,
                 }
             }
-            44 => {
+            45 => {
                 let listed = document.page_fields(p).unwrap_or_default();
                 let pick = u.int_in_range(0..=10).unwrap_or(0) as usize;
                 let target = listed
@@ -845,7 +866,7 @@ fuzz_target!(|data: &[u8]| {
                     properties: patch,
                 }
             }
-            45 => {
+            46 => {
                 let listed = document.page_fields(p).unwrap_or_default();
                 let pick = u.int_in_range(0..=10).unwrap_or(0) as usize;
                 let target = listed
@@ -856,7 +877,7 @@ fuzz_target!(|data: &[u8]| {
                     rect: sample_shape_rect(&mut u),
                 }
             }
-            46 => {
+            47 => {
                 let listed = document.page_fields(p).unwrap_or_default();
                 let pick = u.int_in_range(0..=10).unwrap_or(0) as usize;
                 let target = listed

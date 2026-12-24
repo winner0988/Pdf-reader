@@ -38,10 +38,10 @@ use ipc_contract::validate::{
     check_text_box_text, stamp_png_size,
 };
 use ipc_contract::worker::{
-    ExportedAnnotations, FontData, InsertedTextBox, InspectedFont, NewSignature, OcrFinished,
-    OcrOutcome, OcrPageState, PageBlock, PageBlockSource, ParsedXfdfAnnotation, ParsedXfdfOutcome,
-    PasswordKey, PreparedTextBoxModel, PreparedXfdfAnnotation, SourceTextBox, TextBoxModel,
-    UnknownFile, WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse,
+    ExportedAnnotations, ExportedFormData, FontData, InsertedTextBox, InspectedFont, NewSignature,
+    OcrFinished, OcrOutcome, OcrPageState, PageBlock, PageBlockSource, ParsedXfdfAnnotation,
+    ParsedXfdfOutcome, PasswordKey, PreparedTextBoxModel, PreparedXfdfAnnotation, SourceTextBox,
+    TextBoxModel, UnknownFile, WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse,
 };
 use worker_host::{HostConfig, HostError, MAX_DOCUMENT_BYTES, WorkerHost};
 
@@ -2375,6 +2375,50 @@ impl Documents {
         })
     }
 
+    /// The editable form fields of one page together with their current properties (including
+    /// hidden fields and unsigned signature fields), or why the document's form fields cannot be
+    /// edited (B7-05, #687, ADR 0030). Strictly read-only.
+    pub fn page_field_properties(
+        &self,
+        doc: DocumentId,
+        page_index: u32,
+    ) -> Result<ipc_contract::types::PageFieldProperties, IpcError> {
+        use ipc_contract::types::{FormEditUnusable, PageFieldProperties};
+
+        self.with_document(doc, |document| {
+            let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+            check_page_index(page_index, page_count).map_err(invalid_argument)?;
+            let permissions = document.info.permissions;
+            if !(permissions.modify && permissions.annotate) {
+                return Ok(PageFieldProperties::Unusable {
+                    reason: FormEditUnusable::NotAllowed,
+                });
+            }
+            let response = request(document, |request, doc| {
+                WorkerRequest::GetPageFieldProperties {
+                    request,
+                    doc,
+                    page_index,
+                }
+            })?;
+            let WorkerResponse::PageFieldProperties {
+                page_index: answered,
+                result,
+                ..
+            } = response
+            else {
+                return Err(unexpected_on(document, "GetPageFieldProperties"));
+            };
+            if answered != page_index {
+                return Err(IpcError {
+                    code: ErrorCode::ProtocolViolation,
+                    message: "page field properties do not match the requested page".to_owned(),
+                });
+            }
+            Ok(result)
+        })
+    }
+
     /// Whether pages may be put into `doc` (B2-06): its author allows changing its pages. The
     /// user is not asked for a file otherwise.
     pub fn check_can_insert_pages(&self, doc: DocumentId) -> Result<(), IpcError> {
@@ -3316,6 +3360,29 @@ impl Documents {
         })
     }
 
+    /// Exports all listed non-password form field values across `doc` (B9-05, #905, ADR 0042).
+    ///
+    /// Refused when the document author forbids copying content (MVP-19). Worker responses are
+    /// validated by `worker_host` (`ExportedFormData::validate`) before returning.
+    pub fn form_data_export(&self, doc: DocumentId) -> Result<ExportedFormData, IpcError> {
+        self.with_document(doc, |document| {
+            if !document.info.permissions.copy {
+                return Err(IpcError {
+                    code: ErrorCode::InvalidArgument,
+                    message: "the document's author does not allow copying its content".to_owned(),
+                });
+            }
+            let response = request_long(document, |request, doc| WorkerRequest::FormDataExport {
+                request,
+                doc,
+            })?;
+            let WorkerResponse::FormDataExport { data, .. } = response else {
+                return Err(unexpected_on(document, "FormDataExport"));
+            };
+            Ok(data)
+        })
+    }
+
     pub fn page_links(&self, doc: DocumentId, page_index: u32) -> Result<Vec<PageLink>, IpcError> {
         self.with_document(doc, |document| {
             let page_count = document.info.pages.len();
@@ -3910,6 +3977,7 @@ fn pages_after(
         | Edit::SetNoteText { page, .. }
         | Edit::AddInk { page, .. }
         | Edit::AddStamp { page, .. }
+        | Edit::AddSymbol { page, .. }
         | Edit::AddImageStamp { page, .. }
         | Edit::AddTextBox { page, .. }
         | Edit::SetTextBox { page, .. }
@@ -4140,6 +4208,7 @@ fn pages_after(
         | Edit::SetNoteText { .. }
         | Edit::AddInk { .. }
         | Edit::AddStamp { .. }
+        | Edit::AddSymbol { .. }
         | Edit::AddImageStamp { .. }
         | Edit::AddTextBox { .. }
         | Edit::SetTextBox { .. }
@@ -5417,7 +5486,7 @@ mod with_worker {
     use ipc_contract::types::{
         AnnotationId, AnnotationKind, CropMargins, FieldId, HighlightColor, HighlightMark,
         InkColor, InkWidth, Point, Quad, Rect, RequestId, Rgb, Rotation, Shape, StampImageId,
-        StampName, TextAlign, TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark,
+        StampName, SymbolKind, TextAlign, TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark,
         WatermarkContent, WatermarkPages, WatermarkPlace,
     };
 
@@ -9626,6 +9695,66 @@ mod with_worker {
     }
 
     #[test]
+    fn symbols_are_added_resized_removed_and_undone_like_stamps() {
+        let (documents, info, path) = open("symbols", 2);
+        let mut doc = info.doc;
+        let edit = |doc: &mut DocumentId, edit: Edit| {
+            *doc = opened_info(documents.apply_edit(&EditArgs { doc: *doc, edit }).unwrap()).doc;
+        };
+        let initial = Rect {
+            x0: 100.0,
+            y0: 100.0,
+            x1: 116.0,
+            y1: 116.0,
+        };
+        edit(
+            &mut doc,
+            Edit::AddSymbol {
+                page: 0,
+                rect: initial,
+                symbol: SymbolKind::Check,
+                color: InkColor::Blue,
+                author: None,
+            },
+        );
+        let [sym] = &documents.page_annotations(doc, 0).unwrap()[..] else {
+            panic!("one symbol");
+        };
+        assert_eq!(sym.kind, AnnotationKind::Symbol);
+        assert_eq!(sym.symbol, Some(SymbolKind::Check));
+        assert_eq!(sym.symbol_color, Some(InkColor::Blue));
+        let sym_id = sym.id;
+
+        let moved = Rect {
+            x0: 150.0,
+            y0: 150.0,
+            x1: 182.0,
+            y1: 182.0,
+        };
+        edit(
+            &mut doc,
+            Edit::SetAnnotationRect {
+                page: 0,
+                annotation: sym_id,
+                rect: moved,
+            },
+        );
+        let resized = &documents.page_annotations(doc, 0).unwrap()[0];
+        assert!((resized.rect.x0 - 150.0).abs() < 0.6 && (resized.rect.x1 - 182.0).abs() < 0.6);
+
+        // Undo resize -> back to 16x16; undo add -> empty.
+        doc = opened_info(documents.undo(doc, None).unwrap()).doc;
+        let back = &documents.page_annotations(doc, 0).unwrap()[0];
+        assert_eq!(back.id, sym_id);
+        assert!((back.rect.x1 - 116.0).abs() < 0.6);
+
+        doc = opened_info(documents.undo(doc, None).unwrap()).doc;
+        assert!(documents.page_annotations(doc, 0).unwrap().is_empty());
+
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
     fn polygons_polylines_and_cloudy_shapes_undo_redo_and_save() {
         let (documents, info, path) = open("shapes-undo-save", 1);
         let mut doc = info.doc;
@@ -9961,6 +10090,13 @@ mod with_worker {
                 page: 0,
                 rect,
                 stamp: StampName::Approved,
+                author: None,
+            },
+            Edit::AddSymbol {
+                page: 0,
+                rect,
+                symbol: SymbolKind::Check,
+                color: InkColor::Black,
                 author: None,
             },
             Edit::SetAnnotationRect {
@@ -11059,6 +11195,73 @@ mod with_worker {
         assert!(fields[1].required);
         assert!(!fields[0].required);
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn page_field_properties_reports_fields_and_respects_permissions() {
+        use ipc_contract::types::{
+            FormEditUnusable, NewFieldKind, NewFieldProperties, PageFieldProperties,
+        };
+
+        let (documents, info, path) = open_form("props-query");
+        let mut doc = info.doc;
+
+        // Editable document returns Usable with all fields including hidden/signature.
+        let PageFieldProperties::Usable { fields } =
+            documents.page_field_properties(doc, 0).unwrap()
+        else {
+            panic!("expected Usable on open form");
+        };
+        assert!(!fields.is_empty());
+
+        // Add a hidden signature field and confirm it appears in page_field_properties.
+        edited_pages(
+            &documents,
+            &mut doc,
+            Edit::AddField {
+                page: 0,
+                field_kind: NewFieldKind::Signature,
+                rect: Rect {
+                    x0: 72.0,
+                    y0: 700.0,
+                    x1: 220.0,
+                    y1: 740.0,
+                },
+                properties: NewFieldProperties {
+                    name: Some("HiddenSig".to_owned()),
+                    hidden: true,
+                    ..NewFieldProperties::default()
+                },
+            },
+        );
+        let PageFieldProperties::Usable { fields: after } =
+            documents.page_field_properties(doc, 0).unwrap()
+        else {
+            panic!("expected Usable after AddField");
+        };
+        assert!(
+            after
+                .iter()
+                .any(|f| f.name == "HiddenSig" && f.kind == NewFieldKind::Signature && f.hidden)
+        );
+        std::fs::remove_file(path).ok();
+
+        // Restricted document (no modify/annotate permission) returns Unusable(NotAllowed).
+        let restricted_source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/corpus/benign/restricted-no-modify.pdf");
+        let (restricted, restricted_info, restricted_path) = open_bytes(
+            "props-restricted",
+            &std::fs::read(restricted_source).unwrap(),
+        );
+        assert_eq!(
+            restricted
+                .page_field_properties(restricted_info.doc, 0)
+                .unwrap(),
+            PageFieldProperties::Unusable {
+                reason: FormEditUnusable::NotAllowed,
+            }
+        );
+        std::fs::remove_file(restricted_path).ok();
     }
 
     /// A copy of the form sample in a file of its own, opened in a window of its own.
@@ -15602,6 +15805,76 @@ mod with_worker {
             drop(docs_cap);
             drop(docs);
             drop(docs_perm);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn form_data_export_reflects_unsaved_edits_and_refuses_when_copy_forbidden() {
+            let (documents, info, _path) = open_form("b905-form-export");
+            let mut doc = info.doc;
+
+            // Make unsaved edits to text, check box, and combo box, then export without saving.
+            fill(&documents, &mut doc, "Your name", "林小明 <\"A\" & 'B'>");
+            fill(&documents, &mut doc, "I agree", "Yes");
+            fill(&documents, &mut doc, "Country", "JP");
+
+            let exported = documents.form_data_export(doc).expect("form_data_export");
+            assert!(!exported.truncated);
+            let val = |name: &str| {
+                exported
+                    .fields
+                    .iter()
+                    .find(|f| f.name == name)
+                    .map(|f| f.value.as_str())
+            };
+            assert_eq!(val("name"), Some("林小明 <\"A\" & 'B'>"));
+            assert_eq!(val("agree"), Some("Yes"));
+            assert_eq!(val("country"), Some("JP"));
+
+            // Serialize all four formats and confirm privacy + escaping.
+            let raw_name = r"C:\Users\Secret\form.pdf";
+            let fdf = ipc_contract::form_data::to_fdf(&exported, raw_name);
+            let xfdf = ipc_contract::form_data::to_xfdf(&exported, raw_name);
+            let xml = ipc_contract::form_data::to_xml(&exported);
+            let csv = ipc_contract::form_data::to_csv(&exported);
+            for bytes in [&fdf, &xfdf, &xml, &csv] {
+                let text = String::from_utf8_lossy(bytes);
+                assert!(!text.contains("Secret"));
+                assert!(!text.contains("/ID"));
+                assert!(!text.contains("<ids"));
+            }
+            assert!(csv.starts_with(&[0xEF, 0xBB, 0xBF]));
+
+            // Encrypted copy forbidding copying must be refused (MVP-19).
+            let dir =
+                std::env::temp_dir().join(format!("pdf-reader-b905-perm-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let restricted_path = dir.join("restricted-form.pdf");
+            documents
+                .encrypted_copy(
+                    doc,
+                    &restricted_path,
+                    None,
+                    password("owner-secret-905"),
+                    Restrictions {
+                        copy: true,
+                        print: false,
+                        modify: false,
+                    },
+                )
+                .expect("create restricted copy");
+
+            let docs_restricted = Documents::new(worker());
+            let restricted_info = open_in(&docs_restricted, &restricted_path);
+            assert!(!restricted_info.permissions.copy);
+            let err = docs_restricted
+                .form_data_export(restricted_info.doc)
+                .expect_err("copy-forbidden document must refuse form_data_export");
+            assert_eq!(err.code, ErrorCode::InvalidArgument);
+
+            drop(docs_restricted);
+            drop(documents);
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

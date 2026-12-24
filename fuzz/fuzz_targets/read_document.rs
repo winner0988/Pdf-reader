@@ -46,6 +46,14 @@ fn exercise_document(document: &PdfDocument) {
             }
         }
         let _ = document.page_fields(index);
+        if let Ok(result) = document.page_field_properties(index) {
+            let response = WorkerResponse::PageFieldProperties {
+                request: RequestId(1),
+                page_index: index,
+                result,
+            };
+            assert!(response.validate().is_ok(), "{response:?}");
+        }
         let _ = document.page_text(index, 100_000);
         if let Ok(found) = document.page_blocks(index, 2_000, 100_000) {
             // What the worker would send for any document is what the host takes.
@@ -60,6 +68,13 @@ fn exercise_document(document: &PdfDocument) {
         }
     }
     let _ = document.annotation_summary();
+    if let Ok(data) = document.form_data_export() {
+        let response = WorkerResponse::FormDataExport {
+            request: RequestId(1),
+            data,
+        };
+        assert!(response.validate().is_ok(), "{response:?}");
+    }
     let query = FindPersonalDataQuery {
         categories: vec![
             PersonalDataCategory::TaiwanId,

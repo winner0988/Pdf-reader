@@ -15,6 +15,7 @@ worker 與主行程的做法在前面各節；畫面（選取文字後的「螢�
 | 文字附註 | `Text`（附註圖示，20 × 20 pt），`/Contents` 是附註的文字 | MuPDF 另外加上一個彈出視窗（`Popup`） |
 | 手繪線條（B2-08） | `Ink`，`/InkList` 是每一筆的點（PDF 座標），`/C` 是顏色，`/BS` 的 `/W` 是粗細 | 四種顏色（黑、紅、藍、綠）、三種粗細（1、2.5、5 pt）；線條是圓頭圓角，只有一個點的一筆是一個圓點 |
 | 標準印章（B2-08） | `Stamp`，`/Name` 是標準名稱（`Approved`、`NotApproved`、`Draft`、`Final`、`Confidential`、`ForComment`、`AsIs`、`TopSecret`），`/C` 是顏色 | MuPDF 產生外觀：英文字、細邊框，略微傾斜，與其他閱讀器的同名印章相同；大小固定 190 : 50 的比例 |
+| 填寫與簽署符號（B9-01） | `Stamp`，`/Name` 為 app 自訂名稱（`PdfReaderSymbolCheck`、`PdfReaderSymbolCross`、`PdfReaderSymbolDot`），`/C` 是畫筆顏色 | worker 自行寫出不含字型資源（無 `/Font`）的向量 `/AP /N` 外觀串流：勾號與叉號為圓頭路徑（線寬隨大小縮放），圓點為四段貝茲曲線填滿圓；預設 16 × 16 pt，依 `/Name` 認回 `symbol` |
 | 矩形（B4-05、B7-10） | `Square`，`/Rect` 是外框，`/C` 是顏色，`/BS` 的 `/W` 是粗細；雲形邊框帶有 `/BE << /S /C /I 1 >>` | 四種顏色（黑、紅、藍、綠）、三種粗細（1、2.5、5 pt）；選取前與選取後皆可切換雲形邊框 |
 | 橢圓（B4-05） | `Circle`，`/Rect` 是外框，`/C` 是顏色，`/BS` 的 `/W` 是粗細 | 四種顏色（黑、紅、藍、綠）、三種粗細（1、2.5、5 pt） |
 | 直線與箭頭（B4-05） | `Line`，`/L` 是起點與終點 `[x1 y1 x2 y2]`，`/C` 是顏色，`/BS` 的 `/W` 是粗細；箭頭帶有 `/LE [/None /OpenArrow]` | 四種顏色（黑、紅、藍、綠）、三種粗細（1、2.5、5 pt）；箭頭只在終點帶開放式箭頭 |
@@ -72,6 +73,7 @@ worker 與主行程的做法在前面各節；畫面（選取文字後的「螢�
 | `setShapeVertices { page, annotation, vertices }` | 調整多邊形或折線的頂點座標（B7-10） | 只能是 app 支援的多邊形（≥ 3 點）或折線（≥ 2 點），頂點數量、頁面邊界與相鄰不重複規則同 `addShape` |
 | `setShapeCloudy { page, annotation, cloudy }` | 開啟或關閉矩形與多邊形的雲形邊框（`/BE << /S /C /I 1 >>` 與還原 `/Rect`／`/RD`，B7-10） | 只能是矩形或多邊形；`Circle`、`Line`、`PolyLine` 拒絕 |
 | `addStamp { page, rect, stamp }` | 在 `rect` 蓋上標準印章 | `rect` 是正的，每邊至少 `LIMITS.minAnnotationSidePt`（8 pt），座標都是有限值 |
+| `addSymbol { page, rect, symbol, color }` | 在 `rect` 放上填寫與簽署符號（`check`、`cross`、`dot`），以 `color`（`InkColor`）繪製無字型向量外觀 | 同 `addStamp`，並檢查 `rect` 碰得到頁面與單頁不超過 `MAX_ANNOTATIONS_PER_PAGE`（2,000） |
 | `addImageStamp { page, rect, image }` | 在 `rect` 蓋上使用者自己的圖片印章；`image` 是 `pick_stamp_image` 回的編號（見上一節與下一節） | 同 `addStamp`；圖片必須是這份文件目前有的（主行程找不到時拒絕） |
 | `addTextBox { page, rect, model, style, callout? }` | 在 `rect` 放一個文字方塊（FreeText 註解，B2-28，見 [text-box-engine.md](text-box-engine.md)）；`model` 是 `prepare_text_box` 回的號碼（文字與字型已經準備好），`style`：大小、顏色、對齊；選填 `callout`（B7-10）為 2 或 3 點引線與是否帶箭頭 | 同 `addStamp`，大小在 4 到 288 點；文字在準備時驗證（不可全是空白，最多 `LIMITS.maxTextBoxBytes`（4,096 bytes），除了 `\n` 不能有控制字元與看不見的格式字元）；有 `callout` 時引線點數為 2 或 3、相鄰點不同且在頁面內 |
 | `setTextBox { page, annotation, model, style, rect? }` | 改文字方塊：換大小、顏色、對齊（`style`），`model` 有的話連文字與字型一起換（`prepare_text_box` 回的號碼），沒有就用方塊原來的文字與字型，**不需要字型**；保留既有的圖說引線（若同時變更 `rect` 則重新吸附錨點） | `style` 同 `addTextBox`；`model` 必須是這份文件準備過的；只能是 app 的文字方塊 |
@@ -110,7 +112,7 @@ worker 與主行程的做法在前面各節；畫面（選取文字後的「螢�
 
 ## 列出頁面的註解（`get_page_annotations`）
 
-- 回傳 `PageAnnotation[]`：`id`、`kind`（`highlight`、`underline`、`strikeOut`、`squiggly`、`note`、`ink`、`stamp`、`textBox`、`rectangle`、`ellipse`、`line`、`arrow`、`polygon`、`polyLine`、`redaction`〔遮蔽標記，B2-19，見 [redaction.md](redaction.md)〕、`other`）、`rect`（顯示的範圍，頁面空間；手繪含線條四周的邊；圖說為內框文字方塊範圍）、`color`（螢光筆是 app 的四種顏色之一時）、`text`（附註或文字方塊的文字）、`picture`（認得的圖片印章才有：`angle`、`width`、`height`，見上方「旋轉圖片印章」；其他是 `null`）、`line_ends`（直線與箭頭的起訖端點座標）、`vertices`（多邊形與折線的頁面空間頂點陣列）、`shape_cloudy`（是否為雲形邊框）、`shape_color`（圖形顏色）、`shape_width`（圖形線寬）、`callout`（圖說的引線點陣列與是否帶箭頭，一般文字方塊為 `null`）、`author`（清理後的 `/T`，最多 `MAX_TEXT_BYTES` = 1,024 bytes）、`date`（依 `PdfDate` 解析的 `/M` 或 `/CreationDate`）、`replies`（同頁回覆串 `AnnotationReply[]`，含 `id`、`text`、`author`、`date` 與由主行程計算的 `editable`；回覆與頂層註解合計上限 `MAX_ANNOTATIONS_PER_PAGE` = 2,000）。
+- 回傳 `PageAnnotation[]`：`id`、`kind`（`highlight`、`underline`、`strikeOut`、`squiggly`、`note`、`ink`、`stamp`、`symbol`、`textBox`、`rectangle`、`ellipse`、`line`、`arrow`、`polygon`、`polyLine`、`redaction`〔遮蔽標記，B2-19，見 [redaction.md](redaction.md)〕、`other`）、`rect`（顯示的範圍，頁面空間；手繪含線條四周的邊；圖說為內框文字方塊範圍）、`color`（螢光筆是 app 的四種顏色之一時）、`text`（附註或文字方塊的文字）、`picture`（認得的圖片印章才有：`angle`、`width`、`height`，見上方「旋轉圖片印章」；其他是 `null`）、`symbol`（app 的符號註解才有：`check`、`cross`、`dot`）、`symbol_color`（符號顏色，`InkColor`）、`line_ends`（直線與箭頭的起訖端點座標）、`vertices`（多邊形與折線的頁面空間頂點陣列）、`shape_cloudy`（是否為雲形邊框）、`shape_color`（圖形顏色）、`shape_width`（圖形線寬）、`callout`（圖說的引線點陣列與是否帶箭頭，一般文字方塊為 `null`）、`author`（清理後的 `/T`，最多 `MAX_TEXT_BYTES` = 1,024 bytes）、`date`（依 `PdfDate` 解析的 `/M` 或 `/CreationDate`）、`replies`（同頁回覆串 `AnnotationReply[]`，含 `id`、`text`、`author`、`date` 與由主行程計算的 `editable`；回覆與頂層註解合計上限 `MAX_ANNOTATIONS_PER_PAGE` = 2,000）。
 - 不列出：連結（見 [links.md](links.md)）、表單欄位、彈出視窗。手繪、幾何圖形與印章（含文件原有的）可以移動與縮放，其他種類（方框等，`other`）只能選取並刪除。
 - 文件原有的註解照常由 MuPDF 渲染在頁面上。
 - worker 的輸出一律當成不可信任的資料：
