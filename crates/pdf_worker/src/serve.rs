@@ -1227,6 +1227,15 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
             stamp,
             author,
         } => document.add_stamp_with_author(*page, *rect, *stamp, author.as_deref())?,
+        WorkerEdit::AddSymbol {
+            page,
+            rect,
+            symbol,
+            color,
+            author,
+        } => {
+            document.add_symbol_with_author(*page, *rect, *symbol, *color, author.as_deref())?;
+        }
         WorkerEdit::AddShape {
             page,
             shape,

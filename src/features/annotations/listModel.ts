@@ -8,6 +8,7 @@ export type AnnotationFilterKind =
   | "callout"
   | "ink"
   | "stamp"
+  | "symbol"
   | "shape";
 
 export function matchesFilter(kind: AnnotationSummaryKind, filter: AnnotationFilterKind): boolean {
@@ -31,6 +32,8 @@ export function matchesFilter(kind: AnnotationSummaryKind, filter: AnnotationFil
       return kind === "ink";
     case "stamp":
       return kind === "stamp";
+    case "symbol":
+      return kind === "symbol";
     case "shape":
       return (
         kind === "rectangle" ||

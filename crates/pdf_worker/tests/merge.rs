@@ -2517,3 +2517,72 @@ fn prepare_source_reports_has_layers_and_compares_hidden_layer_variants() {
         assert_eq!(blue_after, blue_before);
     }
 }
+
+#[test]
+fn insert_pages_carries_app_symbols() {
+    use ipc_contract::types::SymbolKind;
+
+    let mut host = host();
+    let (source_doc, _) = opened(&mut host, &corpus("benign/single-page.pdf"));
+    host.request(|request| WorkerRequest::Edit {
+        request,
+        doc: source_doc,
+        edit: WorkerEdit::AddSymbol {
+            page: 0,
+            rect: Rect {
+                x0: 100.0,
+                y0: 100.0,
+                x1: 116.0,
+                y1: 116.0,
+            },
+            symbol: SymbolKind::Cross,
+            color: InkColor::Red,
+            author: None,
+        },
+    })
+    .expect("add symbol");
+
+    let source_path = std::env::temp_dir().join(format!(
+        "pdf-worker-{}-symbol-merge.pdf",
+        std::process::id()
+    ));
+    let file = File::create(&source_path).expect("create");
+    host.save(source_doc, &file).expect("save");
+    drop(file);
+
+    let file = File::open(&source_path).expect("open");
+    let source_bytes = match host.prepare_source(&file, None).expect("prepare") {
+        WorkerResponse::Source { bytes, .. } => bytes,
+        other => panic!("{other:?}"),
+    };
+    drop(file);
+    std::fs::remove_file(&source_path).ok();
+
+    let (target_doc, _) = opened(&mut host, &corpus("benign/multi-page-10.pdf"));
+    host.request(|request| WorkerRequest::Edit {
+        request,
+        doc: target_doc,
+        edit: WorkerEdit::InsertPages {
+            at: 1,
+            source: source_bytes,
+            text_boxes: Vec::new(),
+        },
+    })
+    .expect("insert");
+
+    let annots = match host
+        .request(|request| WorkerRequest::GetPageAnnotations {
+            request,
+            doc: target_doc,
+            page_index: 1,
+        })
+        .expect("annotations")
+    {
+        WorkerResponse::PageAnnotations { annotations, .. } => annotations,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(annots.len(), 1);
+    assert_eq!(annots[0].kind, AnnotationKind::Symbol);
+    assert_eq!(annots[0].symbol, Some(SymbolKind::Cross));
+    assert_eq!(annots[0].symbol_color, Some(InkColor::Red));
+}

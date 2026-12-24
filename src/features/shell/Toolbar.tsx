@@ -1,6 +1,7 @@
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
   ChevronDown,
   ChevronLeft,
   Circle,
@@ -26,6 +27,7 @@ import {
   Underline,
   Volume2,
   Waypoints,
+  X,
 } from "lucide-react";
 import { useId, useState, type Ref } from "react";
 
@@ -47,8 +49,8 @@ import { createCommands } from "@/features/commands/registry";
 import type { Command, CommandId } from "@/features/commands/types";
 import { IconButton } from "@/features/shell/IconButton";
 import { ZOOM_LEVELS, type Zoom } from "@/features/shell/model";
-import { INK_COLORS, INK_SWATCH, INK_WIDTHS, STAMPS, shapeSupportsCloudy, type ShapeToolKind } from "@/features/annotations/tools";
-import type { HighlightColor, InkColor, InkWidth, StampName } from "@/ipc/generated/contract";
+import { INK_COLORS, INK_SWATCH, INK_WIDTHS, STAMPS, SYMBOLS, shapeSupportsCloudy, type ShapeToolKind } from "@/features/annotations/tools";
+import type { HighlightColor, InkColor, InkWidth, StampName, SymbolKind } from "@/ipc/generated/contract";
 import type { ThemePreference } from "@/features/theme/useTheme";
 import type { PageLayoutMode } from "@/features/viewer/layout";
 import { strings } from "@/i18n";
@@ -226,8 +228,9 @@ export type ToolbarProps = {
    * does not allow annotating) the menu is disabled.
    */
   stamp?: {
-    active: StampName | "picture" | null;
+    active: StampName | SymbolKind | "picture" | null;
     onChoose?: (stamp: StampName) => void;
+    onChooseSymbol?: (symbol: SymbolKind) => void;
     /** Asks for a picture of the user's own to make a stamp of. */
     onPick?: () => void;
     /** Opens the saved signatures dialog (B6-02). */
@@ -698,6 +701,23 @@ function StampMenu({ stamp }: { stamp: NonNullable<ToolbarProps["stamp"]> }) {
               {labels.stamps[name]}
             </DropdownMenuItem>
           ))}
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{labels.symbolGroup}</DropdownMenuLabel>
+          {SYMBOLS.map((symbol) => {
+            const Icon = symbol === "check" ? Check : symbol === "cross" ? X : Circle;
+            return (
+              <DropdownMenuItem
+                key={symbol}
+                aria-current={stamp.active === symbol || undefined}
+                onClick={() => stamp.onChooseSymbol?.(symbol)}
+              >
+                <Icon aria-hidden className={symbol === "dot" ? "mr-2 size-3.5 fill-current" : "mr-2 size-4"} />
+                {labels.symbols[symbol]}
+              </DropdownMenuItem>
+            );
+          })}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuItem

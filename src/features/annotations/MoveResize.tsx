@@ -65,7 +65,7 @@ const HANDLE_PX = 10;
 export function MoveResize({ annotation, page, rotation, box, area, onPlace, onDoubleClick }: MoveResizeProps) {
   const [drag, setDrag] = useState<Drag | null>(null);
   const [preview, setPreview] = useState<Box | null>(null);
-  const keepShape = annotation.kind === "stamp";
+  const keepShape = annotation.kind === "stamp" || annotation.kind === "symbol";
   const pixelsPerPoint = box.width / displayedSize(page, rotation).widthPt;
   const least = LIMITS.minAnnotationSidePt * pixelsPerPoint;
 

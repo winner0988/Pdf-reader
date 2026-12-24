@@ -48,7 +48,7 @@ import type { InlineTextEditorHandle } from "@/features/annotations/InlineTextEd
 import { PageEditableLines, type EditableLinesSession } from "@/features/editText/PageEditableLines";
 import { PageRecognisedWords } from "@/features/ocr/PageRecognisedWords";
 import { PageDrawing } from "@/features/annotations/PageDrawing";
-import { linkRectAt, pictureRectAt, redactionRectAt, stampRectAt, type Tool } from "@/features/annotations/tools";
+import { linkRectAt, pictureRectAt, redactionRectAt, stampRectAt, symbolRectAt, type Tool } from "@/features/annotations/tools";
 import type { AnnotationsApi, AnnotationSource } from "@/features/annotations/source";
 import { PageEditableFields, type FormEditSession } from "@/features/forms/PageEditableFields";
 import { PageFields } from "@/features/forms/PageFields";
@@ -1238,6 +1238,14 @@ export function DocumentView({
           onPlace={(page, at) => {
             if (tool.kind === "stamp") {
               onAnnotationEdit?.({ kind: "addStamp", page, rect: stampRectAt(at, pages[page]!), stamp: tool.stamp });
+            } else if (tool.kind === "symbol") {
+              onAnnotationEdit?.({
+                kind: "addSymbol",
+                page,
+                rect: symbolRectAt(at, pages[page]!),
+                symbol: tool.symbol,
+                color: tool.color,
+              });
             } else if (tool.kind === "picture") {
               onAnnotationEdit?.({
                 kind: "addImageStamp",

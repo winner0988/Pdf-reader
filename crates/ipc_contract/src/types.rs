@@ -930,6 +930,18 @@ pub enum Edit {
         #[ts(skip)]
         author: Option<String>,
     },
+    /// Puts a fill-and-sign symbol (`Check`, `Cross`, or `Dot`) as a `Stamp` annotation over
+    /// `rect` on page `page` (B9-01, #901).
+    #[serde(rename_all = "camelCase")]
+    AddSymbol {
+        page: u32,
+        rect: Rect,
+        symbol: SymbolKind,
+        color: InkColor,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(skip)]
+        author: Option<String>,
+    },
     /// Puts a picture of the user's own over `rect` on page `page` as a stamp (B2-08). `image` is
     /// what `pick_stamp_image` made of the picture's file: only its pixels, kept by the main
     /// process for the document as long as an edit uses them.
@@ -1214,6 +1226,9 @@ impl Edit {
             } | Self::AddStamp {
                 author: Some(_),
                 ..
+            } | Self::AddSymbol {
+                author: Some(_),
+                ..
             } | Self::AddImageStamp {
                 author: Some(_),
                 ..
@@ -1236,6 +1251,7 @@ impl Edit {
             | Self::AddReply { author, .. }
             | Self::AddInk { author, .. }
             | Self::AddStamp { author, .. }
+            | Self::AddSymbol { author, .. }
             | Self::AddImageStamp { author, .. }
             | Self::AddTextBox { author, .. }
             | Self::AddShape { author, .. } => *author = value,
@@ -2307,6 +2323,15 @@ pub enum StampName {
     TopSecret,
 }
 
+/// Fill-and-sign symbol stamps (B9-01, #901).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SymbolKind {
+    Check,
+    Cross,
+    Dot,
+}
+
 /// A picture the user chose for a stamp (B2-08), as the main process keeps it for an open
 /// document: only its pixels, in a PNG file. It is named by this number in edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -2388,6 +2413,9 @@ pub enum AnnotationKind {
     Ink,
     /// A stamp (`Stamp`, B2-08): it can be moved, resized and removed.
     Stamp,
+    /// A fill-and-sign symbol (`Stamp` with an app-defined `/Name`, B9-01, #901): it can be
+    /// moved, resized and removed.
+    Symbol,
     /// A text box the app made (`FreeText` with the app's own entry, B2-28): it can be removed;
     /// moving, resizing and changing it follow (B2-29).
     TextBox,
@@ -2424,6 +2452,15 @@ pub struct PageAnnotation {
     pub text: Option<String>,
     /// A picture stamp of the user's own (B3-01): how it is turned, and what it measures.
     pub picture: Option<PictureView>,
+    /// Which fill-and-sign symbol this annotation is, when `kind` is `Symbol` (B9-01, #901).
+    #[serde(default)]
+    #[ts(optional)]
+    pub symbol: Option<SymbolKind>,
+    /// The colour of a fill-and-sign symbol, when `kind` is `Symbol` and it matches one of the
+    /// app's pen colours (B9-01, #901).
+    #[serde(default)]
+    #[ts(optional)]
+    pub symbol_color: Option<InkColor>,
     /// The endpoints of a line or arrow annotation in page space (B4-05).
     pub line_ends: Option<LineEnds>,
     /// The color of a shape annotation (B4-05).
@@ -4628,6 +4665,7 @@ pub enum AnnotationSummaryKind {
     Callout,
     Ink,
     Stamp,
+    Symbol,
     Rectangle,
     Ellipse,
     Line,

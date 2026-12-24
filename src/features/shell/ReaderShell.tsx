@@ -21,7 +21,7 @@ import { NoteDialog } from "@/features/annotations/NoteDialog";
 import type { InlineTextEditorHandle } from "@/features/annotations/InlineTextEditor";
 import type { InlineTextBoxSession } from "@/features/annotations/PageAnnotations";
 import { createAnnotationSource, type AnnotationsApi } from "@/features/annotations/source";
-import { pictureRectAt, redactionRectAt, stampRectAt, linkRectAt, type ShapeToolKind, type Tool } from "@/features/annotations/tools";
+import { pictureRectAt, redactionRectAt, stampRectAt, symbolRectAt, linkRectAt, type ShapeToolKind, type Tool } from "@/features/annotations/tools";
 import { useAnnotations } from "@/features/annotations/useAnnotations";
 import { RedactionConfirmDialog } from "@/features/redaction/RedactionConfirmDialog";
 import { FindPersonalDataDialog } from "@/features/redaction/FindPersonalDataDialog";
@@ -174,6 +174,7 @@ import type {
   RedactionSummary,
   SaveResult,
   StampName,
+  SymbolKind,
   TextBoxModelId,
 } from "@/ipc/generated/contract";
 import { LIMITS } from "@/ipc/generated/contract";
@@ -1600,11 +1601,17 @@ export function ReaderShell({
     const next = { ...ink, ...change };
     setInk(next);
     if (tool?.kind === "pen") setTool({ kind: "pen", ...next });
+    if (tool?.kind === "symbol") setTool({ kind: "symbol", symbol: tool.symbol, color: next.color });
   };
   const chooseStamp = (stamp: StampName) => {
     commitActiveTextBox();
     setTool({ kind: "stamp", stamp });
     showHint(strings.annotations.placeStamp(strings.annotations.stamps[stamp]));
+  };
+  const chooseSymbol = (symbol: SymbolKind) => {
+    commitActiveTextBox();
+    setTool({ kind: "symbol", symbol, color: ink.color });
+    showHint(strings.annotations.placeSymbol(strings.annotations.symbols[symbol]));
   };
   // A picture of the user's own: asked for in the system's dialog, made into a stamp picture of
   // the document by the main process (the path never comes here).
@@ -1671,6 +1678,14 @@ export function ReaderShell({
         annotations.newTextBox(currentPage - 1, middle, { centered: true });
       } else if (tool.kind === "stamp") {
         edit({ kind: "addStamp", page: currentPage - 1, rect: stampRectAt(middle, chosenPage), stamp: tool.stamp });
+      } else if (tool.kind === "symbol") {
+        edit({
+          kind: "addSymbol",
+          page: currentPage - 1,
+          rect: symbolRectAt(middle, chosenPage),
+          symbol: tool.symbol,
+          color: tool.color,
+        });
       } else if (tool.kind === "redaction") {
         edit({
           kind: "addRedaction",
@@ -2951,8 +2966,15 @@ export function ReaderShell({
             editingApi !== undefined && doc !== undefined
               ? {
                   active:
-                    toolOn?.kind === "stamp" ? toolOn.stamp : toolOn?.kind === "picture" ? "picture" : null,
+                    toolOn?.kind === "stamp"
+                      ? toolOn.stamp
+                      : toolOn?.kind === "symbol"
+                        ? toolOn.symbol
+                        : toolOn?.kind === "picture"
+                          ? "picture"
+                          : null,
                   onChoose: annotations.enabled ? chooseStamp : undefined,
+                  onChooseSymbol: annotations.enabled ? chooseSymbol : undefined,
                   onPick: annotations.enabled && annotationsApi?.pickStampImage ? choosePicture : undefined,
                   onSignature: annotations.enabled && signaturesApi ? () => setDialog("signatures") : undefined,
                 }

@@ -483,6 +483,7 @@ app 在編輯途中當機、被強制結束或斷電時，下次開啟同一個�
   - 顏色（annotations.inkColors）：黑、紅、藍、綠；粗細（annotations.inkWidths）：細、中、粗；一開始是黑色、中；只影響之後畫的線，只記在這次執行中；
   - 按一下沒有拖曳畫出一個圓點。
 - **印章**：按印章按鈕選一種（annotations.stamps），狀態列顯示 annotations.placeStamp；在頁面上點一下，以點擊處為中心放下，放下後工具自動結束；按 `Enter` 放在目前這一頁的中央（給不能使用滑鼠的人）；`Esc` 取消。標準印章的文字是英文（由 PDF 引擎畫出，其他閱讀器看到的一樣），選單與說明用中文。
+- **符號**（B9-01）：印章選單內另有「annotations.symbolGroup」一組三個項目（`勾號`、`叉號`、`圓點`，`annotations.symbols`）。選了之後狀態列顯示 `annotations.placeSymbol`，在頁面上點一下放下 16 × 16 pt（`symbolRectAt`），或按 `Enter` 放在這一頁的中央，`Esc` 取消；顏色跟隨畫筆目前的顏色（黑、紅、藍、綠）。選取、拖曳移動、四角等比縮放（重畫外觀）與刪除皆與標準印章相同，並於註解清單側欄列出與篩選。
 - **自訂圖片印章**：印章選單的最後一項「annotations.pickPicture」（前面有分隔線）。選了之後出現系統的開啟對話框（單選，只列 PNG 與 JPEG）；選好圖片後狀態列顯示 annotations.placePicture，在頁面上點一下放下（以點擊處為中心，保持圖片的形狀，較長的一邊 150 點），或按 `Enter` 放在這一頁的中央，`Esc` 取消。關閉對話框什麼都不發生。圖片不能用時狀態列說明：annotations.pictureTooLarge（太大）、annotations.tooManyPictures（尚未儲存的變更用了太多不同的圖片，要先存檔）、annotations.pictureFailed（其他，包含不是 PNG 或 JPEG）。圖片只留下像素，相機的資料（EXIF、GPS）不會進入文件。
 - **簽名**（B6-02、B9-04）：印章選單中的「annotations.signature」（簽名…）。開啟簽名對話框，提供已存簽名清單、手繪簽名板、文字輸入與圖片匯入功能。簽名加密保存在這台電腦上（DPAPI），點一下已存簽名即可在頁面上放下（狀態列提示 annotations.placeSignature），可自由移動、縮放與旋轉。設定頁的「簽名」區塊亦提供已存數量、「全部刪除…」與「忘記上次用的憑證」操作。
 - **移動與縮放**：選取手繪或印章（`Tab` 或點一下）時，周圍出現控制點；拖曳本體移動，拖曳控制點縮放。手繪有八個控制點，可以自由縮放；印章只有四個角，維持比例。拖曳時以虛線輪廓預覽，放開才生效（可以復原）。方向鍵移動 1 點，加 `Shift` 移動 10 點；按住不放不會連續移動。操作方式（annotations.moveHint）是這個輪廓的工具提示，也是螢幕閱讀器念出的說明。

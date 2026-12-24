@@ -20,8 +20,8 @@ use crate::types::{
     PageNumberFormat, PageNumberMark, PageSize, PageText, Password, PdfDate, PersonalDataMatches,
     Point, Quad, RasterRegion, Rect, RedactionCheck, RedactionSummary, RequestId, Restrictions,
     Rgb, Rotation, SanitizeOptions, SanitizeReport, SearchHit, SearchableSkippedPage,
-    SecurityReport, Shape, SignatureReport, SourceId, StampImageId, StampName, TextBoxInfo,
-    TextBoxModelId, TextBoxStyle, TextLine, TextMarkKind, Watermark, WatermarkContent,
+    SecurityReport, Shape, SignatureReport, SourceId, StampImageId, StampName, SymbolKind,
+    TextBoxInfo, TextBoxModelId, TextBoxStyle, TextLine, TextMarkKind, Watermark, WatermarkContent,
     WatermarkPages, WatermarkPlace, XfdfRefusalReason, XfdfSkipCounts, format_bates_value,
     resolve_marked_pages,
 };
@@ -884,6 +884,15 @@ pub enum WorkerEdit {
         #[serde(default)]
         author: Option<String>,
     },
+    /// As [`Edit::AddSymbol`].
+    AddSymbol {
+        page: u32,
+        rect: Rect,
+        symbol: SymbolKind,
+        color: InkColor,
+        #[serde(default)]
+        author: Option<String>,
+    },
     /// As [`Edit::SetAnnotationRect`].
     SetAnnotationRect {
         page: u32,
@@ -1215,6 +1224,19 @@ impl WorkerEdit {
                 page: *page,
                 rect: *rect,
                 stamp: *stamp,
+                author: author.clone(),
+            },
+            Edit::AddSymbol {
+                page,
+                rect,
+                symbol,
+                color,
+                author,
+            } => WorkerEdit::AddSymbol {
+                page: *page,
+                rect: *rect,
+                symbol: *symbol,
+                color: *color,
                 author: author.clone(),
             },
             Edit::AddImageStamp {
@@ -3666,6 +3688,8 @@ mod tests {
                     color: None,
                     text: Some("Plain".to_owned()),
                     picture: None,
+                    symbol: None,
+                    symbol_color: None,
                     line_ends: None,
                     shape_color: None,
                     shape_width: None,
@@ -3688,6 +3712,8 @@ mod tests {
                     color: None,
                     text: Some("Callout".to_owned()),
                     picture: None,
+                    symbol: None,
+                    symbol_color: None,
                     line_ends: None,
                     shape_color: None,
                     shape_width: None,
