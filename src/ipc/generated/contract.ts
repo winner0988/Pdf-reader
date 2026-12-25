@@ -1833,7 +1833,7 @@ export type Certification = "noChanges" | "fillForms" | "fillFormsAndAnnotate";
 /**
  * Why a document that can be signed cannot be certified (DocMDP, B9-03, ISO 32000-2 §12.8.2.2).
  */
-export type CertifyRefusal = "alreadySigned" | "alreadyCertified";
+export type CertifyRefusal = "alreadySigned" | "tooManyFields" | "alreadyCertified";
 
 /**
  * Why an empty signature field already in the document cannot be signed into in this version

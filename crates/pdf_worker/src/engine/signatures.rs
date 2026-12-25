@@ -28,7 +28,8 @@ const HIDDEN_WIDGET_FLAGS: i32 = 1 | 2 | 32;
 #[derive(Default)]
 pub struct SignatureFields {
     pub fields: Vec<SignatureField>,
-    /// There are more than `MAX_SIGNATURES`, or the form has more fields than are looked at.
+    /// There are more than `MAX_SIGNATURES`, or the form has more fields, or deeper ones, than are
+    /// looked at: some may have a signature that is not here.
     pub truncated: bool,
     /// The document's Catalog already has `/Perms /DocMDP` (even if no form field points to it).
     pub has_doc_mdp: bool,
@@ -84,7 +85,7 @@ impl PdfDocument {
         let mut visited = 0;
         // Depth first, in the order of the form: kids go on the stack last to first.
         let mut stack = Vec::new();
-        push_kids(&mut stack, &top, false, 0, visited);
+        found.truncated |= !push_kids(&mut stack, &top, false, 0, visited);
         while let Some((field, inherited, depth)) = stack.pop() {
             visited += 1;
             if visited > MAX_FORM_FIELDS {
@@ -125,16 +126,19 @@ impl PdfDocument {
                     found.fields.push(read_field(&field, value, certifying));
                 }
             }
-            if depth < MAX_FIELD_DEPTH
-                && let Ok(Some(kids)) = field.get_dict("Kids")
-            {
-                push_kids(&mut stack, &kids, is_signature, depth + 1, visited);
+            if let Ok(Some(kids)) = field.get_dict("Kids") {
+                found.truncated |= if depth < MAX_FIELD_DEPTH {
+                    !push_kids(&mut stack, &kids, is_signature, depth + 1, visited)
+                } else {
+                    kids.is_array().unwrap_or(false) && kids.len().unwrap_or(0) > 0
+                };
             }
         }
         Ok(found)
     }
 
-    /// Whether the document's Catalog already has `/Perms /DocMDP` (direct or indirect).
+    /// Whether the document's Catalog already has `/Perms /DocMDP` (direct or indirect). A
+    /// reference to an object that is missing or null is no entry (ISO 32000-1, 7.3.10).
     pub fn has_doc_mdp(&self) -> Result<bool, EngineError> {
         let Some(perms) = self.doc.catalog()?.get_dict("Perms")? else {
             return Ok(false);
@@ -142,7 +146,10 @@ impl PdfDocument {
         if !perms.is_dict()? {
             return Ok(false);
         }
-        Ok(perms.get_dict("DocMDP")?.is_some())
+        Ok(match perms.get_dict("DocMDP")? {
+            Some(value) => value.is_dict()?,
+            None => false,
+        })
     }
 
     /// The object number of the signature that certifies the document, if the form names one
@@ -597,24 +604,26 @@ fn normalized_rect_of(object: &PdfObject) -> Option<mupdf::Rect> {
     })
 }
 
-/// Puts the entries of `list` on the stack, last first, as many as there is room for.
+/// Puts the entries of `list` on the stack, last first, as many as there is room for. Whether
+/// there was room for all of them.
 fn push_kids(
     stack: &mut Vec<(PdfObject, bool, usize)>,
     list: &PdfObject,
     inherited: bool,
     depth: usize,
     visited: usize,
-) {
+) -> bool {
     if !list.is_array().unwrap_or(false) {
-        return;
+        return true;
     }
     let room = MAX_FORM_FIELDS.saturating_sub(visited);
-    let count = list.len().unwrap_or(0).min(room);
-    for index in (0..count).rev() {
+    let all = list.len().unwrap_or(0);
+    for index in (0..all.min(room)).rev() {
         if let Ok(Some(kid)) = list.get_array(index as i32) {
             stack.push((kid, inherited, depth));
         }
     }
+    all <= room
 }
 
 fn read_field(field: &PdfObject, value: PdfObject, certifying: Option<i32>) -> SignatureField {

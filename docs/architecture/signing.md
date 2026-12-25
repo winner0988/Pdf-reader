@@ -55,7 +55,7 @@ sequenceDiagram
   M-->>F: SignResult { name }（使用者關閉另存對話框則 null）；副本在新分頁開啟
 ```
 
-1. 對話框一開啟就呼叫 `check_signing`，不能簽的文件在問使用者任何事之前就說明原因（見下方「拒絕的文件」）；可以簽時由這份文件的 worker 列出尚未簽署的空白簽章欄位（最多 100 個，依頁碼與由上而下排序，並標記 `/Lock`、`/SV` 或多個 Widget 等停用原因）。可以簽但不能認證時（`cannotCertify` 為 `alreadySigned` 或 `alreadyCertified`），停用「認證文件」核取方塊並說明原因。
+1. 對話框一開啟就呼叫 `check_signing`，不能簽的文件在問使用者任何事之前就說明原因（見下方「拒絕的文件」）；可以簽時由這份文件的 worker 列出尚未簽署的空白簽章欄位（最多 100 個，依頁碼與由上而下排序，並標記 `/Lock`、`/SV` 或多個 Widget 等停用原因）。可以簽但不能認證時（`cannotCertify` 為 `alreadySigned`、`alreadyCertified` 或 `tooManyFields`），停用「認證文件」核取方塊並說明原因。
 2. 對話框同時呼叫 `list_signing_certificates`，列出這台電腦的憑證；有可以簽署的，就預設用這台電腦的憑證（若上次用的憑證在清單裡且可以簽署，預設選它並標示「上次使用」，否則預設選第一張可以簽署的），否則預設用憑證檔。
 3. 選憑證檔時，`choose_signing_file`：主行程顯示開啟對話框，讀進憑證檔的位元組，回給頁面一個號碼與檔名，**沒有路徑**。
 4. `sign_document` 的參數是 `SignArgs`（見 [ipc-contract.md](ipc-contract.md)）：文件代號、`key`（憑證檔的號碼與密碼，或這台電腦的憑證的號碼）、位置（既有空白欄位 `{ kind: "field", field, signatureImage? }`、新簽章角落 `{ kind: "corner", pageIndex, corner, signatureImage? }`，或 `null` 表示新的不可見簽章）、原因、這台電腦的時區與 `certify`（`null` 或 DocMDP 等級 `noChanges`／`fillForms`／`fillFormsAndAnnotate`）。若有選簽名圖片，主行程會在問憑證與開啟另存對話框前先確認可解密，已刪除或讀不到時回報 `signatureImageUnavailable`（不寫任何檔案）；接著取得憑證與私鑰，密碼不對或憑證不能用時，也在另存對話框出現**之前**就說，什麼都沒寫。
@@ -70,7 +70,7 @@ sequenceDiagram
 - 拒絕：
   - 加密的文件（`NotAllowed`；要密碼才能開的是 `Encrypted`）；
   - 認證簽章不允許任何變更（DocMDP `/P 1`）的文件（`NotAllowed`）；
-  - 要求建立認證簽章（`certify: Some(..)`），但文件已經有任何已簽的簽章欄位（有 `/V`、或欄位太多截斷），或 Catalog 已經有 `/Perms /DocMDP`（`NotAllowed`，什麼都不寫）；
+  - 要求建立認證簽章（`certify: Some(..)`），但文件已經有任何已簽的簽章欄位（有 `/V`），或欄位超過 10,000 個、深度超過 64 而沒有全部看過，或 Catalog 已經有 `/Perms /DocMDP`（`NotAllowed`，什麼都不寫）；
   - MuPDF 修復過才開得起來的檔案（`NotAppendable`，回 `Corrupted`）：原本的位元組不能原樣保留，沒有東西可以接在後面。
 - 加上一個簽章欄位，或簽進既有的空白簽章欄位（B9-02、#902）：
   - **列出空白欄位**（`ListEmptySignatureFields`、`engine/signatures.rs`）：從 `/AcroForm /Fields` 走訪尚未簽署（沒有 `/V`）且為 `/FT /Sig`、Widget 位於某頁 `/Annots` 上的欄位，最多 100 個，依頁碼與頁面顯示座標由上而下排序。回傳欄位字典物件編號、清理過控制字元的完整名稱（最多 256 bytes）、頁碼、是否可見（非隱藏／不可見／不顯示且 `/Rect` 有面積），以及不能用的原因（`/Lock`、`/SV`、多個 Widget）。
@@ -155,7 +155,7 @@ sequenceDiagram
   - 看不見的簽章什麼都不畫；看得見的方框在四個角，包含旋轉的頁面；
   - 帶簽名圖片的可見簽章（#744）：四個角與旋轉頁面上圖片保持正立在左、文字在右；窄頁自動改為圖片在上、文字在下；EXIF／`tEXt`／`/Metadata` 與路徑資訊完全不寫入簽署副本；非 PNG、過大或截斷的圖片在寫出 0 位元組前拒絕；
   - 第二個簽章叫 `Signature2`；
-  - 認證簽章（#903）：`/P 1`、`/P 2`、`/P 3`（可見與不可見）寫出正確的 `/Reference` 與 `/Perms /DocMDP`；保留既有的直接與間接 `/Perms` 其他項目（含 `benign/perms-ur3.pdf` 的 `/UR3`）；已有簽章或已有 `/Perms /DocMDP` 時拒絕且寫出 0 位元組；`/P 2` 副本可再加一般簽章，`/P 1` 照舊拒絕；簽在既有空白欄位時三個等級的 `/Perms /DocMDP` 都指到那個欄位的簽章字典、欄位名稱與數量不變，認證後（`/P 2`、`/P 3`）另一個空白欄位還能簽一般簽章但不能再認證；
+  - 認證簽章（#903）：`/P 1`、`/P 2`、`/P 3`（可見與不可見）寫出正確的 `/Reference` 與 `/Perms /DocMDP`；保留既有的直接與間接 `/Perms` 其他項目（含 `benign/perms-ur3.pdf` 的 `/UR3`）；已有簽章、欄位沒有全部看過，或已有 `/Perms /DocMDP` 時拒絕且寫出 0 位元組（指到不存在的物件或 `null` 的 `/DocMDP` 不算）；`/P 2` 副本可再加一般簽章，`/P 1` 照舊拒絕；簽在既有空白欄位時三個等級的 `/Perms /DocMDP` 都指到那個欄位的簽章字典、欄位名稱與數量不變，認證後（`/P 2`、`/P 3`）另一個空白欄位還能簽一般簽章但不能再認證；
   - 加密、DocMDP `/P 1`、修復過的檔案被拒絕，而且沒有寫出任何東西；
   - 日期的時區寫法。
 - **主行程**（`signing.rs`、`settings.rs`、`documents.rs`）：
@@ -187,7 +187,7 @@ sequenceDiagram
   - **只在 CI 上做**（`E2E_SIGNING=1` 才在本機做）：用 `tests/corpus/certificates/signer.pfx` 簽署（含純文字、帶簽名圖片與勾選「認證文件」），副本在新分頁開啟、簽章有效但無法確認簽署者（認證副本另於簽章資料顯示「認證簽章」與允許的變更，且重開簽署對話框時「認證文件」停用並顯示原因；認證也簽在兩頁各一個空白欄位的文件，認證後對話框仍列出另一個欄位），原檔的雜湊不變、副本以原檔的位元組開頭，檔案與頁面裡都沒有密碼；密碼不對與過期的憑證各說一句，沒有寫出檔案。
 - **手動，由負責人做**：
   - 以 Adobe Acrobat Reader 開啟簽好的副本（含純文字與帶簽名圖片），確認簽章有效、看到圖片與文字且只是不信任簽署者（ADR 0020 POC 第 2 項）；
-  - **認證簽章（DocMDP，#903）**：以 Adobe Acrobat Reader 開啟以 `/P 1`、`/P 2`、`/P 3` 認證的副本，確認顯示「已認證」與對應的允許變更（不允許任何變更／允許填寫表單與簽署／允許填寫表單、簽署與註解）；
+  - **認證簽章（DocMDP，#903）**：以 Adobe Acrobat Reader 開啟以 `/P 1`、`/P 2`、`/P 3` 認證的副本，確認顯示「已認證」與對應的允許變更（不允許任何變更／允許填寫表單與簽署／允許填寫表單、簽署與註解）；再對 `/P 2` 的副本加一個看得見的新簽章（新的欄位），確認認證仍然成立、兩個簽章都有效；
   - **既有空白簽章欄位**（#902）：簽署 `tests/corpus/benign/signature-field-unsigned.pdf`（簽在 `ApplicantSig`），以 Adobe Acrobat Reader 開啟簽好的副本，確認 `ApplicantSig` 欄位顯示已簽署、外觀擺正於欄位框內，且沒有多出 `Signature1`；再簽一次並勾選「認證文件」，確認顯示「已認證」；
   - **智慧卡**：插入自然人憑證（或其他卡片），在對話框的「這台電腦的憑證」選它，PIN 由卡片的程式詢問，簽好的副本簽章有效；拔出卡片後再簽，說明找不到憑證或私鑰；在 PIN 視窗按取消，對話框不顯示錯誤。
 

@@ -1545,8 +1545,10 @@ impl Documents {
                 .any(|signature| signature.certification.is_some())
         {
             Some(CertifyRefusal::AlreadyCertified)
-        } else if !report.signatures.is_empty() || report.truncated {
+        } else if !report.signatures.is_empty() {
             Some(CertifyRefusal::AlreadySigned)
+        } else if report.truncated {
+            Some(CertifyRefusal::TooManyFields)
         } else {
             None
         };
@@ -7379,6 +7381,26 @@ mod with_worker {
             ));
         }
 
+        // What says it is certified as asked, but for one thing: another signature, valid too, or
+        // fields that were not looked at.
+        let certified = SignatureReport {
+            signatures: vec![sig(SignatureStatus::Valid, Some(Certification::FillForms))],
+            truncated: false,
+            has_doc_mdp: true,
+        };
+        assert!(verified_copy(&certified, Some(Certification::FillForms)));
+        let mut another = certified.clone();
+        another.signatures.push(sig(SignatureStatus::Valid, None));
+        assert!(!verified_copy(&another, Some(Certification::FillForms)));
+        let not_all_seen = SignatureReport {
+            truncated: true,
+            ..certified
+        };
+        assert!(!verified_copy(
+            &not_all_seen,
+            Some(Certification::FillForms)
+        ));
+
         // An ordinary approval signature added on top of a /P 2 certified document verifies.
         let follow_up = SignatureReport {
             signatures: vec![
@@ -7753,6 +7775,42 @@ mod with_worker {
         assert_eq!(fields[0].problem, None);
         assert_eq!(cannot_certify, Some(CertifyRefusal::AlreadySigned));
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn sign_check_says_why_a_document_without_a_signature_seen_is_not_certified() {
+        let fields = |count: usize| "<< /FT /Tx /T (t) >> ".repeat(count);
+        for (name, catalog, expected) in [
+            (
+                "perms-only",
+                "/Perms << /DocMDP << /Type /Sig >> >>".to_owned(),
+                Some(CertifyRefusal::AlreadyCertified),
+            ),
+            (
+                "fields-all-seen",
+                format!("/AcroForm << /Fields [{}] >>", fields(10_000)),
+                None,
+            ),
+            (
+                "fields-not-all-seen",
+                format!("/AcroForm << /Fields [{}] >>", fields(10_001)),
+                Some(CertifyRefusal::TooManyFields),
+            ),
+        ] {
+            let bytes = pdf_objects(&[
+                format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".to_owned(),
+            ]);
+            let (documents, info, path) = open_bytes(name, &bytes);
+            assert_eq!(
+                ready_to_sign(&documents, info.doc),
+                (Vec::new(), expected),
+                "{name}"
+            );
+            drop(documents);
+            std::fs::remove_file(path).ok();
+        }
     }
 
     fn existing_field_signature(field: u32, certify: Option<Certification>) -> NewSignature {

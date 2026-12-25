@@ -3490,6 +3490,8 @@ pub enum CertifyRefusal {
     /// The document already has at least one signed signature field (`/V`): a certifying signature
     /// must be the first signature in the document.
     AlreadySigned,
+    /// The form has more fields than are looked at: one of them may have a signature.
+    TooManyFields,
     /// The document's Catalog already has `/Perms /DocMDP`: the document is already certified.
     AlreadyCertified,
 }
@@ -3503,7 +3505,7 @@ pub enum CertifyRefusal {
 pub enum SignCheck {
     /// It can be: the signed copy is a file of its own. `fields` lists empty signature fields
     /// already in the document, ordered by page then top-to-bottom. `cannot_certify` is `None` when
-    /// the document can also be certified (no signed fields and no `/Perms /DocMDP`), or explains
+    /// the document can also be certified (no signed field and no `/Perms /DocMDP`), or explains
     /// why the "certify document" option is disabled.
     #[serde(rename_all = "camelCase")]
     Ready {

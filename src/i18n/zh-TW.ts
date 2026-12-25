@@ -1194,6 +1194,7 @@ export const strings = {
     cannotCertify: {
       alreadySigned: "這份文件已經有簽章，不能認證（認證簽章必須是第一個簽章）。",
       alreadyCertified: "這份文件已經認證過，不能再認證。",
+      tooManyFields: "這份文件的表單欄位太多，無法全部檢查有沒有簽章，所以不能認證。",
     },
     reasonLabel: "原因（選填）",
     reasonTooLong: "原因太長了，請縮短。",

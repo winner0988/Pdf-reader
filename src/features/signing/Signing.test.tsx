@@ -711,6 +711,7 @@ describe("certifying a document with DocMDP (B9-03, #903)", () => {
   it.each([
     ["alreadySigned", t.cannotCertify.alreadySigned],
     ["alreadyCertified", t.cannotCertify.alreadyCertified],
+    ["tooManyFields", t.cannotCertify.tooManyFields],
   ] as const)("disables certification and explains why when %s", async (reason, message) => {
     const api = fakeApi({ kind: "ready", fields: [], cannotCertify: reason }, undefined, [CARD]);
     const { user } = renderShell(api);

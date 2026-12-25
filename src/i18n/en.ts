@@ -1174,6 +1174,8 @@ export const strings: Strings = {
       alreadySigned:
         "This document already has a signature and cannot be certified (a certifying signature must be the first signature).",
       alreadyCertified: "This document is already certified and cannot be certified again.",
+      tooManyFields:
+        "This document has too many form fields to check them all for signatures, so it cannot be certified.",
     },
     reasonLabel: "Reason (optional)",
     reasonTooLong: "Reason is too long; please shorten it.",
