@@ -216,6 +216,7 @@ pub fn run() {
             commands::enable_form_scripts,
             commands::run_field_event,
             commands::pick_xfdf_import,
+            commands::pick_form_data_import,
             commands::compare_text,
             commands::export_compare_text,
             commands::apply_edit,

@@ -72,6 +72,7 @@ fn main() {
         "enable_form_scripts",
         "run_field_event",
         "pick_xfdf_import",
+        "pick_form_data_import",
         "compare_text",
         "export_compare_text",
         "apply_edit",

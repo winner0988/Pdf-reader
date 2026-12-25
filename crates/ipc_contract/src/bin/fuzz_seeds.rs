@@ -5,6 +5,11 @@
 
 use std::path::PathBuf;
 
+use ipc_contract::form_data::FormDataFormat;
+use ipc_contract::form_scripts::{
+    BlockedScriptAction, ChangedField, FormScriptResult, FoundFormScripts, KeystrokeResult,
+    WorkerFieldEvent,
+};
 use ipc_contract::frame::encode;
 use ipc_contract::types::{
     AccessibilityCheckId, AccessibilityCheckItem, AccessibilityReport, AccessibilityStatus,
@@ -12,28 +17,31 @@ use ipc_contract::types::{
     AttachmentId, AttachmentSource, BatesMark, BlockedAction, BookmarkId, Certification,
     CreateKind, DocumentFontEntry, DocumentFonts, DocumentId, DocumentPermissions,
     EditableFormField, EditableLine, EditableLineFont, EditableLinesPage, EditableLinesUnusable,
-    FieldBorderStyle, FieldColor, FieldColorValue, FieldFont, FieldId, FieldKind, FieldMaxLen,
-    FieldMaxLenValue, FieldOption, FieldPropertiesPatch, FieldTextColorValue,
-    FindPersonalDataQuery, FindingKind, FontRefusal, FormEditUnusable, FormField,
-    HeaderFooterMarks, HighlightColor, HighlightMark, ImageQuality, InkColor, InkWidth, LayerEntry,
-    LayerEntryKind, LayersResult, LinkId, LinkTarget, NewFieldKind, NewFieldProperties,
-    OutlineItem, OutlineResult, PageAnnotation, PageCorner, PageFieldProperties, PageLink,
-    PageMarkPages, PageMarkPosition, PageMarks, PageNumberFormat, PageNumberMark, PageSize,
-    PageText, Password, PdfDate, PersonalDataCategory, PersonalDataMatch, PersonalDataMatches,
-    PictureView, Point, Quad, RasterRegion, RecognisedWord, RecognisedWordsPage,
-    RecognisedWordsUnusable, Rect, RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb,
-    Rotation, SanitizeOptions, SanitizeReport, SearchHit, SecurityFinding, SecurityReport, Shape,
+    EmptySignatureField, FieldBorderStyle, FieldColor, FieldColorValue, FieldFont, FieldId,
+    FieldKind, FieldMaxLen, FieldMaxLenValue, FieldOption, FieldPropertiesPatch,
+    FieldTextColorValue, FindPersonalDataQuery, FindingKind, FontRefusal, FormDataRefusalReason,
+    FormDataSkipCounts, FormEditUnusable, FormField, HeaderFooterMarks, HighlightColor,
+    HighlightMark, ImageQuality, InkColor, InkWidth, LayerEntry, LayerEntryKind, LayersResult,
+    LinkId, LinkTarget, NewFieldKind, NewFieldProperties, OutlineItem, OutlineResult,
+    PageAnnotation, PageCorner, PageFieldProperties, PageLink, PageMarkPages, PageMarkPosition,
+    PageMarks, PageNumberFormat, PageNumberMark, PageSize, PageText, Password, PdfDate,
+    PersonalDataCategory, PersonalDataMatch, PersonalDataMatches, PictureView, Point, Quad,
+    RasterRegion, RecognisedWord, RecognisedWordsPage, RecognisedWordsUnusable, Rect,
+    RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb, Rotation, SanitizeOptions,
+    SanitizeReport, SearchHit, SecurityFinding, SecurityReport, Shape, SignatureFieldProblem,
     SignatureInfo, SignatureReport, SignatureStatus, StampName, SymbolKind, TextAlign, TextBoxInfo,
     TextBoxStyle, TextLine, TextMarkKind, UnverifiableReason, Watermark, WatermarkContent,
     WatermarkPages, WatermarkPlace, XfdfRefusalReason, XfdfSkipCounts,
 };
 use ipc_contract::worker::{
-    CreateSource, EditableLineCheck, FileHandle, FontData, InsertedTextBox, ModelGlyph,
-    NewSignature, OcrFinished, OcrOutcome, OcrPageState, OpenedDocument, PageBlock,
-    PageBlockSource, PageNumberParts, ParsedXfdf, ParsedXfdfAnnotation, ParsedXfdfOutcome,
-    PasswordKey, PreparedTextBoxModel, PreparedXfdfAnnotation, Raster, SigningTime, SourceTextBox,
-    TextBoxModel, VisibleSignature, WorkerAttachment, WorkerDocumentProperties, WorkerEdit,
-    WorkerError, WorkerErrorCode, WorkerPageMarks, WorkerRequest, WorkerResponse, WorkerWatermark,
+    CreateSource, EditableLineCheck, ExistingFieldSignature, FieldWidget, FileHandle, FontData,
+    InsertedTextBox, ModelGlyph, NewSignature, OcrFinished, OcrOutcome, OcrPageState,
+    OpenedDocument, PageBlock, PageBlockSource, PageNumberParts, ParsedFormData,
+    ParsedFormDataOutcome, ParsedXfdf, ParsedXfdfAnnotation, ParsedXfdfOutcome, PasswordKey,
+    PreparedFieldValue, PreparedTextBoxModel, PreparedXfdfAnnotation, Raster, SignatureTarget,
+    SigningTime, SourceTextBox, TextBoxModel, VisibleSignature, WorkerAttachment,
+    WorkerDocumentProperties, WorkerEdit, WorkerError, WorkerErrorCode, WorkerPageMarks,
+    WorkerRequest, WorkerResponse, WorkerWatermark,
 };
 
 /// The words of a text box, as a worker would prepare them (a small one).
@@ -165,6 +173,70 @@ fn write_xfdf_import_seeds(dir: &std::path::Path) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+/// Scripts for the form of the `field_events` target, after its 16 bytes that choose what happens
+/// (B3-07, #238). The first byte is odd: the rest is a script.
+fn write_field_events_seeds(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let seeds: &[(&str, &str)] = &[
+        (
+            "sum",
+            "AFSimple_Calculate('SUM', new Array('a', 'b')); AFNumber_Format(2, 0, 0, 0, '', false);",
+        ),
+        ("number", "AFNumber_Keystroke(2, 0, 0, 0, '', false);"),
+        ("range", "AFRange_Validate(true, 0, true, 100);"),
+        (
+            "date",
+            "AFDate_FormatEx('yyyy-mm-dd'); AFTime_Format(0); AFPercent_Format(2, 0);",
+        ),
+        ("special", "AFSpecial_Keystroke(2); AFSpecial_Format(1);"),
+        (
+            "other-field",
+            "var f = this.getField('b'); f.value = event.value + f.value; event.rc = event.willCommit;",
+        ),
+        (
+            "refused",
+            "event.change = event.change.toUpperCase(); if (event.value > 10) event.rc = false;",
+        ),
+        (
+            "asks",
+            "app.alert('x'); this.print(); app.launchURL('https:'); this.mailDoc(); app.execMenuItem('Quit');",
+        ),
+        (
+            "everything",
+            "this.resetForm(); this.calculateNow(); util.printf('%d', 1); util.printd('yyyy', new Date());",
+        ),
+    ];
+    for (index, (name, script)) in seeds.iter().enumerate() {
+        let mut seed = [0u8; 16];
+        seed[0] = 1;
+        // Three events, each a field and a value; an odd value is typed, an even one is final.
+        for (at, byte) in seed[1..7].iter_mut().enumerate() {
+            *byte = u8::try_from(index + at * 3)?;
+        }
+        let mut seed = seed.to_vec();
+        seed.extend_from_slice(script.as_bytes());
+        std::fs::write(dir.join(name), seed)?;
+    }
+    println!(
+        "wrote {} field_events seeds to {}",
+        seeds.len(),
+        dir.display()
+    );
+    Ok(())
+}
+
+/// The values of a form data import (B9-05, #905): one field with a widget on each of two pages.
+fn prepared_form_data() -> Vec<PreparedFieldValue> {
+    vec![PreparedFieldValue {
+        value: "Jane".to_owned(),
+        widgets: [(0, 8), (1, 9)]
+            .map(|(page, field)| FieldWidget {
+                page,
+                field: FieldId(field),
+            })
+            .to_vec(),
+    }]
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = PathBuf::from(
         std::env::args()
@@ -186,6 +258,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if target == "xfdf_import" {
         return write_xfdf_import_seeds(&dir);
+    }
+    if target == "field_events" {
+        return write_field_events_seeds(&dir);
     }
     let (request, doc) = (RequestId(7), DocumentId(1));
     let page = PageSize {
@@ -264,6 +339,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .collect(),
                 truncated: true,
             },
+        },
+        WorkerResponse::EmptySignatureFields {
+            request,
+            fields: vec![
+                EmptySignatureField {
+                    field: 12,
+                    name: "Section1.Approval".to_owned(),
+                    page_index: 0,
+                    visible: true,
+                    problem: None,
+                },
+                EmptySignatureField {
+                    field: 15,
+                    name: "LockedSig".to_owned(),
+                    page_index: 1,
+                    visible: false,
+                    problem: Some(SignatureFieldProblem::FieldLock),
+                },
+            ],
         },
         WorkerResponse::Layers {
             request,
@@ -427,6 +521,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ],
                 truncated: true,
             },
+        },
+        WorkerResponse::FormScripts {
+            request,
+            found: FoundFormScripts {
+                fields: vec![FieldId(6), FieldId(8)],
+                calculates: true,
+                too_large: false,
+            },
+        },
+        WorkerResponse::FormScriptsPrepared { request },
+        WorkerResponse::FormScriptsRan {
+            request,
+            result: FormScriptResult {
+                accepted: true,
+                keystroke: None,
+                changed_fields: vec![ChangedField {
+                    page: 0,
+                    field: FieldId(8),
+                    value: "42.5".to_owned(),
+                    shown: Some("42.50".to_owned()),
+                }],
+                blocked_actions: vec![BlockedScriptAction::Alert, BlockedScriptAction::Print],
+                too_many_changes: false,
+            },
+        },
+        WorkerResponse::FormScriptsRan {
+            request,
+            result: FormScriptResult {
+                accepted: true,
+                keystroke: Some(KeystrokeResult {
+                    value: "12".to_owned(),
+                    change: "5".to_owned(),
+                    sel_start: 2,
+                    sel_end: 2,
+                }),
+                ..FormScriptResult::default()
+            },
+        },
+        WorkerResponse::EmptySignatureFields {
+            request,
+            fields: vec![
+                EmptySignatureField {
+                    field: 12,
+                    name: "Section1.Approval".to_owned(),
+                    page_index: 0,
+                    visible: true,
+                    problem: None,
+                },
+                EmptySignatureField {
+                    field: 15,
+                    name: "LockedSig".to_owned(),
+                    page_index: 1,
+                    visible: false,
+                    problem: Some(SignatureFieldProblem::FieldLock),
+                },
+            ],
         },
         WorkerResponse::PageFields {
             request,
@@ -1253,6 +1403,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             request,
             outcome: ParsedXfdfOutcome::Refused(XfdfRefusalReason::DocTypeForbidden),
         },
+        WorkerResponse::FormDataParsed {
+            request,
+            outcome: ParsedFormDataOutcome::Parsed(ParsedFormData {
+                fields: prepared_form_data(),
+                skipped: FormDataSkipCounts {
+                    unknown_field: 1,
+                    ..FormDataSkipCounts::default()
+                },
+                ignored: 2,
+                source_name: Some("sample.pdf".to_owned()),
+            }),
+        },
+        WorkerResponse::FormDataParsed {
+            request,
+            outcome: ParsedFormDataOutcome::Refused(FormDataRefusalReason::StreamForbidden),
+        },
         WorkerResponse::PageBlocks {
             request,
             page_index: 0,
@@ -1404,6 +1570,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             doc,
             page_index: 1,
         },
+        WorkerRequest::GetFormScripts { request, doc },
+        WorkerRequest::PrepareFormScripts { request, doc },
+        WorkerRequest::EnableFormScripts { request, doc },
+        WorkerRequest::RunFieldEvent {
+            request,
+            doc,
+            page: 0,
+            field: FieldId(6),
+            event: WorkerFieldEvent::Keystroke {
+                value: "12".to_owned(),
+                change: "5".to_owned(),
+                sel_start: 2,
+                sel_end: 2,
+            },
+        },
+        WorkerRequest::RunFieldEvent {
+            request,
+            doc,
+            page: 0,
+            field: FieldId(6),
+            event: WorkerFieldEvent::Commit {
+                value: "12.5".to_owned(),
+            },
+        },
+        WorkerRequest::Edit {
+            request,
+            doc,
+            edit: WorkerEdit::SetFieldValues {
+                changes: vec![ChangedField {
+                    page: 0,
+                    field: FieldId(6),
+                    value: "12.5".to_owned(),
+                    shown: Some("12.50".to_owned()),
+                }],
+            },
+        },
         WorkerRequest::GetPageFields {
             request,
             doc,
@@ -1415,6 +1617,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             page_index: 0,
         },
         WorkerRequest::VerifySignatures { request, doc },
+        WorkerRequest::ListEmptySignatureFields { request, doc },
         WorkerRequest::FindPersonalData {
             request,
             doc,
@@ -1907,7 +2110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     second: 0,
                     utc_offset_minutes: 480,
                 },
-                visible: Some(VisibleSignature {
+                target: SignatureTarget::Corner(VisibleSignature {
                     page_index: 0,
                     corner: PageCorner::BottomRight,
                     lines: vec![
@@ -1934,9 +2137,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     second: 0,
                     utc_offset_minutes: 480,
                 },
-                visible: Some(VisibleSignature {
+                target: SignatureTarget::Corner(VisibleSignature {
                     page_index: 0,
                     corner: PageCorner::TopLeft,
+                    lines: vec!["數位簽署：王小明 Test Signer".to_owned()],
+                    picture: Some(stamp_png()),
+                }),
+            },
+        },
+        WorkerRequest::PrepareSignature {
+            request,
+            doc,
+            file: FileHandle(0x2be),
+            signature: NewSignature {
+                signer: "王小明 Test Signer".to_owned(),
+                reason: Some("簽在既有欄位".to_owned()),
+                time: SigningTime {
+                    year: 2026,
+                    month: 12,
+                    day: 22,
+                    hour: 12,
+                    minute: 0,
+                    second: 0,
+                    utc_offset_minutes: 480,
+                },
+                target: SignatureTarget::ExistingField(ExistingFieldSignature {
+                    field: 12,
                     lines: vec!["數位簽署：王小明 Test Signer".to_owned()],
                     picture: Some(stamp_png()),
                 }),
@@ -2377,6 +2603,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             request,
             doc,
             bytes: b"<xfdf><annots/></xfdf>".to_vec(),
+        },
+        WorkerRequest::ParseFormData {
+            request,
+            doc,
+            format: FormDataFormat::Csv,
+            bytes: b"name\r\nJane\r\n".to_vec(),
+        },
+        WorkerRequest::Edit {
+            request,
+            doc,
+            edit: WorkerEdit::ImportFormData {
+                fields: prepared_form_data(),
+            },
         },
         WorkerRequest::GetPageBlocks {
             request,

@@ -1,0 +1,53 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R 8 0 R] /CO [8 0 R] /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 9 0 R /Annots [6 0 R 7 0 R 8 0 R] >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /Widget /Rect [150 650 300 674] /F 4 /P 4 0 R /MK << /BC [0] /BG [1] >> /FT /Tx /T (first) /TU (First number)  >>
+endobj
+7 0 obj
+<< /Type /Annot /Subtype /Widget /Rect [150 600 300 624] /F 4 /P 4 0 R /MK << /BC [0] /BG [1] >> /FT /Tx /T (second) /TU (Second number)  >>
+endobj
+8 0 obj
+<< /Type /Annot /Subtype /Widget /Rect [150 550 300 574] /F 4 /P 4 0 R /MK << /BC [0] /BG [1] >> /FT /Tx /T (total) /TU (Total) /Ff 1 /AA << /C << /S /JavaScript /JS (AFSimple_Calculate\("SUM", new Array\("first", "second"\)\);) >> /F << /S /JavaScript /JS (AFNumber_Format\(2, 0, 0, 0, "", false\);) >> >> >>
+endobj
+9 0 obj
+<<  /Length 196 >>
+stream
+BT /F1 16 Tf 72 740 Td (Form where only the total has a script) Tj ET
+BT /F1 10 Tf 72 658 Td (First number) Tj ET
+BT /F1 10 Tf 72 608 Td (Second number) Tj ET
+BT /F1 10 Tf 72 558 Td (Total) Tj ET
+
+endstream
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000176 00000 n 
+0000000233 00000 n 
+0000000330 00000 n 
+0000000484 00000 n 
+0000000581 00000 n 
+0000000735 00000 n 
+0000000891 00000 n 
+0000001216 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R /ID [<FD1A1255748E0D641C6B68A56C0BF3CC> <FD1A1255748E0D641C6B68A56C0BF3CC>] >>
+startxref
+1464
+%%EOF

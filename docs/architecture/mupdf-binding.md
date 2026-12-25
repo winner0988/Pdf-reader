@@ -6,7 +6,7 @@
 
 | 選項 | 優點 | 缺點 | 結論 |
 |---|---|---|---|
-| **`mupdf` crate（messense/mupdf-rs）** | 安全的 Rust API；以 Cargo feature 在編譯期關閉 JavaScript 等功能；維護中（2026-06 發布 0.8.0，約 170 萬次下載） | 版本跟隨 crate 發布；Windows 建置需要 LLVM | ✅ 採用 |
+| **`mupdf` crate（messense/mupdf-rs）** | 安全的 Rust API；以 Cargo feature 在編譯期選擇要不要 JavaScript 等功能；維護中（2026-06 發布 0.8.0，約 170 萬次下載） | 版本跟隨 crate 發布；Windows 建置需要 LLVM | ✅ 採用 |
 | 自行以 bindgen 包裝 MuPDF C API | 完全掌控 | 要自己維護 unsafe FFI 與建置腳本，工具鏈需求相同 | ✗ |
 | 使用預先編譯的 MuPDF DLL | 建置快 | 來源無法驗證的二進位檔（AGENTS.md 禁止） | ✗ |
 
@@ -34,7 +34,7 @@
 ### `mupdf-sys` 的來源
 
 - **為什麼用 fork**：crates.io 停在 0.8.0，內附的是 1.27.2。第一次建置時 cargo 要下載 MuPDF 與它所有第三方函式庫的 git 歷史（約 850 MB），之後存在 `~/.cargo/git`。
-- **分支與 commit**：來源是 <https://github.com/winner0988/mupdf-rs> 的分支 `pdf-reader-238-form-scripts`（由 `v0.8.0-mupdf-1.28` 的 `3add151ab69942749e794e46358a02f8d34a2f45` 分出），commit 為 `612fe5514e0627e209a3687dec0d3bacece39064`。它帶了：
+- **分支與 commit**：來源是 <https://github.com/winner0988/mupdf-rs> 的分支 `fix/pdf-reader-device-names-appearance-loops`（接在 `pdf-reader-238-form-scripts` 的 `612fe5514e0627e209a3687dec0d3bacece39064` 之後；`pdf-reader-238-form-scripts` 由 `v0.8.0-mupdf-1.28` 的 `3add151ab69942749e794e46358a02f8d34a2f45` 分出），commit 為 `4ba654f52147af6d70c31d96a397574b60de3f69`。它帶了：
   - 子模組指到 MuPDF 1.28.7（`7f219ad862f17bb33eb1f4f716a8c03c1b588d9e`，#799）；
   - `src/page.rs` 補上 `table_hunt_options`（`vertically_collapse_bordered_cells: 0`，行為與 1.27.2 相同）；
   - 根目錄 `Cargo.toml` 的字型 crate 拿掉 `path`，改從 crates.io 取；
@@ -74,11 +74,16 @@
   - 表單腳本的安全包裝（#907，#238 的第一步，ADR 0021），沒有改 MuPDF 的原始碼：
     - `PdfDocument::field_event_keystroke`、`field_event_format`、`field_event_validate`、`field_event_calculate`（`src/pdf/form_scripts.rs`）包裝 `pdf_field_event_keystroke`、`pdf_field_event_format`、`pdf_field_event_validate`、`pdf_field_event_calculate`：輸入舊值、變動與選取範圍或候選值，回傳自己的 Rust 結構（`KeystrokeEventResult`、`ValidateEventResult`、`Option<String>`）；所有字串在 C 端以 `malloc` 複製出來並由 Rust RAII 釋放，不留指向 MuPDF 記憶體的指標。每個呼叫在 C 端先驗證欄位物件屬於同一份文件、尚未刪除、為字典且 `/FT`（含繼承）為有效欄位種類，不符合則以 `FZ_ERROR_ARGUMENT` 回傳 `Error::MuPdf`；
     - `PdfDocument::set_doc_event_handler`、`clear_doc_event_handler` 包裝 `pdf_set_doc_event_callback`，把 `PDF_DOCUMENT_EVENT_ALERT`、`PRINT`、`LAUNCH_URL`、`MAIL_DOC`、`SUBMIT`、`EXEC_MENU_ITEM` 轉成固定的 Rust 列舉 `PdfDocEvent`（不傳原始訊息、URL 或選單字串，不對外執行任何動作）。Rust 回呼與解構函式的 panic 由 `catch_unwind` 接住，轉回 C 端記錄旗標並拋出 `FZ_ERROR_ABORT`，`longjmp` 不穿過 Rust 的呼叫框架；`enable_js`、`calculate_form` 與四個欄位事件結束後皆檢查旗標，避免 JS 的 `try/catch` 吃掉 panic；
-    - C 的膠水在 `mupdf-sys/wrapper/pdf_form_scripts.c`（以及 `internal.h`、`pdf_document.c` 的 panic 檢查），每個呼叫都在 `fz_try` 裡，例外照 `ffi_try!` 變成 `Error::MuPdf`。沒有編入 `js` 功能時照樣編譯，驗證欄位後回傳無動作／空結果（worker 的 `js` 功能在 #907 尚未打開，仍由 `javascript_is_compiled_out` 守住）；
+    - C 的膠水在 `mupdf-sys/wrapper/pdf_form_scripts.c`（以及 `internal.h`、`pdf_document.c` 的 panic 檢查），每個呼叫都在 `fz_try` 裡，例外照 `ffi_try!` 變成 `Error::MuPdf`。沒有編入 `js` 功能時照樣編譯，驗證欄位後回傳無動作／空結果（worker 的 `js` 功能由 #238 打開）；
     - 測試在 fork 的 `tests/test_form_scripts.rs`（開 `js`：計算 `15 + 25 = 40` 與格式化 `40.00`、按鍵與驗證拒絕／改寫、文件事件轉固定列舉、回呼 panic 轉 `Error::MuPdf`、腳本例外／語法錯誤／無窮迴圈安全終止、非欄位與已刪除／跨文件物件回傳錯誤；不開 `js`：全部 API 編譯通過且回傳無動作結果）與 `src/pdf/form_scripts.rs` 單元測試（6 種文件事件含 `Submit` 與未知事件、空指標拒絕、Drop panic 攔截）。
+  - 裝置收到的名稱（#928）：`src/device/native.rs` 原本以 `CStr::to_str().unwrap()` 讀 MuPDF 交給裝置的圖層名稱、結構標籤與替代文字，不是 UTF-8 就 panic；panic 發生在 `extern "C"` 的回呼裡，行程會直接結束。`Page::drawings`（匯出 Word 保留版面用它找框線）會呼叫它們，舊的中文檔案常用 Big5 或 GBK 命名圖層與標籤。現在把這些位元組換成 U+FFFD，空指標當成空字串，寫法和上游 mupdf-rs `ffaf28f5` 一樣。測試在 fork 的 `tests/drawings.rs` 與這個 repo 的 `crates/pdf_worker/tests/docx.rs`。
+  - 註解外觀的上限（#928），是我們自己寫的 MuPDF 修補（上游的 1.28.x 與 master 到 2026-12-25 都沒有）；和上面的修補一樣，找不到未修正、也找不到修正後的寫法時，建置失敗。`source/pdf/pdf-appearance.c` 替沒有外觀的註解畫外觀時，有三個迴圈的步距或次數直接來自檔案。現在每個註解有固定的額度，遠高於一般頁面用得到的；超過時那個註解畫得比較簡單，不會拒絕。這是每個註解的上限，不是整頁的上限；整頁的時間仍由 worker 的逾時把關：
+    - 波浪線：每個註解最多 262,144 個折點，不夠畫的那一段改成直線；
+    - 雲形邊框：每個註解最多 65,536 個弧，不夠畫的那一邊只留兩端的弧；
+    - 格狀（comb）文字欄位：`/MaxLen` 超過 4,096 時不畫分隔線。
 - **已移除的建置期修補**：OpenJPEG（#539）與 lcms2（#562）的修正已經在 1.28.6 內附的版本裡，建置期修補已經拿掉。
 - **舊分支保留**：`v0.8.0-bundled-fixes`（`1989036c0019c1b7f23ccf075024e3997a66c1bc`）保留不動。
-- 根目錄與 `fuzz/` 的 `Cargo.toml` 以 `[patch.crates-io]` 指向同一個 `rev`（`612fe5514e0627e209a3687dec0d3bacece39064`），`deny.toml` 的 `allow-git` 允許此 repository。
+- 根目錄與 `fuzz/` 的 `Cargo.toml` 以 `[patch.crates-io]` 指向同一個 `rev`（`4ba654f52147af6d70c31d96a397574b60de3f69`），`deny.toml` 的 `allow-git` 允許此 repository。
 - **什麼時候可以拿掉 fork**：MuPDF 內附的 Tesseract 到 5.5.4 以上時，Tesseract 的修補與上面的檢查都拿掉；MuPDF 內附的 FreeType 到 2.15.0 以上時，FreeType 的修補拿掉；crates.io 上的 `mupdf`、`mupdf-sys` 也帶了這樣的 MuPDF 時，在升級的 PR 裡刪除兩個 `Cargo.toml` 的 `[patch.crates-io]` 與 `deny.toml` 的 `allow-git`，這一節改回 crates.io。
   - fork 也以 `FZ_ENABLE_MD=0` 關掉 Markdown 讀取器（#572）：crates.io 的 `mupdf-sys` 也要能關掉它，才能拿掉 fork，否則 `markdown_reader_is_compiled_out` 會失敗。
   - 文字擷取的修補（#628、#629、#638、#678）也要上游修好才能拿掉，否則 `crates/pdf_worker/tests/text.rs` 的 `text_that_is_drawn_and_clipped_comes_out_once`、`a_text_object_that_clips_and_then_draws_keeps_its_clip`、`a_clipped_glyph_that_stands_for_two_letters_gives_both` 與 `glyph_names_give_the_characters_they_stand_for` 會失敗。
@@ -86,6 +91,7 @@
   - 內容過濾的包裝（#748）也要上游的 `mupdf` crate 有同樣的 API 才能拿掉，否則 `crates/pdf_worker/tests/text_filter.rs` 編譯不過。
   - 圖層與註解的包裝（#442、#445）也一樣，否則 `crates/pdf_worker/tests/layers_and_hidden_annotations.rs` 編譯不過。
   - 標記內容替代文字的修補（#803）也要上游有同樣的選項才能拿掉，否則 worker 編譯不過（`APPLY` 用了 `remove_marked_content_alt_text`），`crates/pdf_worker/tests/redaction_alt_text_poc.rs` 的 A1a、A1b、A1c、A3、A6 也會失敗。
+  - 裝置名稱的修正（#928）要等 crates.io 上的 `mupdf` 帶有上游 `ffaf28f5`；註解外觀的上限（#928）要等上游有同樣的保護，否則 `crates/pdf_worker/tests/annotation_appearance.rs` 會失敗。
   - 表單腳本的包裝（#907，給 #238 用）也要上游的 `mupdf` crate 有同樣的欄位與文件事件安全 API 才能拿掉。
 - **之後要升到更新的 1.28.x**：在分支加 commit 改 gitlink；檢查建置輸出（`<run>/output`）沒有 `Unable to patch`；Tesseract 與 FreeType 的差異和這裡寫的相同；照 #561 的規則更新 `bundled-libraries.md`，並由 Claude Code 私下對照已知問題；加上 `needs-security-review`。
 
@@ -95,7 +101,7 @@
 
 | 功能 | 狀態 | 說明 |
 |---|---|---|
-| JavaScript（`js`） | **關閉** | 以 `FZ_ENABLE_JS=0` 編譯，MuPDF 的腳本支援只剩空殼。測試 `javascript_is_compiled_out` 在測試碼中刻意呼叫 `enable_js()`，確認 `is_js_supported()` 仍為 false。正式程式碼不得呼叫 `enable_js`（ADR 0001 的表單腳本沙盒日後另行評估） |
+| JavaScript（`js`） | **編入，預設不啟用** | 表單腳本用（#238，ADR 0021）。編入之後，文件的 JavaScript 仍要呼叫 `enable_js()` 才有；正式程式碼只有 `engine/form_scripts.rs` 一處呼叫，對象是使用者同意後做的副本，不是開啟的文件。只用 fork 的安全 API（`field_event_keystroke`、`field_event_format`、`field_event_validate`、`field_event_calculate`、`set_doc_event_handler`），不用 `calculate_form`：計算由 worker 依 `/CO` 一個一個做。測試取代原本的 `javascript_is_compiled_out`：`opening_reading_and_saving_never_enable_javascript`、`only_the_script_session_enables_javascript`、`only_the_four_events_of_fields_run` |
 | Markdown（`FZ_ENABLE_MD`） | 關閉 | 1.28 新增，會依內容猜格式；worker 不需要；由 `markdown_reader_is_compiled_out` 確認 |
 | 標準 14 字型（`base14-fonts`） | 開啟 | 沒有它，使用未嵌入標準字型（Helvetica 等）的 PDF 會顯示成空白 |
 | Droid CJK 備援字型（`bundled-fonts-droid`） | 開啟 | 見下方「CJK 字型」 |

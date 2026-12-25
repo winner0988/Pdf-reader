@@ -1,13 +1,15 @@
 //! Form fields (B2-09, docs/architecture/forms.md): listing a page's fields, filling them in, and
 //! flattening the form into page content.
 //!
-//! Nothing is ever run. MuPDF is built without JavaScript; a field is only told that its value
-//! changed (`ignore_trigger_events`), and a field's scripts only make `FormField::has_script` true,
-//! so the page can say that they will not run.
+//! Nothing is run here. The open document never has JavaScript enabled; a field is only told that
+//! its value changed (`ignore_trigger_events`), and a field's scripts only make
+//! `FormField::has_script` true. Once the user agreed, `form_scripts.rs` runs them in a copy of the
+//! document, and what they changed is filled in here (`set_field_values`, #238, ADR 0021).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
+use ipc_contract::form_scripts::ChangedField;
 use ipc_contract::limits::{
     MAX_FIELD_OPTIONS, MAX_FIELD_VALUE_BYTES, MAX_FIELDS_PER_PAGE, MAX_FORM_DATA_FIELDS,
     MAX_FORM_DATA_TOTAL_BYTES, MAX_TEXT_BYTES,
@@ -18,7 +20,7 @@ use ipc_contract::validate::check_field_value;
 use ipc_contract::worker::{ExportedFormData, ExportedFormField};
 use mupdf::color::AnnotationColor;
 use mupdf::pdf::{
-    AnnotationFlags, AnnotationTextAlign, FieldFlags, PdfObject, PdfWidget, WidgetType,
+    AnnotationFlags, AnnotationTextAlign, FieldFlags, PdfObject, PdfPage, PdfWidget, WidgetType,
 };
 use mupdf::{Buffer, Font, SimpleFontEncoding};
 
@@ -42,7 +44,12 @@ impl PdfDocument {
             if fields.len() == MAX_FIELDS_PER_PAGE as usize {
                 break;
             }
-            if let Ok(Some(field)) = read_field(&widget) {
+            if let Ok(Some(mut field)) = read_field(&widget) {
+                field.shown = i32::try_from(field.group.0)
+                    .ok()
+                    .and_then(|group| self.shown.get(&group))
+                    .filter(|(value, _)| *value == field.value)
+                    .map(|(_, shown)| shown.clone());
                 fields.push(field);
             }
         }
@@ -158,23 +165,171 @@ impl PdfDocument {
         value: &str,
     ) -> Result<(), EngineError> {
         let page = self.pdf_page(index)?;
-        let wanted = i32::try_from(field.0).map_err(|_| no_such_field())?;
-        let mut widget = page
-            .widgets()
-            .find(|widget| widget.xref().is_ok_and(|number| number == wanted))
-            .ok_or_else(no_such_field)?;
-        let listed = read_field(&widget)?.ok_or_else(no_such_field)?;
-        if listed.read_only {
-            return Err(EngineError::InvalidEdit("the field cannot be changed"));
-        }
-        if listed.password {
-            return Err(EngineError::InvalidEdit(
-                "password field values are not saved",
-            ));
-        }
+        let mut widget = find_widget(&page, field)?;
+        let listed = fillable(&widget)?;
         let object = widget.annotation().object();
         let edit = validate_field_edit(&object, &listed, value, false)?;
+        self.shown.remove(&object_number(&field_head(&object)?)?);
         self.apply_field_edit(&mut widget, &edit)
+    }
+
+    /// Checks `value` for field `field` of page `index` as [`Self::set_field_value`] does, and
+    /// returns it as the file would keep it. Changes nothing (#238).
+    pub(super) fn check_field_value_for(
+        &self,
+        index: u32,
+        field: FieldId,
+        value: &str,
+    ) -> Result<String, EngineError> {
+        let page = self.pdf_page(index)?;
+        let widget = find_widget(&page, field)?;
+        let listed = fillable(&widget)?;
+        let object = widget.annotation().object();
+        Ok(match validate_field_edit(&object, &listed, value, false)? {
+            FieldEditValue::Text(stored) | FieldEditValue::Button(stored) => stored,
+        })
+    }
+
+    /// Checks that the user can type into field `field` of page `index`, and that `value` and
+    /// `change` are text a field can have (#238).
+    pub(super) fn check_keystroke(
+        &self,
+        index: u32,
+        field: FieldId,
+        value: &str,
+        change: &str,
+    ) -> Result<(), EngineError> {
+        let page = self.pdf_page(index)?;
+        let listed = fillable(&find_widget(&page, field)?)?;
+        let typed =
+            listed.kind == FieldKind::Text || (listed.kind == FieldKind::Combo && listed.editable);
+        if !typed {
+            return Err(EngineError::InvalidEdit("nothing is typed into the field"));
+        }
+        [value, change]
+            .into_iter()
+            .try_for_each(check_field_value)
+            .map_err(|_| EngineError::InvalidEdit("invalid field value"))
+    }
+
+    /// Gives fields the values one form event left them with (see `Edit::SetFieldValues`, #238):
+    /// what the user typed and what the form's scripts made of it. No script runs. Unlike
+    /// [`Self::set_field_value`] this also reaches read-only and hidden fields, as a total usually
+    /// is one, and a script is not held to a field's length limit; a password field is refused all
+    /// the same. Every value is checked before the first field changes.
+    pub fn set_field_values(&mut self, changes: &[ChangedField]) -> Result<(), EngineError> {
+        struct Planned<'a> {
+            page: u32,
+            field: FieldId,
+            head: i32,
+            edit: FieldEditValue,
+            change: &'a ChangedField,
+        }
+        let mut planned = Vec::with_capacity(changes.len());
+        let mut open: Option<(u32, PdfPage)> = None;
+        for change in changes {
+            let page = match open.take() {
+                Some((index, page)) if index == change.page => page,
+                _ => self.pdf_page(change.page)?,
+            };
+            let widget = find_widget(&page, change.field)?;
+            let mut listed = read_any_field(&widget)?.ok_or_else(no_such_field)?;
+            listed.max_len = None;
+            let object = widget.annotation().object();
+            planned.push(Planned {
+                page: change.page,
+                field: change.field,
+                head: object_number(&field_head(&object)?)?,
+                edit: validate_field_edit(&object, &listed, &change.value, true)?,
+                change,
+            });
+            drop(widget);
+            open = Some((change.page, page));
+        }
+        drop(open);
+
+        let mut done: HashSet<i32> = HashSet::new();
+        for first in 0..planned.len() {
+            let head = planned[first].head;
+            if !done.insert(head) {
+                continue;
+            }
+            self.shown.remove(&head);
+            let Planned {
+                page,
+                field,
+                ref edit,
+                change,
+                ..
+            } = planned[first];
+            let stored = match edit {
+                FieldEditValue::Button(state) => {
+                    let page = self.pdf_page(page)?;
+                    let widget = find_widget(&page, field)?;
+                    set_button_state(&widget.annotation().object(), state)?;
+                    continue;
+                }
+                FieldEditValue::Text(stored) => stored,
+            };
+            let widgets: Vec<(u32, FieldId)> = planned
+                .iter()
+                .filter(|other| other.head == head)
+                .map(|other| (other.page, other.field))
+                .collect();
+            self.fill_group(&widgets, stored, change.shown.as_deref())?;
+            if let Some(shown) = &change.shown {
+                self.shown
+                    .insert(head, (change.value.clone(), shown.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the one field that `widgets` (page and number) belong to the value `stored`, and
+    /// draws each of them with `shown`, or with the value itself.
+    fn fill_group(
+        &mut self,
+        widgets: &[(u32, FieldId)],
+        stored: &str,
+        shown: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let Some(&(index, field)) = widgets.first() else {
+            return Ok(());
+        };
+        let page = self.pdf_page(index)?;
+        let mut widget = find_widget(&page, field)?;
+        let object = widget.annotation().object();
+        let mut head = field_head(&object)?;
+        // As `update_text_or_choice_appearance` does for one widget, for all of them: MuPDF draws
+        // the others again as soon as their page is loaded.
+        let added_language = !has_explicit_language(&self.doc, &object)?;
+        let previous = head.get_dict("Lang")?;
+        if added_language {
+            head.dict_put("Lang", PdfObject::new_string("zh-Hant")?)?;
+        }
+        let words = shown.unwrap_or(stored);
+        let drawn = (|| -> Result<(), EngineError> {
+            // MuPDF draws a field again only when its value changes, and it may have this one
+            // while showing something else.
+            head.dict_put("V", PdfObject::new_string(&format!("{words}."))?)?;
+            widget.set_value(&mut self.doc, words, true)?;
+            self.update_text_or_choice_appearance(&mut widget, words)?;
+            for &(index, field) in &widgets[1..] {
+                let page = self.pdf_page(index)?;
+                let mut widget = find_widget(&page, field)?;
+                self.update_text_or_choice_appearance(&mut widget, words)?;
+            }
+            Ok(())
+        })();
+        if added_language {
+            match previous {
+                Some(language) => head.dict_put("Lang", language)?,
+                None => head.dict_delete("Lang")?,
+            }
+        }
+        // Written to the object itself, which does not make MuPDF draw the field again.
+        head.dict_put("V", PdfObject::new_string(stored)?)?;
+        drawn
     }
 
     /// Resets every fillable form field on every page back to its default value (`/DV`) when valid,
@@ -182,6 +337,7 @@ impl PdfDocument {
     /// signature fields are untouched. All target values are computed and validated before any
     /// widget is modified; no scripts are run.
     pub fn reset_form(&mut self) -> Result<(), EngineError> {
+        self.shown.clear();
         let page_count = self.page_count()?;
         let mut per_page: Vec<(u32, HashMap<i32, FieldEditValue>)> = Vec::new();
         // One planned button state per field group: an `on_value` match in the group wins over
@@ -247,7 +403,14 @@ impl PdfDocument {
             }
         }
         per_page.sort_by_key(|(page_index, _)| *page_index);
+        self.apply_field_edits(per_page)
+    }
 
+    /// Applies checked edits: for each page, what the widgets with these object numbers become.
+    pub(super) fn apply_field_edits(
+        &mut self,
+        per_page: Vec<(u32, HashMap<i32, FieldEditValue>)>,
+    ) -> Result<(), EngineError> {
         for (page_index, mut edits) in per_page {
             let page = self.pdf_page(page_index)?;
             for mut widget in page.widgets() {
@@ -1401,7 +1564,7 @@ fn is_non_empty_pdf_string(obj: &PdfObject) -> Result<bool, EngineError> {
     }
 }
 
-enum FieldEditValue {
+pub(super) enum FieldEditValue {
     Text(String),
     Button(String),
 }
@@ -1409,7 +1572,7 @@ enum FieldEditValue {
 /// Checks that `value` may be written into `listed` (`object` is its widget dictionary) and returns
 /// the exact value to store. Shared by `set_field_value` and `reset_form` so an untrusted `/DV`
 /// from the file faces every check an IPC edit does.
-fn validate_field_edit(
+pub(super) fn validate_field_edit(
     object: &PdfObject,
     listed: &FormField,
     value: &str,
@@ -1493,18 +1656,55 @@ fn read_default_value(widget: &PdfObject, kind: FieldKind) -> Result<Option<Stri
     Ok(None)
 }
 
-fn no_such_field() -> EngineError {
+/// The widget `field` of `page`.
+fn find_widget(page: &PdfPage, field: FieldId) -> Result<PdfWidget, EngineError> {
+    let wanted = i32::try_from(field.0).map_err(|_| no_such_field())?;
+    page.widgets()
+        .find(|widget| widget.xref().is_ok_and(|number| number == wanted))
+        .ok_or_else(no_such_field)
+}
+
+/// `widget` as the page lists it, if the user can fill it in.
+fn fillable(widget: &PdfWidget) -> Result<FormField, EngineError> {
+    let listed = read_field(widget)?.ok_or_else(no_such_field)?;
+    if listed.read_only {
+        return Err(EngineError::InvalidEdit("the field cannot be changed"));
+    }
+    if listed.password {
+        return Err(EngineError::InvalidEdit(
+            "password field values are not saved",
+        ));
+    }
+    Ok(listed)
+}
+
+/// The object number of `object`; 0 for one that is part of another.
+fn object_number(object: &PdfObject) -> Result<i32, EngineError> {
+    Ok(if object.is_indirect()? {
+        object.as_indirect()?
+    } else {
+        0
+    })
+}
+
+pub(super) fn no_such_field() -> EngineError {
     EngineError::InvalidEdit("no such field on the page")
 }
 
 /// `widget` as the page lists it; `None` for what it does not list.
-fn read_field(widget: &PdfWidget) -> Result<Option<FormField>, EngineError> {
+pub(super) fn read_field(widget: &PdfWidget) -> Result<Option<FormField>, EngineError> {
     let annotation = widget.annotation();
     if annotation.flags()?.intersects(
         AnnotationFlags::IS_HIDDEN | AnnotationFlags::NO_VIEW | AnnotationFlags::IS_INVISIBLE,
     ) {
         return Ok(None);
     }
+    read_any_field(widget)
+}
+
+/// As [`read_field`], hidden fields too.
+fn read_any_field(widget: &PdfWidget) -> Result<Option<FormField>, EngineError> {
+    let annotation = widget.annotation();
     let kind = match widget.r#type()? {
         WidgetType::Text => FieldKind::Text,
         WidgetType::Checkbox => FieldKind::Checkbox,
@@ -1711,8 +1911,8 @@ pub(super) fn raw_options(widget: &PdfObject) -> Result<Vec<(String, FieldOption
 }
 
 /// Whether the field has scripts, or is made of an action that is one: in the widget or any field
-/// above it (`/AA` to format, check, calculate or react to keys; `/A` of a button). They are
-/// never run, MuPDF having no JavaScript; the page says so.
+/// above it (`/AA` to format, check, calculate or react to keys; `/A` of a button). Nothing is run
+/// here, and a button's never is (ADR 0021).
 pub(super) fn has_script(widget: &PdfObject) -> Result<bool, EngineError> {
     let mut node = widget.try_clone()?;
     for _ in 0..MAX_FIELD_DEPTH {
@@ -1768,7 +1968,7 @@ pub(super) fn set_button_state(widget: &PdfObject, name: &str) -> Result<(), Eng
 /// Constructs the fully qualified PDF field name (ISO 32000-1 §12.7.3.2) by walking `/Parent`
 /// up to `MAX_FIELD_DEPTH` levels (with cycle detection) and joining non-empty cleaned `/T`
 /// segments with `.`. Returns `Ok(None)` if the widget and its ancestors have no usable `/T`.
-fn full_field_name(widget: &PdfObject) -> Result<Option<String>, EngineError> {
+pub(super) fn full_field_name(widget: &PdfObject) -> Result<Option<String>, EngineError> {
     let mut parts: Vec<String> = Vec::new();
     let mut visited: HashSet<i32> = HashSet::new();
     let mut node = widget.try_clone()?;

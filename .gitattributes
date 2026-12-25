@@ -20,3 +20,6 @@
 *.ttf binary
 *.otf binary
 *.traineddata binary
+
+# Byte for byte as tests/corpus/generate.py writes them: line ends and encodings are what they test.
+tests/corpus/form-data/* binary

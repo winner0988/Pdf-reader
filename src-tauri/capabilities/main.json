@@ -74,6 +74,7 @@
     "allow-enable-form-scripts",
     "allow-run-field-event",
     "allow-pick-xfdf-import",
+    "allow-pick-form-data-import",
     "allow-compare-text",
     "allow-export-compare-text",
     "allow-apply-edit",

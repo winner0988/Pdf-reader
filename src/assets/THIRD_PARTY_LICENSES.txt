@@ -21,7 +21,7 @@ PDF Reader
 MuPDF, and the libraries built into it
 ==============================================================================
 - MuPDF 1.28.7 | AGPL-3.0 | https://mupdf.com/ | L1
-    The sources are those of the Rust crate mupdf-sys 0.8.0, taken from https://github.com/winner0988/mupdf-rs at commit 612fe5514e0627e209a3687dec0d3bacece39064 and not from crates.io: that repository adds changes to the sources of the libraries built into MuPDF (see build.rs of the crate).
+    The sources are those of the Rust crate mupdf-sys 0.8.0, taken from https://github.com/winner0988/mupdf-rs at commit 4ba654f52147af6d70c31d96a397574b60de3f69 and not from crates.io: that repository adds changes to the sources of the libraries built into MuPDF (see build.rs of the crate).
 - Brotli | MIT | https://github.com/google/brotli | L2
     Built into MuPDF.
 - extract | see the text | https://ghostscript.com/ | L1
@@ -40,11 +40,13 @@ MuPDF, and the libraries built into it
     Built into MuPDF.
 - libjpeg (Independent JPEG Group) | IJG | https://www.ijg.org/ | L9
     Built into MuPDF.
-- OpenJPEG | BSD-2-Clause | https://www.openjpeg.org/ | L10
+- MuJS | ISC | https://mujs.com/ | L10
+    Built into MuPDF.
+- OpenJPEG | BSD-2-Clause | https://www.openjpeg.org/ | L11
     Built into MuPDF.
 - Tesseract OCR | Apache-2.0 | https://github.com/tesseract-ocr/tesseract | L4
     Built into MuPDF; also the source of the embedded empty font GlyphLessFont (src/api/pdf_ttf.h).
-- zlib | Zlib | https://zlib.net/ | L11
+- zlib | Zlib | https://zlib.net/ | L12
     Built into MuPDF.
 - URW++ base 35 fonts | distributed with MuPDF, under its licence | https://mupdf.com/ | L1
     The standard PDF fonts, built into MuPDF.
@@ -58,271 +60,271 @@ Data
 ==============================================================================
 Rust crates
 ==============================================================================
-- adler2 2.0.1 | 0BSD OR MIT OR Apache-2.0 | https://github.com/oyvindln/adler2 | L12, L13, L14
-- aho-corasick 1.1.5 | Unlicense OR MIT | https://github.com/BurntSushi/aho-corasick | L15, L16, L17
-- alloc-no-stdlib 3.0.0 | BSD-3-Clause | https://github.com/dropbox/rust-alloc-no-stdlib | L18
-- alloc-stdlib 0.3.0 | BSD-3-Clause | https://github.com/dropbox/rust-alloc-no-stdlib | L19
+- adler2 2.0.1 | 0BSD OR MIT OR Apache-2.0 | https://github.com/oyvindln/adler2 | L13, L14, L15
+- aho-corasick 1.1.5 | Unlicense OR MIT | https://github.com/BurntSushi/aho-corasick | L16, L17, L18
+- alloc-no-stdlib 3.0.0 | BSD-3-Clause | https://github.com/dropbox/rust-alloc-no-stdlib | L19
+- alloc-stdlib 0.3.0 | BSD-3-Clause | https://github.com/dropbox/rust-alloc-no-stdlib | L20
     The package has no licence file: this is the standard text of its licence.
-- anyhow 1.0.104 | MIT OR Apache-2.0 | https://github.com/dtolnay/anyhow | L20, L14
-- arrayvec 0.7.8 | MIT OR Apache-2.0 | https://github.com/bluss/arrayvec | L4, L21
-- base64 0.23.1 | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64 | L4, L22
-- bit-set 0.11.1 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-vec | L4, L23
-- bit-vec 0.10.2 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-vec | L4, L23
-- bitflags 2.13.2 | MIT OR Apache-2.0 | https://github.com/bitflags/bitflags | L4, L24
-- block-buffer 0.12.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils | L4, L25
-- brotli 9.0.0 | BSD-3-Clause AND MIT | https://github.com/dropbox/rust-brotli | L18, L2
-- brotli-decompressor 6.0.1 | BSD-3-Clause/MIT | https://github.com/dropbox/rust-brotli-decompressor | L18
-- bytemuck 1.25.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/Lokathor/bytemuck | L4, L26, L27
-- bytemuck_derive 1.12.1 | Zlib OR Apache-2.0 OR MIT | https://github.com/Lokathor/bytemuck | L4, L26, L27
-- byteorder 1.5.0 | Unlicense OR MIT | https://github.com/BurntSushi/byteorder | L15, L16, L17
-- bytes 1.12.1 | MIT | https://github.com/tokio-rs/bytes | L28
-- camino 1.2.6 | MIT OR Apache-2.0 | https://github.com/camino-rs/camino | L4, L14
-- cargo_metadata 0.23.1 | MIT | https://github.com/oli-obk/cargo_metadata | L14
-- cargo-platform 0.3.3 | MIT OR Apache-2.0 | https://github.com/rust-lang/cargo | L13, L14
-- cfb 0.14.0 | MIT | https://github.com/mdsteele/rust-cfb | L29
-- cfg-if 1.0.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/cfg-if | L4, L30
-- cobs 0.3.0 | MIT OR Apache-2.0 | https://github.com/jamesmunns/cobs.rs | L31, L32
-- const-oid 0.10.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats | L4, L33
-- cookie 0.18.3 | MIT OR Apache-2.0 | https://github.com/SergioBenitez/cookie-rs | L34, L35
-- cpufeatures 0.3.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils | L4, L33
-- crc32fast 1.5.2 | MIT OR Apache-2.0 | https://github.com/srijs/rust-crc32fast | L31, L36
-- crossbeam-channel 0.5.17 | MIT OR Apache-2.0 | https://github.com/crossbeam-rs/crossbeam | L4, L37, L38
-- crossbeam-utils 0.8.23 | MIT OR Apache-2.0 | https://github.com/crossbeam-rs/crossbeam | L4, L37
-- crypto-common 0.2.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits | L4, L39
-- cssparser 0.38.0 | MPL-2.0 | https://github.com/servo/rust-cssparser | L40
-- cssparser-macros 0.7.1 | MPL-2.0 | https://github.com/servo/rust-cssparser | L40
-- ctor 1.0.13 | Apache-2.0 OR MIT | https://github.com/mmastrac/linktime | L31, L14
-- darling 0.24.1 | MIT | https://github.com/TedDriggs/darling | L41
-- darling_core 0.24.1 | MIT | https://github.com/TedDriggs/darling | L41
-- darling_macro 0.24.1 | MIT | https://github.com/TedDriggs/darling | L41
-- deranged 0.5.8 | MIT OR Apache-2.0 | https://github.com/jhpratt/deranged | L42, L43
-- derive_more 2.1.1 | MIT | https://github.com/JelteF/derive_more | L44
-- derive_more-impl 2.1.1 | MIT | https://github.com/JelteF/derive_more | L44
-- digest 0.11.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits | L4, L45
-- dirs 7.0.0 | MIT OR Apache-2.0 | https://codeberg.org/dirs/dirs-rs | L46, L47
-- dirs-sys 0.5.0 | MIT OR Apache-2.0 | https://github.com/dirs-dev/dirs-sys-rs | L46, L47
-- displaydoc 0.2.7 | MIT OR Apache-2.0 | https://github.com/yaahc/displaydoc | L4, L14
-- dom_query 0.30.0 | MIT | https://github.com/niklak/dom_query | L48
-- dpi 0.1.2 | Apache-2.0 AND MIT | https://github.com/rust-windowing/winit | L31, L49
-- dtoa 1.0.11 | MIT OR Apache-2.0 | https://github.com/dtolnay/dtoa | L20, L14
-- dtoa-short 0.3.5 | MPL-2.0 | https://github.com/upsuper/dtoa-short | L40
-- dunce 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 | https://gitlab.com/kornelski/dunce | L50
-- dyn-clone 1.0.20 | MIT OR Apache-2.0 | https://github.com/dtolnay/dyn-clone | L20, L14
-- equivalent 1.0.2 | Apache-2.0 OR MIT | https://github.com/indexmap-rs/equivalent | L4, L51
-- erased-serde 0.4.10 | MIT OR Apache-2.0 | https://github.com/dtolnay/erased-serde | L20, L14
-- fastrand 2.5.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/fastrand | L4, L14
-- fdeflate 0.3.7 | MIT OR Apache-2.0 | https://github.com/image-rs/fdeflate | L20, L52
-- flate2 1.1.10 | MIT OR Apache-2.0 | https://github.com/rust-lang/flate2-rs | L4, L53
-- fnv 1.0.7 | Apache-2.0 / MIT | https://github.com/servo/rust-fnv | L4, L54
-- foldhash 0.2.0 | Zlib | https://github.com/orlp/foldhash | L55
-- font-types 0.11.3 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations | L56, L57
-- font-types 0.12.7 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations | L58, L59
-- form_urlencoded 1.2.3 | MIT OR Apache-2.0 | https://github.com/servo/rust-url | L4, L60
-- getrandom 0.3.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom | L61, L62
-- getrandom 0.4.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom | L61, L63
-- glob 0.3.4 | MIT OR Apache-2.0 | https://github.com/rust-lang/glob | L4, L24
-- hashbrown 0.17.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown | L4, L64
-- heck 0.5.0 | MIT OR Apache-2.0 | https://github.com/withoutboats/heck | L4, L65
-- html5ever 0.40.1 | MIT OR Apache-2.0 | https://github.com/servo/html5ever | L4, L66
-- http 1.5.0 | MIT OR Apache-2.0 | https://github.com/hyperium/http | L67, L68
-- hybrid-array 0.4.15 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hybrid-array | L4, L69
-- ico 0.6.0 | MIT | https://github.com/mdsteele/rust-ico | L70
-- icu_collections 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- icu_locale_core 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- icu_normalizer 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- icu_normalizer_data 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- icu_properties 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- icu_properties_data 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- icu_provider 2.3.1 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- ident_case 1.0.1 | MIT/Apache-2.0 | https://github.com/TedDriggs/ident_case | L52
-- idna 1.1.0 | MIT OR Apache-2.0 | https://github.com/servo/rust-url/ | L4, L72
-- idna_adapter 1.2.2 | Apache-2.0 OR MIT | https://github.com/hsivonen/idna_adapter | L4, L73
-- indexmap 2.14.2 | Apache-2.0 OR MIT | https://github.com/indexmap-rs/indexmap | L4, L74
-- infer 0.22.0 | MIT | https://github.com/bojand/infer | L75
-- itoa 1.0.18 | MIT OR Apache-2.0 | https://github.com/dtolnay/itoa | L20, L14
-- jpeg-encoder 0.7.1 | (MIT OR Apache-2.0) AND IJG | https://github.com/vstroebel/jpeg-encoder | L4, L76, L77
-- json-patch 5.0.0 | MIT/Apache-2.0 | https://github.com/idubrov/json-patch | L31, L78
-- jsonptr 0.8.2 | MIT OR Apache-2.0 | https://github.com/chanced/jsonptr | L79, L80
-- keyboard-types 0.8.3 | MIT OR Apache-2.0 | https://github.com/rust-windowing/keyboard-types | L4, L81
-- kurbo 0.13.1 | Apache-2.0 OR MIT | https://github.com/linebender/kurbo | L4, L82
-- libc 0.2.191 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc | L20, L83
-- litemap 0.8.3 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- lock_api 0.4.14 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot | L4, L84
-- log 0.4.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/log | L4, L24
-- markup5ever 0.40.0 | MIT OR Apache-2.0 | https://github.com/servo/html5ever | L4, L66
-- memchr 2.8.3 | Unlicense OR MIT | https://github.com/BurntSushi/memchr | L15, L16, L17
-- mime 0.3.17 | MIT OR Apache-2.0 | https://github.com/hyperium/mime | L4, L85
-- miniz_oxide 0.8.9 | MIT OR Zlib OR Apache-2.0 | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide | L86, L20, L87
-- miniz_oxide 0.9.1 | MIT OR Zlib OR Apache-2.0 | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide | L86, L20, L87
-- mio 1.2.3 | MIT | https://github.com/tokio-rs/mio | L88
-- muda 0.22.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/muda | L4, L89, L90
+- anyhow 1.0.104 | MIT OR Apache-2.0 | https://github.com/dtolnay/anyhow | L21, L15
+- arrayvec 0.7.8 | MIT OR Apache-2.0 | https://github.com/bluss/arrayvec | L4, L22
+- base64 0.23.1 | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64 | L4, L23
+- bit-set 0.11.1 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-vec | L4, L24
+- bit-vec 0.10.2 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-vec | L4, L24
+- bitflags 2.13.2 | MIT OR Apache-2.0 | https://github.com/bitflags/bitflags | L4, L25
+- block-buffer 0.12.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils | L4, L26
+- brotli 9.0.0 | BSD-3-Clause AND MIT | https://github.com/dropbox/rust-brotli | L19, L2
+- brotli-decompressor 6.0.1 | BSD-3-Clause/MIT | https://github.com/dropbox/rust-brotli-decompressor | L19
+- bytemuck 1.25.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/Lokathor/bytemuck | L4, L27, L28
+- bytemuck_derive 1.12.1 | Zlib OR Apache-2.0 OR MIT | https://github.com/Lokathor/bytemuck | L4, L27, L28
+- byteorder 1.5.0 | Unlicense OR MIT | https://github.com/BurntSushi/byteorder | L16, L17, L18
+- bytes 1.12.1 | MIT | https://github.com/tokio-rs/bytes | L29
+- camino 1.2.6 | MIT OR Apache-2.0 | https://github.com/camino-rs/camino | L4, L15
+- cargo_metadata 0.23.1 | MIT | https://github.com/oli-obk/cargo_metadata | L15
+- cargo-platform 0.3.3 | MIT OR Apache-2.0 | https://github.com/rust-lang/cargo | L14, L15
+- cfb 0.14.0 | MIT | https://github.com/mdsteele/rust-cfb | L30
+- cfg-if 1.0.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/cfg-if | L4, L31
+- cobs 0.3.0 | MIT OR Apache-2.0 | https://github.com/jamesmunns/cobs.rs | L32, L33
+- const-oid 0.10.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats | L4, L34
+- cookie 0.18.3 | MIT OR Apache-2.0 | https://github.com/SergioBenitez/cookie-rs | L35, L36
+- cpufeatures 0.3.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils | L4, L34
+- crc32fast 1.5.2 | MIT OR Apache-2.0 | https://github.com/srijs/rust-crc32fast | L32, L37
+- crossbeam-channel 0.5.17 | MIT OR Apache-2.0 | https://github.com/crossbeam-rs/crossbeam | L4, L38, L39
+- crossbeam-utils 0.8.23 | MIT OR Apache-2.0 | https://github.com/crossbeam-rs/crossbeam | L4, L38
+- crypto-common 0.2.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits | L4, L40
+- cssparser 0.38.0 | MPL-2.0 | https://github.com/servo/rust-cssparser | L41
+- cssparser-macros 0.7.1 | MPL-2.0 | https://github.com/servo/rust-cssparser | L41
+- ctor 1.0.13 | Apache-2.0 OR MIT | https://github.com/mmastrac/linktime | L32, L15
+- darling 0.24.1 | MIT | https://github.com/TedDriggs/darling | L42
+- darling_core 0.24.1 | MIT | https://github.com/TedDriggs/darling | L42
+- darling_macro 0.24.1 | MIT | https://github.com/TedDriggs/darling | L42
+- deranged 0.5.8 | MIT OR Apache-2.0 | https://github.com/jhpratt/deranged | L43, L44
+- derive_more 2.1.1 | MIT | https://github.com/JelteF/derive_more | L45
+- derive_more-impl 2.1.1 | MIT | https://github.com/JelteF/derive_more | L45
+- digest 0.11.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits | L4, L46
+- dirs 7.0.0 | MIT OR Apache-2.0 | https://codeberg.org/dirs/dirs-rs | L47, L48
+- dirs-sys 0.5.0 | MIT OR Apache-2.0 | https://github.com/dirs-dev/dirs-sys-rs | L47, L48
+- displaydoc 0.2.7 | MIT OR Apache-2.0 | https://github.com/yaahc/displaydoc | L4, L15
+- dom_query 0.30.0 | MIT | https://github.com/niklak/dom_query | L49
+- dpi 0.1.2 | Apache-2.0 AND MIT | https://github.com/rust-windowing/winit | L32, L50
+- dtoa 1.0.11 | MIT OR Apache-2.0 | https://github.com/dtolnay/dtoa | L21, L15
+- dtoa-short 0.3.5 | MPL-2.0 | https://github.com/upsuper/dtoa-short | L41
+- dunce 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 | https://gitlab.com/kornelski/dunce | L51
+- dyn-clone 1.0.20 | MIT OR Apache-2.0 | https://github.com/dtolnay/dyn-clone | L21, L15
+- equivalent 1.0.2 | Apache-2.0 OR MIT | https://github.com/indexmap-rs/equivalent | L4, L52
+- erased-serde 0.4.10 | MIT OR Apache-2.0 | https://github.com/dtolnay/erased-serde | L21, L15
+- fastrand 2.5.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/fastrand | L4, L15
+- fdeflate 0.3.7 | MIT OR Apache-2.0 | https://github.com/image-rs/fdeflate | L21, L53
+- flate2 1.1.10 | MIT OR Apache-2.0 | https://github.com/rust-lang/flate2-rs | L4, L54
+- fnv 1.0.7 | Apache-2.0 / MIT | https://github.com/servo/rust-fnv | L4, L55
+- foldhash 0.2.0 | Zlib | https://github.com/orlp/foldhash | L56
+- font-types 0.11.3 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations | L57, L58
+- font-types 0.12.7 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations | L59, L60
+- form_urlencoded 1.2.3 | MIT OR Apache-2.0 | https://github.com/servo/rust-url | L4, L61
+- getrandom 0.3.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom | L62, L63
+- getrandom 0.4.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom | L62, L64
+- glob 0.3.4 | MIT OR Apache-2.0 | https://github.com/rust-lang/glob | L4, L25
+- hashbrown 0.17.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown | L4, L65
+- heck 0.5.0 | MIT OR Apache-2.0 | https://github.com/withoutboats/heck | L4, L66
+- html5ever 0.40.1 | MIT OR Apache-2.0 | https://github.com/servo/html5ever | L4, L67
+- http 1.5.0 | MIT OR Apache-2.0 | https://github.com/hyperium/http | L68, L69
+- hybrid-array 0.4.15 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hybrid-array | L4, L70
+- ico 0.6.0 | MIT | https://github.com/mdsteele/rust-ico | L71
+- icu_collections 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- icu_locale_core 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- icu_normalizer 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- icu_normalizer_data 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- icu_properties 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- icu_properties_data 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- icu_provider 2.3.1 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- ident_case 1.0.1 | MIT/Apache-2.0 | https://github.com/TedDriggs/ident_case | L53
+- idna 1.1.0 | MIT OR Apache-2.0 | https://github.com/servo/rust-url/ | L4, L73
+- idna_adapter 1.2.2 | Apache-2.0 OR MIT | https://github.com/hsivonen/idna_adapter | L4, L74
+- indexmap 2.14.2 | Apache-2.0 OR MIT | https://github.com/indexmap-rs/indexmap | L4, L75
+- infer 0.22.0 | MIT | https://github.com/bojand/infer | L76
+- itoa 1.0.18 | MIT OR Apache-2.0 | https://github.com/dtolnay/itoa | L21, L15
+- jpeg-encoder 0.7.1 | (MIT OR Apache-2.0) AND IJG | https://github.com/vstroebel/jpeg-encoder | L4, L77, L78
+- json-patch 5.0.0 | MIT/Apache-2.0 | https://github.com/idubrov/json-patch | L32, L79
+- jsonptr 0.8.2 | MIT OR Apache-2.0 | https://github.com/chanced/jsonptr | L80, L81
+- keyboard-types 0.8.3 | MIT OR Apache-2.0 | https://github.com/rust-windowing/keyboard-types | L4, L82
+- kurbo 0.13.1 | Apache-2.0 OR MIT | https://github.com/linebender/kurbo | L4, L83
+- libc 0.2.191 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc | L21, L84
+- litemap 0.8.3 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- lock_api 0.4.14 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot | L4, L85
+- log 0.4.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/log | L4, L25
+- markup5ever 0.40.0 | MIT OR Apache-2.0 | https://github.com/servo/html5ever | L4, L67
+- memchr 2.8.3 | Unlicense OR MIT | https://github.com/BurntSushi/memchr | L16, L17, L18
+- mime 0.3.17 | MIT OR Apache-2.0 | https://github.com/hyperium/mime | L4, L86
+- miniz_oxide 0.8.9 | MIT OR Zlib OR Apache-2.0 | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide | L87, L21, L88
+- miniz_oxide 0.9.1 | MIT OR Zlib OR Apache-2.0 | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide | L87, L21, L88
+- mio 1.2.3 | MIT | https://github.com/tokio-rs/mio | L89
+- muda 0.22.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/muda | L4, L90, L91
 - mupdf 0.8.0 | AGPL-3.0 | https://github.com/messense/mupdf-rs | L1
-- mupdf-fonts-droid 0.8.0 | Apache-2.0 | https://github.com/messense/mupdf-rs | L91
+- mupdf-fonts-droid 0.8.0 | Apache-2.0 | https://github.com/messense/mupdf-rs | L92
 - mupdf-sys 0.8.0 | AGPL-3.0 | https://github.com/messense/mupdf-rs | L1
     Bindings and build of MuPDF (above).
-- new_debug_unreachable 1.0.6 | MIT | https://github.com/mbrubeck/rust-debug-unreachable | L92
-- num-conv 0.2.2 | MIT OR Apache-2.0 | https://github.com/jhpratt/num-conv | L20, L93
-- once_cell 1.21.4 | MIT OR Apache-2.0 | https://github.com/matklad/once_cell | L4, L14
-- option-ext 0.2.0 | MPL-2.0 | https://github.com/soc/option-ext.git | L94
-- parking_lot 0.12.5 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot | L4, L84
-- parking_lot_core 0.9.12 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot | L4, L84
-- percent-encoding 2.3.2 | MIT OR Apache-2.0 | https://github.com/servo/rust-url/ | L4, L72
-- phf 0.14.0 | MIT | https://github.com/rust-phf/rust-phf | L95
-- phf_generator 0.14.0 | MIT | https://github.com/rust-phf/rust-phf | L95
-- phf_macros 0.14.0 | MIT | https://github.com/rust-phf/rust-phf | L95
-- phf_shared 0.14.0 | MIT | https://github.com/rust-phf/rust-phf | L95
-- pin-project-lite 0.2.19 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite | L20, L14
-- plist 1.10.1 | MIT | https://github.com/ebarnard/rust-plist/ | L96
-- png 0.18.1 | MIT OR Apache-2.0 | https://github.com/image-rs/image-png | L4, L97
-- polycool 0.4.0 | MIT OR Apache-2.0 | https://github.com/linebender/kurbo | L4, L82
-- postcard 1.2.0 | MIT OR Apache-2.0 | https://github.com/jamesmunns/postcard | L4, L98
-- potential_utf 0.1.6 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- powerfmt 0.2.0 | MIT OR Apache-2.0 | https://github.com/jhpratt/powerfmt | L99, L100
-- precomputed-hash 0.1.1 | MIT | https://github.com/emilio/precomputed-hash | L101
-- proc-macro2 1.0.107 | MIT OR Apache-2.0 | https://github.com/dtolnay/proc-macro2 | L20, L14
-- quick-xml 0.42.0 | MIT | https://github.com/tafia/quick-xml | L102
-- quote 1.0.47 | MIT OR Apache-2.0 | https://github.com/dtolnay/quote | L20, L14
-- raw-window-handle 0.6.2 | MIT OR Apache-2.0 OR Zlib | https://github.com/rust-windowing/raw-window-handle | L20, L103, L104
-- read-fonts 0.39.2 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations | L56, L57
-- read-fonts 0.47.0 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations | L58, L59
-- regex 1.13.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex | L4, L24
-- regex-automata 0.4.18 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex | L4, L24
-- regex-syntax 0.8.11 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex | L4, L24
-- rfd 0.18.0 | MIT | https://github.com/PolyMeilex/rfd | L105
-- rustc-hash 2.1.3 | Apache-2.0 OR MIT | https://github.com/rust-lang/rustc-hash | L20, L14
-- same-file 1.0.6 | Unlicense/MIT | https://github.com/BurntSushi/same-file | L15, L106, L17
-- schemars 0.8.22 | MIT | https://github.com/GREsau/schemars | L107
-- schemars_derive 0.8.22 | MIT | https://github.com/GREsau/schemars | L107
-- scopeguard 1.2.0 | MIT OR Apache-2.0 | https://github.com/bluss/scopeguard | L4, L108
-- selectors 0.41.0 | MPL-2.0 | https://github.com/servo/stylo | L40
+- new_debug_unreachable 1.0.6 | MIT | https://github.com/mbrubeck/rust-debug-unreachable | L93
+- num-conv 0.2.2 | MIT OR Apache-2.0 | https://github.com/jhpratt/num-conv | L21, L94
+- once_cell 1.21.4 | MIT OR Apache-2.0 | https://github.com/matklad/once_cell | L4, L15
+- option-ext 0.2.0 | MPL-2.0 | https://github.com/soc/option-ext.git | L95
+- parking_lot 0.12.5 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot | L4, L85
+- parking_lot_core 0.9.12 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot | L4, L85
+- percent-encoding 2.3.2 | MIT OR Apache-2.0 | https://github.com/servo/rust-url/ | L4, L73
+- phf 0.14.0 | MIT | https://github.com/rust-phf/rust-phf | L96
+- phf_generator 0.14.0 | MIT | https://github.com/rust-phf/rust-phf | L96
+- phf_macros 0.14.0 | MIT | https://github.com/rust-phf/rust-phf | L96
+- phf_shared 0.14.0 | MIT | https://github.com/rust-phf/rust-phf | L96
+- pin-project-lite 0.2.19 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite | L21, L15
+- plist 1.10.1 | MIT | https://github.com/ebarnard/rust-plist/ | L97
+- png 0.18.1 | MIT OR Apache-2.0 | https://github.com/image-rs/image-png | L4, L98
+- polycool 0.4.0 | MIT OR Apache-2.0 | https://github.com/linebender/kurbo | L4, L83
+- postcard 1.2.0 | MIT OR Apache-2.0 | https://github.com/jamesmunns/postcard | L4, L99
+- potential_utf 0.1.6 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- powerfmt 0.2.0 | MIT OR Apache-2.0 | https://github.com/jhpratt/powerfmt | L100, L101
+- precomputed-hash 0.1.1 | MIT | https://github.com/emilio/precomputed-hash | L102
+- proc-macro2 1.0.107 | MIT OR Apache-2.0 | https://github.com/dtolnay/proc-macro2 | L21, L15
+- quick-xml 0.42.0 | MIT | https://github.com/tafia/quick-xml | L103
+- quote 1.0.47 | MIT OR Apache-2.0 | https://github.com/dtolnay/quote | L21, L15
+- raw-window-handle 0.6.2 | MIT OR Apache-2.0 OR Zlib | https://github.com/rust-windowing/raw-window-handle | L21, L104, L105
+- read-fonts 0.39.2 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations | L57, L58
+- read-fonts 0.47.0 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations | L59, L60
+- regex 1.13.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex | L4, L25
+- regex-automata 0.4.18 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex | L4, L25
+- regex-syntax 0.8.11 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex | L4, L25
+- rfd 0.18.0 | MIT | https://github.com/PolyMeilex/rfd | L106
+- rustc-hash 2.1.3 | Apache-2.0 OR MIT | https://github.com/rust-lang/rustc-hash | L21, L15
+- same-file 1.0.6 | Unlicense/MIT | https://github.com/BurntSushi/same-file | L16, L107, L18
+- schemars 0.8.22 | MIT | https://github.com/GREsau/schemars | L108
+- schemars_derive 0.8.22 | MIT | https://github.com/GREsau/schemars | L108
+- scopeguard 1.2.0 | MIT OR Apache-2.0 | https://github.com/bluss/scopeguard | L4, L109
+- selectors 0.41.0 | MPL-2.0 | https://github.com/servo/stylo | L41
     The package has no licence file: this is the standard text of its licence.
-- semver 1.0.28 | MIT OR Apache-2.0 | https://github.com/dtolnay/semver | L20, L14
-- serde 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | L20, L14
-- serde_core 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | L20, L14
-- serde_derive 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | L20, L14
-- serde_derive_internals 0.29.1 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | L20, L14
-- serde_json 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json | L20, L14
-- serde_repr 0.1.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/serde-repr | L20, L14
-- serde_spanned 1.1.1 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml | L31, L109
-- serde_with 3.23.0 | MIT OR Apache-2.0 | https://github.com/jonasbb/serde_with/ | L4, L110
-- serde_with_macros 3.23.0 | MIT OR Apache-2.0 | https://github.com/jonasbb/serde_with/ | L4, L110
-- serde-untagged 0.1.9 | MIT OR Apache-2.0 | https://github.com/dtolnay/serde-untagged | L20, L14
-- serialize-to-javascript 0.1.2 | MIT OR Apache-2.0 | https://github.com/chippers/serialize-to-javascript | L4, L111
-- serialize-to-javascript-impl 0.1.2 | MIT OR Apache-2.0 | https://github.com/chippers/serialize-to-javascript | L4, L111
-- servo_arc 0.5.0 | MIT OR Apache-2.0 | https://github.com/servo/stylo | L4, L14
-- sha2 0.11.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes | L4, L112
-- simd-adler32 0.3.10 | MIT | https://github.com/mcountryman/simd-adler32 | L113
+- semver 1.0.28 | MIT OR Apache-2.0 | https://github.com/dtolnay/semver | L21, L15
+- serde 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | L21, L15
+- serde_core 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | L21, L15
+- serde_derive 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | L21, L15
+- serde_derive_internals 0.29.1 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | L21, L15
+- serde_json 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json | L21, L15
+- serde_repr 0.1.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/serde-repr | L21, L15
+- serde_spanned 1.1.1 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml | L32, L110
+- serde_with 3.23.0 | MIT OR Apache-2.0 | https://github.com/jonasbb/serde_with/ | L4, L111
+- serde_with_macros 3.23.0 | MIT OR Apache-2.0 | https://github.com/jonasbb/serde_with/ | L4, L111
+- serde-untagged 0.1.9 | MIT OR Apache-2.0 | https://github.com/dtolnay/serde-untagged | L21, L15
+- serialize-to-javascript 0.1.2 | MIT OR Apache-2.0 | https://github.com/chippers/serialize-to-javascript | L4, L112
+- serialize-to-javascript-impl 0.1.2 | MIT OR Apache-2.0 | https://github.com/chippers/serialize-to-javascript | L4, L112
+- servo_arc 0.5.0 | MIT OR Apache-2.0 | https://github.com/servo/stylo | L4, L15
+- sha2 0.11.3 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes | L4, L113
+- simd-adler32 0.3.10 | MIT | https://github.com/mcountryman/simd-adler32 | L114
 - similar 3.3.0 | Apache-2.0 | https://github.com/mitsuhiko/similar | L4
-- siphasher 1.0.3 | MIT/Apache-2.0 | https://github.com/jedisct1/rust-siphash | L114
-- skrifa 0.42.1 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations | L56, L57
-- skrifa 0.50.0 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations | L58, L59
-- smallvec 1.16.1 | MIT OR Apache-2.0 | https://github.com/servo/rust-smallvec | L4, L115
-- socket2 0.6.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/socket2 | L4, L30
-- stable_deref_trait 1.2.1 | MIT OR Apache-2.0 | https://github.com/storyyeller/stable_deref_trait | L4, L116
-- string_cache 0.11.0 | MIT OR Apache-2.0 | https://github.com/servo/string-cache | L4, L117
-- strsim 0.11.1 | MIT | https://github.com/rapidfuzz/strsim-rs | L118
-- subsetter 0.2.6 | MIT OR Apache-2.0 | https://github.com/typst/subsetter | L20, L52, L119
-- syn 2.0.119 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn | L20, L14
-- syn 3.0.6 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn | L20, L14
-- synstructure 0.14.0 | MIT | https://github.com/mystor/synstructure | L120
-- tao 0.38.0 | Apache-2.0 | https://github.com/tauri-apps/tao | L31, L121
-- tauri 2.13.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri | L20, L122
-- tauri-codegen 2.8.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri | L20, L122
-- tauri-macros 2.8.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri | L20, L122
-- tauri-plugin-single-instance 2.5.5 | Apache-2.0 OR MIT | https://github.com/tauri-apps/plugins-workspace | L123, L20, L124
-- tauri-runtime 2.13.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri | L20, L122
-- tauri-runtime-wry 2.14.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri | L20, L122
-- tauri-utils 2.11.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri | L20, L122
-- tendril 0.5.1 | MIT OR Apache-2.0 | https://github.com/servo/html5ever | L4, L125
-- termcolor 1.4.1 | Unlicense OR MIT | https://github.com/BurntSushi/termcolor | L15, L16, L17
-- thiserror 2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror | L20, L14
-- thiserror-impl 2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror | L20, L14
-- time 0.3.55 | MIT OR Apache-2.0 | https://github.com/time-rs/time | L20, L126
-- time-core 0.1.9 | MIT OR Apache-2.0 | https://github.com/time-rs/time | L20, L126
-- time-macros 0.2.32 | MIT OR Apache-2.0 | https://github.com/time-rs/time | L20, L126
-- tinystr 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- tokio 1.54.2 | MIT | https://github.com/tokio-rs/tokio | L127
-- toml 1.1.6+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml | L31, L109
-- toml_datetime 1.1.1+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml | L31, L109
-- toml_parser 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml | L31, L109
-- toml_writer 1.1.2+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml | L31, L109
-- tracing 0.1.44 | MIT | https://github.com/tokio-rs/tracing | L128
-- tracing-attributes 0.1.31 | MIT | https://github.com/tokio-rs/tracing | L128
-- tracing-core 0.1.36 | MIT | https://github.com/tokio-rs/tracing | L128
-- tray-icon 0.27.0 | MIT OR Apache-2.0 | https://github.com/tauri-apps/tray-icon | L4, L89, L129
-- ts-rs 12.0.1 | MIT | https://github.com/Aleph-Alpha/ts-rs | L130
+- siphasher 1.0.3 | MIT/Apache-2.0 | https://github.com/jedisct1/rust-siphash | L115
+- skrifa 0.42.1 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations | L57, L58
+- skrifa 0.50.0 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations | L59, L60
+- smallvec 1.16.1 | MIT OR Apache-2.0 | https://github.com/servo/rust-smallvec | L4, L116
+- socket2 0.6.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/socket2 | L4, L31
+- stable_deref_trait 1.2.1 | MIT OR Apache-2.0 | https://github.com/storyyeller/stable_deref_trait | L4, L117
+- string_cache 0.11.0 | MIT OR Apache-2.0 | https://github.com/servo/string-cache | L4, L118
+- strsim 0.11.1 | MIT | https://github.com/rapidfuzz/strsim-rs | L119
+- subsetter 0.2.6 | MIT OR Apache-2.0 | https://github.com/typst/subsetter | L21, L53, L120
+- syn 2.0.119 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn | L21, L15
+- syn 3.0.6 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn | L21, L15
+- synstructure 0.14.0 | MIT | https://github.com/mystor/synstructure | L121
+- tao 0.38.0 | Apache-2.0 | https://github.com/tauri-apps/tao | L32, L122
+- tauri 2.13.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri | L21, L123
+- tauri-codegen 2.8.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri | L21, L123
+- tauri-macros 2.8.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri | L21, L123
+- tauri-plugin-single-instance 2.5.5 | Apache-2.0 OR MIT | https://github.com/tauri-apps/plugins-workspace | L124, L21, L125
+- tauri-runtime 2.13.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri | L21, L123
+- tauri-runtime-wry 2.14.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri | L21, L123
+- tauri-utils 2.11.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri | L21, L123
+- tendril 0.5.1 | MIT OR Apache-2.0 | https://github.com/servo/html5ever | L4, L126
+- termcolor 1.4.1 | Unlicense OR MIT | https://github.com/BurntSushi/termcolor | L16, L17, L18
+- thiserror 2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror | L21, L15
+- thiserror-impl 2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror | L21, L15
+- time 0.3.55 | MIT OR Apache-2.0 | https://github.com/time-rs/time | L21, L127
+- time-core 0.1.9 | MIT OR Apache-2.0 | https://github.com/time-rs/time | L21, L127
+- time-macros 0.2.32 | MIT OR Apache-2.0 | https://github.com/time-rs/time | L21, L127
+- tinystr 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- tokio 1.54.2 | MIT | https://github.com/tokio-rs/tokio | L128
+- toml 1.1.6+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml | L32, L110
+- toml_datetime 1.1.1+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml | L32, L110
+- toml_parser 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml | L32, L110
+- toml_writer 1.1.2+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml | L32, L110
+- tracing 0.1.44 | MIT | https://github.com/tokio-rs/tracing | L129
+- tracing-attributes 0.1.31 | MIT | https://github.com/tokio-rs/tracing | L129
+- tracing-core 0.1.36 | MIT | https://github.com/tokio-rs/tracing | L129
+- tray-icon 0.27.0 | MIT OR Apache-2.0 | https://github.com/tauri-apps/tray-icon | L4, L90, L130
+- ts-rs 12.0.1 | MIT | https://github.com/Aleph-Alpha/ts-rs | L131
     The package has no licence file: this is the standard text of its licence.
-- ts-rs-macros 12.0.1 | MIT | https://github.com/Aleph-Alpha/ts-rs | L130
+- ts-rs-macros 12.0.1 | MIT | https://github.com/Aleph-Alpha/ts-rs | L131
     The package has no licence file: this is the standard text of its licence.
-- typeid 1.0.3 | MIT OR Apache-2.0 | https://github.com/dtolnay/typeid | L20, L14
-- typenum 1.20.1 | MIT OR Apache-2.0 | https://github.com/paholg/typenum | L131, L132, L133
-- unicode-ident 1.0.26 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident | L20, L14, L134
-- unicode-segmentation 1.13.3 | MIT OR Apache-2.0 | https://github.com/unicode-rs/unicode-segmentation | L135, L4, L65
-- url 2.5.9 | MIT OR Apache-2.0 | https://github.com/servo/rust-url | L4, L72
-- urlpattern 0.6.0 | MIT | https://github.com/denoland/rust-urlpattern | L136
-- utf8_iter 1.0.4 | Apache-2.0 OR MIT | https://github.com/hsivonen/utf8_iter | L137, L4, L138
-- uuid 1.26.1 | Apache-2.0 OR MIT | https://github.com/uuid-rs/uuid | L4, L139
-- walkdir 2.5.0 | Unlicense/MIT | https://github.com/BurntSushi/walkdir | L15, L16, L17
-- web_atoms 0.3.0 | MIT OR Apache-2.0 | https://github.com/servo/html5ever | L4, L66
-- web-time 1.1.0 | MIT OR Apache-2.0 | https://github.com/daxpedda/web-time | L140, L141
-- webview2-com 0.39.1 | MIT | https://github.com/wravery/webview2-rs | L142
+- typeid 1.0.3 | MIT OR Apache-2.0 | https://github.com/dtolnay/typeid | L21, L15
+- typenum 1.20.1 | MIT OR Apache-2.0 | https://github.com/paholg/typenum | L132, L133, L134
+- unicode-ident 1.0.26 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident | L21, L15, L135
+- unicode-segmentation 1.13.3 | MIT OR Apache-2.0 | https://github.com/unicode-rs/unicode-segmentation | L136, L4, L66
+- url 2.5.9 | MIT OR Apache-2.0 | https://github.com/servo/rust-url | L4, L73
+- urlpattern 0.6.0 | MIT | https://github.com/denoland/rust-urlpattern | L137
+- utf8_iter 1.0.4 | Apache-2.0 OR MIT | https://github.com/hsivonen/utf8_iter | L138, L4, L139
+- uuid 1.26.1 | Apache-2.0 OR MIT | https://github.com/uuid-rs/uuid | L4, L140
+- walkdir 2.5.0 | Unlicense/MIT | https://github.com/BurntSushi/walkdir | L16, L17, L18
+- web_atoms 0.3.0 | MIT OR Apache-2.0 | https://github.com/servo/html5ever | L4, L67
+- web-time 1.1.0 | MIT OR Apache-2.0 | https://github.com/daxpedda/web-time | L141, L142
+- webview2-com 0.39.1 | MIT | https://github.com/wravery/webview2-rs | L143
     The package has no licence file: this is the standard text of its licence.
-- webview2-com-macros 0.8.1 | MIT | https://github.com/wravery/webview2-rs | L142
+- webview2-com-macros 0.8.1 | MIT | https://github.com/wravery/webview2-rs | L143
     The package has no licence file: this is the standard text of its licence.
-- webview2-com-sys 0.39.1 | MIT | https://github.com/wravery/webview2-rs | L142
+- webview2-com-sys 0.39.1 | MIT | https://github.com/wravery/webview2-rs | L143
     The package has no licence file: this is the standard text of its licence.
-- winapi-util 0.1.11 | Unlicense OR MIT | https://github.com/BurntSushi/winapi-util | L15, L106, L17
-- window-vibrancy 0.8.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri-plugin-vibrancy | L4, L143, L144
-- windows 0.62.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L145, L146
-- windows-collections 0.3.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L145, L146
-- windows-core 0.62.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L145, L146
-- windows-future 0.3.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L145, L146
-- windows-implement 0.60.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L145, L146
-- windows-interface 0.59.3 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L145, L146
-- windows-link 0.2.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L145, L146
-- windows-numerics 0.3.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L145, L146
-- windows-result 0.4.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L145, L146
-- windows-strings 0.5.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L145, L146
-- windows-sys 0.61.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L145, L146
-- windows-threading 0.2.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L145, L146
-- windows-version 0.1.7 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L145, L146
-- winnow 1.0.4 | MIT | https://github.com/winnow-rs/winnow | L14
-- write-fonts 0.48.1 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations | L56, L57
-- writeable 0.6.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- wry 0.58.2 | Apache-2.0 OR MIT | https://github.com/tauri-apps/wry | L4, L147, L148
-- yoke 0.8.3 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- yoke-derive 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- zerocopy 0.8.57 | BSD-2-Clause OR Apache-2.0 OR MIT | https://github.com/google/zerocopy | L149, L150, L151
-- zerocopy-derive 0.8.57 | BSD-2-Clause OR Apache-2.0 OR MIT | https://github.com/google/zerocopy | L149, L150, L151
-- zerofrom 0.1.8 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- zerofrom-derive 0.1.8 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- zeroize 1.9.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils | L4, L152
-- zerotrie 0.2.5 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- zerovec 0.11.8 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- zerovec-derive 0.11.6 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L71
-- zmij 1.0.23 | MIT | https://github.com/dtolnay/zmij | L14
+- winapi-util 0.1.11 | Unlicense OR MIT | https://github.com/BurntSushi/winapi-util | L16, L107, L18
+- window-vibrancy 0.8.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri-plugin-vibrancy | L4, L144, L145
+- windows 0.62.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L146, L147
+- windows-collections 0.3.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L146, L147
+- windows-core 0.62.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L146, L147
+- windows-future 0.3.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L146, L147
+- windows-implement 0.60.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L146, L147
+- windows-interface 0.59.3 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L146, L147
+- windows-link 0.2.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L146, L147
+- windows-numerics 0.3.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L146, L147
+- windows-result 0.4.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L146, L147
+- windows-strings 0.5.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L146, L147
+- windows-sys 0.61.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L146, L147
+- windows-threading 0.2.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L146, L147
+- windows-version 0.1.7 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs | L146, L147
+- winnow 1.0.4 | MIT | https://github.com/winnow-rs/winnow | L15
+- write-fonts 0.48.1 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations | L57, L58
+- writeable 0.6.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- wry 0.58.2 | Apache-2.0 OR MIT | https://github.com/tauri-apps/wry | L4, L148, L149
+- yoke 0.8.3 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- yoke-derive 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- zerocopy 0.8.57 | BSD-2-Clause OR Apache-2.0 OR MIT | https://github.com/google/zerocopy | L150, L151, L152
+- zerocopy-derive 0.8.57 | BSD-2-Clause OR Apache-2.0 OR MIT | https://github.com/google/zerocopy | L150, L151, L152
+- zerofrom 0.1.8 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- zerofrom-derive 0.1.8 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- zeroize 1.9.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils | L4, L153
+- zerotrie 0.2.5 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- zerovec 0.11.8 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- zerovec-derive 0.11.6 | Unicode-3.0 | https://github.com/unicode-org/icu4x | L72
+- zmij 1.0.23 | MIT | https://github.com/dtolnay/zmij | L15
 
 ==============================================================================
 JavaScript packages
 ==============================================================================
-- @babel/runtime 7.29.7 | MIT | https://babel.dev/docs/en/next/babel-runtime | L153
-- @base-ui/react 1.9.0 | MIT | https://base-ui.com | L154
-- @base-ui/utils 0.5.0 | MIT | https://github.com/mui/base-ui#readme | L154
-- @floating-ui/core 1.8.0 | MIT | https://floating-ui.com | L155
-- @floating-ui/dom 1.8.0 | MIT | https://floating-ui.com | L155
-- @floating-ui/react-dom 2.1.9 | MIT | https://floating-ui.com/docs/react-dom | L155
-- @floating-ui/utils 0.2.12 | MIT | https://floating-ui.com | L155
-- @tauri-apps/api 2.13.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri#readme | L20, L122
-- class-variance-authority 0.7.1 | Apache-2.0 | https://github.com/joe-bell/cva#readme | L156
-- clsx 2.1.1 | MIT | https://github.com/lukeed/clsx#readme | L157
-- lucide-react 1.91.0 | ISC | https://lucide.dev | L158
-- react 19.3.1 | MIT | https://react.dev/ | L159
-- react-dom 19.3.1 | MIT | https://react.dev/ | L159
-- reselect 5.3.0 | MIT | https://github.com/reduxjs/reselect#readme | L160
-- scheduler 0.28.0 | MIT | https://react.dev/ | L159
-- tailwind-merge 3.7.3 | MIT | https://github.com/dcastil/tailwind-merge | L161
-- tw-animate-css 1.4.0 | MIT | https://github.com/Wombosvideo/tw-animate-css#readme | L162
-- use-sync-external-store 1.7.0 | MIT | https://github.com/react/react#readme | L159
+- @babel/runtime 7.29.7 | MIT | https://babel.dev/docs/en/next/babel-runtime | L154
+- @base-ui/react 1.10.0 | MIT | https://base-ui.com | L155
+- @base-ui/utils 0.6.0 | MIT | https://github.com/mui/base-ui#readme | L155
+- @floating-ui/core 1.8.0 | MIT | https://floating-ui.com | L156
+- @floating-ui/dom 1.8.0 | MIT | https://floating-ui.com | L156
+- @floating-ui/react-dom 2.1.9 | MIT | https://floating-ui.com/docs/react-dom | L156
+- @floating-ui/utils 0.2.12 | MIT | https://floating-ui.com | L156
+- @tauri-apps/api 2.13.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri#readme | L21, L123
+- class-variance-authority 0.7.1 | Apache-2.0 | https://github.com/joe-bell/cva#readme | L157
+- clsx 2.1.1 | MIT | https://github.com/lukeed/clsx#readme | L158
+- lucide-react 1.94.0 | ISC | https://lucide.dev | L159
+- react 19.3.1 | MIT | https://react.dev/ | L160
+- react-dom 19.3.1 | MIT | https://react.dev/ | L160
+- reselect 5.3.0 | MIT | https://github.com/reduxjs/reselect#readme | L161
+- scheduler 0.28.0 | MIT | https://react.dev/ | L160
+- tailwind-merge 3.7.3 | MIT | https://github.com/dcastil/tailwind-merge | L162
+- tw-animate-css 1.5.0 | MIT | https://github.com/Wombosvideo/tw-animate-css#readme | L163
+- use-sync-external-store 1.7.0 | MIT | https://github.com/react/react#readme | L160
 
 ==============================================================================
 Licence texts
@@ -1404,6 +1406,25 @@ Used by: libjpeg (Independent JPEG Group)
 This software is based in part on the work of the Independent JPEG Group.
 
 ----- L10 -----
+Used by: MuJS
+
+ISC License
+
+Copyright (c) 2013-2020 Artifex Software, Inc.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
+OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
+
+----- L11 -----
 Used by: OpenJPEG
 
 /*
@@ -1446,7 +1467,7 @@ Used by: OpenJPEG
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
------ L11 -----
+----- L12 -----
 Used by: zlib
 
 Copyright notice:
@@ -1472,7 +1493,7 @@ Copyright notice:
   Jean-loup Gailly        Mark Adler
   jloup@gzip.org          madler@alumni.caltech.edu
 
------ L12 -----
+----- L13 -----
 Used by: adler2 2.0.1
 
 Copyright (C) Jonas Schievink <jonasschievink@gmail.com>
@@ -1488,7 +1509,7 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
 AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
 OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
------ L13 -----
+----- L14 -----
 Used by: adler2 2.0.1, cargo-platform 0.3.3
 
 Apache License
@@ -1693,7 +1714,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
------ L14 -----
+----- L15 -----
 Used by: adler2 2.0.1, anyhow 1.0.104, camino 1.2.6, cargo_metadata 0.23.1, cargo-platform 0.3.3, ctor 1.0.13, displaydoc 0.2.7, dtoa 1.0.11, dyn-clone 1.0.20, erased-serde 0.4.10, fastrand 2.5.0, itoa 1.0.18, once_cell 1.21.4, pin-project-lite 0.2.19, proc-macro2 1.0.107, quote 1.0.47, rustc-hash 2.1.3, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_derive_internals 0.29.1, serde_json 1.0.157, serde_repr 0.1.21, serde-untagged 0.1.9, servo_arc 0.5.0, syn 2.0.119, syn 3.0.6, thiserror 2.0.21, thiserror-impl 2.0.21, typeid 1.0.3, unicode-ident 1.0.26, winnow 1.0.4, zmij 1.0.23
 
 Permission is hereby granted, free of charge, to any
@@ -1720,14 +1741,14 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L15 -----
+----- L16 -----
 Used by: aho-corasick 1.1.5, byteorder 1.5.0, memchr 2.8.3, same-file 1.0.6, termcolor 1.4.1, walkdir 2.5.0, winapi-util 0.1.11
 
 This project is dual-licensed under the Unlicense and MIT licenses.
 
 You may use this code under the terms of either license.
 
------ L16 -----
+----- L17 -----
 Used by: aho-corasick 1.1.5, byteorder 1.5.0, memchr 2.8.3, termcolor 1.4.1, walkdir 2.5.0
 
 The MIT License (MIT)
@@ -1752,7 +1773,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
------ L17 -----
+----- L18 -----
 Used by: aho-corasick 1.1.5, byteorder 1.5.0, memchr 2.8.3, same-file 1.0.6, termcolor 1.4.1, walkdir 2.5.0, winapi-util 0.1.11
 
 This is free and unencumbered software released into the public domain.
@@ -1780,7 +1801,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 For more information, please refer to <http://unlicense.org/>
 
------ L18 -----
+----- L19 -----
 Used by: alloc-no-stdlib 3.0.0, brotli 9.0.0, brotli-decompressor 6.0.1
 
 Copyright (c) 2016 Dropbox, Inc.
@@ -1796,7 +1817,7 @@ Redistribution and use in source and binary forms, with or without modification,
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
------ L19 -----
+----- L20 -----
 Used by: alloc-stdlib 0.3.0
 
 BSD 3-Clause License
@@ -1826,7 +1847,7 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF 
 IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
 THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
------ L20 -----
+----- L21 -----
 Used by: anyhow 1.0.104, dtoa 1.0.11, dyn-clone 1.0.20, erased-serde 0.4.10, fdeflate 0.3.7, itoa 1.0.18, libc 0.2.191, miniz_oxide 0.8.9, miniz_oxide 0.9.1, num-conv 0.2.2, pin-project-lite 0.2.19, proc-macro2 1.0.107, quote 1.0.47, raw-window-handle 0.6.2, rustc-hash 2.1.3, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_derive_internals 0.29.1, serde_json 1.0.157, serde_repr 0.1.21, serde-untagged 0.1.9, subsetter 0.2.6, syn 2.0.119, syn 3.0.6, tauri 2.13.1, tauri-codegen 2.8.1, tauri-macros 2.8.1, tauri-plugin-single-instance 2.5.5, tauri-runtime 2.13.1, tauri-runtime-wry 2.14.0, tauri-utils 2.11.1, thiserror 2.0.21, thiserror-impl 2.0.21, time 0.3.55, time-core 0.1.9, time-macros 0.2.32, typeid 1.0.3, unicode-ident 1.0.26, @tauri-apps/api 2.13.0
 
 Apache License
@@ -2006,7 +2027,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 END OF TERMS AND CONDITIONS
 
------ L21 -----
+----- L22 -----
 Used by: arrayvec 0.7.8
 
 Copyright (c) Ulrik Sverdrup "bluss" 2015-2023
@@ -2035,7 +2056,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L22 -----
+----- L23 -----
 Used by: base64 0.23.1
 
 The MIT License (MIT)
@@ -2060,7 +2081,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
------ L23 -----
+----- L24 -----
 Used by: bit-set 0.11.1, bit-vec 0.10.2
 
 Copyright (c) 2023 The Rust Project Developers
@@ -2089,7 +2110,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L24 -----
+----- L25 -----
 Used by: bitflags 2.13.2, glob 0.3.4, log 0.4.34, regex 1.13.1, regex-automata 0.4.18, regex-syntax 0.8.11
 
 Copyright (c) 2014 The Rust Project Developers
@@ -2118,7 +2139,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L25 -----
+----- L26 -----
 Used by: block-buffer 0.12.1
 
 Copyright (c) 2018-2025 The RustCrypto Project Developers
@@ -2147,7 +2168,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L26 -----
+----- L27 -----
 Used by: bytemuck 1.25.2, bytemuck_derive 1.12.1
 
 MIT License
@@ -2160,7 +2181,7 @@ The above copyright notice and this permission notice (including the next paragr
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
------ L27 -----
+----- L28 -----
 Used by: bytemuck 1.25.2, bytemuck_derive 1.12.1
 
 Copyright (c) 2019 Daniel "Lokathor" Gee.
@@ -2175,7 +2196,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 
 3. This notice may not be removed or altered from any source distribution.
 
------ L28 -----
+----- L29 -----
 Used by: bytes 1.12.1
 
 Copyright (c) 2018 Carl Lerche
@@ -2204,7 +2225,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L29 -----
+----- L30 -----
 Used by: cfb 0.14.0
 
 MIT License
@@ -2229,7 +2250,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L30 -----
+----- L31 -----
 Used by: cfg-if 1.0.5, socket2 0.6.5
 
 Copyright (c) 2014 Alex Crichton
@@ -2258,7 +2279,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L31 -----
+----- L32 -----
 Used by: cobs 0.3.0, crc32fast 1.5.2, ctor 1.0.13, dpi 0.1.2, json-patch 5.0.0, serde_spanned 1.1.1, tao 0.38.0, toml 1.1.6+spec-1.1.0, toml_datetime 1.1.1+spec-1.1.0, toml_parser 1.1.3+spec-1.1.0, toml_writer 1.1.2+spec-1.1.0
 
 Apache License
@@ -2463,7 +2484,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
------ L32 -----
+----- L33 -----
 Used by: cobs 0.3.0
 
 Copyright (c) 2015 The cobs.rs Developers
@@ -2486,7 +2507,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L33 -----
+----- L34 -----
 Used by: const-oid 0.10.2, cpufeatures 0.3.1
 
 Copyright (c) 2020-2026 The RustCrypto Project Developers
@@ -2515,7 +2536,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L34 -----
+----- L35 -----
 Used by: cookie 0.18.3
 
 Apache License
@@ -2721,7 +2742,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
------ L35 -----
+----- L36 -----
 Used by: cookie 0.18.3
 
 Copyright (c) 2017 Sergio Benitez
@@ -2751,7 +2772,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L36 -----
+----- L37 -----
 Used by: crc32fast 1.5.2
 
 MIT License
@@ -2776,7 +2797,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L37 -----
+----- L38 -----
 Used by: crossbeam-channel 0.5.17, crossbeam-utils 0.8.23
 
 The MIT License (MIT)
@@ -2807,7 +2828,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L38 -----
+----- L39 -----
 Used by: crossbeam-channel 0.5.17
 
 ===============================================================================
@@ -3404,7 +3425,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
------ L39 -----
+----- L40 -----
 Used by: crypto-common 0.2.2
 
 Copyright (c) 2021-2026 RustCrypto Developers
@@ -3433,7 +3454,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L40 -----
+----- L41 -----
 Used by: cssparser 0.38.0, cssparser-macros 0.7.1, dtoa-short 0.3.5, selectors 0.41.0
 
 Mozilla Public License Version 2.0
@@ -3810,7 +3831,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
 
------ L41 -----
+----- L42 -----
 Used by: darling 0.24.1, darling_core 0.24.1, darling_macro 0.24.1
 
 MIT License
@@ -3835,7 +3856,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L42 -----
+----- L43 -----
 Used by: deranged 0.5.8
 
 Apache License
@@ -4040,7 +4061,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
------ L43 -----
+----- L44 -----
 Used by: deranged 0.5.8
 
 Copyright (c) 2024 Jacob Pratt et al.
@@ -4063,7 +4084,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L44 -----
+----- L45 -----
 Used by: derive_more 2.1.1, derive_more-impl 2.1.1
 
 The MIT License (MIT)
@@ -4088,7 +4109,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L45 -----
+----- L46 -----
 Used by: digest 0.11.3
 
 Copyright (c) 2017-2025 RustCrypto Developers
@@ -4118,7 +4139,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L46 -----
+----- L47 -----
 Used by: dirs 7.0.0, dirs-sys 0.5.0
 
 Apache License
@@ -4296,7 +4317,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
    incurred by, or claims asserted against, such Contributor by reason
    of your accepting any such warranty or additional liability.
 
------ L47 -----
+----- L48 -----
 Used by: dirs 7.0.0, dirs-sys 0.5.0
 
 Copyright (c) 2018-2019 dirs-rs contributors
@@ -4319,7 +4340,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L48 -----
+----- L49 -----
 Used by: dom_query 0.30.0
 
 MIT License
@@ -4350,7 +4371,7 @@ This project contains portions of code and architectural concepts originally
 derived from the "nipper" project (https://github.com/importcjj/nipper),
 developed by Chen Jiaju, licensed under the MIT License and the Apache License 2.0 (dual licensed).
 
------ L49 -----
+----- L50 -----
 Used by: dpi 0.1.2
 
 rust-lang/libm as a whole is available for use under the MIT license:
@@ -4405,7 +4426,7 @@ and labelled as such in comments in the individual source files. All
 have been licensed under extremely permissive terms.
 ------------------------------------------------------------------------------
 
------ L50 -----
+----- L51 -----
 Used by: dunce 1.0.5
 
 Creative Commons Legal Code
@@ -4530,7 +4551,7 @@ express Statement of Purpose.
     party to this document and has no duty or obligation with respect to
     this CC0 or use of the Work.
 
------ L51 -----
+----- L52 -----
 Used by: equivalent 1.0.2
 
 Copyright (c) 2016--2023
@@ -4559,7 +4580,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L52 -----
+----- L53 -----
 Used by: fdeflate 0.3.7, ident_case 1.0.1, subsetter 0.2.6
 
 MIT License
@@ -4588,7 +4609,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L53 -----
+----- L54 -----
 Used by: flate2 1.1.10
 
 Copyright (c) 2014-2026 Alex Crichton
@@ -4617,7 +4638,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L54 -----
+----- L55 -----
 Used by: fnv 1.0.7
 
 Copyright (c) 2017 Contributors
@@ -4646,7 +4667,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L55 -----
+----- L56 -----
 Used by: foldhash 0.2.0
 
 Copyright (c) 2024 Orson Peters
@@ -4669,7 +4690,7 @@ the following restrictions:
 
 3. This notice may not be removed or altered from any source distribution.
 
------ L56 -----
+----- L57 -----
 Used by: font-types 0.11.3, read-fonts 0.39.2, skrifa 0.42.1, write-fonts 0.48.1
 
 Apache License
@@ -4740,7 +4761,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
------ L57 -----
+----- L58 -----
 Used by: font-types 0.11.3, read-fonts 0.39.2, skrifa 0.42.1, write-fonts 0.48.1
 
 Copyright (c) 2019 Colin Rothfels
@@ -4769,7 +4790,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L58 -----
+----- L59 -----
 Used by: font-types 0.12.7, read-fonts 0.47.0, skrifa 0.50.0
 
 Apache License
@@ -4840,7 +4861,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
------ L59 -----
+----- L60 -----
 Used by: font-types 0.12.7, read-fonts 0.47.0, skrifa 0.50.0
 
 Copyright (c) 2019 Fontations Developers
@@ -4869,7 +4890,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L60 -----
+----- L61 -----
 Used by: form_urlencoded 1.2.3
 
 Copyright (c) 2013-2016 The rust-url developers
@@ -4898,7 +4919,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L61 -----
+----- L62 -----
 Used by: getrandom 0.3.4, getrandom 0.4.4
 
 Apache License
@@ -5103,7 +5124,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
------ L62 -----
+----- L63 -----
 Used by: getrandom 0.3.4
 
 Copyright (c) 2018-2025 The rust-random Project Developers
@@ -5133,7 +5154,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L63 -----
+----- L64 -----
 Used by: getrandom 0.4.4
 
 Copyright (c) 2018-2026 The rust-random Project Developers
@@ -5163,7 +5184,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L64 -----
+----- L65 -----
 Used by: hashbrown 0.17.1
 
 Copyright (c) 2016 Amanieu d'Antras
@@ -5192,7 +5213,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L65 -----
+----- L66 -----
 Used by: heck 0.5.0, unicode-segmentation 1.13.3
 
 Copyright (c) 2015 The Rust Project Developers
@@ -5221,7 +5242,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L66 -----
+----- L67 -----
 Used by: html5ever 0.40.1, markup5ever 0.40.0, web_atoms 0.3.0
 
 Copyright (c) 2014 The html5ever Project Developers
@@ -5250,7 +5271,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L67 -----
+----- L68 -----
 Used by: http 1.5.0
 
 Apache License
@@ -5455,7 +5476,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
------ L68 -----
+----- L69 -----
 Used by: http 1.5.0
 
 Copyright (c) 2017 http-rs authors
@@ -5484,7 +5505,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L69 -----
+----- L70 -----
 Used by: hybrid-array 0.4.15
 
 Copyright (c) 2022-2026 The RustCrypto Project Developers
@@ -5513,7 +5534,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L70 -----
+----- L71 -----
 Used by: ico 0.6.0
 
 MIT License
@@ -5538,7 +5559,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L71 -----
+----- L72 -----
 Used by: icu_collections 2.3.0, icu_locale_core 2.3.0, icu_normalizer 2.3.0, icu_normalizer_data 2.3.0, icu_properties 2.3.0, icu_properties_data 2.3.0, icu_provider 2.3.1, litemap 0.8.3, potential_utf 0.1.6, tinystr 0.8.4, writeable 0.6.4, yoke 0.8.3, yoke-derive 0.8.4, zerofrom 0.1.8, zerofrom-derive 0.1.8, zerotrie 0.2.5, zerovec 0.11.8, zerovec-derive 0.11.6
 
 UNICODE LICENSE V3
@@ -5588,7 +5609,7 @@ SPDX-License-Identifier: Unicode-3.0
 Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 
------ L72 -----
+----- L73 -----
 Used by: idna 1.1.0, percent-encoding 2.3.2, url 2.5.9
 
 Copyright (c) 2013-2025 The rust-url developers
@@ -5617,7 +5638,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L73 -----
+----- L74 -----
 Used by: idna_adapter 1.2.2
 
 Copyright (c) The rust-url developers
@@ -5646,7 +5667,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L74 -----
+----- L75 -----
 Used by: indexmap 2.14.2
 
 Copyright (c) 2016--2017
@@ -5675,7 +5696,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L75 -----
+----- L76 -----
 Used by: infer 0.22.0
 
 MIT License
@@ -5700,7 +5721,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L76 -----
+----- L77 -----
 Used by: jpeg-encoder 0.7.1
 
 jpeg-encoder IJG License
@@ -5773,7 +5794,7 @@ We specifically permit and encourage the use of this software as the basis of
 commercial products, provided that all warranty or liability claims are
 assumed by the product vendor.
 
------ L77 -----
+----- L78 -----
 Used by: jpeg-encoder 0.7.1
 
 Copyright (c) 2021 Volker Ströbel <volkerstroebel@mysurdity.de>
@@ -5802,7 +5823,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L78 -----
+----- L79 -----
 Used by: json-patch 5.0.0
 
 MIT License
@@ -5827,7 +5848,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L79 -----
+----- L80 -----
 Used by: jsonptr 0.8.2
 
 Apache License
@@ -6032,7 +6053,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
------ L80 -----
+----- L81 -----
 Used by: jsonptr 0.8.2
 
 MIT License
@@ -6057,7 +6078,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L81 -----
+----- L82 -----
 Used by: keyboard-types 0.8.3
 
 Copyright (c) 2017 Pyfisch
@@ -6080,7 +6101,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
------ L82 -----
+----- L83 -----
 Used by: kurbo 0.13.1, polycool 0.4.0
 
 Copyright (c) 2018 Raph Levien
@@ -6109,7 +6130,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L83 -----
+----- L84 -----
 Used by: libc 0.2.191
 
 Copyright (c) The Rust Project Developers
@@ -6138,7 +6159,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L84 -----
+----- L85 -----
 Used by: lock_api 0.4.14, parking_lot 0.12.5, parking_lot_core 0.9.12
 
 Copyright (c) 2016 The Rust Project Developers
@@ -6167,7 +6188,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L85 -----
+----- L86 -----
 Used by: mime 0.3.17
 
 Copyright (c) 2014 Sean McArthur
@@ -6190,7 +6211,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
------ L86 -----
+----- L87 -----
 Used by: miniz_oxide 0.8.9, miniz_oxide 0.9.1
 
 MIT License
@@ -6218,7 +6239,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L87 -----
+----- L88 -----
 Used by: miniz_oxide 0.8.9, miniz_oxide 0.9.1
 
 Copyright 2013-2014 RAD Game Tools and Valve Software
@@ -6236,7 +6257,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 
 3. This notice may not be removed or altered from any source distribution.
 
------ L88 -----
+----- L89 -----
 Used by: mio 1.2.3
 
 Copyright (c) 2014 Carl Lerche and other MIO contributors
@@ -6259,7 +6280,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
------ L89 -----
+----- L90 -----
 Used by: muda 0.22.0, tray-icon 0.27.0
 
 MIT License
@@ -6284,7 +6305,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L90 -----
+----- L91 -----
 Used by: muda 0.22.0
 
 SPDXVersion: SPDX-2.1
@@ -6307,7 +6328,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/muda.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/muda.git
 Creator: Person: Daniel Thompson-Yvetot
 
------ L91 -----
+----- L92 -----
 Used by: mupdf-fonts-droid 0.8.0
 
 Copyright (c) 2005-2008, The Android Open Source Project
@@ -6499,7 +6520,7 @@ Copyright (c) 2005-2008, The Android Open Source Project
 
    END OF TERMS AND CONDITIONS
 
------ L92 -----
+----- L93 -----
 Used by: new_debug_unreachable 1.0.6
 
 Copyright (c) 2015 Jonathan Reem
@@ -6528,7 +6549,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L93 -----
+----- L94 -----
 Used by: num-conv 0.2.2
 
 Copyright (c) Jacob Pratt
@@ -6551,7 +6572,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L94 -----
+----- L95 -----
 Used by: option-ext 0.2.0
 
 Mozilla Public License Version 2.0
@@ -6928,7 +6949,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
 
------ L95 -----
+----- L96 -----
 Used by: phf 0.14.0, phf_generator 0.14.0, phf_macros 0.14.0, phf_shared 0.14.0
 
 The MIT License (MIT)
@@ -6952,7 +6973,7 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
------ L96 -----
+----- L97 -----
 Used by: plist 1.10.1
 
 Copyright (c) 2015 Edward Barnard
@@ -6975,7 +6996,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L97 -----
+----- L98 -----
 Used by: png 0.18.1
 
 Copyright (c) 2015 nwin
@@ -7004,7 +7025,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L98 -----
+----- L99 -----
 Used by: postcard 1.2.0
 
 Copyright (c) 2019 Anthony James Munns
@@ -7033,7 +7054,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L99 -----
+----- L100 -----
 Used by: powerfmt 0.2.0
 
 Apache License
@@ -7238,7 +7259,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
------ L100 -----
+----- L101 -----
 Used by: powerfmt 0.2.0
 
 Copyright (c) 2023 Jacob Pratt et al.
@@ -7261,7 +7282,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L101 -----
+----- L102 -----
 Used by: precomputed-hash 0.1.1
 
 MIT License
@@ -7286,7 +7307,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L102 -----
+----- L103 -----
 Used by: quick-xml 0.42.0
 
 The MIT License (MIT)
@@ -7313,7 +7334,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
------ L103 -----
+----- L104 -----
 Used by: raw-window-handle 0.6.2
 
 MIT License
@@ -7338,7 +7359,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L104 -----
+----- L105 -----
 Used by: raw-window-handle 0.6.2
 
 Copyright (c) 2020 Osspial
@@ -7353,7 +7374,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 
 3. This notice may not be removed or altered from any source distribution.
 
------ L105 -----
+----- L106 -----
 Used by: rfd 0.18.0
 
 MIT License
@@ -7378,7 +7399,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L106 -----
+----- L107 -----
 Used by: same-file 1.0.6, winapi-util 0.1.11
 
 The MIT License (MIT)
@@ -7403,7 +7424,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
------ L107 -----
+----- L108 -----
 Used by: schemars 0.8.22, schemars_derive 0.8.22
 
 MIT License
@@ -7428,7 +7449,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L108 -----
+----- L109 -----
 Used by: scopeguard 1.2.0
 
 Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers
@@ -7457,7 +7478,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L109 -----
+----- L110 -----
 Used by: serde_spanned 1.1.1, toml 1.1.6+spec-1.1.0, toml_datetime 1.1.1+spec-1.1.0, toml_parser 1.1.3+spec-1.1.0, toml_writer 1.1.2+spec-1.1.0
 
 Copyright (c) Individual contributors
@@ -7480,7 +7501,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L110 -----
+----- L111 -----
 Used by: serde_with 3.23.0, serde_with_macros 3.23.0
 
 Copyright (c) 2015
@@ -7509,7 +7530,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L111 -----
+----- L112 -----
 Used by: serialize-to-javascript 0.1.2, serialize-to-javascript-impl 0.1.2
 
 MIT License
@@ -7534,7 +7555,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L112 -----
+----- L113 -----
 Used by: sha2 0.11.3
 
 Copyright (c) 2016-2026 The RustCrypto Project Developers
@@ -7566,7 +7587,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L113 -----
+----- L114 -----
 Used by: simd-adler32 0.3.10
 
 MIT License
@@ -7591,7 +7612,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L114 -----
+----- L115 -----
 Used by: siphasher 1.0.3
 
 Copyright 2012-2016 The Rust Project Developers.
@@ -7602,7 +7623,7 @@ http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
 option.
 
------ L115 -----
+----- L116 -----
 Used by: smallvec 1.16.1
 
 Copyright (c) 2018 The Servo Project Developers
@@ -7631,7 +7652,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L116 -----
+----- L117 -----
 Used by: stable_deref_trait 1.2.1
 
 Copyright (c) 2017 Robert Grosse
@@ -7660,7 +7681,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L117 -----
+----- L118 -----
 Used by: string_cache 0.11.0
 
 Copyright (c) 2012-2013 Mozilla Foundation
@@ -7689,7 +7710,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L118 -----
+----- L119 -----
 Used by: strsim 0.11.1
 
 The MIT License (MIT)
@@ -7716,7 +7737,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L119 -----
+----- L120 -----
 Used by: subsetter 0.2.6
 
 # Code
@@ -8252,7 +8273,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L120 -----
+----- L121 -----
 Used by: synstructure 0.14.0
 
 Copyright 2016 Nika Layzell
@@ -8263,7 +8284,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
------ L121 -----
+----- L122 -----
 Used by: tao 0.38.0
 
 SPDXVersion: SPDX-2.1
@@ -8285,7 +8306,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/tao.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/tao.git
 Creator: Person: Daniel Thompson-Yvetot
 
------ L122 -----
+----- L123 -----
 Used by: tauri 2.13.1, tauri-codegen 2.8.1, tauri-macros 2.8.1, tauri-runtime 2.13.1, tauri-runtime-wry 2.14.0, tauri-utils 2.11.1, @tauri-apps/api 2.13.0
 
 MIT License
@@ -8310,7 +8331,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L123 -----
+----- L124 -----
 Used by: tauri-plugin-single-instance 2.5.5
 
 SPDXVersion: SPDX-2.1
@@ -8334,7 +8355,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/tauri.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/tauri.git
 Creator: Person: Daniel Thompson-Yvetot
 
------ L124 -----
+----- L125 -----
 Used by: tauri-plugin-single-instance 2.5.5
 
 MIT License
@@ -8359,7 +8380,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L125 -----
+----- L126 -----
 Used by: tendril 0.5.1
 
 Copyright (c) 2015 Keegan McAllister
@@ -8388,7 +8409,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L126 -----
+----- L127 -----
 Used by: time 0.3.55, time-core 0.1.9, time-macros 0.2.32
 
 Copyright (c) Jacob Pratt et al.
@@ -8411,7 +8432,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L127 -----
+----- L128 -----
 Used by: tokio 1.54.2
 
 MIT License
@@ -8436,7 +8457,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L128 -----
+----- L129 -----
 Used by: tracing 0.1.44, tracing-attributes 0.1.31, tracing-core 0.1.36
 
 Copyright (c) 2019 Tokio Contributors
@@ -8465,7 +8486,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L129 -----
+----- L130 -----
 Used by: tray-icon 0.27.0
 
 SPDXVersion: SPDX-2.1
@@ -8488,7 +8509,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/tray-icon.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/tray-icon.git
 Creator: Person: Daniel Thompson-Yvetot
 
------ L130 -----
+----- L131 -----
 Used by: ts-rs 12.0.1, ts-rs-macros 12.0.1
 
 MIT License
@@ -8510,12 +8531,12 @@ NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FO
 DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
 OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
------ L131 -----
+----- L132 -----
 Used by: typenum 1.20.1
 
 MIT OR Apache-2.0
 
------ L132 -----
+----- L133 -----
 Used by: typenum 1.20.1
 
 Apache License
@@ -8720,7 +8741,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
------ L133 -----
+----- L134 -----
 Used by: typenum 1.20.1
 
 The MIT License (MIT)
@@ -8745,7 +8766,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L134 -----
+----- L135 -----
 Used by: unicode-ident 1.0.26
 
 UNICODE LICENSE V3
@@ -8788,7 +8809,7 @@ not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
------ L135 -----
+----- L136 -----
 Used by: unicode-segmentation 1.13.3
 
 Licensed under the Apache License, Version 2.0
@@ -8799,7 +8820,7 @@ at your option. All files in the project carrying such
 notice may not be copied, modified, or distributed except
 according to those terms.
 
------ L136 -----
+----- L137 -----
 Used by: urlpattern 0.6.0
 
 MIT License
@@ -8824,7 +8845,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L137 -----
+----- L138 -----
 Used by: utf8_iter 1.0.4
 
 Copyright Mozilla Foundation
@@ -8870,7 +8891,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 
------ L138 -----
+----- L139 -----
 Used by: utf8_iter 1.0.4
 
 Copyright Mozilla Foundation
@@ -8899,7 +8920,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L139 -----
+----- L140 -----
 Used by: uuid 1.26.1
 
 Copyright (c) 2014 The Rust Project Developers
@@ -8929,7 +8950,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L140 -----
+----- L141 -----
 Used by: web-time 1.1.0
 
 Apache License
@@ -9134,7 +9155,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
------ L141 -----
+----- L142 -----
 Used by: web-time 1.1.0
 
 MIT License
@@ -9159,7 +9180,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L142 -----
+----- L143 -----
 Used by: webview2-com 0.39.1, webview2-com-macros 0.8.1, webview2-com-sys 0.39.1
 
 MIT License
@@ -9181,7 +9202,7 @@ NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FO
 DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
 OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
------ L143 -----
+----- L144 -----
 Used by: window-vibrancy 0.8.1
 
 MIT License
@@ -9206,7 +9227,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L144 -----
+----- L145 -----
 Used by: window-vibrancy 0.8.1
 
 SPDXVersion: SPDX-2.1
@@ -9229,7 +9250,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/window-vibrancy.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/window-vibrancy.git
 Creator: Person: Daniel Thompson-Yvetot
 
------ L145 -----
+----- L146 -----
 Used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.61.2, windows-threading 0.2.1, windows-version 0.1.7
 
 Apache License
@@ -9434,7 +9455,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
------ L146 -----
+----- L147 -----
 Used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.61.2, windows-threading 0.2.1, windows-version 0.1.7
 
 MIT License
@@ -9459,7 +9480,7 @@ MIT License
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE
 
------ L147 -----
+----- L148 -----
 Used by: wry 0.58.2
 
 MIT License
@@ -9484,7 +9505,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L148 -----
+----- L149 -----
 Used by: wry 0.58.2
 
 SPDXVersion: SPDX-2.1
@@ -9508,7 +9529,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/wry.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
 Creator: Person: Daniel Thompson-Yvetot
 
------ L149 -----
+----- L150 -----
 Used by: zerocopy 0.8.57, zerocopy-derive 0.8.57
 
 Apache License
@@ -9713,7 +9734,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
------ L150 -----
+----- L151 -----
 Used by: zerocopy 0.8.57, zerocopy-derive 0.8.57
 
 Copyright 2019 The Fuchsia Authors.
@@ -9741,7 +9762,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
------ L151 -----
+----- L152 -----
 Used by: zerocopy 0.8.57, zerocopy-derive 0.8.57
 
 Copyright 2023 The Fuchsia Authors
@@ -9770,7 +9791,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L152 -----
+----- L153 -----
 Used by: zeroize 1.9.2
 
 Copyright (c) 2018-2026 The RustCrypto Project Developers
@@ -9799,7 +9820,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
------ L153 -----
+----- L154 -----
 Used by: @babel/runtime 7.29.7
 
 MIT License
@@ -9825,8 +9846,8 @@ LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
------ L154 -----
-Used by: @base-ui/react 1.9.0, @base-ui/utils 0.5.0
+----- L155 -----
+Used by: @base-ui/react 1.10.0, @base-ui/utils 0.6.0
 
 MIT License
 
@@ -9850,7 +9871,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L155 -----
+----- L156 -----
 Used by: @floating-ui/core 1.8.0, @floating-ui/dom 1.8.0, @floating-ui/react-dom 2.1.9, @floating-ui/utils 0.2.12
 
 MIT License
@@ -9874,7 +9895,7 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
------ L156 -----
+----- L157 -----
 Used by: class-variance-authority 0.7.1
 
 Apache License
@@ -10068,7 +10089,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
------ L157 -----
+----- L158 -----
 Used by: clsx 2.1.1
 
 MIT License
@@ -10081,8 +10102,8 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
------ L158 -----
-Used by: lucide-react 1.91.0
+----- L159 -----
+Used by: lucide-react 1.94.0
 
 ISC License
 
@@ -10128,7 +10149,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L159 -----
+----- L160 -----
 Used by: react 19.3.1, react-dom 19.3.1, scheduler 0.28.0, use-sync-external-store 1.7.0
 
 MIT License
@@ -10153,7 +10174,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L160 -----
+----- L161 -----
 Used by: reselect 5.3.0
 
 The MIT License (MIT)
@@ -10178,7 +10199,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L161 -----
+----- L162 -----
 Used by: tailwind-merge 3.7.3
 
 MIT License
@@ -10203,8 +10224,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
------ L162 -----
-Used by: tw-animate-css 1.4.0
+----- L163 -----
+Used by: tw-animate-css 1.5.0
 
 MIT License
 

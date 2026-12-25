@@ -1,0 +1,95 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 6 0 R 7 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 8 0 R >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 9 0 R >>
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 10 0 R >>
+endobj
+8 0 obj
+<<  /Length 678 >>
+stream
+0.4 0.4 0.4 rg
+BT /F1 9 Tf 72 758 Td (Technical Specification Draft) Tj ET
+BT /F1 9 Tf 460 758 Td (Doc ID: SPEC-2026) Tj ET
+0.5 w 0.6 0.6 0.6 RG 72 748 m 540 748 l S 0 0 0 RG 0 0 0 rg
+BT /F2 15 Tf 72 700 Td (Section 1: Architecture Overview) Tj ET
+BT /F1 11.5 Tf 72 668 Td (This first page introduces the isolated worker model and sets) Tj ET
+BT /F1 11.5 Tf 72 650 Td (the repeating running header and footer across every page.) Tj ET
+BT /F1 11.5 Tf 72 622 Td (Unique body paragraph marker for page 1.) Tj ET
+0.5 w 0.6 0.6 0.6 RG 72 56 m 540 56 l S 0 0 0 RG 0.4 0.4 0.4 rg
+BT /F1 9 Tf 72 42 Td (Privacy-first PDF Reader) Tj ET
+BT /F1 9 Tf 488 42 Td (Page 1 of 3) Tj ET
+0 0 0 rg
+
+endstream
+endobj
+9 0 obj
+<<  /Length 684 >>
+stream
+0.4 0.4 0.4 rg
+BT /F1 9 Tf 72 758 Td (Technical Specification Draft) Tj ET
+BT /F1 9 Tf 460 758 Td (Doc ID: SPEC-2026) Tj ET
+0.5 w 0.6 0.6 0.6 RG 72 748 m 540 748 l S 0 0 0 RG 0 0 0 rg
+BT /F2 15 Tf 72 700 Td (Section 2: IPC Serialization) Tj ET
+BT /F1 11.5 Tf 72 668 Td (The second page verifies whether identical top and bottom bands) Tj ET
+BT /F1 11.5 Tf 72 650 Td (are recognized as Word page headers and footers with page numbers.) Tj ET
+BT /F1 11.5 Tf 72 622 Td (Unique body paragraph marker for page 2.) Tj ET
+0.5 w 0.6 0.6 0.6 RG 72 56 m 540 56 l S 0 0 0 RG 0.4 0.4 0.4 rg
+BT /F1 9 Tf 72 42 Td (Privacy-first PDF Reader) Tj ET
+BT /F1 9 Tf 488 42 Td (Page 2 of 3) Tj ET
+0 0 0 rg
+
+endstream
+endobj
+10 0 obj
+<<  /Length 671 >>
+stream
+0.4 0.4 0.4 rg
+BT /F1 9 Tf 72 758 Td (Technical Specification Draft) Tj ET
+BT /F1 9 Tf 460 758 Td (Doc ID: SPEC-2026) Tj ET
+0.5 w 0.6 0.6 0.6 RG 72 748 m 540 748 l S 0 0 0 RG 0 0 0 rg
+BT /F2 15 Tf 72 700 Td (Section 3: Verification Summary) Tj ET
+BT /F1 11.5 Tf 72 668 Td (The final page confirms consistent margins and automatic) Tj ET
+BT /F1 11.5 Tf 72 650 Td (page numbering across all three sections of the document.) Tj ET
+BT /F1 11.5 Tf 72 622 Td (Unique body paragraph marker for page 3.) Tj ET
+0.5 w 0.6 0.6 0.6 RG 72 56 m 540 56 l S 0 0 0 RG 0.4 0.4 0.4 rg
+BT /F1 9 Tf 72 42 Td (Privacy-first PDF Reader) Tj ET
+BT /F1 9 Tf 488 42 Td (Page 3 of 3) Tj ET
+0 0 0 rg
+
+endstream
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000133 00000 n 
+0000000230 00000 n 
+0000000332 00000 n 
+0000000468 00000 n 
+0000000604 00000 n 
+0000000741 00000 n 
+0000001471 00000 n 
+0000002207 00000 n 
+trailer
+<< /Size 11 /Root 1 0 R /ID [<718F4A108DFAFB77067FDE6842E06367> <718F4A108DFAFB77067FDE6842E06367>] >>
+startxref
+2931
+%%EOF

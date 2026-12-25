@@ -1721,6 +1721,57 @@ def benign_form_fields() -> bytes:
     return doc.build()
 
 
+def calculation_form(name: str, title: str, fields: list[tuple[str, str, str]]) -> bytes:
+    """One page of an AcroForm with `fields` (name, tooltip, dictionary entries) below each other; the last one is
+    calculated, and is the only one in the calculation order."""
+    doc = Document(name)
+    doc.reserve_pages(1)
+    page = doc.page_nums[0]
+    helv = doc.pdf.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    widgets, lines = [], [(72, 740, 16, title)]
+    for index, (field, label, entries) in enumerate(fields):
+        bottom = 650 - 50 * index
+        widgets.append(doc.pdf.add(
+            f"<< /Type /Annot /Subtype /Widget /Rect [150 {bottom} 300 {bottom + 24}] /F 4 /P {page} 0 R"
+            f" /MK << /BC [0] /BG [1] >> /FT /Tx /T ({field}) /TU ({label}) {entries} >>"
+        ))
+        lines.append((72, bottom + 8, 10, label))
+    doc.set_page(0, Page(lines=lines, annots=widgets))
+    doc.catalog_extra = (
+        f" /AcroForm << /Fields [{' '.join(f'{number} 0 R' for number in widgets)}] /CO [{widgets[-1]} 0 R]"
+        f" /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv {helv} 0 R >> >> >>"
+    )
+    return doc.build()
+
+
+def script_action(event: str, script: str) -> str:
+    return f"/{event} << /S /JavaScript /JS {pdf_string(script)} >>"
+
+
+NUMBER_KEYSTROKE = script_action("K", 'AFNumber_Keystroke(2, 0, 0, 0, "", false);')
+NUMBER_FORMAT = script_action("F", 'AFNumber_Format(2, 0, 0, 0, "", false);')
+SUM_OF_TWO = script_action("C", 'AFSimple_Calculate("SUM", new Array("first", "second"));')
+
+
+def benign_form_calculation() -> bytes:
+    """The usual calculated form (#238, ADR 0021): numbers that are checked and formatted, and their sum."""
+    number = f"/AA << {NUMBER_KEYSTROKE} {NUMBER_FORMAT} >>"
+    return calculation_form("form-calculation", "Form with a calculated total", [
+        ("first", "First number", number),
+        ("second", "Second number", number),
+        ("total", "Total", f"/Ff 1 /AA << {SUM_OF_TWO} {NUMBER_FORMAT} >>"),
+    ])
+
+
+def benign_form_calculation_total_only() -> bytes:
+    """As above, but only the total has scripts: the fields the user types in have none (#238)."""
+    return calculation_form("form-calculation-total-only", "Form where only the total has a script", [
+        ("first", "First number", ""),
+        ("second", "Second number", ""),
+        ("total", "Total", f"/Ff 1 /AA << {SUM_OF_TWO} {NUMBER_FORMAT} >>"),
+    ])
+
+
 def benign_form_data_export() -> bytes:
     """AcroForm with every field kind, CJK/special names, dotted hierarchy, and excluded fields (B9-05, #905)."""
     doc = Document("form-data-export")
@@ -1866,6 +1917,122 @@ def benign_signed_docmdp() -> bytes:
     return signed_sample("signed-docmdp-p1", CERTIFIED_TEXT, certify=True)
 
 
+def benign_signature_field_unsigned() -> bytes:
+    """One page with one visible empty signature field (#902)."""
+    doc = Document("signature-field-unsigned")
+    doc.reserve_pages(1)
+    field = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (ApplicantSig)"
+        f" /Rect [72 100 320 172] /F 4 /P {doc.page_nums[0]} 0 R >>"
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{field} 0 R] >>"
+    doc.set_page(0, Page(lines=[(72, 720, 18, "Empty signature field sample")], annots=[field]))
+    return doc.build()
+
+
+def benign_signature_fields_two_pages() -> bytes:
+    """Two pages with one visible empty signature field on each page (#902)."""
+    doc = Document("signature-fields-two-pages")
+    doc.reserve_pages(2)
+    f1 = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Page1Sig)"
+        f" /Rect [72 120 300 190] /F 4 /P {doc.page_nums[0]} 0 R >>"
+    )
+    f2 = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Page2Sig)"
+        f" /Rect [72 120 300 190] /F 4 /P {doc.page_nums[1]} 0 R >>"
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{f1} 0 R {f2} 0 R] >>"
+    doc.set_page(0, Page(lines=[(72, 720, 18, "Two-page signature form - Page 1")], annots=[f1]))
+    doc.set_page(1, Page(lines=[(72, 720, 18, "Two-page signature form - Page 2")], annots=[f2]))
+    return doc.build()
+
+
+def benign_signature_field_hidden() -> bytes:
+    """One page with a hidden empty signature field (/F 2, #902)."""
+    doc = Document("signature-field-hidden")
+    doc.reserve_pages(1)
+    field = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (HiddenSig)"
+        f" /Rect [72 100 300 172] /F 2 /P {doc.page_nums[0]} 0 R >>"
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{field} 0 R] >>"
+    doc.set_page(0, Page(lines=[(72, 720, 18, "Hidden signature field sample")], annots=[field]))
+    return doc.build()
+
+
+def benign_signature_field_locked() -> bytes:
+    """One page with an empty signature field carrying /Lock (FieldMDP, #902)."""
+    doc = Document("signature-field-locked")
+    doc.reserve_pages(1)
+    lock = doc.pdf.add("<< /Type /SigFieldLock /Action /All >>")
+    field = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (LockedSig)"
+        f" /Rect [72 100 320 172] /F 4 /Lock {lock} 0 R /P {doc.page_nums[0]} 0 R >>"
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{field} 0 R] >>"
+    doc.set_page(0, Page(lines=[(72, 720, 18, "Locked signature field sample")], annots=[field]))
+    return doc.build()
+
+
+def benign_signature_field_seed_value() -> bytes:
+    """One page with an empty signature field carrying /SV (seed value, #902)."""
+    doc = Document("signature-field-seed-value")
+    doc.reserve_pages(1)
+    sv = doc.pdf.add("<< /Type /SV /Filter /Adobe.PPKLite /Ff 1 >>")
+    field = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (SeedValueSig)"
+        f" /Rect [72 100 320 172] /F 4 /SV {sv} 0 R /P {doc.page_nums[0]} 0 R >>"
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{field} 0 R] >>"
+    doc.set_page(0, Page(lines=[(72, 720, 18, "Seed value signature field sample")], annots=[field]))
+    return doc.build()
+
+
+def benign_signature_fields_one_signed_one_unsigned() -> bytes:
+    """One page with one already-signed field and one empty signature field (#902)."""
+    doc = Document("signature-fields-one-signed-one-unsigned")
+    doc.reserve_pages(1)
+    signed_field = doc.pdf.reserve()
+    signature = doc.pdf.reserve()
+    empty_field = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Countersignature)"
+        f" /Rect [320 100 540 172] /F 4 /P {doc.page_nums[0]} 0 R >>"
+    )
+    doc.pdf.set(
+        signature,
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached"
+        f" /Name {pdf_string(SIGNER_NAME)} /Reason (Test corpus sample; the certificate is not trusted)"
+        " /M (D:20260101000000Z)"
+        f" /ByteRange {BYTE_RANGE_PLACEHOLDER} /Contents <{'0' * SIGNATURE_HEX_DIGITS}> >>",
+    )
+    doc.pdf.set(
+        signed_field,
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /V {signature} 0 R"
+        f" /Rect [72 100 280 172] /F 132 /P {doc.page_nums[0]} 0 R >>",
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{signed_field} 0 R {empty_field} 0 R] /SigFlags 3 >>"
+    doc.set_page(
+        0,
+        Page(
+            lines=[(72, 720, 18, "One signed and one empty signature field")],
+            annots=[signed_field, empty_field],
+        ),
+    )
+    data = bytearray(doc.build())
+
+    start = data.index(b"<" + b"0" * SIGNATURE_HEX_DIGITS + b">")
+    end = start + SIGNATURE_HEX_DIGITS + 2
+    byte_range = f"[0 {start} {end} {len(data) - end}]".ljust(len(BYTE_RANGE_PLACEHOLDER)).encode("ascii")
+    at = data.index(BYTE_RANGE_PLACEHOLDER.encode("ascii"))
+    data[at:at + len(byte_range)] = byte_range
+    cms = cms_detached_signature(bytes(data[:start] + data[end:])).hex().upper()
+    if len(cms) > SIGNATURE_HEX_DIGITS:
+        raise AssertionError("the CMS signature does not fit in /Contents")
+    data[start + 1:end - 1] = cms.ljust(SIGNATURE_HEX_DIGITS, "0").encode("ascii")
+    return bytes(data)
+
+
 # --------------------------------------------------------------------------- malicious
 
 
@@ -1916,6 +2083,16 @@ def malicious_field_aa() -> bytes:
         "field-aa", "Text field with /AA keystroke and format scripts",
         f"/FT /Tx /T (amount) /AA << /K << /S /JavaScript /JS {JS} >> /F << /S /JavaScript /JS {JS} >> >>",
     )
+
+
+def malicious_form_script_runaway() -> bytes:
+    """A calculate script that never ends (#238, ADR 0021): MuPDF's limit on the number of steps does not count what
+    a regular expression does, so only the time limit stops it."""
+    endless = script_action("C", 'while (true) { /(a+)+b/.test("aaaaaaaaaaaaaaaa!"); }')
+    return calculation_form("form-script-runaway", "Form whose calculation never ends", [
+        ("first", "First number", ""),
+        ("total", "Total", f"/Ff 1 /AA << {endless} >>"),
+    ])
 
 
 def malicious_submitform() -> bytes:
@@ -4213,6 +4390,502 @@ def benign_docx_borderless_table() -> bytes:
     return doc.build()
 
 
+def benign_docx_two_column() -> bytes:
+    """One page two-column article with full-width title, abstract, divider rules and conclusion (#878)."""
+    doc = Document("docx-two-column")
+    bold = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    )
+    italic = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>"
+    )
+    ops: list[str] = [
+        _docx_text_op("F2", 18, 156, 740, "Two-Column Layout Evaluation Report"),
+        _docx_text_op(
+            "F3",
+            11,
+            72,
+            712,
+            "Abstract: This synthetic article places a full-width header above two independent text columns.",
+        ),
+        "0.5 w 0.4 0.4 0.4 RG 72 698 m 540 698 l S 0 0 0 RG",
+        _docx_text_op("F2", 13, 72, 672, "1. Left Column Introduction"),
+    ]
+    left_p1 = [
+        "PDF files store glyphs at explicit page",
+        "coordinates without semantic columns.",
+        "When exported linearly, left and right",
+        "columns often interleave line by line",
+        "unless horizontal gaps are segmented.",
+    ]
+    for i, line in enumerate(left_p1):
+        ops.append(_docx_text_op("F1", 10.5, 72, 650 - i * 14, line))
+    ops.append(_docx_text_op("F2", 11, 72, 560, "1.1 Reading Order"))
+    left_p2 = [
+        "Each paragraph inside the left column",
+        "must finish completely before the first",
+        "line of the right column starts in Word.",
+        "Continuous section breaks keep edit flow.",
+    ]
+    for i, line in enumerate(left_p2):
+        ops.append(_docx_text_op("F1", 10.5, 72, 540 - i * 14, line))
+
+    ops.append(_docx_text_op("F2", 13, 324, 672, "2. Right Column Analysis"))
+    right_p1 = [
+        "Word represents multi-column layouts via",
+        "sectPr cols elements so editors can type",
+        "naturally and reflow across the gutter.",
+        "Gutter spacing should mirror the PDF",
+        "column separation of thirty-six points.",
+    ]
+    for i, line in enumerate(right_p1):
+        ops.append(_docx_text_op("F1", 10.5, 324, 650 - i * 14, line))
+    ops.append(_docx_text_op("F2", 11, 324, 560, "2.1 Mixed Width Sections"))
+    right_p2 = [
+        "A concluding full-width paragraph below",
+        "both columns verifies whether mixed",
+        "one-column and two-column bands can",
+        "coexist cleanly on a single page.",
+    ]
+    for i, line in enumerate(right_p2):
+        ops.append(_docx_text_op("F1", 10.5, 324, 540 - i * 14, line))
+
+    ops.extend([
+        "0.5 w 0.4 0.4 0.4 RG 72 468 m 540 468 l S 0 0 0 RG",
+        _docx_text_op(
+            "F1",
+            10.5,
+            72,
+            446,
+            "Conclusion: This closing paragraph spans the full page width beneath the two-column region.",
+        ),
+    ])
+    doc.add_pages([
+        Page(
+            extra_content=("\n".join(ops) + "\n").encode("latin-1"),
+            fonts=f"/F2 {bold} 0 R /F3 {italic} 0 R ",
+        )
+    ])
+    return doc.build()
+
+
+def benign_docx_header_footer() -> bytes:
+    """Three pages with repeating running header, footer, divider rules and 'Page N of 3' (#878)."""
+    doc = Document("docx-header-footer")
+    bold = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    )
+    fonts = f"/F2 {bold} 0 R "
+    bodies = [
+        (
+            "Section 1: Architecture Overview",
+            "This first page introduces the isolated worker model and sets",
+            "the repeating running header and footer across every page.",
+        ),
+        (
+            "Section 2: IPC Serialization",
+            "The second page verifies whether identical top and bottom bands",
+            "are recognized as Word page headers and footers with page numbers.",
+        ),
+        (
+            "Section 3: Verification Summary",
+            "The final page confirms consistent margins and automatic",
+            "page numbering across all three sections of the document.",
+        ),
+    ]
+    pages: list[Page] = []
+    for idx, (heading, line1, line2) in enumerate(bodies):
+        page_num = idx + 1
+        ops = [
+            "0.4 0.4 0.4 rg",
+            _docx_text_op("F1", 9, 72, 758, "Technical Specification Draft"),
+            _docx_text_op("F1", 9, 460, 758, "Doc ID: SPEC-2026"),
+            "0.5 w 0.6 0.6 0.6 RG 72 748 m 540 748 l S 0 0 0 RG 0 0 0 rg",
+            _docx_text_op("F2", 15, 72, 700, heading),
+            _docx_text_op("F1", 11.5, 72, 668, line1),
+            _docx_text_op("F1", 11.5, 72, 650, line2),
+            _docx_text_op("F1", 11.5, 72, 622, f"Unique body paragraph marker for page {page_num}."),
+            "0.5 w 0.6 0.6 0.6 RG 72 56 m 540 56 l S 0 0 0 RG 0.4 0.4 0.4 rg",
+            _docx_text_op("F1", 9, 72, 42, "Privacy-first PDF Reader"),
+            _docx_text_op("F1", 9, 488, 42, f"Page {page_num} of 3"),
+            "0 0 0 rg",
+        ]
+        pages.append(Page(extra_content=("\n".join(ops) + "\n").encode("latin-1"), fonts=fonts))
+    doc.add_pages(pages)
+    return doc.build()
+
+
+def benign_docx_header_footer_zh() -> bytes:
+    """Five pages with Chinese repeating header and '第 N 頁，共 5 頁' footer for full/partial tests (#878)."""
+    doc = Document("docx-header-footer-zh")
+    header_text = "隱私優先技術規格草案"
+    page_texts = [
+        (f"第 {n} 章節正文內容說明", f"第 {n} 頁，共 5 頁")
+        for n in range(1, 6)
+    ]
+    all_text = header_text + "".join(b + f for b, f in page_texts)
+    codes = sorted({ord(ch) for ch in all_text})
+    bfchars = "\n".join(f"<{c:04X}> <{c:04X}>" for c in codes)
+    to_unicode = (
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
+        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+        f"{len(codes)} beginbfchar\n{bfchars}\nendbfchar\n"
+        "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+    ).encode("latin-1")
+    cmap = doc.pdf.add_stream("", to_unicode)
+    descriptor = doc.pdf.add(
+        "<< /Type /FontDescriptor /FontName /MingLiU /Flags 6 /FontBBox [0 -200 1000 900]"
+        " /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >>"
+    )
+    cid_font = doc.pdf.add(
+        "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /MingLiU"
+        " /CIDSystemInfo << /Registry (Adobe) /Ordering (CNS1) /Supplement 0 >>"
+        f" /FontDescriptor {descriptor} 0 R >>"
+    )
+    cjk_font = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type0 /BaseFont /MingLiU /Encoding /UniCNS-UCS2-H"
+        f" /DescendantFonts [{cid_font} 0 R] /ToUnicode {cmap} 0 R >>"
+    )
+    fonts = f"/F2 {cjk_font} 0 R "
+    hdr_hex = header_text.encode("utf-16-be").hex().upper()
+    pages: list[Page] = []
+    for body_text, footer_text in page_texts:
+        body_hex = body_text.encode("utf-16-be").hex().upper()
+        ftr_hex = footer_text.encode("utf-16-be").hex().upper()
+        ops = (
+            f"BT /F2 9 Tf 72 758 Td <{hdr_hex}> Tj ET\n"
+            f"BT /F2 12 Tf 72 680 Td <{body_hex}> Tj ET\n"
+            f"BT /F2 9 Tf 260 42 Td <{ftr_hex}> Tj ET\n"
+        )
+        pages.append(Page(extra_content=ops.encode("latin-1"), fonts=fonts))
+    doc.add_pages(pages)
+    return doc.build()
+
+
+def benign_docx_mixed_orientation() -> bytes:
+    """Four pages mixing A4 portrait, Letter portrait (with headers/footers), A3 landscape and rotated landscape (without) (#878)."""
+    doc = Document("docx-mixed-orientation")
+    bold = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    )
+    fonts = f"/F2 {bold} 0 R "
+
+    p1 = "\n".join([
+        _docx_text_op("F1", 9, 72, 808, "Quarterly Architecture Review"),
+        _docx_text_op("F2", 15, 72, 740, "Page 1: A4 Portrait"),
+        _docx_text_op("F1", 11, 72, 710, "A4 portrait body text with running header and dashed page number."),
+        _docx_text_op("F1", 9, 286, 42, "- 1 -"),
+    ]) + "\n"
+    p2 = "\n".join([
+        _docx_text_op("F1", 9, 72, 758, "Quarterly Architecture Review"),
+        _docx_text_op("F2", 15, 72, 690, "Page 2: US Letter Portrait"),
+        _docx_text_op("F1", 11, 72, 660, "US Letter portrait body text continuing the running header."),
+        _docx_text_op("F1", 9, 294, 42, "- 2 -"),
+    ]) + "\n"
+    p3 = "\n".join([
+        _docx_text_op("F2", 16, 72, 760, "Page 3: A3 Landscape Diagram"),
+        _docx_text_op("F1", 11, 72, 728, "This wide landscape section has no header or footer and must not inherit from page 2."),
+    ]) + "\n"
+    p4 = "\n".join([
+        _docx_text_op("F2", 15, 72, 700, "Page 4: Rotated Landscape Appendix"),
+        _docx_text_op("F1", 11, 72, 668, "Rotated 90 degrees so the exported Word section is landscape without headers."),
+    ]) + "\n"
+
+    doc.add_pages([
+        Page(size=A4, extra_content=p1.encode("latin-1"), fonts=fonts),
+        Page(size=LETTER, extra_content=p2.encode("latin-1"), fonts=fonts),
+        Page(size=A3_LANDSCAPE, extra_content=p3.encode("latin-1"), fonts=fonts),
+        Page(size=LETTER, extra_content=p4.encode("latin-1"), fonts=fonts, extra=" /Rotate 90"),
+    ])
+    return doc.build()
+
+
+def benign_docx_varying_header_numbers() -> bytes:
+    """Anti-example: three pages whose top/bottom lines carry per-page invoice numbers, dates and chapters (#878)."""
+    doc = Document("docx-varying-header-numbers")
+    bold = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    )
+    fonts = f"/F2 {bold} 0 R "
+    entries = [
+        ("Invoice 1001", "Date: 2026-12-01", "Billing details for account Alpha.", "Chapter 1"),
+        ("Invoice 1002", "Date: 2026-12-02", "Billing details for account Beta.", "Chapter 2"),
+        ("Invoice 1003", "Date: 2026-12-03", "Billing details for account Gamma.", "Chapter 3"),
+    ]
+    pages: list[Page] = []
+    for inv, date_s, body_s, chap_s in entries:
+        ops = "\n".join([
+            _docx_text_op("F1", 9, 72, 758, inv),
+            _docx_text_op("F1", 9, 440, 758, date_s),
+            _docx_text_op("F2", 14, 72, 690, body_s),
+            _docx_text_op("F1", 9, 72, 42, chap_s),
+        ]) + "\n"
+        pages.append(Page(extra_content=ops.encode("latin-1"), fonts=fonts))
+    doc.add_pages(pages)
+    return doc.build()
+
+
+def benign_docx_distinct_headers() -> bytes:
+    """Anti-example: three pages with completely different top and bottom text on every page (#878)."""
+    doc = Document("docx-distinct-headers")
+    bold = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    )
+    fonts = f"/F2 {bold} 0 R "
+    entries = [
+        ("Department A - Operations", "Operations summary on page one.", "Confidential Draft A"),
+        ("Department B - Engineering", "Engineering summary on page two.", "Internal Review B"),
+        ("Department C - Compliance", "Compliance summary on page three.", "Archive Copy C"),
+    ]
+    pages: list[Page] = []
+    for hdr, body_s, ftr in entries:
+        ops = "\n".join([
+            _docx_text_op("F1", 9, 72, 758, hdr),
+            _docx_text_op("F2", 14, 72, 690, body_s),
+            _docx_text_op("F1", 9, 72, 42, ftr),
+        ]) + "\n"
+        pages.append(Page(extra_content=ops.encode("latin-1"), fonts=fonts))
+    doc.add_pages(pages)
+    return doc.build()
+
+
+def benign_docx_list() -> bytes:
+    """One page with a bulleted list whose items wrap, and a numbered list (#879)."""
+    doc = Document("docx-list")
+    bold = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    )
+    italic = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>"
+    )
+    ops: list[str] = [
+        _docx_text_op("F2", 16, 72, 740, "Release Readiness Checklist"),
+        _docx_text_op("F1", 11, 72, 712, "Verify the following items before publishing:"),
+    ]
+    # The bullet (0x95 in WinAnsiEncoding) hangs at x=88, the text starts at x=104.
+    bullets = [
+        (682, "Confirm pdf_worker runs inside AppContainer with zero network access",
+         "and no arbitrary filesystem paths."),
+        (644, "Ensure DOCX packages strip names, creation timestamps, and generator",
+         "metadata to uphold privacy guarantees."),
+        (606, "Validate multi-column and table formatting in Microsoft Word.", ""),
+    ]
+    for y, line1, line2 in bullets:
+        ops.append(_docx_text_op("F1", 11, 88, y, "\x95"))
+        ops.append(_docx_text_op("F1", 11, 104, y, line1))
+        if line2:
+            ops.append(_docx_text_op("F1", 11, 104, y - 15, line2))
+    ops.append(_docx_text_op("F2", 12, 72, 566, "Numbered Steps"))
+    steps = [
+        "Open the target PDF document in the viewer.",
+        "Select pages and choose Word Document (.docx) export.",
+        "Inspect the resulting file in Microsoft Word.",
+    ]
+    for i, text in enumerate(steps):
+        ops.append(_docx_text_op("F1", 11, 88, 542 - i * 20, f"{i + 1}."))
+        ops.append(_docx_text_op("F1", 11, 108, 542 - i * 20, text))
+    ops += [
+        _docx_text_op("F3", 10.5, 250, 456, "Centered Caption Line"),
+        _docx_text_op("F1", 10.5, 452, 430, "Dated: 2026-12-25"),
+    ]
+    doc.add_pages([Page(
+        extra_content=("\n".join(ops) + "\n").encode("latin-1"),
+        fonts=f"/F2 {bold} 0 R /F3 {italic} 0 R ",
+    )])
+    return doc.build()
+
+
+def benign_docx_not_a_list() -> bytes:
+    """Anti-example: lines that open like an item of a list and are none (#879)."""
+    doc = Document("docx-not-a-list")
+    lines = [
+        # Years.
+        (720, "2026. The year the first release was made."),
+        (700, "2027. The year the second one is planned for."),
+        # Decimal numbers.
+        (660, "3.5 times the usual load was measured in the second run."),
+        (640, "4.5 times the usual load was measured in the third run."),
+        # Running text that happens to wrap before a number.
+        (600, "The committee kept the wording of the first paragraph and struck out section"),
+        (586, "1. The rest of the text stays as it was, and so does this sentence."),
+        # One dash.
+        (546, "- a dash that opens a single line"),
+        # Numbers that do not go on from one another.
+        (506, "1. The first point on the agenda"),
+        (486, "3. The third point on the agenda"),
+        (466, "7. The seventh point on the agenda"),
+    ]
+    ops = "\n".join(_docx_text_op("F1", 11, 72, y, text) for y, text in lines) + "\n"
+    doc.add_pages([Page(extra_content=ops.encode("latin-1"))])
+    return doc.build()
+
+
+def benign_docx_picture_beside_text() -> bytes:
+    """One page with a picture on the left, a paragraph beside it and one below both (#879)."""
+    doc = Document("docx-picture-beside-text")
+    bold = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    )
+
+    def pixel(x: int, y: int) -> tuple[int, int, int]:
+        return (52, 101, 164) if (x // 16 + y // 16) % 2 == 0 else (237, 212, 0)
+
+    image = doc.pdf.add_stream(
+        "/Type /XObject /Subtype /Image /Width 64 /Height 64"
+        " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode",
+        dc_only_jpeg(64, 64, pixel),
+    )
+    beside = [
+        "This paragraph sits directly to the right of",
+        "the 144x144 pt figure. Keeping the image next",
+        "to its companion text requires either a",
+        "floating anchor (wp:anchor with square wrap)",
+        "or a two-column layout band / borderless",
+        "table row instead of sequential inline blocks.",
+    ]
+    ops: list[str] = [
+        _docx_text_op("F2", 16, 72, 740, "Figure Beside Paragraph Layout"),
+        "q 144 0 0 144 72 560 cm /Im1 Do Q",
+    ]
+    ops += [_docx_text_op("F1", 11, 236, 690 - i * 18, line) for i, line in enumerate(beside)]
+    ops.append(_docx_text_op(
+        "F1", 11, 72, 516,
+        "Below the figure-and-text row, body content resumes across the full width of the page.",
+    ))
+    doc.add_pages([Page(
+        extra_content=("\n".join(ops) + "\n").encode("latin-1"),
+        fonts=f"/F2 {bold} 0 R ",
+        resources=f"/XObject << /Im1 {image} 0 R >> ",
+    )])
+    return doc.build()
+
+
+def _chinese_fonts(doc: Document, text: str) -> tuple[int, int]:
+    """MingLiU, not embedded, for the letters of `text`: written horizontally and vertically."""
+    codes = sorted({ord(ch) for ch in text})
+    bfchars = "\n".join(f"<{c:04X}> <{c:04X}>" for c in codes)
+    to_unicode = (
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
+        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+        f"{len(codes)} beginbfchar\n{bfchars}\nendbfchar\n"
+        "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+    ).encode("latin-1")
+    cmap = doc.pdf.add_stream("", to_unicode)
+    descriptor = doc.pdf.add(
+        "<< /Type /FontDescriptor /FontName /MingLiU /Flags 6 /FontBBox [0 -200 1000 900]"
+        " /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >>"
+    )
+    cid_font = doc.pdf.add(
+        "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /MingLiU"
+        " /CIDSystemInfo << /Registry (Adobe) /Ordering (CNS1) /Supplement 0 >>"
+        f" /FontDescriptor {descriptor} 0 R /DW2 [880 -1000] >>"
+    )
+    horizontal, vertical = (
+        doc.pdf.add(
+            f"<< /Type /Font /Subtype /Type0 /BaseFont /MingLiU /Encoding /UniCNS-UCS2-{way}"
+            f" /DescendantFonts [{cid_font} 0 R] /ToUnicode {cmap} 0 R >>"
+        )
+        for way in "HV"
+    )
+    return horizontal, vertical
+
+
+def _chinese_text_op(font: str, size: int, x: int, y: int, text: str) -> str:
+    return f"BT /{font} {size} Tf {x} {y} Td <{text.encode('utf-16-be').hex().upper()}> Tj ET"
+
+
+def benign_docx_vertical_zh() -> bytes:
+    """One page with a horizontal Chinese title and two columns of vertical writing (#879)."""
+    doc = Document("docx-vertical-zh")
+    title = "中文直書一頁"
+    columns = [(480, "直書中文排版測試"), (430, "從右到左直行閱讀")]
+    horizontal, vertical = _chinese_fonts(doc, title + "".join(text for _, text in columns))
+    ops = [_chinese_text_op("F2", 18, 72, 730, title)]
+    ops += [_chinese_text_op("F3", 18, x, 680, text) for x, text in columns]
+    doc.add_pages([Page(
+        extra_content=("\n".join(ops) + "\n").encode("latin-1"),
+        fonts=f"/F2 {horizontal} 0 R /F3 {vertical} 0 R ",
+    )])
+    return doc.build()
+
+
+def benign_docx_vertical_pages_zh() -> bytes:
+    """Four pages of vertical writing: a letter over two pages, two rows, beside a picture (#949)."""
+    doc = Document("docx-vertical-pages-zh")
+    # Written for this sample.
+    sentence = (
+        "直書的文件由上往下寫，寫滿一行以後，從左邊的下一行繼續。"
+        "匯出成可以編輯的檔案時，每一行的位置、行距與段落開頭的空格都要和原來的頁面一樣，"
+        "加進新的字以後，後面的字會自己往左邊移。"
+    )
+    opening, signature, date = "各位讀者：", "測試語料庫　敬上", "二〇二六年十二月"
+    rows_title, picture_title = "上下兩排的直書", "圖片旁邊的直書"
+    numbers = [f"第 {number} 頁" for number in range(1, 5)]
+    fonts = _chinese_fonts(
+        doc, "".join([sentence, opening, signature, date, rows_title, picture_title, *numbers])
+    )
+
+    def paragraph(size: int, pitch: int, x: int, y: int, per_line: int, text: str,
+                  indent: int = 2) -> tuple[list[str], int]:
+        """Lines of `per_line` letters from `x` to the left, and where the next line would be."""
+        ops = []
+        while text:
+            count = per_line - indent
+            ops.append(_chinese_text_op("F3", size, x, y - indent * size, text[:count]))
+            text, x, indent = text[count:], x - pitch, 0
+        return ops, x
+
+    pages = []
+    first, x = paragraph(14, 26, 520, 710, 42, opening, 0)
+    for times in (3, 2, 1):
+        ops, x = paragraph(14, 26, x, 710, 42, sentence * times)
+        first += ops
+    pages.append(first)
+
+    second, x = paragraph(14, 26, 520, 710, 42, sentence * 2)
+    second += paragraph(14, 26, x - 26, 710, 42, signature, 24)[0]
+    second += paragraph(14, 26, x - 52, 710, 42, date, 24)[0]
+    pages.append(second)
+
+    rows = [_chinese_text_op("F2", 18, 72, 730, rows_title)]
+    for y in (690, 390):
+        rows += paragraph(12, 20, 530, y, 22, sentence * 2)[0]
+    pages.append(rows)
+
+    beside = [
+        _chinese_text_op("F2", 18, 72, 730, picture_title),
+        "q 180 0 0 140 72 430 cm /Im1 Do Q",
+    ]
+    beside += paragraph(12, 20, 530, 690, 38, sentence * 3)[0]
+    pages.append(beside)
+
+    image = doc.pdf.add_stream(
+        "/Type /XObject /Subtype /Image /Width 18 /Height 14 "
+        "/ColorSpace /DeviceRGB /BitsPerComponent 8 ",
+        bytes(
+            channel
+            for row in range(14)
+            for column in range(18)
+            for channel in ((60, 110, 180) if (row // 2 + column // 2) % 2 else (225, 235, 245))
+        ),
+    )
+    doc.add_pages([
+        Page(
+            extra_content=(
+                "\n".join([*ops, _chinese_text_op("F2", 10, 290, 30, number)]) + "\n"
+            ).encode("latin-1"),
+            fonts=f"/F2 {fonts[0]} 0 R /F3 {fonts[1]} 0 R ",
+            resources=f"/XObject << /Im1 {image} 0 R >> ",
+        )
+        for ops, number in zip(pages, numbers)
+    ])
+    return doc.build()
+
+
 @dataclass
 class Sample:
     path: str
@@ -4330,6 +5003,17 @@ SAMPLES = [
            "and a required one, a check box, a radio group of three, a combo box and a list box; no script.",
            "Opens; 1 page; the fields can be filled in, saved, and flattened (B2-09).", 1,
            text=["Form with every kind of field"]),
+    Sample("benign/form-calculation.pdf", benign_form_calculation,
+           "One page with two number fields (AFNumber_Keystroke, AFNumber_Format) and a read-only total "
+           "(AFSimple_Calculate SUM, AFNumber_Format) in the calculation order (#238, ADR 0021).",
+           "No script runs on opening; findings reported; once the user enables them, 12.5 and 30 make 42.50.", 1,
+           ["javaScript", "additionalActions"],
+           text=["Form with a calculated total"]),
+    Sample("benign/form-calculation-total-only.pdf", benign_form_calculation_total_only,
+           "As form-calculation.pdf, but only the total has scripts: the two number fields have none (#238).",
+           "No script runs on opening; findings reported; once enabled, filling in either number changes the total.", 1,
+           ["javaScript", "additionalActions"],
+           text=["Form where only the total has a script"]),
     Sample("benign/form-data-export.pdf", benign_form_data_export,
            "One page with text, multi-line, check boxes (including special-character state name), radio group, "
            "combo box, list box, CJK and special-character dotted hierarchical names, plus excluded password, "
@@ -4369,6 +5053,31 @@ SAMPLES = [
            "Certification signature with DocMDP P=1 (no changes allowed), same test certificate.",
            "Opens; the app must never write to it: a document identifier would break the certification "
            "(ADR 0010).", 1, text=[CERTIFIED_TEXT]),
+    Sample("benign/signature-field-unsigned.pdf", benign_signature_field_unsigned,
+           "One page with one visible empty signature field 'ApplicantSig' (#902).",
+           "Opens; signing lists 'ApplicantSig' on page 1 as usable and signs into it without adding Signature1.",
+           1, text=["Empty signature field sample"]),
+    Sample("benign/signature-fields-two-pages.pdf", benign_signature_fields_two_pages,
+           "Two pages with one visible empty signature field on each page ('Page1Sig', 'Page2Sig', #902).",
+           "Opens; signing lists both fields ordered by page and defaults to 'Page1Sig'.",
+           2, text=["Two-page signature form - Page 1", "Two-page signature form - Page 2"]),
+    Sample("benign/signature-field-hidden.pdf", benign_signature_field_hidden,
+           "One page with a hidden empty signature field 'HiddenSig' (/F 2, #902).",
+           "Opens; signing lists 'HiddenSig' as invisible and signs it without an appearance stream.",
+           1, text=["Hidden signature field sample"]),
+    Sample("benign/signature-field-locked.pdf", benign_signature_field_locked,
+           "One page with an empty signature field 'LockedSig' carrying /Lock (FieldMDP, #902).",
+           "Opens; signing lists 'LockedSig' as disabled with FieldLock and refuses to sign into it.",
+           1, text=["Locked signature field sample"]),
+    Sample("benign/signature-field-seed-value.pdf", benign_signature_field_seed_value,
+           "One page with an empty signature field 'SeedValueSig' carrying /SV (seed value, #902).",
+           "Opens; signing lists 'SeedValueSig' as disabled with SeedValue and refuses to sign into it.",
+           1, text=["Seed value signature field sample"]),
+    Sample("benign/signature-fields-one-signed-one-unsigned.pdf", benign_signature_fields_one_signed_one_unsigned,
+           "One page with one already-signed field ('Signature1', test certificate) and one empty field "
+           "('Countersignature', #902).",
+           "Opens; 'Signature1' verifies as valid (untrusted) and signing lists only 'Countersignature'.",
+           1, text=["One signed and one empty signature field"]),
     Sample("benign/redaction-sample.pdf", benign_redaction_sample,
            f"A page with '{REDACTION_SECRET}' in visible text, a sticky note, a text field, a link, a bookmark and the "
            "document title; an image and a vector rectangle reach into the area (ADR 0016, B2-22).",
@@ -4508,6 +5217,50 @@ SAMPLES = [
            "One page with a 5x4 column-aligned server inventory table without drawn border lines (ADR 0041, #877).",
            "Word export with keepLayout=true emits a native borderless w:tbl; keepLayout=false emits plain paragraphs with no w:tbl.",
            1, text=["Server Inventory (No Borders)", "worker-01", "End of borderless table sample."]),
+    Sample("benign/docx-two-column.pdf", benign_docx_two_column,
+           "One page two-column article with full-width title, abstract, divider rules and conclusion (ADR 0041, #878).",
+           "Word export with keepLayout=true emits continuous sections and w:cols w:num=2 with left column before right; keepLayout=false emits plain paragraphs.",
+           1, text=["Two-Column Layout Evaluation Report", "1. Left Column Introduction", "2. Right Column Analysis", "Conclusion:"]),
+    Sample("benign/docx-header-footer.pdf", benign_docx_header_footer,
+           "Three pages with repeating header, footer, divider rules and 'Page N of 3' page numbers (ADR 0041, #878).",
+           "Word export with keepLayout=true promotes repeating header/footer to header1.xml/footer1.xml with PAGE/NUMPAGES fields and strips them from body.",
+           3, text=["Technical Specification Draft", "Section 1: Architecture Overview", "Page 3 of 3"]),
+    Sample("benign/docx-header-footer-zh.pdf", benign_docx_header_footer_zh,
+           "Five pages with Chinese repeating header and '第 N 頁，共 5 頁' footer for full, partial and reversed export tests (ADR 0041, #878).",
+           "Word export with keepLayout=true promotes Chinese header/footer with PAGE/NUMPAGES on full export, uses w:pgNumType w:start with literal total on contiguous partial export, and keeps reversed export literal.",
+           5, text=["隱私優先技術規格草案", "第 1 章節正文內容說明", "第 5 頁，共 5 頁"]),
+    Sample("benign/docx-mixed-orientation.pdf", benign_docx_mixed_orientation,
+           "Four pages mixing A4 portrait and Letter portrait (with running header and '- N -' footer), A3 landscape and rotated Letter landscape (without headers/footers) (ADR 0041, #878).",
+           "Word export with keepLayout=true emits per-page paper sizes and landscape orientation, promotes header/footer on pages 1-2, and unlinks headers/footers on pages 3-4 with blank parts.",
+           4, text=["Quarterly Architecture Review", "Page 1: A4 Portrait", "Page 3: A3 Landscape Diagram", "Page 4: Rotated Landscape Appendix"]),
+    Sample("benign/docx-varying-header-numbers.pdf", benign_docx_varying_header_numbers,
+           "Anti-example: three pages whose top/bottom zones carry per-page invoice numbers (1001..1003), dates and chapter numbers (ADR 0041, #878).",
+           "Word export with keepLayout=true must never merge varying non-page numbers into headers/footers; every distinct number stays in body.",
+           3, text=["Invoice 1001", "Invoice 1002", "Invoice 1003", "Chapter 3"]),
+    Sample("benign/docx-distinct-headers.pdf", benign_docx_distinct_headers,
+           "Anti-example: three pages with completely distinct top and bottom lines on every page (ADR 0041, #878).",
+           "Word export with keepLayout=true must not promote non-repeating headers or footers; all lines stay in body.",
+           3, text=["Department A - Operations", "Department B - Engineering", "Department C - Compliance"]),
+    Sample("benign/docx-list.pdf", benign_docx_list,
+           "One page with a bulleted list of three items (two of them wrap) and a numbered list of three steps (ADR 0041, #879).",
+           "Word export with keepLayout=true emits native lists (w:numPr and word/numbering.xml) and no longer writes the bullets and numbers as text; keepLayout=false keeps them as text.",
+           1, text=["Release Readiness Checklist", "Confirm pdf_worker runs", "Open the target PDF document", "Dated: 2026-12-25"]),
+    Sample("benign/docx-not-a-list.pdf", benign_docx_not_a_list,
+           "Anti-example: lines that start with a year, a decimal number, a number in running text, one dash, or numbers that do not go on from one another (ADR 0041, #879).",
+           "Word export with keepLayout=true must not make a list of any of them; every number and dash stays text.",
+           1, text=["2026. The year", "3.5 times", "1. The rest of the text", "7. The seventh point"]),
+    Sample("benign/docx-picture-beside-text.pdf", benign_docx_picture_beside_text,
+           "One page with a picture on the left, a paragraph on its right and a full-width paragraph below both (ADR 0041, #879).",
+           "Word export with keepLayout=true floats the picture (wp:anchor with wp:wrapSquare) beside its paragraph and starts the next paragraph below it; keepLayout=false puts it in a paragraph of its own.",
+           1, text=["Figure Beside Paragraph Layout", "floating anchor", "Below the figure-and-text row"]),
+    Sample("benign/docx-vertical-zh.pdf", benign_docx_vertical_zh,
+           "One page with a horizontal Chinese title and two columns of vertical Chinese writing, right to left (ADR 0041, #879).",
+           "Word export with keepLayout=true writes three whole paragraphs: the title, then the right column and the left one in a cell of vertical text.",
+           1, text=["中文直書一頁"]),
+    Sample("benign/docx-vertical-pages-zh.pdf", benign_docx_vertical_pages_zh,
+           "Four pages of vertical Chinese writing with page numbers: a letter over two pages with first-line indents and a signature at the foot, two rows of lines above one another, and lines beside a picture (#949).",
+           "Word export with keepLayout=true writes the first two pages as sections of vertical writing (w:textDirection in w:sectPr) and the rows on the others as cells of vertical text; keepLayout=false writes horizontal paragraphs.",
+           4, text=["上下兩排的直書", "圖片旁邊的直書"]),
     # malicious
     Sample("malicious/js-document-level.pdf", malicious_js_document, "Document-level JavaScript in the names tree.",
            "No script runs; finding reported.", 1, ["javaScript"]),
@@ -4518,8 +5271,14 @@ SAMPLES = [
     Sample("malicious/page-aa.pdf", malicious_page_aa, "Page open/close additional actions with JavaScript.",
            "No script runs when the page is shown or hidden; findings reported.", 1,
            ["javaScript", "additionalActions"]),
+    Sample("malicious/form-script-runaway.pdf", malicious_form_script_runaway,
+           "Form whose calculate script never ends (#238, ADR 0021).",
+           "No script runs on opening; findings reported; enabling scripts is stopped after 2 seconds, the document "
+           "opens again with the edits it had, and scripts stay off.", 1,
+           ["javaScript", "additionalActions"]),
     Sample("malicious/field-aa.pdf", malicious_field_aa, "Form field keystroke/format scripts.",
-           "No script runs; findings reported.", 1, ["javaScript", "additionalActions"]),
+           "No script runs on opening; once the user enables them they run on input only, and app.alert does nothing; "
+           "findings reported.", 1, ["javaScript", "additionalActions"]),
     Sample("malicious/submitform.pdf", malicious_submitform, "Button submitting the form to a remote URL.",
            "Nothing is sent; finding reported.", 1, ["submitForm"]),
     Sample("malicious/importdata.pdf", malicious_importdata, "Button importing form data from a file.",
@@ -5001,6 +5760,126 @@ CERTIFICATE_SAMPLES = [
 ]
 
 
+# --------------------------------------------------------------------------- form data
+
+
+def fdf_file(fields: str, *, extra: str = "", more: str = "", trailer: str = "") -> bytes:
+    """An FDF file as Acrobat lays one out: a comment of high bytes, one object, a trailer."""
+    return (
+        b"%FDF-1.2\n%\xe2\xe3\xcf\xd3\n"
+        + f"1 0 obj\n<< /FDF << /F (form-data-export.pdf) {extra}/Fields [ {fields} ] >> >>\nendobj\n"
+          f"{more}trailer\n<< /Root 1 0 R {trailer}>>\n%%EOF\n".encode("latin-1")
+    )
+
+
+def xfdf_file(fields: str, *, head: str = "", rest: str = "") -> bytes:
+    return (
+        f'<?xml version="1.0" encoding="UTF-8"?>\n{head}'
+        '<xfdf xmlns="http://ns.adobe.com/xfdf/" xml:space="preserve">\n'
+        f'<f href="form-data-export.pdf"/>\n<fields>\n{fields}\n</fields>\n{rest}</xfdf>\n'
+    ).encode("utf-8")
+
+
+def xml_data_file(fields: str, *, head: str = "") -> bytes:
+    return (
+        f'<?xml version="1.0" encoding="UTF-8"?>\n{head}'
+        f'<fields xmlns:xfdf="http://ns.adobe.com/xfdf-transition/">{fields}</fields>\n'
+    ).encode("utf-8")
+
+
+FDF_NAME = "<< /T (name) /V (New name) >>"
+XFDF_NAME = '<field name="name"><value>New name</value></field>'
+FORM_DATA_PERSON = "申請人"
+
+FORM_DATA_PDF_DOC = (
+    "<< /T (name) /V (caf\\351 \\200 \\(one\\) (two)) >> "
+    f"<< /T {utf16_hex(FORM_DATA_PERSON)} /Kids [ 2 0 R << /T (1st addr/zip) /V {utf16_hex('100')} >> ] >> "
+    "<< /T (agree) /V /Off >> << /T (size) /V /Large >> << /T (country) /V (JP) >>"
+)
+
+DOCTYPE = "<!DOCTYPE xfdf>\n"
+EXTERNAL_ENTITY = (
+    '<!DOCTYPE fields [ <!ENTITY remote SYSTEM "https://beacon.example.invalid/x"> ]>\n'
+)
+
+# Form data to fill in `benign/form-data-export.pdf` with (#905, ADR 0042), not PDFs: listed under
+# "formData" in the manifest. `refused` is the reason the import gives (`FormDataRefusalReason`),
+# or None for a file it takes.
+FORM_DATA_SAMPLES = [
+    ("form-data/fields.fdf", None,
+     lambda: fdf_file(FORM_DATA_PDF_DOC,
+                      more=f"2 0 obj\n<< /T {utf16_hex('姓名')} /V {utf16_hex('陳小華')} >>\nendobj\n"),
+     "FDF with escaped PDFDocEncoding, UTF-16 hexadecimal strings, a field that is an object of its own, "
+     "and states written as names."),
+    ("form-data/active-content.fdf", None,
+     lambda: fdf_file(
+         FDF_NAME[:-3] + " /A << /S /Launch /F (does-not-exist.example.exe) >>"
+         " /AA << /K << /S /JavaScript /JS (app.alert\\(1\\)) >> >> >>",
+         extra="/JavaScript << /Doc [ (x) (app.alert\\(1\\)) ] >> /EmbeddedFDFs [ (x.fdf) ] /Pages [ ] "),
+     "FDF that also declares scripts, a launch action, embedded files and pages: none is read, all "
+     "five are counted."),
+    ("form-data/annotations.xfdf", None,
+     lambda: xfdf_file(
+         XFDF_NAME, rest='<ids original="00" modified="01"/>\n<annots><text page="0" rect="0,0,9,9">'
+                         "<contents>Not imported</contents></text></annots>\n"),
+     "XFDF with annotations and identifiers besides its field: only the field is read."),
+    ("form-data/original-names.xml", None,
+     lambda: xml_data_file(
+         f"\n<name>New name</name>\n<{FORM_DATA_PERSON}>\n<姓名>陳小華</姓名>\n"
+         '<_1st_addr xfdf:original="1st addr/zip">100</_1st_addr>\n'
+         f"</{FORM_DATA_PERSON}>\n"),
+     "XML as Acrobat's Export Data writes it, with a field name kept in an attribute."),
+    ("form-data/unix-lines.csv", None,
+     lambda: "name,country,\"notes\"\nNew name,JP,\"one\ntwo, \"\"three\"\"\"\n".encode("utf-8"),
+     "CSV without a byte order mark, with line feeds only and a quoted cell of two lines."),
+    ("form-data/doctype.xfdf", "docTypeForbidden",
+     lambda: xfdf_file(XFDF_NAME, head=DOCTYPE), "XFDF with a document type declaration."),
+    ("form-data/external-entity.xml", "docTypeForbidden",
+     lambda: xml_data_file("<name>&remote;</name>", head=EXTERNAL_ENTITY),
+     "XML whose value is an external entity on a `.invalid` host."),
+    ("form-data/unknown-entity.xfdf", "entityForbidden",
+     lambda: xfdf_file('<field name="name"><value>&remote;</value></field>'),
+     "XFDF whose value names an entity that is not one of the five of XML."),
+    ("form-data/utf-16.xfdf", "unsupportedEncoding",
+     lambda: b"\xff\xfe" + xfdf_file(XFDF_NAME).decode("utf-8").encode("utf-16-le"),
+     "XFDF in UTF-16."),
+    ("form-data/big5.csv", "unsupportedEncoding",
+     lambda: "name\r\n陳小華\r\n".encode("big5"), "CSV in Big5."),
+    ("form-data/deep.xfdf", "depthExceeded",
+     lambda: xfdf_file('<field name="a">' * 31 + "</field>" * 31),
+     "XFDF with 33 elements inside one another."),
+    ("form-data/deep.fdf", "depthExceeded",
+     lambda: fdf_file("[" * 30 + "]" * 30), "FDF with 33 dictionaries and arrays inside one another."),
+    ("form-data/unclosed.xfdf", "malformed",
+     lambda: xfdf_file('<field name="name"><value>New name</field>'), "XFDF that is not well-formed."),
+    ("form-data/not-form-data.xml", "notFormData",
+     lambda: b"<html><name>New name</name></html>\n", "XML that is something else."),
+    ("form-data/not-fdf.fdf", "notFormData",
+     lambda: fdf_file(FDF_NAME).replace(b"%FDF-1.2", b"%PDF-1.2"), "A PDF header in an FDF file."),
+    ("form-data/stream.fdf", "streamForbidden",
+     lambda: fdf_file(FDF_NAME, more="2 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\nendobj\n"),
+     "FDF with a stream no field uses."),
+    ("form-data/encrypted.fdf", "encrypted",
+     lambda: fdf_file(FDF_NAME, trailer="/Encrypt << /Filter /Standard >> "), "FDF that says it is encrypted."),
+    ("form-data/kids-cycle.fdf", "brokenReference",
+     lambda: fdf_file("2 0 R", more="2 0 obj\n<< /T (a) /Kids [ 2 0 R ] >>\nendobj\n"),
+     "FDF whose field is inside itself."),
+    ("form-data/reference-cycle.fdf", "brokenReference",
+     lambda: fdf_file("<< /T (name) /V 2 0 R >>", more="2 0 obj\n3 0 R\nendobj\n3 0 obj\n2 0 R\nendobj\n"),
+     "FDF whose value is a reference to a reference to itself."),
+    ("form-data/missing-object.fdf", "brokenReference",
+     lambda: fdf_file("<< /T (name) /V 9 0 R >>"), "FDF whose value is an object the file does not have."),
+    ("form-data/two-rows.csv", "notOneRow",
+     lambda: b"name,country\r\nA,JP\r\nB,TW\r\n", "CSV with two rows of values."),
+    ("form-data/uneven.csv", "unevenRows",
+     lambda: b"name,country\r\nA\r\n", "CSV with fewer values than names."),
+    ("form-data/twice.csv", "duplicateField",
+     lambda: b"name,name\r\nA,B\r\n", "CSV that names a field twice."),
+    ("form-data/stray-quote.csv", "malformed",
+     lambda: b'name\r\nA "quoted" word\r\n', "CSV with quotes inside a cell that has none around it."),
+]
+
+
 # Files to make a PDF of, not PDFs: listed under "sources" in the manifest.
 SOURCE_SAMPLES = [
     ("sources/text.txt", source_text,
@@ -5091,6 +5970,23 @@ def main() -> int:
             "category": "sources",
             "purpose": purpose,
             "expected": expected,
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        })
+    manifest["formData"] = []
+    for path, refused, build, purpose in FORM_DATA_SAMPLES:
+        data = build()
+        if data != build():
+            raise AssertionError(f"{path} is not deterministic")
+        target = ROOT / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        manifest["formData"].append({
+            "path": path,
+            "category": "form-data",
+            "purpose": purpose,
+            "expected": f"Refused as a whole: {refused} (#905)." if refused else "Fills in its fields (#905).",
+            "refused": refused,
             "bytes": len(data),
             "sha256": hashlib.sha256(data).hexdigest(),
         })
