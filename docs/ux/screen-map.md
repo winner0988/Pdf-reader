@@ -212,7 +212,7 @@
 ### 匯出（B2-04）
 
 - 「⋯」→「匯出…」開啟匯出對話框（沒有開啟文件時停用；作者禁止複製時停用並標示 permissions.notAllowed）。
-- **格式**：純文字（.txt，預設）、Word 文件（export.docx，B3-02；選了之後下面多一行說明 export.docxNote：保留文字與圖片、不保留版面）、或頁面圖片：PNG 或 JPG（#111），每頁一個檔案；解析度 72／150（預設）／300 dpi，兩種圖片共用，只有選圖片時可用。還有兩種 PDF 格式（B2-06，見 [split.md](../architecture/split.md)）：export.pdf（選的頁面存成一個新檔案）與 export.pdfEvery（每幾頁存成一個檔案，旁邊的輸入框填頁數，預設 10；在輸入框打字就選了這一種）。加密的文件停用兩種 PDF 格式並顯示 export.encryptedNote。
+- **格式**：純文字（.txt，預設）、Word 文件（export.docx，B3-02；選了之後下面多一行說明 export.docxNote 與「Word 版面選項」：export.docxKeepLayout（預設）或 export.docxTextOnly，各有一行說明）、或頁面圖片：PNG 或 JPG（#111），每頁一個檔案；解析度 72／150（預設）／300 dpi，兩種圖片共用，只有選圖片時可用。還有兩種 PDF 格式（B2-06，見 [split.md](../architecture/split.md)）：export.pdf（選的頁面存成一個新檔案）與 export.pdfEvery（每幾頁存成一個檔案，旁邊的輸入框填頁數，預設 10；在輸入框打字就選了這一種）。加密的文件停用兩種 PDF 格式並顯示 export.encryptedNote。
 - **頁面**：與列印相同的範圍（全部、目前頁、頁碼）；文字與圖片一次最多 1,000 頁，超過時顯示 export.tooMany；PDF 格式可以是整份文件的頁數。每個檔案的頁數不是 1 以上的整數時顯示 export.perFileInvalid，拆出的檔案超過 1,000 個時顯示 export.tooManyFiles。
 - **匯出…**：主行程顯示系統的對話框：
   - 純文字：另存新檔，建議檔名 `<原檔名>.txt`，已存在時由對話框詢問是否取代；
@@ -1090,8 +1090,13 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | export.note | 檔案只在這台電腦上產生；按「匯出…」後選擇存放的位置。 |
 | export.format | 格式 |
 | export.text | 純文字（.txt） |
-| export.docx | Word 文件（.docx，文字與圖片，不保留版面） |
-| export.docxNote | 只匯出頁面上的文字（保留字型、大小、粗體、斜體與顏色）與圖片，依閱讀順序排成段落，每一頁一節；欄位、表格與圖片的位置不會保留，要原樣請存成 PDF。 |
+| export.docx | Word 文件（.docx） |
+| export.docxNote | 依每頁紙張大小與方向分節；盡力保留段落與表格，無法辨識的頁面會退回一般段落。要原樣請存成 PDF。 |
+| export.docxLayoutLabel | Word 版面選項（選項群組的可讀名稱） |
+| export.docxKeepLayout | 保留版面（可編輯） |
+| export.docxKeepLayoutNote | 保留段落對齊、縮排、間距、分隔線，以及有框線與無框線的表格，可在 Word 中直接編輯；不確定或超出上限時退回一般段落。 |
+| export.docxTextOnly | 只要文字 |
+| export.docxTextOnlyNote | 與舊版相同，只保留文字（字型家族、大小、粗體、斜體與顏色）與圖片，依閱讀順序排成段落。 |
 | export.markdown | Markdown（.md，標題、段落與清單） |
 | export.markdownNote | 依閱讀順序把每一頁的文字寫成標題、段落與項目清單，圖片寫成「（圖片）」一行；表格、欄位與版面不會保留。文件裡的符號一律當成文字，不會變成圖片、網頁程式碼或另有目標的連結（只有看起來像網址或電子郵件地址的文字，有些檢視器會顯示成可以點的連結，不會自動載入）。沒有文字的頁面會寫一行說明。 |
 | export.recogniseScans | 辨識掃描頁的文字（核取方塊，只在選 Markdown 時出現；預設勾選，除非 OCR 已檢查過每一頁而且沒有掃描頁） |
