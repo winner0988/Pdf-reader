@@ -1527,6 +1527,12 @@ mod tests {
     #[test]
     fn a_form_with_fields_that_are_not_looked_at_is_said_so_and_never_certified() {
         let text_fields = |count: usize| "<< /FT /Tx /T (t) >> ".repeat(count) + "5 0 R";
+        let one_parent = |count: usize| {
+            form_with_a_signed_field(
+                "6 0 R",
+                &[format!("<< /T (p) /Kids [{}] >>", text_fields(count))],
+            )
+        };
         // A signed field under `depth` parents of its own.
         let nested = |depth: usize| {
             let parents: Vec<String> = (0..depth)
@@ -1549,6 +1555,9 @@ mod tests {
                 form_with_a_signed_field(&text_fields(9_999), &[]),
                 false,
             ),
+            // The same under one parent, which is a field looked at too.
+            ("9998 kids", one_parent(9_997), true),
+            ("9999 kids", one_parent(9_998), false),
             ("64 deep", nested(64), true),
             ("65 deep", nested(65), false),
         ] {
