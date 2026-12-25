@@ -64,14 +64,26 @@ export async function withLatest<T>(
   }
 }
 
+/**
+ * How a call that runs scripts ended. `damaged`: none ran, because the file is damaged and MuPDF
+ * would repair it while it makes the copy that they run in. The main process opens the file again
+ * without them, as after `stopped`.
+ */
+export type ScriptsOutcome = FormScriptOutcome | { kind: "damaged" };
+
 /** Runs scripts, and waits until the document that their changes made is the latest one. */
 export async function withScripts(
   latestDoc: LatestDoc,
   run: (doc: DocumentId) => Promise<FormScriptOutcome>,
-): Promise<FormScriptOutcome> {
-  const { doc, answer } = await withLatest(latestDoc, run);
-  if (answer.kind === "done" && answer.changedFields.length > 0) await until(() => latestDoc() !== doc);
-  return answer;
+): Promise<ScriptsOutcome> {
+  try {
+    const { doc, answer } = await withLatest(latestDoc, run);
+    if (answer.kind === "done" && answer.changedFields.length > 0) await until(() => latestDoc() !== doc);
+    return answer;
+  } catch (error) {
+    if (ipcErrorCode(error) === "corrupted") return { kind: "damaged" };
+    throw error;
+  }
 }
 
 /**
@@ -89,6 +101,8 @@ export type FormScriptNotice =
   | "timedOut"
   /** The worker ended while they ran. */
   | "crashed"
+  /** The file is damaged. */
+  | "damaged"
   /** Stopped earlier in this tab, for a reason the page was not told. */
   | "stopped"
   /** They could not be turned on; the user may try again. */
@@ -249,8 +263,11 @@ export class TabFormScripts {
   }
 
   /** Takes in how scripts ended: what they were kept from doing, and whether they are off now. */
-  record(outcome: FormScriptOutcome) {
+  record(outcome: ScriptsOutcome) {
     switch (outcome.kind) {
+      case "damaged":
+        this.stop("damaged");
+        return;
       case "stopped":
         this.stop(outcome.reason === "timeout" ? "timedOut" : "crashed");
         return;

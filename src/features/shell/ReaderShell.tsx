@@ -1278,6 +1278,7 @@ export function ReaderShell({
     recoveryPending: (document_?.recovery ?? "none") !== "none",
     edits,
     latestDoc: () => latestDocument()?.doc,
+    fileClosed: () => latest !== undefined && latest() === undefined,
     apply: applyFieldEdit,
     showHint,
   });

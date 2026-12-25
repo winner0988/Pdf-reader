@@ -544,7 +544,7 @@ app 在編輯途中當機、被強制結束或斷電時，下次開啟同一個�
   - **forms.scripts.keepOff**：腳本不執行，提示列不再主動出現。
   - **狀態列的入口**：表單有腳本時一直都在（提示列出現時除外），顯示 forms.scripts.entry 與「啟用」或「停用」。放在狀態列而不是安全警示橫幅，因為橫幅可以關閉。停用之後送出的值不再經過腳本，已經算出的值留著。
   - 選擇只對這個分頁有效，不記住，下次開檔再問。
-  - **不能啟用**：腳本合計超過 1 MB 時，在第一次改變內容時顯示 forms.scripts.notices.tooLarge；執行超過 2 秒顯示 forms.scripts.notices.timedOut；執行時 worker 結束顯示 forms.scripts.notices.crashed；頁面不知道原因時顯示 forms.scripts.notices.stopped。這時沒有「啟用」，狀態列顯示 forms.scripts.entry.stopped，文件重新開啟或重新輸入密碼之後也一樣；輸入的值照一般的填寫送出。
+  - **不能啟用**：腳本合計超過 1 MB 時，在第一次改變內容時顯示 forms.scripts.notices.tooLarge；執行超過 2 秒顯示 forms.scripts.notices.timedOut；執行時 worker 結束顯示 forms.scripts.notices.crashed；檔案有損壞而不能執行時顯示 forms.scripts.notices.damaged；頁面不知道原因時顯示 forms.scripts.notices.stopped。這時沒有「啟用」，狀態列顯示 forms.scripts.entry.stopped，文件重新開啟或重新輸入密碼之後也一樣；輸入的值照一般的填寫送出。
   - **可以再啟用**：啟用失敗顯示 forms.scripts.notices.enableFailed；啟用中的文件重新開啟過顯示 forms.scripts.notices.lost。
   - 腳本不接受輸入的值時，欄位回到原來的內容，狀態列顯示 forms.scripts.refused；腳本要改的欄位太多時只填入輸入的值，狀態列顯示 forms.scripts.tooManyChanges。
   - 腳本想顯示訊息、列印、開啟網址、寄出文件、傳送表單或執行選單指令時，什麼都不會發生，安全警示橫幅寫出是哪一種（formActionsBlocked）。
@@ -1642,6 +1642,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | forms.scripts.notices.tooLarge | 這份表單的腳本合計超過 1 MB，不能啟用；欄位仍可填寫。 |
 | forms.scripts.notices.timedOut | 表單的腳本執行太久，已停止，這個分頁不能再啟用；欄位仍可填寫。 |
 | forms.scripts.notices.crashed | 表單的腳本執行時發生問題，已停止，這個分頁不能再啟用；欄位仍可填寫。 |
+| forms.scripts.notices.damaged | 這份檔案有損壞，表單的腳本不能使用；欄位仍可填寫。 |
 | forms.scripts.notices.stopped | 表單的腳本先前已停止，這個分頁不能再啟用；欄位仍可填寫。 |
 | forms.scripts.notices.enableFailed | 無法啟用表單的腳本；欄位仍可填寫。可以從狀態列再試一次。 |
 | forms.scripts.notices.lost | 文件重新開啟過，表單的腳本已停用；欄位仍可填寫。可以從狀態列再啟用。 |

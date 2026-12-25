@@ -7,6 +7,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ChangeEvent,
@@ -23,8 +24,11 @@ import type { DocumentId, Edit, FormField } from "@/ipc/generated/contract";
 
 const t = strings.forms;
 
-/** What the user made of a field, until the document has it (or it could not be made). */
-function useDraft(server: string) {
+/**
+ * What the user made of a field, until the document has it (or it could not be made). `leaving`
+ * gets what was not sent when the field goes away under the user.
+ */
+function useDraft(server: string, leaving?: (value: string) => void) {
   const [draft, setDraft] = useState<{ value: string; basedOn: string } | null>(null);
   // A value from the document ends the draft: it became what the draft was, or was replaced. For
   // good: an undo that brings the old value back must not bring the draft back with it.
@@ -33,6 +37,13 @@ function useDraft(server: string) {
   // The draft is on its way to the document: a user who comes back to the box and leaves it as it
   // is, does not send it once more.
   const sent = useRef(false);
+  const leave = useRef(() => {});
+  useLayoutEffect(() => {
+    leave.current = () => {
+      if (shown !== server && !sent.current) leaving?.(shown);
+    };
+  });
+  useLayoutEffect(() => () => leave.current(), []);
   return {
     shown,
     /** Sends `value`; `false` from `commit` says that the document kept its own. */
@@ -54,6 +65,11 @@ function useDraft(server: string) {
     clear: () => setDraft(null),
   };
 }
+
+/** Sends what is being typed when the file goes away with its worker (#908): it is kept for the file. */
+const keepWhenGone = (commit: ControlProps["commit"], scripts: FieldScripts | undefined) => (value: string) => {
+  if (scripts?.fileGone()) commit(value).catch(() => {});
+};
 
 type PageFieldsProps = {
   source: FormSource;
@@ -239,7 +255,8 @@ function TextControl({
   onPasswordChange,
   onPassword,
 }: ControlProps) {
-  const { shown: draftShown, drafted, edit, send, clear } = useDraft(field.value);
+  const keep = keepWhenGone(commit, scripts);
+  const { shown: draftShown, drafted, edit, send, clear } = useDraft(field.value, keep);
   const { formatted, setFocused } = useFormatted(field, field.readOnly || !allowed, { shown: draftShown, drafted });
   const [localPassword, setLocalPassword] = useState<string | null>(null);
   // Escape gives the draft up: leaving the box then sends nothing.
@@ -360,7 +377,7 @@ function ButtonControl({ field, style, allowed, commit, onScript, scripts }: Con
 
 /** A drop-down list (which may also be typed in) or a list box: sent when the user picks. */
 function ChoiceControl({ field, style, allowed, commit, onScript, scripts }: ControlProps) {
-  const { shown, drafted, edit, send } = useDraft(field.value);
+  const { shown, drafted, edit, send } = useDraft(field.value, keepWhenGone(commit, scripts));
   const listId = useId();
   const locked = field.readOnly || !allowed;
   const { formatted, setFocused } = useFormatted(field, locked, { shown, drafted });

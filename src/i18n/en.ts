@@ -393,6 +393,7 @@ export const strings: Strings = {
           "The form's scripts took too long and were stopped. They cannot be turned on again in this tab. You can still fill in the fields.",
         crashed:
           "The form's scripts ran into a problem and were stopped. They cannot be turned on again in this tab. You can still fill in the fields.",
+        damaged: "This file is damaged, so its form scripts cannot be used. You can still fill in the fields.",
         stopped:
           "The form's scripts were stopped earlier. They cannot be turned on again in this tab. You can still fill in the fields.",
         enableFailed:

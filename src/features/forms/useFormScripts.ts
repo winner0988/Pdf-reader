@@ -18,6 +18,11 @@ export type FieldScripts = {
   handles(field: FormField): boolean;
   /** The user changed what is in the field, or what is chosen. */
   changed(field: FormField): void;
+  /**
+   * The tab's file is closed, though the user did not close it: its worker ended, and the file
+   * needs its password again. What is being typed is to be sent now; it is kept for the file.
+   */
+  fileGone(): boolean;
 };
 
 type Options = {
@@ -32,6 +37,8 @@ type Options = {
   edits: FieldEdits;
   /** The document as the main process last described it. */
   latestDoc: () => DocumentId | undefined;
+  /** The main process has closed the file, even if the page still shows it. */
+  fileClosed: () => boolean;
   /** Makes an edit now (not in the queue); rejects if it could not. */
   apply: (edit: Edit) => Promise<void>;
   showHint: (text: string) => void;
@@ -69,8 +76,8 @@ export function useFormScripts(options: Options) {
   }, [tab, opened, session, hasForm, latestDoc]);
 
   /**
-   * Values typed when scripts were stopped in a file that needs its password again: they are put
-   * in once it is open, which is when the page shows another document than `gone`. The count
+   * Values typed when the worker ended with the scripts, in a file that needs its password again:
+   * they are put in once it is open, which is when the page shows another document than `gone`. The count
    * tells the effect below that there is one more.
    */
   const carried = useRef<{ edit: FieldValueEdit; gone: DocumentId | undefined }[]>([]);
@@ -99,20 +106,25 @@ export function useFormScripts(options: Options) {
       const useScripts = status === "on" || status === "enabling";
       return edits
         .run(async () => {
-          if (!api || !useScripts || tab.getView().status === "stopped") {
+          const ended = () => tab.getView().status === "stopped";
+          if (!api || (!useScripts && !ended())) {
             await now.current.apply(edit);
             return true;
           }
-          const answer = await withScripts(latestDoc, (id) =>
-            api.runFieldEvent({
-              doc: id,
-              page: edit.page,
-              field: edit.field,
-              event: { kind: "commit", value: edit.value },
-            }),
-          );
-          tab.record(answer);
-          if (answer.kind === "done") {
+          // Stopped, or the file closed, since the user left the field: the value goes in alone.
+          const answer =
+            ended() || latestDoc() === undefined
+              ? null
+              : await withScripts(latestDoc, (id) =>
+                  api.runFieldEvent({
+                    doc: id,
+                    page: edit.page,
+                    field: edit.field,
+                    event: { kind: "commit", value: edit.value },
+                  }),
+                );
+          if (answer) tab.record(answer);
+          if (answer?.kind === "done") {
             if (!answer.accepted) {
               showHint(strings.forms.scripts.refused);
               throw new RefusedError("a script refused the value");
@@ -120,13 +132,13 @@ export function useFormScripts(options: Options) {
             return answer.changedFields.some((changed) => changed.field === edit.field);
           }
           // Nothing was put in the document: what the user typed is, without scripts.
-          if (answer.kind === "tooManyChanges") showHint(strings.forms.scripts.tooManyChanges);
+          if (answer?.kind === "tooManyChanges") showHint(strings.forms.scripts.tooManyChanges);
           try {
             await apply(edit);
           } catch (error) {
             const code = ipcErrorCode(error);
             const gone = latestDoc() === undefined || code === "unknownDocument" || code === "encrypted";
-            if (answer.kind === "tooManyChanges" || !gone) throw error;
+            if (answer?.kind === "tooManyChanges" || !gone) throw error;
             carried.current.push({ edit, gone: now.current.doc });
             setCarriedCount((count) => count + 1);
           }
@@ -157,6 +169,10 @@ export function useFormScripts(options: Options) {
         const id = latestDoc();
         if (id !== undefined) void tab.load(id);
         tab.changed(field);
+      },
+      fileGone: () => {
+        const { status } = tab.getView();
+        return status !== "off" && now.current.fileClosed();
       },
     }),
     [tab, latestDoc],

@@ -545,6 +545,102 @@ describe("with the form's scripts on (#908)", () => {
     },
   );
 
+  it("says that a damaged file cannot use them; filling in goes on, and they are not offered again", async () => {
+    const { box, bar, user, scripts, sent, ran } = await setup();
+    scripts.enable.mockRejectedValue({ code: "corrupted", message: "" });
+    await user.type(box("A"), "15");
+    await press(user, "啟用");
+    expect(await screen.findByText(t.notices.damaged)).toBeInTheDocument();
+    expect(box("A")).toHaveFocus();
+    await user.keyboard("0");
+    expect(box("A")).toHaveValue("150");
+    await press(user, t.dismiss);
+    await user.type(box("B"), "25{Tab}");
+    await waitFor(() =>
+      expect(sent()).toEqual([
+        [A, "15"],
+        [A, "150"],
+        [B, "25"],
+      ]),
+    );
+    expect(bar()).not.toBeInTheDocument();
+    expect(screen.getByText(t.entry.stopped)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: t.entryTurnOn })).not.toBeInTheDocument();
+    expect(ran()).toEqual([]);
+    expect(scripts.enable).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the value when the file turns out to be damaged at a later value", async () => {
+    const { box, user, scripts, sent, turnOn } = await setup();
+    await turnOn();
+    scripts.runFieldEvent.mockRejectedValue({ code: "corrupted", message: "" });
+    await user.type(box("A"), "15{Tab}");
+    expect(await screen.findByText(t.notices.damaged)).toBeInTheDocument();
+    await waitFor(() => expect(sent()).toEqual([[A, "15"]]));
+    expect(box("A")).toHaveValue("15");
+  });
+
+  it.each([
+    ["is damaged", "before"],
+    ["is damaged", "after"],
+    ["ran too long", "before"],
+  ])("keeps what was typed while they were turned on, when the file %s and needs its password (%s)", async (why, when) => {
+    const { box, user, scripts, main, push, opened, layOut, values } = await setup();
+    let answer!: () => void;
+    scripts.enable.mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          answer = () =>
+            why === "is damaged" ? reject({ code: "corrupted", message: "" }) : resolve({ kind: "stopped", reason: "timeout" });
+        }),
+    );
+    await press(user, t.entryTurnOn);
+    // One value is sent, and waits; the other is still being typed.
+    await user.type(box("A"), "15{Tab}");
+    await user.type(box("B"), "2");
+    const lose = () => {
+      main.doc = 30;
+      push({ kind: "passwordNeeded", tab: 1, displayName: "form.pdf", wrong: false, canRemember: false, rememberedFailed: false });
+    };
+    if (when === "before") lose();
+    answer();
+    if (when === "after") {
+      await pause(20);
+      lose();
+    }
+    await waitFor(() => expect(screen.queryByLabelText("A")).not.toBeInTheDocument());
+    if (why !== "is damaged") scripts.get.mockResolvedValue({ state: "stopped", fields: [A, B, TOTAL], calculates: true });
+    push({ kind: "opening", tab: 1, displayName: "form.pdf" });
+    opened();
+    await layOut();
+    await waitFor(() => expect([values.get(A), values.get(B)]).toEqual(["15", "2"]));
+    expect(screen.getByText(why === "is damaged" ? t.notices.damaged : t.notices.timedOut)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: t.entryTurnOn })).not.toBeInTheDocument();
+    expect(scripts.enable).toHaveBeenCalledTimes(1);
+  });
+
+  it("a reloaded page takes scripts that are still on for off, and can turn them on again", async () => {
+    const { box, bar, user, scripts, sent, ran } = await setup({ state: "on" });
+    expect(bar()).not.toBeInTheDocument();
+    expect(screen.getByText(t.entry.off)).toBeInTheDocument();
+    await user.type(box("A"), "15{Tab}");
+    await waitFor(() => expect(sent()).toEqual([[A, "15"]]));
+    expect(ran()).toEqual([]);
+    await press(user, "啟用");
+    await waitFor(() => expect(box("Total")).toHaveValue("15"));
+    expect(scripts.enable).toHaveBeenCalledTimes(1);
+  });
+
+  it("a reloaded page says that scripts were stopped, and does not offer them", async () => {
+    const { box, bar, user, scripts, sent } = await setup({ state: "stopped" });
+    expect(bar()).toHaveTextContent(t.notices.stopped);
+    await user.type(box("A"), "15{Tab}");
+    await waitFor(() => expect(sent()).toEqual([[A, "15"]]));
+    expect(screen.queryByText(t.offer.calculates)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: t.entryTurnOn })).not.toBeInTheDocument();
+    expect(scripts.enable).not.toHaveBeenCalled();
+  });
+
   it("keeps the value when the file was opened again under another id", async () => {
     const { box, user, scripts, main, opened, values, turnOn } = await setup();
     await turnOn();

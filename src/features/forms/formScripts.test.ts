@@ -166,6 +166,19 @@ describe("TabFormScripts", () => {
     expect(api.enable).toHaveBeenCalledTimes(1);
   });
 
+  it("cannot turn them on in a damaged file, and does not offer them again there", async () => {
+    const { api, scripts } = await setup({ enable: () => Promise.reject({ code: "corrupted", message: "" }) });
+    await scripts.turnOn(doc(1), atOnce);
+    expect(scripts.getView()).toMatchObject({ status: "stopped", notice: "damaged" });
+    // The main process opened the file again, and says `off`.
+    scripts.fileClosed();
+    await scripts.load(9);
+    scripts.changed(AMOUNT);
+    await scripts.turnOn(doc(9), atOnce);
+    expect(scripts.getView()).toMatchObject({ status: "stopped", offered: false, notice: "damaged" });
+    expect(api.enable).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ["the call fails", () => Promise.reject(new Error("no worker"))],
     ["they are refused", () => Promise.resolve<FormScriptOutcome>({ kind: "notEnabled" })],
