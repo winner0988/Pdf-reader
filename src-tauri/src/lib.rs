@@ -174,6 +174,7 @@ pub fn run() {
             commands::get_annotation_summary,
             commands::get_page_fields,
             commands::get_page_field_properties,
+            commands::detect_form_fields,
             commands::get_signatures,
             commands::get_redaction_summary,
             commands::check_accessibility,

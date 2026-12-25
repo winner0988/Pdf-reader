@@ -1,0 +1,192 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [15 0 R] /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv 14 0 R >> >> >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 5 0 R 6 0 R 7 0 R] /Count 4 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 11 0 R >> >> /Contents 12 0 R >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 13 0 R /Rotate 90 >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 16 0 R /Annots [15 0 R] >>
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 17 0 R >>
+endobj
+8 0 obj
+<<  /Length 394 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Adobe-Identity-UCS def
+/CMapType 2 def
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+5 beginbfchar
+<540D> <540D>
+<59D3> <59D3>
+<8A71> <8A71>
+<96FB> <96FB>
+<FF1A> <FF1A>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+
+endstream
+endobj
+9 0 obj
+<< /Type /FontDescriptor /FontName /MingLiU /Flags 6 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >>
+endobj
+10 0 obj
+<< /Type /Font /Subtype /CIDFontType0 /BaseFont /MingLiU /CIDSystemInfo << /Registry (Adobe) /Ordering (CNS1) /Supplement 0 >> /FontDescriptor 9 0 R >>
+endobj
+11 0 obj
+<< /Type /Font /Subtype /Type0 /BaseFont /MingLiU /Encoding /UniCNS-UCS2-H /DescendantFonts [10 0 R] /ToUnicode 8 0 R >>
+endobj
+12 0 obj
+<<  /Length 1083 >>
+stream
+0.5 w
+BT /F1 20 Tf 72 740 Td (Application form) Tj ET
+BT /F1 12 Tf 72 700 Td (Name:) Tj ET
+110 698 m 300 698 l S
+BT /F1 12 Tf 320 700 Td (Phone:) Tj ET
+362 698 m 540 698 l S
+BT /F2 12 Tf 72 670 Td <59D3540DFF1A> Tj ET
+BT /F2 12 Tf 320 670 Td <96FB8A71FF1A> Tj ET
+72 666 m 540 666 l S
+BT /F1 12 Tf 72 636 Td (Address) Tj ET
+130 628 410 22 re S
+72 596 10 10 re S
+BT /F1 12 Tf 88 597 Td (Yes) Tj ET
+140 596 10 10 re S
+BT /F1 12 Tf 156 597 Td (No) Tj ET
+BT /F1 12 Tf 72 566 Td (ID) Tj ET
+110 560 18 18 re S
+128 560 18 18 re S
+146 560 18 18 re S
+164 560 18 18 re S
+182 560 18 18 re S
+200 560 18 18 re S
+218 560 18 18 re S
+236 560 18 18 re S
+0.9 g 72 506 468 24 re f 0 g
+BT /F1 12 Tf 78 514 Td (Item) Tj ET
+BT /F1 12 Tf 206 514 Td (Amount) Tj ET
+72 530 468 0.5 re f
+72 506 468 0.5 re f
+72 482 468 0.5 re f
+72 458 468 0.5 re f
+72 458 0.5 72.5 re f
+200 458 0.5 72.5 re f
+540 458 0.5 72.5 re f
+BT /F1 12 Tf 72 430 Td (Comments:) Tj ET
+72 340 468 80 re S
+BT /F1 12 Tf 72 300 Td (Signature ______________________________) Tj ET
+72 240 200 24 re S
+BT /F1 12 Tf 80 248 Td (Office use only) Tj ET
+
+endstream
+endobj
+13 0 obj
+<<  /Length 244 >>
+stream
+0 1 -1 0 612 0 cm 0.5 w
+BT /F1 20 Tf 72 540 Td (Page two is turned) Tj ET
+BT /F1 12 Tf 72 500 Td (Date:) Tj ET
+110 498 m 300 498 l S
+BT /F1 12 Tf 72 460 Td (City) Tj ET
+110 452 300 22 re S
+72 420 10 10 re S
+BT /F1 12 Tf 88 421 Td (Agree) Tj ET
+
+endstream
+endobj
+14 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+15 0 obj
+<< /Type /Annot /Subtype /Widget /Rect [110 699 300 715] /F 4 /P 6 0 R /FT /Tx /T (Email) /DA (/Helv 11 Tf 0 g) >>
+endobj
+16 0 obj
+<<  /Length 175 >>
+stream
+0.5 w
+BT /F1 20 Tf 72 740 Td (One field is there) Tj ET
+BT /F1 12 Tf 72 700 Td (Name:) Tj ET
+110 698 m 300 698 l S
+BT /F1 12 Tf 72 660 Td (Email:) Tj ET
+110 658 m 300 658 l S
+
+endstream
+endobj
+17 0 obj
+<<  /Length 1628 >>
+stream
+0.5 w
+36 36 540 720 re S
+BT /F1 20 Tf 72 700 Td (Chapter one) Tj ET
+72 692 m 540 692 l S
+BT /F1 12 Tf 72 660 Td (Nothing on this page is to be filled in, whatever its lines look like.) Tj ET
+BT /F1 12 Tf 72 644 Td (Nothing on this page is to be filled in, whatever its lines look like.) Tj ET
+BT /F1 12 Tf 72 628 Td (Nothing on this page is to be filled in, whatever its lines look like.) Tj ET
+BT /F1 12 Tf 72 612 Td (Nothing on this page is to be filled in, whatever its lines look like.) Tj ET
+BT /F1 12 Tf 72 596 Td (Nothing on this page is to be filled in, whatever its lines look like.) Tj ET
+BT /F1 12 Tf 72 580 Td (Nothing on this page is to be filled in, whatever its lines look like.) Tj ET
+BT /F1 12 Tf 72 564 Td (Nothing on this page is to be filled in, whatever its lines look like.) Tj ET
+BT /F1 12 Tf 72 548 Td (Nothing on this page is to be filled in, whatever its lines look like.) Tj ET
+BT /F1 12 Tf 72 532 Td (Nothing on this page is to be filled in, whatever its lines look like.) Tj ET
+BT /F1 12 Tf 72 516 Td (Nothing on this page is to be filled in, whatever its lines look like.) Tj ET
+BT /F1 12 Tf 72 500 Td (Nothing on this page is to be filled in, whatever its lines look like.) Tj ET
+BT /F1 12 Tf 72 484 Td (Nothing on this page is to be filled in, whatever its lines look like.) Tj ET
+72 466 m 200 466 l S
+72 400 156 20 re S
+BT /F1 12 Tf 80 406 Td (Cell 1) Tj ET
+228 400 156 20 re S
+BT /F1 12 Tf 236 406 Td (Cell 2) Tj ET
+384 400 156 20 re S
+BT /F1 12 Tf 392 406 Td (Cell 3) Tj ET
+0.2 0.3 0.6 rg 72 360 468 20 re f 0 g
+72 120 m 216 120 l S
+BT /F1 9 Tf 72 106 Td (1. A footnote below its rule.) Tj ET
+
+endstream
+endobj
+xref
+0 18
+0000000000 65535 f 
+0000000015 00000 n 
+0000000154 00000 n 
+0000000229 00000 n 
+0000000326 00000 n 
+0000000464 00000 n 
+0000000602 00000 n 
+0000000746 00000 n 
+0000000873 00000 n 
+0000001319 00000 n 
+0000001484 00000 n 
+0000001652 00000 n 
+0000001789 00000 n 
+0000002926 00000 n 
+0000003223 00000 n 
+0000003321 00000 n 
+0000003452 00000 n 
+0000003680 00000 n 
+trailer
+<< /Size 18 /Root 1 0 R /ID [<9D211C11B4F5563DD8E8E7C91AF5AB6B> <9D211C11B4F5563DD8E8E7C91AF5AB6B>] >>
+startxref
+5362
+%%EOF

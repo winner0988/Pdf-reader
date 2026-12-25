@@ -98,7 +98,7 @@
 | 項目 | 區 | 優先 | 大小 | 卡 | 開工前 |
 |---|---|---|---|---|---|
 | 欄位的計算、格式、驗證（表單腳本） | D | P0 | 大 | [#238] | 在 fork 補安全的包裝函式（要負責人同意）、做同意提示的畫面、跑滿 30 分鐘的 fuzz |
-| 建立表單：自動偵測欄位 | D | P1 | 中 |  | 接在 [#687] 之後；只看頁面上的線條與文字，不用 AI |
+| 建立表單：自動偵測欄位 | D | P1 | 中 | [#929] | 接在 [#687] 之後；只看頁面上的線條與文字，不用 AI |
 | 填寫與簽署：勾號、叉號、圓點等符號 | D | P0 | 小 |  |  |
 | 匯出、匯入表單資料（FDF、XFDF、XML、CSV） | D | P2 | 中 |  | 匯入沿用 [#447] 的嚴格解析與上限 |
 | 條碼欄位 | D | P2 | 中 |  | 接在表單腳本之後（條碼的值由腳本算）；畫條碼要新依賴時走安全審查 |
@@ -557,6 +557,7 @@
 [#685]: https://github.com/winner0988/Pdf-reader/issues/685
 [#686]: https://github.com/winner0988/Pdf-reader/issues/686
 [#687]: https://github.com/winner0988/Pdf-reader/issues/687
+[#929]: https://github.com/winner0988/Pdf-reader/issues/929
 [#689]: https://github.com/winner0988/Pdf-reader/issues/689
 [#703]: https://github.com/winner0988/Pdf-reader/issues/703
 [#708]: https://github.com/winner0988/Pdf-reader/pull/708

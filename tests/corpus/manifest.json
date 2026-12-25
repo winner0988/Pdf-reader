@@ -341,6 +341,34 @@
       "sha256": "d479b452e448c65d6b220fc969719c062df80b5508ca207df57c36ca223af053"
     },
     {
+      "path": "benign/form-detection.pdf",
+      "category": "benign",
+      "purpose": "A printed form without fields: lines after labels, one line below two Chinese labels, a box, check boxes, boxes of single digits, a table, a tall box and a row of underscores; the same on a page with /Rotate 90; a page with one field already; a page of plain text with rules and a full table.",
+      "expected": "Opens; 4 pages. Looking for form fields (B9-09, #929) suggests 13 on page one, 3 on page two, only the line without a field on page three, and nothing on page four.",
+      "pages": 4,
+      "findings": [],
+      "text": [
+        "Application form",
+        "姓名",
+        "Page two is turned"
+      ],
+      "bytes": 5864,
+      "sha256": "cc1844a30e4b4f88f3f349f33f69ca4119eadbad72bab9ce5a24f7c52382489b"
+    },
+    {
+      "path": "malformed/form-detection-grid.pdf",
+      "category": "malformed",
+      "purpose": "Page one is a grid of 5,400 lines; page two has a label and a line.",
+      "expected": "Opens; 2 pages. Looking for form fields says that page one is too complex, and suggests one field on page two (B9-09, #929).",
+      "pages": 2,
+      "findings": [],
+      "text": [
+        "Name:"
+      ],
+      "bytes": 139589,
+      "sha256": "a3b82aa6eadbb4baabb9921f892c1366ebb10e47b152a1dfd5dc44b246a82fdb"
+    },
+    {
       "path": "benign/form-data-export.pdf",
       "category": "benign",
       "purpose": "One page with text, multi-line, check boxes (including special-character state name), radio group, combo box, list box, CJK and special-character dotted hierarchical names, plus excluded password, hidden, NoView, push-button, and blank signature fields (B9-05, #905, ADR 0042).",

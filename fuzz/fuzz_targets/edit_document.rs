@@ -9,6 +9,7 @@
 use std::io::sink;
 use std::sync::OnceLock;
 
+use ipc_contract::form_detection::{FieldDetection, NewField};
 use ipc_contract::types::{
     AnnotationId, AnnotationImportId, BookmarkId, CalloutLine, CropMargins, Edit,
     EditableLinesPage, FieldBorderStyle, FieldColor, FieldFont, FieldId, FieldKind, FieldMaxLen,
@@ -166,7 +167,7 @@ fuzz_target!(|data: &[u8]| {
     let mut applied_edits = Vec::new();
 
     for _ in 0..num_edits {
-        let kind = u.int_in_range(0..=48).unwrap_or(0);
+        let kind = u.int_in_range(0..=49).unwrap_or(0);
         let p = (u.int_in_range(0..=255).unwrap_or(0) as u32) % page_count;
 
         let edit = match kind {
@@ -793,8 +794,7 @@ fuzz_target!(|data: &[u8]| {
                     NewFieldKind::Radio => {
                         let listed = document.page_fields(p).unwrap_or_default();
                         if u.int_in_range(0..=1).unwrap_or(0) == 1
-                            && let Some(radio) =
-                                listed.iter().find(|f| f.kind == FieldKind::Radio)
+                            && let Some(radio) = listed.iter().find(|f| f.kind == FieldKind::Radio)
                         {
                             props.name = None;
                             props.radio_group = Some(radio.group);
@@ -884,6 +884,40 @@ fuzz_target!(|data: &[u8]| {
                     .get(pick % listed.len().max(1))
                     .map_or(FieldId(pick as u32 + 1), |f| f.id);
                 Edit::DeleteField { field: target }
+            }
+            49 => {
+                // What the page suggests, as the app sends it back; else two made-up fields.
+                let detected = match document.detect_form_fields(p) {
+                    Ok(FieldDetection::Found(fields)) if !fields.is_empty() => fields
+                        .into_iter()
+                        .map(|field| (field.kind, field.rect, field.name))
+                        .collect(),
+                    _ => vec![
+                        (
+                            NewFieldKind::Text,
+                            sample_shape_rect(&mut u),
+                            "姓名".to_owned(),
+                        ),
+                        (
+                            NewFieldKind::Checkbox,
+                            sample_shape_rect(&mut u),
+                            format!("FuzzField{}", u.int_in_range(0..=9).unwrap_or(0)),
+                        ),
+                    ],
+                };
+                let fields = detected
+                    .into_iter()
+                    .map(|(field_kind, rect, name)| NewField {
+                        field_kind,
+                        rect,
+                        properties: NewFieldProperties {
+                            name: Some(name),
+                            tooltip: Some("Fuzz tooltip 提示".to_owned()),
+                            ..NewFieldProperties::default()
+                        },
+                    })
+                    .collect();
+                Edit::AddFields { page: p, fields }
             }
             _ => {
                 let mut ids: Vec<FieldId> = document

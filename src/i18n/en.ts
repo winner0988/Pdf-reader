@@ -541,6 +541,23 @@ export const strings: Strings = {
         deleteFailed: "Could not delete form field. Please try again.",
         tabOrderFailed: "Could not update Tab order. Please try again.",
       },
+      detect: {
+        button: "Detect fields",
+        working: "Detecting…",
+        title: (page: number, count: number) =>
+          count === 1 ? `1 possible field on page ${page}` : `${count} possible fields on page ${page}`,
+        description:
+          "Only the lines, boxes and text of this page are looked at. Untick what you do not want, then add the rest; one undo takes them all back.",
+        fieldLabel: (name: string, kind: string) => `${name} (${kind})`,
+        tickAll: "Select all",
+        tickNone: "Select none",
+        accept: (count: number) => (count === 1 ? "Add 1 field" : `Add ${count} fields`),
+        cancel: "Cancel",
+        none: "No fields to add were detected on this page.",
+        tooComplex: "This page is too complex to detect fields on; you can still add them yourself.",
+        failed: "The fields on this page could not be detected. Please try again.",
+        addFailed: "The fields could not be added. The document is unchanged.",
+      },
       tabOrderPanel: {
         title: (page: number) => `Page ${page} Tab Order`,
         description: "Controls the order the Tab key visits fields when filling the form.",

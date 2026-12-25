@@ -132,6 +132,19 @@ impl PdfDocument {
         rect: Rect,
         properties: &NewFieldProperties,
     ) -> Result<FieldId, EngineError> {
+        self.add_field_among(page_index, field_kind, rect, properties, None)
+    }
+
+    /// `add_field`, with the names the document's fields have if the caller knows them: adding
+    /// many fields must not walk a large form once for each (B9-09, #929).
+    pub(super) fn add_field_among(
+        &mut self,
+        page_index: u32,
+        field_kind: NewFieldKind,
+        rect: Rect,
+        properties: &NewFieldProperties,
+        known_names: Option<&HashSet<String>>,
+    ) -> Result<FieldId, EngineError> {
         self.ensure_form_editable()?;
         check_field_rect(&rect).map_err(|_| EngineError::InvalidEdit("invalid field rectangle"))?;
         check_new_field_properties(field_kind, properties)
@@ -150,7 +163,14 @@ impl PdfDocument {
         }
 
         // Validate existing field tree (acyclic, `/Fields` is array) and collect all full names.
-        let existing_names = collect_existing_full_names(&self.doc)?;
+        let collected;
+        let existing_names = match known_names {
+            Some(names) => names,
+            None => {
+                collected = collect_existing_full_names(&self.doc)?.all_names;
+                &collected
+            }
+        };
 
         // Pre-validate radio group target or new field name BEFORE mutating `self.doc`.
         let radio_parent_xref = if field_kind == NewFieldKind::Radio
@@ -168,12 +188,12 @@ impl PdfDocument {
                     if cleaned.trim().is_empty() || cleaned.contains('.') {
                         return Err(EngineError::InvalidEdit("invalid field name"));
                     }
-                    if existing_names.all_names.contains(&cleaned) {
+                    if existing_names.contains(&cleaned) {
                         return Err(EngineError::InvalidEdit("duplicate form field name"));
                     }
                     cleaned
                 }
-                None => next_default_field_name(field_kind, &existing_names.all_names),
+                None => next_default_field_name(field_kind, existing_names),
             };
             Some(name)
         } else {
@@ -1203,7 +1223,7 @@ impl PdfDocument {
     // Internal helpers on PdfDocument
     // ------------------------------------------------------------------------
 
-    fn ensure_form_editable(&self) -> Result<(), EngineError> {
+    pub(super) fn ensure_form_editable(&self) -> Result<(), EngineError> {
         if self.is_signed() {
             return Err(EngineError::InvalidEdit(
                 "cannot edit form fields in a signed document",
@@ -1476,13 +1496,13 @@ impl PdfDocument {
 // Pure helpers
 // ============================================================================
 
-struct ExistingFieldNames {
-    all_names: HashSet<String>,
+pub(super) struct ExistingFieldNames {
+    pub(super) all_names: HashSet<String>,
     by_xref: HashMap<i32, String>,
 }
 
 /// Walks `/AcroForm /Fields` and `/Kids` with cycle and node-count protection.
-fn collect_existing_full_names(
+pub(super) fn collect_existing_full_names(
     doc: &mupdf::pdf::PdfDocument,
 ) -> Result<ExistingFieldNames, EngineError> {
     let mut out = ExistingFieldNames {
@@ -2149,7 +2169,10 @@ fn read_pdf_rect_size(widget_obj: &PdfObject) -> Result<(f32, f32), EngineError>
     Ok((w, h))
 }
 
-fn check_rect_in_page(page: &mupdf::pdf::PdfPage, rect: Rect) -> Result<(), EngineError> {
+pub(super) fn check_rect_in_page(
+    page: &mupdf::pdf::PdfPage,
+    rect: Rect,
+) -> Result<(), EngineError> {
     let bounds = page.bounds()?;
     if rect.x0 < bounds.x0 || rect.y0 < bounds.y0 || rect.x1 > bounds.x1 || rect.y1 > bounds.y1 {
         return Err(EngineError::InvalidEdit(
@@ -2159,7 +2182,7 @@ fn check_rect_in_page(page: &mupdf::pdf::PdfPage, rect: Rect) -> Result<(), Engi
     Ok(())
 }
 
-fn count_page_widgets(
+pub(super) fn count_page_widgets(
     doc: &mupdf::pdf::PdfDocument,
     page_index: u32,
 ) -> Result<usize, EngineError> {

@@ -543,6 +543,7 @@ app 在編輯途中當機、被強制結束或斷電時，下次開啟同一個�
   - **上方工具列**：六種欄位種類按鈕（文字欄位、核取方塊、選項按鈕、下拉選單、清單方塊、簽名欄）、「在目前頁中央新增」按鈕（純鍵盤建立）與「完成編輯」。
   - **頁面上**：點欄位是選取不是填寫；選種類後拖曳畫出位置，或以鍵盤放在可見區域中央；選取後拖曳移動或拖曳八個控制點縮放，方向鍵移動 1 點（加 `Shift` 10 點）、`Ctrl`＋方向鍵縮放 1 點（加 `Shift` 10 點）、`Delete` 刪除；`Esc` 先取消放置或取消選取，再按一次離開編輯模式並恢復填寫。
   - **右側面板**：分「屬性」與「Tab 順序」兩分頁。屬性分頁區分「整個欄位」與「只有這一個」、只顯示該種類有的屬性、未識別值顯示「其他（不變）」且未改不送出、提示文字為空與有腳本時提醒、驗證或失敗時保留使用者輸入；選項按鈕可「加一個按鈕到這個群組」，下拉選單與清單方塊可增刪排序選項。Tab 順序分頁列出本頁欄位與編號，支援上下移動（含鍵盤）與「依位置排序」。
+- **偵測欄位（B9-09，#929）**：表單編輯列的 forms.editMode.detect.button 只看目前這一頁。找到時，頁面上以框線標出每個建議（點一下切換），右側面板換成清單（焦點移到標題），每個都可取消勾選；forms.editMode.detect.accept 一次加入（一次復原），forms.editMode.detect.cancel 或 `Esc` 關掉而不改文件。看建議時不能新增其他欄位；文件有變更時建議就消失。沒找到、太複雜或失敗時在狀態列說明。
 
 ### 安全遮蔽（B2-21）
 
@@ -1622,6 +1623,13 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | forms.editMode.notAllowed／signedBlocked／xfaBlocked | 文件作者不允許修改或加註解／有數位簽章的文件不能編輯表單欄位／有 XFA 表單，請先做「分享前淨化」的副本 |
 | forms.editMode.kinds.* | 文字欄位、核取方塊、選項按鈕、下拉選單、清單方塊、簽名欄 |
 | forms.editMode.placeAtCenter | 在目前頁中央新增 |
+| forms.editMode.detect.button／working | 偵測欄位／偵測中… |
+| forms.editMode.detect.title(page, count) | 第 <page> 頁偵測到 <count> 個可能的欄位 |
+| forms.editMode.detect.description | 只看這一頁的線條、方框與文字。取消勾選不要的，再按「加入」；加入後可以一次復原。 |
+| forms.editMode.detect.tickAll／tickNone | 全選／全不選 |
+| forms.editMode.detect.accept(count)／cancel | 加入 <count> 個欄位／取消 |
+| forms.editMode.detect.none／tooComplex | 這一頁沒有偵測到可以加入的欄位。／這一頁太複雜，無法偵測欄位；仍可自己新增。 |
+| forms.editMode.detect.failed／addFailed | 無法偵測這一頁的欄位，請再試一次。／無法加入這些欄位，文件沒有變更。 |
 | forms.editMode.tabProperties／tabOrder | 屬性／Tab 順序 |
 | forms.editMode.fieldSectionTitle／widgetSectionTitle | 整個欄位（欄位層級）／只有這一個（元件層級） |
 | forms.editMode.otherUnchanged | 其他（不變） |

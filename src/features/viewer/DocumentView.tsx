@@ -50,6 +50,7 @@ import { PageRecognisedWords } from "@/features/ocr/PageRecognisedWords";
 import { PageDrawing } from "@/features/annotations/PageDrawing";
 import { linkRectAt, pictureRectAt, redactionRectAt, stampRectAt, symbolRectAt, type Tool } from "@/features/annotations/tools";
 import type { AnnotationsApi, AnnotationSource } from "@/features/annotations/source";
+import { DetectedFieldsOverlay } from "@/features/forms/DetectedFields";
 import { PageEditableFields, type FormEditSession } from "@/features/forms/PageEditableFields";
 import { PageFields } from "@/features/forms/PageFields";
 import type { FormSource } from "@/features/forms/source";
@@ -1117,6 +1118,19 @@ export function DocumentView({
             delayMs={delay}
           />,
         );
+        if (formEdit.detected?.review.page === index) {
+          slots.push(
+            <DetectedFieldsOverlay
+              key={`detected-fields-${index}`}
+              review={formEdit.detected.review}
+              onTick={formEdit.detected.onTick}
+              page={pages[index]!}
+              rotation={rotation}
+              box={box}
+              left={left}
+            />,
+          );
+        }
       } else {
         slots.push(
           <PageFields
