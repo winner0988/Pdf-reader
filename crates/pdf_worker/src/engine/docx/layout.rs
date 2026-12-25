@@ -1785,7 +1785,7 @@ fn build_flow_paragraphs(
             clear_after: false,
             list,
             line_twips: None,
-            standing: vertical::Standing::of(g),
+            standing: vertical::Standing::of(g, &spans),
             spans,
         });
     }
@@ -2426,7 +2426,7 @@ fn write_para(
 
     if has_ppr {
         out.push_str("<w:pPr>");
-        // OOXML CT_PPr child order: numPr, pBdr, spacing, ind, jc, sectPr.
+        // OOXML CT_PPr child order: numPr, pBdr, autoSpaceDE, autoSpaceDN, spacing, ind, jc, sectPr.
         if let Some((item, num_id)) = list {
             let _ = write!(
                 out,
@@ -2451,6 +2451,9 @@ fn write_para(
                 );
             }
             out.push_str("</w:pBdr>");
+        }
+        if para.line_twips.is_some() {
+            out.push_str(vertical::NO_AUTOMATIC_SPACE);
         }
         if para.before_twips > 0 || para.after_twips != 120 || para.line_twips.is_some() {
             let _ = write!(

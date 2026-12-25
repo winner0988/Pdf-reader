@@ -11,7 +11,7 @@
 //!   horizontal, as in #879. No letter may be out of sight.
 
 use super::{
-    BorderEdge, Numbering, PageItem, PageSection, ParaDoc, Rect, TableDoc, TextSeg, is_wide,
+    BorderEdge, Numbering, PageItem, PageSection, ParaDoc, StyledSpan, TableDoc, TextSeg, is_wide,
     write_edge, write_para,
 };
 use std::fmt::Write as _;
@@ -30,8 +30,6 @@ const LEAST_INDENT: f32 = 0.6;
 /// A single line that begins at most this far below the others is indented like the first line of a
 /// paragraph; further below, the whole paragraph is.
 const MAX_FIRST_INDENT: f32 = 2.6;
-/// What the number of an item takes up at most, in sizes of the letters (`word/numbering.xml`).
-const MARKER_ROOM: f32 = 3.0;
 /// The least that vertical writing keeps from the edges of the page, in points.
 const PAGE_EDGE_PT: f32 = 14.0;
 /// The longest side of a page or a row in Word, in points. A larger page is made smaller, so what
@@ -42,12 +40,25 @@ const MAX_SIDE_PT: f32 = 1584.0;
 pub(super) const SECTION_DIRECTION: &str = "<w:textDirection w:val=\"tbRl\"/>";
 /// The same in a cell (`w:tcPr`), where `tbRl` would lay every letter on its side.
 pub(super) const CELL_DIRECTION: &str = "<w:textDirection w:val=\"tbRlV\"/>";
-/// What the sizes of a cell may be off by, as Word counts in twentieths of a point, in points.
+/// Before the spacing of a vertical paragraph (`w:pPr`): without the room that Word adds between
+/// Chinese and Latin letters or numbers by itself, which the lines on the page do not show.
+pub(super) const NO_AUTOMATIC_SPACE: &str =
+    "<w:autoSpaceDE w:val=\"0\"/><w:autoSpaceDN w:val=\"0\"/>";
+/// What a cell is larger than its text needs in both directions, in points. Word counts in
+/// twentieths of a point.
 const ROUNDING_PT: f32 = 0.5;
 /// The cell margins of `write_table`, both sides together, in points.
 const CELL_MARGINS_PT: (f32, f32) = (10.0, 6.0);
 /// The paragraph Word needs after a table, in points.
 const PARAGRAPH_AFTER_PT: f32 = 16.0;
+/// How high Word makes a horizontal line at most, in sizes of its letters.
+const LINE_HEIGHT: f32 = 1.4;
+/// The room below the paragraph of a picture, in points.
+const PICTURE_AFTER_PT: f32 = 10.0;
+/// The empty paragraph between two tables, in points (`ParaDoc::spacer`).
+const SPACER_PT: f32 = 1.0;
+/// How much higher than the text on the page a cell of a table may become so that all of it fits.
+const MAX_CELL_GROWTH: f32 = 1.25;
 /// The most room kept between what stands above one another, in points.
 const MAX_GAP_PT: f32 = 30.0;
 
@@ -71,9 +82,16 @@ pub(super) struct Standing {
     /// on the page.
     size: f32,
     scale: f32,
-    /// How long the text is on one line, and its longest word, which Word does not break.
+    pieces: Vec<Piece>,
+    longest_letter: f32,
+}
+
+/// Letters that Word may keep on one line.
+struct Piece {
+    /// The most they take up along the line.
     length: f32,
-    longest_word: f32,
+    /// Whether they are one word, which Word parts at any letter, but only where a line is full.
+    one_word: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -84,35 +102,32 @@ struct StandingLine {
 }
 
 impl Standing {
-    /// The lines of a paragraph if they are vertical.
-    pub(super) fn of(lines: &[TextSeg]) -> Option<Self> {
+    /// The lines of a paragraph with the text `spans` if they are vertical.
+    pub(super) fn of(lines: &[TextSeg], spans: &[StyledSpan]) -> Option<Self> {
         if lines.is_empty() || !lines.iter().all(|line| line.vertical) {
             return None;
         }
-        let largest = lines
-            .iter()
-            .max_by(|a, b| a.size_pt.total_cmp(&b.size_pt))?;
-        let size = lines
-            .iter()
-            .flat_map(|line| &line.spans)
-            .map(|span| span.style.half_points as f32 / 2.0)
-            .fold(1.0, f32::max);
-        let scale = (size / largest.size_pt.max(1.0)).max(1.0);
-        let mut length = 0.0;
-        let mut longest_word: f32 = 0.0;
-        for line in lines {
-            let mut letters = 0.0;
-            let mut word = 0.0;
-            for c in line.plain.chars() {
-                letters += letter_length(c);
-                if c.is_ascii() && !c.is_whitespace() {
-                    word += letter_length(c);
-                    longest_word = longest_word.max(word * size);
-                } else {
-                    word = 0.0;
+        let on_page = lines.iter().map(|line| line.size_pt).fold(1.0, f32::max);
+        let size_of = |span: &StyledSpan| span.style.half_points as f32 / 2.0;
+        let size = spans.iter().map(size_of).fold(1.0, f32::max);
+
+        let mut pieces: Vec<Piece> = Vec::new();
+        let mut longest_letter: f32 = 0.0;
+        let mut last = None;
+        for span in spans {
+            for c in span.text.chars() {
+                let length = letter_length(c) * size_of(span);
+                let one_word = c.is_ascii_alphanumeric();
+                longest_letter = longest_letter.max(length);
+                match pieces.last_mut() {
+                    Some(piece) if last.is_some_and(|last| stay_together(last, c)) => {
+                        piece.length += length;
+                        piece.one_word &= one_word;
+                    }
+                    _ => pieces.push(Piece { length, one_word }),
                 }
+                last = Some(c);
             }
-            length += ((line.y1 - line.y0) * scale).max(letters * size);
         }
         Some(Self {
             lines: lines
@@ -124,9 +139,9 @@ impl Standing {
                 })
                 .collect(),
             size,
-            scale,
-            length,
-            longest_word,
+            scale: (size / on_page).max(1.0),
+            pieces,
+            longest_letter,
         })
     }
 
@@ -148,34 +163,137 @@ impl Standing {
 
     /// The most lines Word may need for the text in a room of `height`, of which the first line
     /// gives up `first` and every line `left`. Infinite if there is no room for text at all.
+    ///
+    /// The lines are filled like Word fills them. As no letter is longer in Word than here, and no
+    /// two letters stay together there that do not here, Word needs no more lines than this.
     fn lines_in(&self, height: f32, first: f32, left: f32) -> f32 {
-        let room = height - left;
-        if first + self.length <= room {
-            return 1.0;
-        }
-        // On each line, a mark or a word may have to go to the next one.
-        let room = room - self.size - self.longest_word.min(room * 0.5);
-        if room < self.size * 2.0 {
+        let room = height - left - ROUNDING_PT;
+        if room < self.longest_letter.max(self.size) * 2.0 {
             return f32::INFINITY;
         }
-        ((first + self.length) / room).ceil()
+        let mut lines = 1.0;
+        let mut at = first;
+        for piece in &self.pieces {
+            if at + piece.length <= room {
+                at += piece.length;
+                continue;
+            }
+            if at > 0.0 {
+                lines += 1.0;
+            }
+            at = piece.length;
+            if piece.length > room {
+                let full = (piece.length / (room - self.longest_letter)).ceil();
+                // Word may part it after all, and end a line before what does not fit in it. Then two
+                // lines in a row hold more than one has room for, but for a letter.
+                let most = if piece.one_word {
+                    full
+                } else {
+                    full * 2.0 - 1.0
+                };
+                lines += most - 1.0;
+                at = room;
+            }
+        }
+        lines
     }
 }
 
-/// The most a letter takes up along the line, in sizes of the letters. The page shows how long its
-/// lines are as well, but in fonts of its own.
+/// The most a letter takes up along the line in the fonts of Word, in sizes of the letters. Infinite
+/// for letters of which that is not known.
 fn letter_length(c: char) -> f32 {
     match c {
-        'A'..='Z' | 'm' | 'w' | '@' | '%' | '&' => 1.05,
-        ' '..='~' => 0.65,
+        // Pictures among the Chinese letters.
+        '\u{3030}' | '\u{303D}' | '\u{3297}' | '\u{3299}' => 1.4,
         _ if is_wide(c) => 1.0,
-        _ => 1.05,
+        'A'..='Z' | 'm' | 'w' | '@' | '%' | '&' | '\u{FB00}'..='\u{FB06}' => 1.05,
+        ' '..='~' => 0.7,
+        // Dashes, quotation marks and dots.
+        '\u{2010}'..='\u{2027}' => 1.1,
+        // Roman numerals in one letter, up to VIII.
+        '\u{2100}'..='\u{218F}' => 1.9,
+        '\u{00A0}'..='\u{052F}'
+        | '\u{2030}'..='\u{27BF}'
+        | '\u{E000}'..='\u{F8FF}'
+        | '\u{1F000}'..='\u{1FAFF}' => 1.65,
+        _ => f32::INFINITY,
     }
+}
+
+/// Whether Word may refuse to end a line between two letters: within a word, before a mark that
+/// may not begin a line and after one that may not end one. True for some it does part.
+fn stay_together(a: char, b: char) -> bool {
+    let opens = |c: char| {
+        matches!(
+            c,
+            '(' | '['
+                | '{'
+                | '$'
+                | '£'
+                | '¥'
+                | '‘'
+                | '“'
+                | '‵'
+                | '〈'
+                | '《'
+                | '「'
+                | '『'
+                | '【'
+                | '〔'
+                | '〖'
+                | '〘'
+                | '〚'
+                | '〝'
+                | '︵'
+                | '︷'
+                | '︹'
+                | '︻'
+                | '︽'
+                | '︿'
+                | '﹁'
+                | '﹃'
+                | '﹙'
+                | '﹛'
+                | '﹝'
+                | '＄'
+                | '（'
+                | '［'
+                | '｛'
+                | '｢'
+                | '￡'
+                | '￥'
+        )
+    };
+    // Quotation marks, dashes and dots may be either.
+    let either = |c: char| {
+        matches!(
+            c,
+            '"' | '\'' | '\u{2010}'..='\u{2015}' | '\u{2025}' | '\u{2026}'
+        )
+    };
+    let closes = |c: char| {
+        !(c.is_alphanumeric() || c.is_whitespace() || opens(c))
+            || matches!(c, '々' | '〻' | 'ー' | '\u{309D}'..='\u{309F}' | '\u{30FD}'..='\u{30FF}')
+            // Small letters of Japanese.
+            || "ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ".contains(c)
+            || matches!(c, '\u{31F0}'..='\u{31FF}' | '\u{FF67}'..='\u{FF70}')
+    };
+    // Korean has spaces between its words.
+    let in_word = |c: char| {
+        !(c.is_whitespace() || is_wide(c))
+            || matches!(c, '\u{3130}'..='\u{318F}' | '\u{AC00}'..='\u{D7AF}')
+    };
+    closes(b) || opens(a) || either(a) || b.is_whitespace() || (in_word(a) && in_word(b))
 }
 
 /// What Word counts in: twentieths of a point.
 fn twentieths(points: f32) -> i64 {
     (f64::from(points) * 20.0).round().clamp(0.0, 31_680.0) as i64
+}
+
+/// `points` up to the next twentieth: how far the lines are from one another in the document.
+fn rounded_up(points: f32) -> f32 {
+    (points * 20.0).ceil() / 20.0
 }
 
 /// How a paragraph stands among the others of its row, in points.
@@ -210,12 +328,13 @@ impl Row {
 
         let shown = median(paras.iter().flat_map(|(_, s)| s.pitches()).collect());
         let mut places: Vec<Place> = Vec::with_capacity(paras.len());
-        for (at, (para, standing)) in paras.iter().enumerate() {
+        for (at, (_, standing)) in paras.iter().enumerate() {
             let size = standing.size;
             let pitch = median(standing.pitches().collect())
                 .or(shown)
                 .unwrap_or(size * DEFAULT_PITCH)
                 .clamp(size * LEAST_PITCH, size * MAX_PITCH);
+            let pitch = rounded_up(pitch);
             let before = at.checked_sub(1).map_or(0.0, |prev| {
                 let between = paras[prev].1.last().center_x - standing.first().center_x;
                 (between - (places[prev].pitch + pitch) / 2.0).max(0.0)
@@ -232,9 +351,7 @@ impl Row {
                 .iter()
                 .map(|line| line.y0 - top)
                 .fold(f32::INFINITY, f32::min);
-            let (first, left) = if para.list.is_some() {
-                (0.0, 0.0)
-            } else if rest.is_finite() {
+            let (first, left) = if rest.is_finite() {
                 let left = indent(rest.min(first));
                 (indent(first - left), left)
             } else if first <= size * MAX_FIRST_INDENT {
@@ -263,15 +380,11 @@ impl Row {
         self.paras
             .iter()
             .zip(&self.places)
-            .map(|((para, standing), place)| {
-                let marker = if para.list.is_some() {
-                    standing.size * MARKER_ROOM
-                } else {
-                    0.0
-                };
-                standing.lines_in(height, place.first, place.left + marker) * place.pitch
+            .map(|((_, standing), place)| {
+                standing.lines_in(height, place.first, place.left) * place.pitch
             })
-            .sum()
+            .sum::<f32>()
+            + ROUNDING_PT
     }
 
     /// From the right edge of the first line to its middle.
@@ -286,7 +399,7 @@ impl Row {
     /// Puts the lines as close together as they may be.
     fn tighten(&mut self) {
         for ((_, standing), place) in self.paras.iter().zip(&mut self.places) {
-            place.pitch = standing.size * LEAST_PITCH;
+            place.pitch = rounded_up(standing.size * LEAST_PITCH);
         }
     }
 
@@ -311,7 +424,7 @@ impl Row {
             .into_iter()
             .zip(self.places)
             .map(|((para, _), place)| ParaDoc {
-                before_twips: twentieths(place.before),
+                before_twips: (place.before * 20.0).floor() as i64,
                 after_twips: 0,
                 left_ind_twips: twentieths(place.left),
                 first_line_twips: twentieths(place.first),
@@ -353,10 +466,9 @@ impl StandingBlock {
             .max(row.first_center_x() + row.first_half())
             .min(room.width - PAGE_EDGE_PT);
         let widest = right - PAGE_EDGE_PT;
-        // As high as on the page, or higher if that is what it takes. Half a line more, for what is
-        // rounded.
+        // As high as on the page, or higher if that is what it takes.
         let fitting = [row.height.min(most), most].into_iter().find_map(|height| {
-            let least = row.width_in(height) + row.first_half();
+            let least = row.width_in(height);
             (least <= widest).then_some((height, least))
         });
         let Some((height, least)) = fitting else {
@@ -488,38 +600,73 @@ fn goes_on_in_row(row: &[&Standing], next: &Standing) -> bool {
 /// The margins of a page that is the section of `row`: its lines are where they are on the page and
 /// as long as there, with room for one more line. Text that needs more goes on on the next page.
 fn page_margins(row: &Row, room: &Room) -> (f32, f32, f32, f32) {
-    let right = (room.width - row.first_center_x() - row.first_half())
-        .clamp(PAGE_EDGE_PT, (room.width * 0.5).max(PAGE_EDGE_PT));
-    let top = row
-        .top
-        .clamp(PAGE_EDGE_PT, (room.height * 0.5).max(PAGE_EDGE_PT));
+    // `margin`, or less if there is less left, but on the page.
+    let within = |margin: f32, left: f32| margin.min(left).max(PAGE_EDGE_PT);
+    let top = within(row.top, room.height - PAGE_EDGE_PT - row.height);
+    let below = room.height - row.top - row.height;
     // Only a paragraph of more than one line shows where the lines end.
     let shown = row.paras.iter().any(|(_, s)| s.lines.len() > 1);
-    let below = room.height - row.top - row.height;
-    let bottom = if shown { below } else { below.min(room.bottom) }.max(PAGE_EDGE_PT);
+    let bottom = if shown { below } else { below.min(room.bottom) };
+    let bottom = within(bottom, room.height - top - row.height);
+
     let gaps: f32 = row.places.iter().map(|place| place.before).sum();
-    let needed = row.width_in(room.height - top - bottom) + gaps + row.places[0].pitch;
-    let left = (room.width - right - needed).min(room.x0).max(PAGE_EDGE_PT);
+    let mut width = row.width_in(room.height - top - bottom);
+    if width.is_infinite() {
+        // As on the page if that is not known.
+        let last = &row.paras[row.paras.len() - 1].1;
+        width = row.first_center_x() - last.last().center_x + row.places[0].pitch - gaps;
+    }
+    let needed = width + gaps + row.places[0].pitch;
+    let right = within(
+        room.width - row.first_center_x() - row.first_half(),
+        room.width - PAGE_EDGE_PT - needed,
+    );
+    let left = within(room.x0, room.width - right - needed);
     (left, right, top, bottom)
 }
 
+/// How high Word makes the horizontal `paras` at most, if they have as many lines there.
+fn height_of_paras<'a>(paras: impl IntoIterator<Item = &'a ParaDoc>) -> f32 {
+    paras
+        .into_iter()
+        .map(|para| {
+            (para.y1 - para.y0) * LINE_HEIGHT + (para.before_twips + para.after_twips) as f32 / 20.0
+        })
+        .sum()
+}
+
+/// The same of a table, which is at least as high as on the page.
+fn height_of_table(table: &TableDoc) -> f32 {
+    let rows = table.rows.iter().map(|cells| {
+        cells
+            .iter()
+            .filter(|cell| cell.v_merge.is_none())
+            .map(|cell| match cell.standing_height {
+                Some(height) => height,
+                None => height_of_paras(&cell.paras) + CELL_MARGINS_PT.1,
+            })
+            .fold(0.0, f32::max)
+    });
+    rows.sum::<f32>().max(table.bounds.y1 - table.bounds.y0)
+}
+
 /// Stands the rows of vertical lines among `items` up, and the text of cells that is vertical.
-fn stand_rows(items: Vec<PageItem>, room: &Room) -> Vec<PageItem> {
-    let height_of = |item: &PageItem| match item {
-        PageItem::Para(para) if para.standing.is_none() => {
-            para.y1 - para.y0 + (para.before_twips + para.after_twips) as f32 / 20.0
+fn stand_rows(mut items: Vec<PageItem>, room: &Room) -> Vec<PageItem> {
+    let highest = room.height - room.top - room.bottom - PARAGRAPH_AFTER_PT;
+    for item in &mut items {
+        if let PageItem::Table(table) = item {
+            stand_in_cells(table, highest);
         }
+    }
+    let height_of = |item: &PageItem| match item {
+        PageItem::Para(para) if para.standing.is_none() => height_of_paras([para]),
         PageItem::Para(_) | PageItem::Standing(_) => 0.0,
-        PageItem::Table(table) => table.bounds.y1 - table.bounds.y0,
-        PageItem::Image(img) => img.y1 - img.y0,
-        PageItem::Floating(img, _, para) => (img.y1 - img.y0).max(para.y1 - para.y0),
+        PageItem::Table(table) => height_of_table(table),
+        PageItem::Image(img) => img.y1 - img.y0 + PICTURE_AFTER_PT,
+        PageItem::Floating(img, _, para) => (img.y1 - img.y0).max(height_of_paras([para])),
     };
     // What is left of the page for all rows of vertical lines together.
-    let mut left = room.height
-        - room.top
-        - room.bottom
-        - items.iter().map(height_of).sum::<f32>()
-        - PARAGRAPH_AFTER_PT;
+    let mut left = highest - items.iter().map(height_of).sum::<f32>();
 
     let mut out: Vec<PageItem> = Vec::with_capacity(items.len());
     let mut row: Vec<(ParaDoc, Standing)> = Vec::new();
@@ -533,14 +680,22 @@ fn stand_rows(items: Vec<PageItem>, room: &Room) -> Vec<PageItem> {
                 }
                 row.push((para, standing));
             }
-            mut item => {
+            item => {
                 push_row(std::mem::take(&mut row), room, &mut left, &mut out);
-                if let PageItem::Table(table) = &mut item {
-                    stand_in_cells(table, room.height - room.top - room.bottom);
-                    if let Some(PageItem::Standing(above)) = out.last() {
-                        let gap = gap(above.y1, table.bounds.y0);
-                        out.push(PageItem::Para(ParaDoc::spacer(gap)));
+                // Word makes one table of two in a row, and its columns narrower.
+                let above = match (&item, out.last()) {
+                    (PageItem::Table(_), Some(PageItem::Standing(above))) => Some(above.y1),
+                    (PageItem::Table(table), Some(PageItem::Table(above)))
+                        if stands(table) || stands(above) =>
+                    {
+                        Some(above.bounds.y1)
                     }
+                    _ => None,
+                };
+                if let (PageItem::Table(table), Some(y1)) = (&item, above) {
+                    let gap = gap(y1, table.bounds.y0).min(left - SPACER_PT).max(0.0);
+                    left -= gap + SPACER_PT;
+                    out.push(PageItem::Para(ParaDoc::spacer(twentieths(gap))));
                 }
                 out.push(item);
             }
@@ -550,9 +705,15 @@ fn stand_rows(items: Vec<PageItem>, room: &Room) -> Vec<PageItem> {
     out
 }
 
-/// The room between what ends at `y1` and what begins at `y0`, in twentieths of a point.
-fn gap(y1: f32, y0: f32) -> i64 {
-    twentieths((y0 - y1).clamp(0.0, MAX_GAP_PT))
+/// Whether a cell of `table` has vertical text.
+fn stands(table: &TableDoc) -> bool {
+    let mut cells = table.rows.iter().flatten();
+    cells.any(|cell| cell.standing_height.is_some())
+}
+
+/// The room between what ends at `y1` and what begins at `y0`, in points.
+fn gap(y1: f32, y0: f32) -> f32 {
+    (y0 - y1).clamp(0.0, MAX_GAP_PT)
 }
 
 /// Puts the paragraphs of a row behind `out`: as a block if there is room for it on the page, which
@@ -562,30 +723,39 @@ fn push_row(paras: Vec<(ParaDoc, Standing)>, room: &Room, left: &mut f32, out: &
         return;
     }
     let row = Row::new(paras);
-    let top = row.top;
-    match StandingBlock::new(row, room, *left) {
-        Ok(block) => {
-            *left -= block.height + PARAGRAPH_AFTER_PT;
-            match out.last_mut() {
-                // Two tables in a row would be one.
-                Some(PageItem::Table(TableDoc {
-                    bounds: Rect { y1, .. },
-                    ..
-                }))
-                | Some(PageItem::Standing(StandingBlock { y1, .. })) => {
-                    let gap = gap(*y1, top);
-                    out.push(PageItem::Para(ParaDoc::spacer(gap)));
-                }
-                // A table has no room above it of its own.
-                Some(PageItem::Para(above)) if above.y1 > above.y0 => {
-                    above.after_twips = above.after_twips.max(gap(above.y1, top));
-                }
-                _ => {}
-            }
-            out.push(PageItem::Standing(block));
+    // The room that has to be added above it, and what is needed for that besides.
+    let (above, spacer) = match out.last() {
+        // Two tables in a row would be one.
+        Some(PageItem::Table(table)) => (gap(table.bounds.y1, row.top), SPACER_PT),
+        Some(PageItem::Standing(block)) => (gap(block.y1, row.top), SPACER_PT),
+        // A table has no room above it of its own.
+        Some(PageItem::Para(para)) if para.y1 > para.y0 => {
+            let after = para.after_twips as f32 / 20.0;
+            ((gap(para.y1, row.top) - after).max(0.0), 0.0)
         }
-        Err(row) => out.extend(row.lying().map(PageItem::Para)),
+        _ => (0.0, 0.0),
+    };
+    let most = *left - spacer;
+    let (block, above) = match StandingBlock::new(row, room, most - above) {
+        Ok(block) => (block, above),
+        // Without that room, perhaps.
+        Err(row) => match StandingBlock::new(*row, room, most) {
+            Ok(block) => {
+                let above = above.min(most - block.height);
+                (block, above)
+            }
+            Err(row) => return out.extend(row.lying().map(PageItem::Para)),
+        },
+    };
+    *left = most - above - block.height - PARAGRAPH_AFTER_PT;
+    match out.last_mut() {
+        Some(PageItem::Table(_) | PageItem::Standing(_)) => {
+            out.push(PageItem::Para(ParaDoc::spacer(twentieths(above))));
+        }
+        Some(PageItem::Para(para)) => para.after_twips += twentieths(above),
+        _ => {}
     }
+    out.push(PageItem::Standing(block));
 }
 
 /// Stands the text of cells that is vertical up where it surely fits, in rows of at most `highest`
@@ -609,12 +779,15 @@ fn stand_in_cells(table: &mut TableDoc, highest: f32) {
                 .collect();
             let mut row = Row::new(paras);
             let widest = cell.width_pt - CELL_MARGINS_PT.0;
-            let mut least = row.width_in(row.height) + ROUNDING_PT;
-            if least > widest {
+            let mut height = row.height;
+            if row.width_in(height) > widest {
                 row.tighten();
-                least = row.width_in(row.height) + ROUNDING_PT;
             }
-            let height = row.height + CELL_MARGINS_PT.1;
+            if row.width_in(height) > widest {
+                height *= MAX_CELL_GROWTH;
+            }
+            let least = row.width_in(height);
+            let height = height + CELL_MARGINS_PT.1;
             if least <= widest && height <= highest {
                 let edge = right - CELL_MARGINS_PT.0 / 2.0;
                 row.places[0].before = (edge - row.first_center_x() - row.first_half()).max(0.0);
@@ -625,5 +798,215 @@ fn stand_in_cells(table: &mut TableDoc, highest: f32) {
                 cell.paras = row.lying().collect();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::{Family, Style};
+    use super::*;
+
+    fn text_of(text: &str, size: f32) -> Standing {
+        let line = TextSeg {
+            x0: 100.0,
+            y0: 100.0,
+            x1: 100.0 + size,
+            y1: 200.0,
+            baseline_y: 100.0,
+            size_pt: size,
+            vertical: true,
+            spans: Vec::new(),
+            plain: text.to_owned(),
+            first_gap: None,
+            limit: f32::INFINITY,
+        };
+        let style = Style {
+            family: Family::Sans,
+            half_points: (size * 2.0) as u32,
+            bold: false,
+            italic: false,
+            underline: false,
+            strike: false,
+            color: 0,
+        };
+        let span = StyledSpan {
+            style,
+            text: text.to_owned(),
+        };
+        Standing::of(&[line], &[span]).expect("vertical")
+    }
+
+    /// The lines Word 16 sets each text in, counted in the program on 2026-12-25: 12 points Arial in
+    /// lines of 12 letters, 14 points Times New Roman Bold in lines of 7 with the first one 2
+    /// letters shorter, and 10.5 points Arial Bold in lines of 21, each line with 0.4 letters more.
+    #[test]
+    fn word_needs_no_more_lines_than_the_estimate() {
+        let in_word: [(&str, [u32; 3]); 17] = [
+            (
+                "「好。」「走。」「來。」「去。」「好。」「走。」「來。」「去。」「好。」「走。」「來。」「去。」「好。」「走。」「來。」「去。」「好。」「走。」「來。」「去。」「好。」「走。」「來。」「去。」",
+                [8, 24, 5],
+            ),
+            (
+                "「來了！」「誰？」「我。」他說：「走吧。」我又問：「去哪裡？」「回家。」「來了！」「誰？」「我。」他說：「走吧。」我又問：「去哪裡？」「回家。」",
+                [7, 13, 4],
+            ),
+            (
+                "依第3條第1項及第5條第2項規定，於2月1日至3月1日以書面向第4科申請，逾期依第9條處理。",
+                [4, 6, 2],
+            ),
+            (
+                "（甲）、（乙）、（丙）、（丁）、（戊）、（己）、（庚）、（辛）。",
+                [3, 8, 2],
+            ),
+            ("他想了很久……最後說——好吧……就這樣——", [2, 4, 1]),
+            (
+                "《書》〈一〉【注】〔二〕『是』《書》〈一〉【注】〔二〕『是』",
+                [3, 6, 2],
+            ),
+            (
+                "真的？！！！！！！！！！！！！！！！！！！！！不會吧",
+                [4, 5, 3],
+            ),
+            (
+                "我們用Microsoft Word開啟DOCUMENT檔案，再存成PDF。",
+                [3, 6, 2],
+            ),
+            ("WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW很長的字", [3, 6, 2]),
+            (
+                "a lowercase sentence in the middle of 中文 with several words in it",
+                [3, 5, 2],
+            ),
+            ("1,234.56元加上50%等於R&D的3.14倍，A/B與C++", [2, 4, 2]),
+            (
+                "ちょっとキャッチボールをしよう、コーヒーもね。人々が待っている",
+                [3, 5, 2],
+            ),
+            (
+                "대한민국 사람들은 한국어로 말합니다 그리고 씁니다",
+                [3, 5, 2],
+            ),
+            ("第Ⅷ章與第Ⅻ節，第ⅩⅡ條，Ⅷ、Ⅷ、Ⅷ、Ⅷ、Ⅷ", [2, 4, 2]),
+            ("ЩЩЩЩ Ёлка в лесу Щука", [1, 3, 1]),
+            ("①②③○○○◎★※→←±×÷°§·●", [2, 3, 1]),
+            ("“引號”與‘單引號’在中間，“引號”與‘單引號’", [2, 4, 2]),
+        ];
+        let mut exact = 0;
+        for (text, lines) in in_word {
+            for ((size, letters, first), in_word) in
+                [(12.0, 12.4, 0.0), (14.0, 7.4, 28.0), (10.5, 21.4, 0.0)]
+                    .into_iter()
+                    .zip(lines)
+            {
+                let estimate = text_of(text, size).lines_in(size * letters, first, 0.0);
+                let in_word = in_word as f32;
+                assert!(estimate >= in_word, "{estimate} for {in_word}: {text}");
+                assert!(
+                    estimate <= in_word * 4.0,
+                    "{estimate} for {in_word}: {text}"
+                );
+                exact += u32::from(estimate == in_word);
+            }
+        }
+        // It is not merely large.
+        assert!(exact >= 24, "{exact}");
+    }
+
+    #[test]
+    fn no_letter_is_longer_in_a_font_of_word_than_the_estimate() {
+        // The widest of their kind in Arial, Times New Roman, Courier New, in all styles, and the
+        // fonts Word takes for what these do not have.
+        for (c, widest) in [
+            ('W', 1.0),
+            ('@', 1.015),
+            ('%', 1.0),
+            ('m', 0.889),
+            ('w', 0.778),
+            ('&', 0.833),
+            ('=', 0.675),
+            ('+', 0.675),
+            ('u', 0.611),
+            ('?', 0.611),
+            ('0', 0.6),
+            ('\u{FB03}', 1.012),
+            ('\u{2014}', 1.08),
+            ('\u{2167}', 1.86),
+            ('\u{2031}', 1.6),
+            ('\u{A9}', 1.373),
+            ('\u{52A}', 1.465),
+            ('\u{E0CC}', 1.638),
+            ('\u{1F600}', 1.373),
+            ('\u{3299}', 1.373),
+            ('中', 1.0),
+            ('。', 1.0),
+        ] {
+            assert!(letter_length(c) >= widest, "{c}");
+            assert!(letter_length(c) <= widest * 1.75, "{c}");
+        }
+        // Longer than any of these, and unknown.
+        for c in ['\u{2E3B}', '\u{FDFD}', 'ก', '\u{1242B}'] {
+            assert!(letter_length(c).is_infinite(), "{c}");
+            assert!(
+                text_of(&format!("天{c}地"), 12.0)
+                    .lines_in(700.0, 0.0, 0.0)
+                    .is_infinite()
+            );
+        }
+    }
+
+    #[test]
+    fn what_word_may_keep_on_one_line_is_one_piece() {
+        for together in [
+            "天。", "天」", "「天", "（天", "？」", "——", "……", "—天", "\"天", "天\"", "ab", "2a",
+            "a ", "天々", "ちょ", "コー", "한국", "한2", "①②",
+        ] {
+            let mut letters = together.chars();
+            let (a, b) = (letters.next().unwrap(), letters.next().unwrap());
+            assert!(stay_together(a, b), "{together}");
+        }
+        for apart in [
+            "天地", "。天", "」「", "天a", "2月", " a", "二〇", "天「", "かな",
+        ] {
+            let mut letters = apart.chars();
+            let (a, b) = (letters.next().unwrap(), letters.next().unwrap());
+            assert!(!stay_together(a, b), "{apart}");
+        }
+    }
+
+    #[test]
+    fn a_room_too_small_for_two_letters_is_none() {
+        let text = text_of("天地", 12.0);
+        assert!(text.lines_in(24.0, 0.0, 0.0).is_infinite());
+        assert_eq!(text.lines_in(25.0, 0.0, 0.0), 1.0);
+        assert!(text.lines_in(25.0, 0.0, 12.0).is_infinite());
+        assert!(text.lines_in(-5.0, 0.0, 0.0).is_infinite());
+    }
+
+    #[test]
+    fn letters_that_stay_together_over_more_than_a_line_do_not_fill_it() {
+        // Two of 14 points in a line of almost three.
+        let text = text_of(&"「".repeat(20), 14.0);
+        assert!(text.lines_in(41.9, 0.0, 0.0) >= 10.0);
+        // One word fills the lines, but for the same.
+        let word = text_of(&"W".repeat(20), 14.0).lines_in(43.0, 0.0, 0.0);
+        assert!((10.0..19.0).contains(&word), "{word}");
+        // Word parts these after their marks, so that the lines are not full.
+        for (text, room, lines) in [
+            ("咚——咚——咚——咚——咚——", 64.8, 5.0),
+            ("一……二……三……四……五……六……七……", 64.8, 7.0),
+            ("一……二……三……", 71.9, 3.0),
+            ("34396830-89369580-74020381", 52.6, 6.0),
+        ] {
+            let estimate = text_of(text, 12.0).lines_in(room, 0.0, 0.0);
+            assert!(estimate >= lines, "{text}: {estimate}");
+        }
+    }
+
+    #[test]
+    fn horizontal_lines_are_as_high_as_in_the_highest_font() {
+        let mut para = ParaDoc::spacer(100);
+        (para.y1, para.after_twips) = (12.0, 80);
+        // 1.33 sizes in Microsoft JhengHei.
+        let height = height_of_paras([&para, &para]);
+        assert!(height >= 2.0 * (12.0 * 1.33 + 5.0 + 4.0), "{height}");
     }
 }
