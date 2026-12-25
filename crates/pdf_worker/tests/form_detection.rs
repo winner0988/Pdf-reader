@@ -61,18 +61,24 @@ fn names_on(document: &PdfDocument, page: u32) -> Vec<String> {
     }
 }
 
+/// An object of its own, not written in the page's resources: MuPDF compares such a font with
+/// those of every open document, also of one that another test's thread is changing just then.
+/// (The worker has all its documents on one thread.)
+const SHARED_FONT: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+
 /// A page with only `content` on it.
 fn drawn(content: &str) -> PdfDocument {
     let bytes = build_pdf(&[
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font \
-         << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>"
+         << /F1 5 0 R >> >> >>"
             .to_owned(),
         format!(
             "<< /Length {} >>\nstream\n{content}\nendstream",
             content.len()
         ),
+        SHARED_FONT.to_owned(),
     ]);
     PdfDocument::open(&bytes, None).unwrap()
 }
@@ -304,4 +310,84 @@ fn absurd_coordinates_give_nothing() {
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] >>".to_owned(),
     ]);
     assert_eq!(found(&PdfDocument::open(&tiny, None).unwrap(), 0), []);
+}
+
+/// What a pattern's tile or a mask draws is not at that place of the page; a picture is.
+#[test]
+fn tiles_and_masks_make_no_field_and_a_picture_fills_a_box() {
+    let label = "BT /F1 12 Tf 72 700 Td (Name:) Tj ET ";
+    let line = "110 698 m 300 698 l S";
+    let boxed = "110 600 190 24 re S";
+    let stream = |entries: &str, content: &str| {
+        format!(
+            "<< {entries} /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+    };
+    let count = |content: &str| {
+        let bytes = build_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << \
+             /Font << /F1 8 0 R >> \
+             /Pattern << /P1 5 0 R >> /ExtGState << /Masked << /SMask << /S /Luminosity /G 6 0 R \
+             >> >> >> /XObject << /Im1 7 0 R >> >> >>"
+                .to_owned(),
+            stream("", content),
+            stream(
+                "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 306 99] \
+                 /XStep 306 /YStep 99 /Resources << >>",
+                "110 8 m 300 8 l S",
+            ),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Group << /S /Transparency \
+                 /CS /DeviceGray >> /Resources << >>",
+                line,
+            ),
+            stream(
+                "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+                 /BitsPerComponent 8",
+                "x",
+            ),
+            SHARED_FONT.to_owned(),
+        ]);
+        found(&PdfDocument::open(&bytes, None).unwrap(), 0).len()
+    };
+    assert_eq!(count(&format!("{label}{line}")), 1);
+    // A tile that is drawn more than once: a single one is part of the page.
+    let low = "BT /F1 12 Tf 72 10 Td (Name:) Tj ET ";
+    assert_eq!(count(&format!("{low} 110 8 m 300 8 l S")), 1);
+    let pattern = "/Pattern cs /P1 scn 0 0 612 792 re f";
+    assert_eq!(count(&format!("{low}{pattern}")), 0);
+    let masked = "q /Masked gs 0.5 g 400 100 50 50 re f Q";
+    assert_eq!(count(&format!("{label}{masked}")), 0);
+    // Afterwards the page's own lines count again.
+    assert_eq!(count(&format!("{label}{masked} {line}")), 1);
+    assert_eq!(count(boxed), 1);
+    assert_eq!(
+        count(&format!("{boxed} q 20 0 0 20 120 602 cm /Im1 Do Q")),
+        0
+    );
+}
+
+#[test]
+fn a_page_with_more_fields_than_are_listed_gets_no_suggestions() {
+    let page = |fields: usize| {
+        let bytes = build_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [{}] /Contents 5 0 R >>",
+                "4 0 R ".repeat(fields)
+            ),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (a) /Rect [10 10 30 30] >>".to_owned(),
+            "<< /Length 23 >>\nstream\n110 600 190 24 re S    \nendstream".to_owned(),
+        ]);
+        PdfDocument::open(&bytes, None)
+            .unwrap()
+            .detect_form_fields(0)
+            .unwrap()
+    };
+    assert!(matches!(page(5_000), FieldDetection::Found(fields) if fields.len() == 1));
+    assert_eq!(page(5_001), FieldDetection::TooComplex);
 }

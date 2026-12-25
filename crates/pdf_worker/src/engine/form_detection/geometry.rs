@@ -139,7 +139,7 @@ fn detect_within(shapes: &PageShapes, steps: usize) -> Result<Vec<Candidate>, To
     });
     let mut found: Vec<Candidate> = Vec::new();
     for cell in &cells {
-        if let Some(candidate) = page.in_cell(cell, &found, budget)? {
+        if let Some(candidate) = page.in_cell(cell, &cells, &found, budget)? {
             page.keep(candidate, &mut found, budget)?;
         }
     }
@@ -226,6 +226,7 @@ impl Page<'_> {
     fn in_cell(
         &self,
         cell: &Cell,
+        cells: &[Cell],
         found: &[Candidate],
         budget: &mut Budget,
     ) -> Result<Option<Candidate>, TooComplex> {
@@ -270,10 +271,43 @@ impl Page<'_> {
                 })
                 .and_then(|other| other.label.clone());
         }
+        if label.is_none() && !cell.alone && self.is_corner(&rect, cells, budget)? {
+            return Ok(None);
+        }
         Ok(Some(Candidate {
             kind: Kind::Text,
             rect: inset(&rect, 1.0),
             label,
+        }))
+    }
+
+    /// Whether the cell is the one between a table's two headings: there are words in the cell
+    /// at its right and in the one below it.
+    fn is_corner(
+        &self,
+        rect: &Rect,
+        cells: &[Cell],
+        budget: &mut Budget,
+    ) -> Result<bool, TooComplex> {
+        budget.spend(cells.len())?;
+        let same = |a: f32, b: f32| (a - b).abs() <= TOUCH;
+        let right = cells.iter().find(|other| {
+            same(other.rect.x0, rect.x1)
+                && same(other.rect.y0, rect.y0)
+                && same(other.rect.y1, rect.y1)
+        });
+        let below = cells.iter().find(|other| {
+            same(other.rect.y0, rect.y1)
+                && same(other.rect.x0, rect.x0)
+                && same(other.rect.x1, rect.x1)
+        });
+        let (Some(right), Some(below)) = (right, below) else {
+            return Ok(false);
+        };
+        budget.spend(2 * self.shapes.runs.len())?;
+        Ok([right, below].iter().all(|cell| {
+            let inside = inset(&cell.rect, 1.5);
+            (self.shapes.runs.iter()).any(|run| meet(&inside, &body(&run.area)))
         }))
     }
 
@@ -314,13 +348,18 @@ impl Page<'_> {
         {
             for (i, run) in above.iter().enumerate() {
                 if run.upright && ends_with_colon(&run.text) {
-                    let end = above.get(i + 1).map_or(line.x1, |next| next.area.x0 - 4.0);
+                    let next = above.get(i + 1);
+                    // "Subtotal:   10.00" is filled in already.
+                    if next.is_some_and(|next| is_answer(&next.text)) {
+                        continue;
+                    }
+                    let end = next.map_or(line.x1, |next| next.area.x0 - 4.0);
                     places.push((run.area.x1 + 4.0, end, *run));
                 }
             }
         } else if let Some(label) = self.row_label(line, budget)? {
             // Without a colon, a line under a heading looks the same: only one of several ruled
-            // rows with a short label each is a form's.
+            // rows with a short label each is a form's, and nothing else is between such rows.
             budget.spend(self.h.len())?;
             let mut rows = false;
             for other in &self.h {
@@ -328,6 +367,7 @@ impl Page<'_> {
                 if (other.x0 - line.x0).abs() <= TOUCH
                     && (other.x1 - line.x1).abs() <= TOUCH
                     && (8.0..=48.0).contains(&apart)
+                    && self.runs_between(line, other, budget)? == 1
                     && self.row_label(other, budget)?.is_some()
                 {
                     rows = true;
@@ -375,6 +415,23 @@ impl Page<'_> {
             .collect();
         runs.sort_by(|a, b| a.area.x0.total_cmp(&b.area.x0));
         Ok(runs)
+    }
+
+    /// How many runs stand between the two lines, or on the lower one.
+    fn runs_between(&self, a: &HLine, b: &HLine, budget: &mut Budget) -> Result<usize, TooComplex> {
+        budget.spend(self.shapes.runs.len())?;
+        let (upper, lower) = (a.y.min(b.y) + TOUCH, a.y.max(b.y) + TOUCH);
+        Ok(self
+            .shapes
+            .runs
+            .iter()
+            .filter(|run| {
+                run.area.x1 > a.x0 + TOUCH
+                    && run.area.x0 < a.x1 - TOUCH
+                    && run.baseline > upper
+                    && run.baseline <= lower
+            })
+            .count())
     }
 
     /// The one short label at the left of the row that `line` closes, with room after it.
@@ -690,6 +747,11 @@ fn ends_with_colon(text: &str) -> bool {
     text.trim_end().ends_with([':', '：', '︰', '﹕'])
 }
 
+/// Words after a label that have a number are what was filled in, not a unit or a hint.
+fn is_answer(text: &str) -> bool {
+    text.chars().any(char::is_numeric) && !ends_with_colon(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -833,6 +895,113 @@ mod tests {
             .words(300.0, 124.0, "London")
             .line(72.0, 400.0, 130.0);
         assert!(table.found().is_empty());
+    }
+
+    #[test]
+    fn rules_under_headings_with_text_between_them_are_nothing() {
+        let headings = page()
+            .words(72.0, 100.0, "Scope")
+            .line(72.0, 540.0, 106.0)
+            .words(72.0, 120.0, "What this is about.")
+            .words(72.0, 140.0, "Terms")
+            .line(72.0, 540.0, 146.0)
+            .words(72.0, 160.0, "What the words mean.")
+            .words(72.0, 180.0, "Costs")
+            .line(72.0, 540.0, 186.0);
+        assert!(headings.found().is_empty());
+    }
+
+    #[test]
+    fn an_amount_after_a_label_is_an_answer_and_a_unit_is_not() {
+        let filled = page()
+            .words(72.0, 100.0, "Subtotal:")
+            .words(480.0, 100.0, "10.00")
+            .line(72.0, 540.0, 104.0);
+        assert!(filled.found().is_empty());
+        let next_free = page()
+            .words(72.0, 100.0, "Phone:")
+            .words(150.0, 100.0, "555 0100")
+            .words(300.0, 100.0, "Fax:")
+            .line(72.0, 540.0, 104.0);
+        assert_eq!(next_free.found(), [text("Fax:")]);
+        let unit = page()
+            .words(72.0, 100.0, "Height:")
+            .words(500.0, 100.0, "cm")
+            .line(72.0, 540.0, 104.0);
+        assert_eq!(unit.found(), [text("Height:")]);
+        // A label with a number is a label.
+        let numbered = page()
+            .words(72.0, 100.0, "Name:")
+            .words(300.0, 100.0, "Phone 2:")
+            .line(72.0, 540.0, 104.0);
+        assert_eq!(numbered.found(), [text("Name:"), text("Phone 2:")]);
+    }
+
+    #[test]
+    fn the_corner_between_a_tables_headings_is_nothing() {
+        let headings = page()
+            .grid(&[72.0, 200.0, 328.0], &[100.0, 124.0, 148.0])
+            .words(240.0, 116.0, "Monday")
+            .words(80.0, 140.0, "Morning");
+        let found = detect(&headings).unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].rect.x0 > 200.0 && found[0].rect.y0 > 124.0);
+        // The same place with words at its left is a field.
+        let named = headings.words(30.0, 116.0, "Shift");
+        assert_eq!(named.found().len(), 2);
+        // So is an empty cell with words only beside or only below it.
+        let beside = page()
+            .grid(&[72.0, 200.0, 328.0], &[100.0, 124.0])
+            .words(240.0, 116.0, "Monday");
+        assert_eq!(beside.found().len(), 1);
+    }
+
+    #[test]
+    fn a_line_crossed_by_another_is_not_written_on() {
+        let mut shapes = page().words(72.0, 100.0, "Name").line(100.0, 300.0, 102.0);
+        let crossing = VLine {
+            x: 200.0,
+            y0: 80.0,
+            y1: 101.0,
+        };
+        shapes.v.push(crossing);
+        assert!(shapes.found().is_empty());
+        // One at its end is the side of a box.
+        shapes.v[0].x = 300.0;
+        assert_eq!(shapes.found(), [text("Name")]);
+    }
+
+    #[test]
+    fn a_small_box_that_is_no_square_is_no_check_box() {
+        assert!(page().frame(72.0, 100.0, 82.0, 116.0).found().is_empty());
+        assert_eq!(page().frame(72.0, 100.0, 82.0, 111.0).found().len(), 1);
+    }
+
+    /// Without the limit the steps alone would end this, far later.
+    #[test]
+    fn the_places_where_lines_meet_are_limited_too() {
+        let cells = |lines: usize| {
+            let at: Vec<f32> = (0..lines).map(|n| 5.0 * n as f32).collect();
+            let shapes = page().grid(&at, &at);
+            let page = Page {
+                shapes: &shapes,
+                h: join_horizontal(&shapes.h),
+                v: join_vertical(&shapes.v),
+            };
+            page.cells(&mut Budget(usize::MAX)).map(|_| ())
+        };
+        assert_eq!(cells(200), Ok(()));
+        assert_eq!(cells(201), Err(TooComplex));
+    }
+
+    #[test]
+    fn a_place_made_larger_is_never_a_rounding_short() {
+        for n in 0..5_000 {
+            let at = 0.1 * n as f32;
+            let grown = at_least(&rect(at, at, at + 6.1, at + 6.1), MIN_FIELD_SIDE_PT);
+            assert!(width(&grown) >= MIN_FIELD_SIDE_PT, "{at}");
+            assert!(height(&grown) >= MIN_FIELD_SIDE_PT, "{at}");
+        }
     }
 
     #[test]
