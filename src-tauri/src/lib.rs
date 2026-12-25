@@ -213,6 +213,7 @@ pub fn run() {
             commands::export_annotations_xfdf,
             commands::export_form_data,
             commands::pick_xfdf_import,
+            commands::pick_form_data_import,
             commands::compare_text,
             commands::export_compare_text,
             commands::apply_edit,

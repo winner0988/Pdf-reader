@@ -5142,6 +5142,126 @@ CERTIFICATE_SAMPLES = [
 ]
 
 
+# --------------------------------------------------------------------------- form data
+
+
+def fdf_file(fields: str, *, extra: str = "", more: str = "", trailer: str = "") -> bytes:
+    """An FDF file as Acrobat lays one out: a comment of high bytes, one object, a trailer."""
+    return (
+        b"%FDF-1.2\n%\xe2\xe3\xcf\xd3\n"
+        + f"1 0 obj\n<< /FDF << /F (form-data-export.pdf) {extra}/Fields [ {fields} ] >> >>\nendobj\n"
+          f"{more}trailer\n<< /Root 1 0 R {trailer}>>\n%%EOF\n".encode("latin-1")
+    )
+
+
+def xfdf_file(fields: str, *, head: str = "", rest: str = "") -> bytes:
+    return (
+        f'<?xml version="1.0" encoding="UTF-8"?>\n{head}'
+        '<xfdf xmlns="http://ns.adobe.com/xfdf/" xml:space="preserve">\n'
+        f'<f href="form-data-export.pdf"/>\n<fields>\n{fields}\n</fields>\n{rest}</xfdf>\n'
+    ).encode("utf-8")
+
+
+def xml_data_file(fields: str, *, head: str = "") -> bytes:
+    return (
+        f'<?xml version="1.0" encoding="UTF-8"?>\n{head}'
+        f'<fields xmlns:xfdf="http://ns.adobe.com/xfdf-transition/">{fields}</fields>\n'
+    ).encode("utf-8")
+
+
+FDF_NAME = "<< /T (name) /V (New name) >>"
+XFDF_NAME = '<field name="name"><value>New name</value></field>'
+FORM_DATA_PERSON = "申請人"
+
+FORM_DATA_PDF_DOC = (
+    "<< /T (name) /V (caf\\351 \\200 \\(one\\) (two)) >> "
+    f"<< /T {utf16_hex(FORM_DATA_PERSON)} /Kids [ 2 0 R << /T (1st addr/zip) /V {utf16_hex('100')} >> ] >> "
+    "<< /T (agree) /V /Off >> << /T (size) /V /Large >> << /T (country) /V (JP) >>"
+)
+
+DOCTYPE = "<!DOCTYPE xfdf>\n"
+EXTERNAL_ENTITY = (
+    '<!DOCTYPE fields [ <!ENTITY remote SYSTEM "https://beacon.example.invalid/x"> ]>\n'
+)
+
+# Form data to fill in `benign/form-data-export.pdf` with (#905, ADR 0042), not PDFs: listed under
+# "formData" in the manifest. `refused` is the reason the import gives (`FormDataRefusalReason`),
+# or None for a file it takes.
+FORM_DATA_SAMPLES = [
+    ("form-data/fields.fdf", None,
+     lambda: fdf_file(FORM_DATA_PDF_DOC,
+                      more=f"2 0 obj\n<< /T {utf16_hex('姓名')} /V {utf16_hex('陳小華')} >>\nendobj\n"),
+     "FDF with escaped PDFDocEncoding, UTF-16 hexadecimal strings, a field that is an object of its own, "
+     "and states written as names."),
+    ("form-data/active-content.fdf", None,
+     lambda: fdf_file(
+         FDF_NAME[:-3] + " /A << /S /Launch /F (does-not-exist.example.exe) >>"
+         " /AA << /K << /S /JavaScript /JS (app.alert\\(1\\)) >> >> >>",
+         extra="/JavaScript << /Doc [ (x) (app.alert\\(1\\)) ] >> /EmbeddedFDFs [ (x.fdf) ] /Pages [ ] "),
+     "FDF that also declares scripts, a launch action, embedded files and pages: none is read, all "
+     "five are counted."),
+    ("form-data/annotations.xfdf", None,
+     lambda: xfdf_file(
+         XFDF_NAME, rest='<ids original="00" modified="01"/>\n<annots><text page="0" rect="0,0,9,9">'
+                         "<contents>Not imported</contents></text></annots>\n"),
+     "XFDF with annotations and identifiers besides its field: only the field is read."),
+    ("form-data/original-names.xml", None,
+     lambda: xml_data_file(
+         f"\n<name>New name</name>\n<{FORM_DATA_PERSON}>\n<姓名>陳小華</姓名>\n"
+         '<_1st_addr xfdf:original="1st addr/zip">100</_1st_addr>\n'
+         f"</{FORM_DATA_PERSON}>\n"),
+     "XML as Acrobat's Export Data writes it, with a field name kept in an attribute."),
+    ("form-data/unix-lines.csv", None,
+     lambda: "name,country,\"notes\"\nNew name,JP,\"one\ntwo, \"\"three\"\"\"\n".encode("utf-8"),
+     "CSV without a byte order mark, with line feeds only and a quoted cell of two lines."),
+    ("form-data/doctype.xfdf", "docTypeForbidden",
+     lambda: xfdf_file(XFDF_NAME, head=DOCTYPE), "XFDF with a document type declaration."),
+    ("form-data/external-entity.xml", "docTypeForbidden",
+     lambda: xml_data_file("<name>&remote;</name>", head=EXTERNAL_ENTITY),
+     "XML whose value is an external entity on a `.invalid` host."),
+    ("form-data/unknown-entity.xfdf", "entityForbidden",
+     lambda: xfdf_file('<field name="name"><value>&remote;</value></field>'),
+     "XFDF whose value names an entity that is not one of the five of XML."),
+    ("form-data/utf-16.xfdf", "unsupportedEncoding",
+     lambda: b"\xff\xfe" + xfdf_file(XFDF_NAME).decode("utf-8").encode("utf-16-le"),
+     "XFDF in UTF-16."),
+    ("form-data/big5.csv", "unsupportedEncoding",
+     lambda: "name\r\n陳小華\r\n".encode("big5"), "CSV in Big5."),
+    ("form-data/deep.xfdf", "depthExceeded",
+     lambda: xfdf_file('<field name="a">' * 31 + "</field>" * 31),
+     "XFDF with 33 elements inside one another."),
+    ("form-data/deep.fdf", "depthExceeded",
+     lambda: fdf_file("[" * 30 + "]" * 30), "FDF with 33 dictionaries and arrays inside one another."),
+    ("form-data/unclosed.xfdf", "malformed",
+     lambda: xfdf_file('<field name="name"><value>New name</field>'), "XFDF that is not well-formed."),
+    ("form-data/not-form-data.xml", "notFormData",
+     lambda: b"<html><name>New name</name></html>\n", "XML that is something else."),
+    ("form-data/not-fdf.fdf", "notFormData",
+     lambda: fdf_file(FDF_NAME).replace(b"%FDF-1.2", b"%PDF-1.2"), "A PDF header in an FDF file."),
+    ("form-data/stream.fdf", "streamForbidden",
+     lambda: fdf_file(FDF_NAME, more="2 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\nendobj\n"),
+     "FDF with a stream no field uses."),
+    ("form-data/encrypted.fdf", "encrypted",
+     lambda: fdf_file(FDF_NAME, trailer="/Encrypt << /Filter /Standard >> "), "FDF that says it is encrypted."),
+    ("form-data/kids-cycle.fdf", "brokenReference",
+     lambda: fdf_file("2 0 R", more="2 0 obj\n<< /T (a) /Kids [ 2 0 R ] >>\nendobj\n"),
+     "FDF whose field is inside itself."),
+    ("form-data/reference-cycle.fdf", "brokenReference",
+     lambda: fdf_file("<< /T (name) /V 2 0 R >>", more="2 0 obj\n3 0 R\nendobj\n3 0 obj\n2 0 R\nendobj\n"),
+     "FDF whose value is a reference to a reference to itself."),
+    ("form-data/missing-object.fdf", "brokenReference",
+     lambda: fdf_file("<< /T (name) /V 9 0 R >>"), "FDF whose value is an object the file does not have."),
+    ("form-data/two-rows.csv", "notOneRow",
+     lambda: b"name,country\r\nA,JP\r\nB,TW\r\n", "CSV with two rows of values."),
+    ("form-data/uneven.csv", "unevenRows",
+     lambda: b"name,country\r\nA\r\n", "CSV with fewer values than names."),
+    ("form-data/twice.csv", "duplicateField",
+     lambda: b"name,name\r\nA,B\r\n", "CSV that names a field twice."),
+    ("form-data/stray-quote.csv", "malformed",
+     lambda: b'name\r\nA "quoted" word\r\n', "CSV with quotes inside a cell that has none around it."),
+]
+
+
 # Files to make a PDF of, not PDFs: listed under "sources" in the manifest.
 SOURCE_SAMPLES = [
     ("sources/text.txt", source_text,
@@ -5232,6 +5352,23 @@ def main() -> int:
             "category": "sources",
             "purpose": purpose,
             "expected": expected,
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        })
+    manifest["formData"] = []
+    for path, refused, build, purpose in FORM_DATA_SAMPLES:
+        data = build()
+        if data != build():
+            raise AssertionError(f"{path} is not deterministic")
+        target = ROOT / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        manifest["formData"].append({
+            "path": path,
+            "category": "form-data",
+            "purpose": purpose,
+            "expected": f"Refused as a whole: {refused} (#905)." if refused else "Fills in its fields (#905).",
+            "refused": refused,
             "bytes": len(data),
             "sha256": hashlib.sha256(data).hexdigest(),
         })

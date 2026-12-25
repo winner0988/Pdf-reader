@@ -13,9 +13,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 use ipc_contract::attachments::{attachment_extension, clean_attachment_name};
+use ipc_contract::form_data::FormDataFormat;
 use ipc_contract::limits::{
-    MAX_CREATE_SOURCES, MAX_DISPLAY_NAME_BYTES, MAX_PAGE_COUNT, MAX_SCAN_PAGES, MAX_SOURCE_BYTES,
-    MAX_STAMP_SOURCE_BYTES, MAX_TABS, MAX_TEXT_BYTES, MAX_UNDO_EDITS, MAX_XFDF_IMPORT_BYTES,
+    MAX_CREATE_SOURCES, MAX_DISPLAY_NAME_BYTES, MAX_FORM_IMPORT_BYTES, MAX_PAGE_COUNT,
+    MAX_SCAN_PAGES, MAX_SOURCE_BYTES, MAX_STAMP_SOURCE_BYTES, MAX_TABS, MAX_TEXT_BYTES,
+    MAX_UNDO_EDITS, MAX_XFDF_IMPORT_BYTES,
 };
 use ipc_contract::raster::{check_region, encode_raster, fit_scale};
 use ipc_contract::text::{clean_display_text, is_web_address};
@@ -23,15 +25,15 @@ use ipc_contract::types::{
     AccessibilityReport, AnnotationId, AnnotationSummary, AttachmentId, AttachmentInfo,
     AttachmentSource, BatchOperation, BlockedAction, Certification, CompressResult, CreateKind,
     CreateResult, DocumentFonts, DocumentId, DocumentInfo, DocumentPermissions, DocumentProperties,
-    Edit, EditArgs, ErrorCode, FindPersonalDataQuery, FontInfo, FormField, ImageQuality, IpcError,
-    LayersResult, LinkArgs, LinkPreview, LinkTarget, MarkCheck, NewLinkTarget, NotRemembered,
-    OpenEvent, OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksError, PageSize,
-    PageText, PagesSource, Password, PersonalDataMatches, PreparedTextBox, Recovery,
-    RedactionSummary, RememberedPasswords, RemoteAddressArgs, RenderPageArgs, Restrictions,
-    SanitizeOptions, SanitizeResult, SaveAttachmentResult, SaveResult, SearchHit,
-    SearchableCopyResult, SecurityReport, SignCheck, SignatureReport, SignatureStatus, SourceId,
-    StampImageInfo, TabId, TextBoxInfo, ToggleLayerArgs, UnlockOutcome, XfdfImportOutcome,
-    XfdfRefusalReason,
+    Edit, EditArgs, ErrorCode, FindPersonalDataQuery, FontInfo, FormDataImportOutcome,
+    FormDataRefusalReason, FormField, ImageQuality, IpcError, LayersResult, LinkArgs, LinkPreview,
+    LinkTarget, MarkCheck, NewLinkTarget, NotRemembered, OpenEvent, OutlineLinkArgs, OutlineResult,
+    PageAnnotation, PageLink, PageMarksError, PageSize, PageText, PagesSource, Password,
+    PersonalDataMatches, PreparedTextBox, Recovery, RedactionSummary, RememberedPasswords,
+    RemoteAddressArgs, RenderPageArgs, Restrictions, SanitizeOptions, SanitizeResult,
+    SaveAttachmentResult, SaveResult, SearchHit, SearchableCopyResult, SecurityReport, SignCheck,
+    SignatureReport, SignatureStatus, SourceId, StampImageInfo, TabId, TextBoxInfo,
+    ToggleLayerArgs, UnlockOutcome, XfdfImportOutcome, XfdfRefusalReason,
 };
 use ipc_contract::validate::{
     Validate, check_editable_line_text, check_page_index, check_prepared_text_boxes_count,
@@ -39,9 +41,10 @@ use ipc_contract::validate::{
 };
 use ipc_contract::worker::{
     ExportedAnnotations, ExportedFormData, FontData, InsertedTextBox, InspectedFont, NewSignature,
-    OcrFinished, OcrOutcome, OcrPageState, PageBlock, PageBlockSource, ParsedXfdfAnnotation,
-    ParsedXfdfOutcome, PasswordKey, PreparedTextBoxModel, PreparedXfdfAnnotation, SourceTextBox,
-    TextBoxModel, UnknownFile, WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse,
+    OcrFinished, OcrOutcome, OcrPageState, PageBlock, PageBlockSource, ParsedFormData,
+    ParsedFormDataOutcome, ParsedXfdfAnnotation, ParsedXfdfOutcome, PasswordKey,
+    PreparedFieldValue, PreparedTextBoxModel, PreparedXfdfAnnotation, SourceTextBox, TextBoxModel,
+    UnknownFile, WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse,
 };
 use worker_host::{HostConfig, HostError, MAX_DOCUMENT_BYTES, WorkerHost};
 
@@ -49,7 +52,7 @@ use crate::attachments::{is_dangerous_attachment, mark_from_internet};
 use crate::credentials::{CredentialError, Credentials};
 use crate::export::ImageKind;
 use crate::history::History;
-use crate::imports::{Full as ImportsFull, Imports};
+use crate::imports::{AnnotationImports, FormDataImports, Full as ImportsFull};
 use crate::ocr::{OcrLink, PAGE_MILLIS, Tabs};
 use crate::pictures::{Full, Pictures};
 use crate::recovery::{Found, JournalId, Journals, Named, TooLarge};
@@ -191,7 +194,9 @@ struct OpenDocument {
     /// The prepared words of the text boxes of the history (B2-29).
     text_boxes: TextBoxes,
     /// Prepared XFDF annotation imports kept for the history (B5-10, #447, ADR 0033).
-    imports: Imports,
+    imports: AnnotationImports,
+    /// Form data imports kept for the history (B9-05, #905, ADR 0042).
+    form_imports: FormDataImports,
     /// What is known of the file's password (B2-25); the key only for a file opened with one.
     password: PasswordFacts,
     /// The file is signed, as the worker said when it opened it: the sensitive mark is not
@@ -444,7 +449,8 @@ impl Documents {
                 pending_source: None,
                 pictures: Pictures::default(),
                 text_boxes: TextBoxes::default(),
-                imports: Imports::default(),
+                imports: AnnotationImports::default(),
+                form_imports: FormDataImports::default(),
                 password: facts,
                 signed: facts_of_file.signed,
                 identifier: facts_of_file.identifier,
@@ -774,11 +780,20 @@ impl Documents {
                     ));
                 }
             }
+            // The widgets are named by the page they were on when the file was read.
+            if let Edit::ImportFormData { import } = &recorded_edit
+                && !document.form_imports.is_fresh(*import, document.edit_count)
+            {
+                return Err(invalid_argument(
+                    "the document changed after the form data was read; please import again",
+                ));
+            }
             let edit = worker_edit(
                 &document.sources,
                 &document.pictures,
                 &document.text_boxes,
                 &document.imports,
+                &document.form_imports,
                 &recorded_edit,
             )?;
             if !document.history.has_room() {
@@ -794,6 +809,7 @@ impl Documents {
             let pictures = document.pictures.used_by(kept);
             let text_boxes = document.text_boxes.used_by(kept);
             let imports = document.imports.used_by(kept);
+            let form_imports = document.form_imports.used_by(kept);
             Journals::check(
                 &document.path,
                 document.identity,
@@ -802,6 +818,7 @@ impl Documents {
                     pictures: &pictures,
                     text_boxes: &text_boxes,
                     imports: &imports,
+                    form_imports: &form_imports,
                 },
                 lost,
             )
@@ -864,6 +881,7 @@ impl Documents {
                         &document.pictures,
                         &document.text_boxes,
                         &document.imports,
+                        &document.form_imports,
                         edit,
                     )
                 })
@@ -900,6 +918,7 @@ impl Documents {
                         &document.pictures,
                         &document.text_boxes,
                         &document.imports,
+                        &document.form_imports,
                         edit,
                     )
                 })?;
@@ -955,11 +974,22 @@ impl Documents {
                 .as_ref()
                 .map(|found| found.imports.clone())
                 .unwrap_or_default();
+            let form_imports = document
+                .recovered
+                .as_ref()
+                .map(|found| found.form_imports.clone())
+                .unwrap_or_default();
             document.pictures.restore(pictures);
             document.text_boxes.restore(text_boxes);
+            let kept = (document.imports.clone(), document.form_imports.clone());
             document.imports.restore(imports);
-            // On failure the offer stays: the worker may only have been unlucky.
-            replay(document, &edits)?;
+            document.form_imports.restore(form_imports);
+            // On failure the offer stays: the worker may only have been unlucky. An edit that was
+            // undone may still be made again, with the import it was made with.
+            if let Err(error) = replay(document, &edits) {
+                (document.imports, document.form_imports) = kept;
+                return Err(error);
+            }
             if let Some(found) = document.recovered.take() {
                 // The journal of the edits is the document's own now.
                 document.journal = Some(found.id);
@@ -2664,6 +2694,97 @@ impl Documents {
         })
     }
 
+    /// Whether the form of `doc` may be filled in (B9-05, #905, ADR 0042): checked before showing
+    /// the open dialog of a form data import.
+    pub fn check_can_fill_form(&self, doc: DocumentId) -> Result<(), IpcError> {
+        self.with_document(doc, |document| {
+            if document.info.permissions.fill_forms {
+                Ok(())
+            } else {
+                Err(not_allowed())
+            }
+        })
+    }
+
+    /// Reads a form data file from `path`, in the format its extension names, on an open handle
+    /// (a regular file of at most `MAX_FORM_DATA_BYTES`); has `doc`'s sandboxed worker parse it and
+    /// check its values against the form, which stays as it is; and keeps the values under an
+    /// opaque `FormDataImportId` (B9-05, #905, ADR 0042).
+    pub fn prepare_form_data_import(
+        &self,
+        doc: DocumentId,
+        path: &Path,
+    ) -> Result<FormDataImportOutcome, IpcError> {
+        // Checked before any byte is read from disk.
+        self.check_can_fill_form(doc)?;
+        let refused = |reason| Ok(FormDataImportOutcome::Refused { reason });
+        let Some(format) = FormDataFormat::from_extension(path) else {
+            return refused(FormDataRefusalReason::UnknownFormat);
+        };
+        let bytes = match crate::imports::read_form_data_file(path) {
+            Ok(bytes) => bytes,
+            Err(reason) => return refused(reason),
+        };
+        self.with_document(doc, |document| {
+            if !document.info.permissions.fill_forms {
+                return Err(not_allowed());
+            }
+            let response = request_long(document, |request, doc| WorkerRequest::ParseFormData {
+                request,
+                doc,
+                format,
+                bytes,
+            })?;
+            let WorkerResponse::FormDataParsed { outcome, .. } = response else {
+                return Err(unexpected_on(document, "ParseFormData"));
+            };
+            let ParsedFormData {
+                fields,
+                skipped,
+                ignored,
+                source_name,
+            } = match outcome {
+                ParsedFormDataOutcome::Parsed(parsed) => parsed,
+                ParsedFormDataOutcome::Refused(reason) => return refused(reason),
+            };
+            let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+            if !within_pages(&fields, page_count) {
+                return Err(unexpected_on(document, "ParseFormData"));
+            }
+            if fields.is_empty() {
+                return Ok(FormDataImportOutcome::Empty { skipped, ignored });
+            }
+            // The worker counts its own upper bound; the journal must be able to keep it.
+            if crate::recovery::form_import_journal_bytes(&fields)
+                .is_none_or(|bytes| bytes > MAX_FORM_IMPORT_BYTES)
+            {
+                return refused(FormDataRefusalReason::TooMuchData);
+            }
+
+            let count = u32::try_from(fields.len()).unwrap_or(u32::MAX);
+            let document_name = document.info.display_name.clone();
+            let name_mismatch = source_name
+                .as_deref()
+                .is_some_and(|source| source.to_lowercase() != document_name.to_lowercase());
+            let import = document
+                .form_imports
+                .add(fields, document.edit_count, document.history.all())
+                .map_err(|ImportsFull| IpcError {
+                    code: ErrorCode::LimitExceeded,
+                    message: "too many unsaved form data imports: save first".to_owned(),
+                })?;
+            Ok(FormDataImportOutcome::Ready {
+                import,
+                count,
+                skipped,
+                ignored,
+                source_name,
+                document_name,
+                name_mismatch,
+            })
+        })
+    }
+
     /// Prepares text box models for inserted pages (B3-23, ADR 0019 §3).
     ///
     /// Tries the original font family first, then falls back through the default sequence
@@ -3818,6 +3939,7 @@ impl Documents {
             let pictures = document.pictures.used_by(kept);
             let text_boxes = document.text_boxes.used_by(kept);
             let imports = document.imports.used_by(kept);
+            let form_imports = document.form_imports.used_by(kept);
             let _ = journals.write(
                 id,
                 &document.path,
@@ -3827,6 +3949,7 @@ impl Documents {
                     pictures: &pictures,
                     text_boxes: &text_boxes,
                     imports: &imports,
+                    form_imports: &form_imports,
                 },
                 lost,
             );
@@ -3862,6 +3985,7 @@ impl Documents {
             document.pictures.restore(found.pictures.clone());
             document.text_boxes.restore(found.text_boxes.clone());
             document.imports.restore(found.imports.clone());
+            document.form_imports.restore(found.form_imports.clone());
             if replay(document, &found.edits).is_ok() {
                 document.journal = Some(found.id);
                 self.keep_journal(document);
@@ -3917,7 +4041,7 @@ fn request(
         .map_err(|error| lost_on(document, &error))
 }
 
-/// As [`request`], for what may take as long as saving (pages taken from a file, B2-06).
+/// As [`request`], for what may take as long as saving (see [`takes_long`]).
 fn request_long(
     document: &mut OpenDocument,
     make: impl FnOnce(ipc_contract::types::RequestId, DocumentId) -> WorkerRequest,
@@ -3938,11 +4062,14 @@ pub struct PreparedLineFont {
     pub advance: f32,
 }
 
-/// Whether `edit` takes the pages of a file: it carries the file, and may take long.
-fn takes_pages(edit: &WorkerEdit) -> bool {
+/// Whether `edit` may take long: it takes the pages of a file, and carries the file, or fills in
+/// a whole form at once (B9-05).
+fn takes_long(edit: &WorkerEdit) -> bool {
     matches!(
         edit,
-        WorkerEdit::InsertPages { .. } | WorkerEdit::ReplacePages { .. }
+        WorkerEdit::InsertPages { .. }
+            | WorkerEdit::ReplacePages { .. }
+            | WorkerEdit::ImportFormData { .. }
     )
 }
 
@@ -4106,7 +4233,8 @@ fn pages_after(
         check_page_index(*page, page_count).map_err(invalid_argument)?;
         return Ok(page_count);
     }
-    if let Edit::FlattenForm | Edit::ResetForm = edit {
+    // The pages an import fills in are checked against what was read (`imports_applicable`).
+    if let Edit::FlattenForm | Edit::ResetForm | Edit::ImportFormData { .. } = edit {
         if !permissions.fill_forms {
             return Err(not_allowed());
         }
@@ -4242,6 +4370,7 @@ fn pages_after(
         | Edit::SetFieldValue { .. }
         | Edit::FlattenForm
         | Edit::ResetForm
+        | Edit::ImportFormData { .. }
         | Edit::AddRedaction { .. }
         | Edit::AddRedactionGroup { .. }
         | Edit::ApplyRedactions
@@ -4291,8 +4420,8 @@ fn pages_after_all(
     })
 }
 
-/// Checks that every `Edit::ImportAnnotations` in `found` only targets pages that exist at the
-/// point in the edit history where it is replayed (B5-10, #447).
+/// Checks that every `Edit::ImportAnnotations` and `Edit::ImportFormData` in `found` only targets
+/// pages that exist at the point in the edit history where it is replayed (B5-10, #447; B9-05).
 fn imports_applicable(found: &Found, page_count: u32, permissions: DocumentPermissions) -> bool {
     let mut current_pages = page_count;
     for edit in &found.edits {
@@ -4304,12 +4433,28 @@ fn imports_applicable(found: &Found, page_count: u32, permissions: DocumentPermi
                 return false;
             }
         }
+        if let Edit::ImportFormData { import } = edit {
+            let Some((_, fields)) = found.form_imports.iter().find(|(id, _)| id == import) else {
+                return false;
+            };
+            if !within_pages(fields, current_pages) {
+                return false;
+            }
+        }
         let Ok(next_pages) = pages_after(edit, current_pages, permissions, &|_| None) else {
             return false;
         };
         current_pages = next_pages;
     }
     true
+}
+
+/// Whether all that `fields` fill in is on the first `page_count` pages.
+fn within_pages(fields: &[PreparedFieldValue], page_count: u32) -> bool {
+    fields
+        .iter()
+        .flat_map(|field| &field.widgets)
+        .all(|widget| widget.page < page_count)
 }
 
 /// Makes `edits` (from a recovery journal, B2-13) on `document`, which has no edits applied, and
@@ -4332,6 +4477,7 @@ fn replay(document: &mut OpenDocument, edits: &[Edit]) -> Result<(), IpcError> {
             &document.pictures,
             &document.text_boxes,
             &document.imports,
+            &document.form_imports,
             edit,
         )?;
         let (next_pages, next_labels) = edit_in_worker(document, &edit).inspect_err(|_| {
@@ -4359,7 +4505,8 @@ fn worker_edit(
     sources: &Sources,
     pictures: &Pictures,
     text_boxes: &TextBoxes,
-    imports: &Imports,
+    imports: &AnnotationImports,
+    form_imports: &FormDataImports,
     edit: &Edit,
 ) -> Result<WorkerEdit, IpcError> {
     WorkerEdit::of(
@@ -4368,12 +4515,14 @@ fn worker_edit(
         |image| pictures.png(image),
         |model| text_boxes.model(model),
         |import| imports.items(import),
+        |import| form_imports.items(import),
     )
     .map_err(|unknown| match unknown {
         UnknownFile::Source => invalid_argument("no such source file"),
         UnknownFile::Picture => invalid_argument("no such picture"),
         UnknownFile::TextBox => invalid_argument("no such prepared text"),
         UnknownFile::Import => invalid_argument("no such prepared annotation import"),
+        UnknownFile::FormData => invalid_argument("no such prepared form data import"),
     })
 }
 
@@ -4382,7 +4531,7 @@ fn edit_in_worker(
     document: &mut OpenDocument,
     edit: &WorkerEdit,
 ) -> Result<(Vec<PageSize>, Option<Vec<String>>), IpcError> {
-    let send = if takes_pages(edit) {
+    let send = if takes_long(edit) {
         request_long
     } else {
         request
@@ -4407,7 +4556,7 @@ fn revert_in_worker(
     edits: Vec<WorkerEdit>,
     password: Option<Password>,
 ) -> Result<(Vec<PageSize>, Option<Vec<String>>), IpcError> {
-    let send = if edits.iter().any(takes_pages) {
+    let send = if edits.iter().any(takes_long) {
         request_long
     } else {
         request
@@ -4579,9 +4728,10 @@ fn reopen(document: &mut OpenDocument) -> Result<DocumentId, IpcError> {
             &document.pictures,
             &document.text_boxes,
             &document.imports,
+            &document.form_imports,
             edit,
         )?;
-        let take_long = takes_pages(&edit);
+        let take_long = takes_long(&edit);
         let make = |request| WorkerRequest::Edit { request, doc, edit };
         let response = if take_long {
             document.host.request_long(make)
@@ -15142,6 +15292,8 @@ mod with_worker {
     }
 
     mod compare_tests {
+        use ipc_contract::types::FormDataImportId;
+
         use super::ocr::*;
         use super::*;
 
@@ -16064,6 +16216,231 @@ mod with_worker {
             assert_eq!(err.code, ErrorCode::InvalidArgument);
 
             drop(docs_restricted);
+            drop(documents);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// The form data `import` as an edit of `doc`.
+        fn import_edit(doc: DocumentId, import: FormDataImportId) -> EditArgs {
+            EditArgs {
+                doc,
+                edit: Edit::ImportFormData { import },
+            }
+        }
+
+        #[test]
+        fn a_form_data_import_is_one_edit_that_is_undone_redone_and_recovered() {
+            let dir =
+                std::env::temp_dir().join(format!("pdf-reader-b905-import-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let recovery_dir = dir.join("recovery");
+            let form = dir.join("Form.pdf");
+            std::fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../tests/corpus/benign/form-fields.pdf"),
+                &form,
+            )
+            .unwrap();
+
+            let documents = Documents::new(worker());
+            documents.set_journals(Journals::new(Some(recovery_dir.clone())));
+            let mut doc = open_in(&documents, &form).doc;
+            let values = |documents: &Documents, doc| {
+                ["Your name", "I agree", "Country"].map(|label| field(documents, doc, label).value)
+            };
+            let before = values(&documents, doc);
+
+            // Filled in, exported in each format, and undone.
+            fill(&documents, &mut doc, "Your name", "陳小華");
+            fill(&documents, &mut doc, "I agree", "Yes");
+            fill(&documents, &mut doc, "Country", "JP");
+            let after = values(&documents, doc);
+            let exported = documents.form_data_export(doc).unwrap();
+            for _ in 0..3 {
+                doc = opened_info(documents.undo(doc, None).unwrap()).doc;
+            }
+            assert_eq!(values(&documents, doc), before);
+
+            for (extension, format) in [
+                ("fdf", FormDataFormat::Fdf),
+                ("XFDF", FormDataFormat::Xfdf),
+                ("xml", FormDataFormat::Xml),
+                ("csv", FormDataFormat::Csv),
+            ] {
+                let path = dir.join(format!("data.{extension}"));
+                let name = r"C:\elsewhere\FORM.pdf";
+                let bytes = ipc_contract::form_data::serialize(&exported, name, format);
+                std::fs::write(&path, bytes).unwrap();
+                let outcome = documents.prepare_form_data_import(doc, &path).unwrap();
+                let FormDataImportOutcome::Ready {
+                    import,
+                    count,
+                    skipped,
+                    name_mismatch,
+                    source_name,
+                    document_name,
+                    ..
+                } = outcome
+                else {
+                    panic!("{extension}: {outcome:?}");
+                };
+                // All but the read-only one.
+                assert_eq!(count as usize, exported.fields.len() - 1);
+                assert_eq!((skipped.read_only, skipped.total()), (1, 1));
+                assert_eq!(document_name, "Form.pdf");
+                // The same name in other letters is the same file for Windows.
+                assert!(!name_mismatch, "{extension}: {source_name:?}");
+
+                let imported =
+                    opened_info(documents.apply_edit(&import_edit(doc, import)).unwrap());
+                assert!(imported.unsaved);
+                assert_eq!(values(&documents, imported.doc), after, "{extension}");
+                doc = opened_info(documents.undo(imported.doc, None).unwrap()).doc;
+                assert_eq!(values(&documents, doc), before, "{extension}");
+            }
+            doc = opened_info(documents.redo(doc).unwrap()).doc;
+            assert_eq!(values(&documents, doc), after);
+
+            // A worker that dies gets the import again.
+            documents
+                .with_document(doc, |document| {
+                    document.lost = true;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(values(&documents, doc), after);
+
+            // So does the document after a crash of the app.
+            drop(documents);
+            let later = Documents::new(worker());
+            later.set_journals(Journals::new(Some(recovery_dir)));
+            let reopened = open_in(&later, &form);
+            assert_eq!(reopened.recovery, Recovery::Available);
+            assert_eq!(values(&later, reopened.doc), before);
+            // Another file that was only looked at has the number of the lost import.
+            let other = dir.join("other.csv");
+            let name = exported.fields.iter().find(|field| field.value == "陳小華");
+            let content = format!("{}\r\nsomeone else\r\n", name.unwrap().name);
+            std::fs::write(&other, content).unwrap();
+            let outcome = later
+                .prepare_form_data_import(reopened.doc, &other)
+                .unwrap();
+            assert!(matches!(
+                outcome,
+                FormDataImportOutcome::Ready { count: 1, .. }
+            ));
+            let recovered = opened_info(later.recover(reopened.doc).unwrap());
+            assert_eq!(values(&later, recovered.doc), after);
+
+            // The journal still has the lost import, not what was looked at.
+            drop(later);
+            let last = Documents::new(worker());
+            last.set_journals(Journals::new(Some(dir.join("recovery"))));
+            let reopened = open_in(&last, &form);
+            let recovered = opened_info(last.recover(reopened.doc).unwrap());
+            assert_eq!(values(&last, recovered.doc), after);
+
+            drop(last);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn a_form_data_import_is_refused_or_asked_about_before_anything_changes() {
+            let (documents, info, path) = open_form("b905-form-import-refused");
+            let mut doc = info.doc;
+            let dir = path.parent().unwrap().join(format!(
+                "pdf-reader-b905-import-refused-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = |name: &str, content: &str| {
+                let path = dir.join(name);
+                std::fs::write(&path, content).unwrap();
+                path
+            };
+            let refused = |path: &Path| match documents.prepare_form_data_import(doc, path) {
+                Ok(FormDataImportOutcome::Refused { reason }) => reason,
+                other => panic!("{other:?}"),
+            };
+            let good = "name\r\nNew\r\n";
+            assert_eq!(
+                refused(&file("data.txt", good)),
+                FormDataRefusalReason::UnknownFormat
+            );
+            assert_eq!(
+                refused(&dir.join("missing.csv")),
+                FormDataRefusalReason::Unreadable
+            );
+            assert_eq!(
+                refused(&file("data.fdf", good)),
+                FormDataRefusalReason::NotFormData
+            );
+            assert_eq!(
+                refused(&file("rows.csv", "name\r\nA\r\nB\r\n")),
+                FormDataRefusalReason::NotOneRow
+            );
+
+            // Nothing to fill in.
+            let outcome = documents
+                .prepare_form_data_import(doc, &file("empty.csv", "other\r\nx\r\n"))
+                .unwrap();
+            let FormDataImportOutcome::Empty { skipped, .. } = outcome else {
+                panic!("{outcome:?}");
+            };
+            assert_eq!((skipped.unknown_field, skipped.total()), (1, 1));
+
+            // Data of another file: the user is asked.
+            let xfdf = r#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><f href="/home/x/other.pdf"/><fields><field name="name"><value>New</value></field></fields></xfdf>"#;
+            let outcome = documents
+                .prepare_form_data_import(doc, &file("other.xfdf", xfdf))
+                .unwrap();
+            let FormDataImportOutcome::Ready {
+                import,
+                source_name,
+                name_mismatch: true,
+                ..
+            } = outcome
+            else {
+                panic!("{outcome:?}");
+            };
+            assert_eq!(source_name.as_deref(), Some("other.pdf"));
+
+            // Another edit came first, and nothing was prepared under this number.
+            fill(&documents, &mut doc, "I agree", "Yes");
+            for number in [import, FormDataImportId(77)] {
+                let error = documents.apply_edit(&import_edit(doc, number)).unwrap_err();
+                assert_eq!(error.code, ErrorCode::InvalidArgument);
+            }
+            assert_eq!(field(&documents, doc, "Your name").value, "Jane Q. Public");
+
+            // The author does not allow filling in the form.
+            let restricted = dir.join("restricted.pdf");
+            documents
+                .encrypted_copy(
+                    doc,
+                    &restricted,
+                    None,
+                    password("owner-secret-905"),
+                    Restrictions {
+                        copy: false,
+                        print: false,
+                        modify: true,
+                    },
+                )
+                .unwrap();
+            let other = Documents::new(worker());
+            let info = open_in(&other, &restricted);
+            assert!(!info.permissions.fill_forms);
+            assert!(other.check_can_fill_form(info.doc).is_err());
+            assert!(
+                other
+                    .prepare_form_data_import(info.doc, &dir.join("missing.csv"))
+                    .is_err()
+            );
+
+            drop(other);
             drop(documents);
             let _ = std::fs::remove_dir_all(&dir);
         }

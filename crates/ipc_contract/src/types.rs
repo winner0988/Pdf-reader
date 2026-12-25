@@ -1174,6 +1174,11 @@ pub enum Edit {
     /// applying it is one undoable edit persisted in the crash recovery journal.
     #[serde(rename_all = "camelCase")]
     ImportAnnotations { import: AnnotationImportId },
+    /// Fills in the form fields of a prepared form data import (B9-05, #905, ADR 0042). `import`
+    /// names the checked values kept by the main process for this document; applying it is one
+    /// undoable edit persisted in the crash recovery journal.
+    #[serde(rename_all = "camelCase")]
+    ImportFormData { import: FormDataImportId },
     /// Creates a new form field widget on `page` over `rect` with `properties` (B7-05, #687,
     /// ADR 0030). For `NewFieldKind::Radio`, `properties.radio_group` may name an existing radio
     /// group to add a button to.
@@ -4856,6 +4861,132 @@ pub enum FormDataExportOutcome {
     /// The file lists `count` fields; `truncated`: the document has more fields or longer values
     /// than the limits allow.
     Written { count: u32, truncated: bool },
+}
+
+/// An opaque id of a prepared form data import kept by the main process (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+pub struct FormDataImportId(pub u32);
+
+/// Arguments for choosing and parsing a form data file to import into `doc` (B9-05, #905,
+/// ADR 0042).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportFormDataArgs {
+    pub doc: DocumentId,
+}
+
+/// Fields of a form data file that are not filled in, counted by reason (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FormDataSkipCounts {
+    /// The document has no field with this full name.
+    pub unknown_field: u32,
+    /// The field is hidden.
+    pub hidden: u32,
+    /// The field is read-only, or the app cannot change it (a list that allows several choices).
+    pub read_only: u32,
+    /// The field is a push button.
+    pub button: u32,
+    /// The field is a signature field.
+    pub signature: u32,
+    /// The field is a password field: its value is never written to a file (#864).
+    pub password: u32,
+    /// The field cannot have this value: too long, several lines in one, not one of the options,
+    /// not a state of the check box.
+    pub invalid_value: u32,
+}
+
+impl FormDataSkipCounts {
+    /// Total number of skipped fields across all reasons.
+    pub fn total(&self) -> u32 {
+        self.unknown_field
+            .saturating_add(self.hidden)
+            .saturating_add(self.read_only)
+            .saturating_add(self.button)
+            .saturating_add(self.signature)
+            .saturating_add(self.password)
+            .saturating_add(self.invalid_value)
+    }
+}
+
+/// Why a form data file was rejected as a whole before importing (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FormDataRefusalReason {
+    /// The selected file could not be opened or read.
+    Unreadable,
+    /// The selected path is not a regular file.
+    NotRegularFile,
+    /// The file is larger than `MAX_FORM_DATA_BYTES` (16 MiB).
+    TooLargeFile,
+    /// The file name does not end in `.fdf`, `.xfdf`, `.xml` or `.csv`.
+    UnknownFormat,
+    /// XFDF, XML and CSV: the file is not UTF-8.
+    UnsupportedEncoding,
+    /// XFDF and XML: the file has a `<!DOCTYPE>` declaration.
+    DocTypeForbidden,
+    /// XFDF and XML: an entity other than the five predefined ones.
+    EntityForbidden,
+    /// More than `MAX_XFDF_DEPTH` elements, or `MAX_FDF_DEPTH` objects or fields, inside one
+    /// another.
+    DepthExceeded,
+    /// The file breaks the rules of its format (XML 1.0, PDF syntax, RFC 4180).
+    Malformed,
+    /// The file is not form data in the format its name says (FDF header, root element).
+    NotFormData,
+    /// FDF: the file has a stream.
+    StreamForbidden,
+    /// FDF: the file is encrypted.
+    Encrypted,
+    /// FDF: a reference to an object the file does not have, or that leads back to itself.
+    BrokenReference,
+    /// CSV: no row of values, or more than one.
+    NotOneRow,
+    /// CSV: the row of values has not as many cells as the row of names.
+    UnevenRows,
+    /// Two fields have the same full name.
+    DuplicateField,
+    /// More than `MAX_FORM_DATA_FIELDS` fields.
+    TooManyFields,
+    /// A value is longer than `MAX_FIELD_VALUE_BYTES`.
+    ValueTooLong,
+    /// More objects, bytes of names and values, or places to fill in than one import may have.
+    TooMuchData,
+}
+
+/// Result of `pick_form_data_import`: the main process picks and reads the file, and the
+/// document's worker parses it, without showing any path, raw content or value to the frontend
+/// (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FormDataImportOutcome {
+    /// User cancelled the file dialog: nothing was read or changed.
+    Cancelled,
+    /// Parsed and checked; ready to apply with `Edit::ImportFormData { import }`.
+    #[serde(rename_all = "camelCase")]
+    Ready {
+        import: FormDataImportId,
+        /// Fields that will be filled in.
+        count: u32,
+        skipped: FormDataSkipCounts,
+        /// Scripts, actions, annotations and other parts of an FDF file that were not read.
+        ignored: u32,
+        /// Cleaned base name of the PDF the file says it belongs to, if any (never a path).
+        source_name: Option<String>,
+        /// Current document's display name (never a path).
+        document_name: String,
+        /// Whether `source_name` is present and differs from `document_name` (case-insensitive).
+        name_mismatch: bool,
+    },
+    /// Valid form data, but no field of the document can be filled in with it.
+    #[serde(rename_all = "camelCase")]
+    Empty {
+        skipped: FormDataSkipCounts,
+        ignored: u32,
+    },
+    /// Rejected as a whole for security, format, or size reasons.
+    #[serde(rename_all = "camelCase")]
+    Refused { reason: FormDataRefusalReason },
 }
 
 /// An opaque id of a prepared XFDF annotation import kept by the main process (B5-10, #447, ADR 0033).

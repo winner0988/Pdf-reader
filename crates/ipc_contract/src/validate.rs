@@ -41,10 +41,11 @@ use crate::types::{
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedFormData,
     ExportedFormField, ExportedTextStyle, InsertedTextBox, InspectedFont, OcrOutcome,
-    OpenedDocument, PageBlock, PageBlockSource, ParsedXfdf, ParsedXfdfAnnotation,
-    ParsedXfdfOutcome, PreparedTextBoxModel, PreparedXfdfAnnotation, Raster, SourceTextBox,
-    TextBoxModel, WorkerAttachment, WorkerDocumentProperties, WorkerError, WorkerErrorCode,
-    WorkerPageMarks, WorkerPageNumberFormat, WorkerResponse,
+    OpenedDocument, PageBlock, PageBlockSource, ParsedFormData, ParsedFormDataOutcome, ParsedXfdf,
+    ParsedXfdfAnnotation, ParsedXfdfOutcome, PreparedFieldValue, PreparedTextBoxModel,
+    PreparedXfdfAnnotation, Raster, SourceTextBox, TextBoxModel, WorkerAttachment,
+    WorkerDocumentProperties, WorkerError, WorkerErrorCode, WorkerPageMarks,
+    WorkerPageNumberFormat, WorkerResponse,
 };
 
 /// Maximum length of the worker version string in `Hello`.
@@ -1216,6 +1217,7 @@ impl Validate for WorkerResponse {
                 Ok(())
             }
             WorkerResponse::XfdfParsed { outcome, .. } => outcome.validate(),
+            WorkerResponse::FormDataParsed { outcome, .. } => outcome.validate(),
             WorkerResponse::PageBlocks {
                 source,
                 blocks,
@@ -2979,6 +2981,105 @@ impl Validate for ExportedFormData {
     }
 }
 
+impl Validate for PreparedFieldValue {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_field_value(&self.value)?;
+        if self.widgets.is_empty() {
+            return Err(ValidationError::Invalid {
+                what: "imported form field",
+                reason: "no widget",
+            });
+        }
+        check_count(
+            "widgets of an imported form field",
+            self.widgets.len(),
+            MAX_FORM_IMPORT_WIDGETS,
+        )?;
+        for widget in &self.widgets {
+            check_annotated_page(widget.page)?;
+            check_field_id(widget.field)?;
+        }
+        Ok(())
+    }
+}
+
+/// The values of one form data import (B9-05, #905, ADR 0042): each good by itself, all together
+/// within the limits, and no widget filled in twice.
+pub fn check_prepared_form_data(fields: &[PreparedFieldValue]) -> Result<(), ValidationError> {
+    check_count("imported form fields", fields.len(), MAX_FORM_DATA_FIELDS)?;
+    let mut widgets = HashSet::new();
+    let mut bytes = 0usize;
+    for field in fields {
+        field.validate()?;
+        bytes = bytes.saturating_add(field.value.len());
+        for widget in &field.widgets {
+            if !widgets.insert(*widget) {
+                return Err(ValidationError::Invalid {
+                    what: "imported form field",
+                    reason: "a widget is filled in twice",
+                });
+            }
+        }
+        check_count(
+            "widgets of a form data import",
+            widgets.len(),
+            MAX_FORM_IMPORT_WIDGETS,
+        )?;
+    }
+    if bytes > MAX_FORM_DATA_TOTAL_BYTES {
+        return Err(ValidationError::TooLong {
+            what: "imported form values",
+            len: bytes,
+            max: MAX_FORM_DATA_TOTAL_BYTES,
+        });
+    }
+    Ok(())
+}
+
+impl Validate for ParsedFormData {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_prepared_form_data(&self.fields)?;
+        let skipped = &self.skipped;
+        let total = [
+            skipped.unknown_field,
+            skipped.hidden,
+            skipped.read_only,
+            skipped.button,
+            skipped.signature,
+            skipped.password,
+            skipped.invalid_value,
+        ]
+        .into_iter()
+        .map(u64::from)
+        .sum::<u64>()
+            + self.fields.len() as u64;
+        if total > u64::from(MAX_FORM_DATA_FIELDS) {
+            return Err(ValidationError::OutOfRange {
+                what: "form data field count",
+            });
+        }
+        if let Some(name) = &self.source_name {
+            check_text("form data source name", name, MAX_DISPLAY_NAME_BYTES)?;
+            if name.is_empty() || !is_clean_display_text(name) || name.contains(['/', '\\']) {
+                return Err(ValidationError::Invalid {
+                    what: "form data source name",
+                    reason: "not a clean base file name",
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Validate for ParsedFormDataOutcome {
+    fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            ParsedFormDataOutcome::Parsed(parsed) => parsed.validate(),
+            ParsedFormDataOutcome::Refused(_) => Ok(()),
+        }
+    }
+}
+
 impl Validate for EditArgs {
     fn validate(&self) -> Result<(), ValidationError> {
         self.edit.validate()
@@ -3381,7 +3482,7 @@ impl Validate for Edit {
                 }
                 Ok(())
             }
-            Edit::ImportAnnotations { import: _ } => Ok(()),
+            Edit::ImportAnnotations { import: _ } | Edit::ImportFormData { import: _ } => Ok(()),
             Edit::AddField {
                 page,
                 field_kind,
@@ -11480,7 +11581,7 @@ mod tests {
             let json = serde_json::to_string(edit).expect("json encode");
             let from_json: Edit = serde_json::from_str(&json).expect("json decode");
             assert_eq!(&from_json, edit);
-            let w_edit = WorkerEdit::of(edit, |_| None, |_| None, |_| None, |_| None)
+            let w_edit = WorkerEdit::of(edit, |_| None, |_| None, |_| None, |_| None, |_| None)
                 .expect("to WorkerEdit");
             let req = WorkerRequest::Edit {
                 request: crate::types::RequestId(1),

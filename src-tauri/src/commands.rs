@@ -18,20 +18,20 @@ use ipc_contract::types::{
     EncryptArgs, ErrorCode, ExplorerCreateStatus, ExportAnnotationSummaryArgs, ExportArgs,
     ExportCompareTextArgs, ExportCompareTextOutcome, ExportDone, ExportEvent, ExportFormDataArgs,
     ExportFormat, ExportXfdfArgs, FileRecordingArgs, FindPersonalDataQuery, FontImport, FontInfo,
-    FormDataExportOutcome, FormField, ImportXfdfArgs, IndexSearchArgs, IndexSearchEvent, IpcError,
-    LanguageImport, LayersResult, LinkArgs, LinkPreview, MarkCheck, MergeAddOutcome,
-    MergeProgressEvent, MergeRemoveArgs, MergeResult, MergeRunArgs, MergeUnlockArgs, OcrArgs,
-    OcrFocusArgs, OcrLanguages, OpenEvent, OpenIndexedArgs, OutlineLinkArgs, OutlineResult,
-    PageAnnotation, PageLink, PageMarksCopyArgs, PageText, PagesSource, Password,
-    PersonalDataMatches, PrepareSignatureStampArgs, PrepareTextBoxArgs, PreparedTextBox,
-    RecentFile, RecentId, RedactionSummary, RememberedPasswords, RemoteAddressArgs, RemoveFontArgs,
-    RemoveLanguageArgs, RenderPageArgs, RequestId, Rotation, SanitizeArgs, SanitizeResult,
-    SaveAttachmentResult, SaveResult, ScanCreateResult, ScanEvent, ScanListResult,
-    ScanPageMoveArgs, ScanPageRemoveArgs, ScanPageRotateArgs, ScanStartArgs, SearchArgs,
-    SearchEvent, SearchableCopyArgs, SearchableCopyResult, SensitiveArgs, SensitiveFile,
-    SensitiveId, Settings, SignArgs, SignCheck, SignResult, SignatureImage, SignatureImageArgs,
-    SignatureReport, SigningFile, SigningFileKey, SigningKey, SigningStoreKey, SpeakArgs,
-    SpeechEvent, SpeechVoice, StampImageInfo, StoreCertificate, TabId, TextBoxInfo,
+    FormDataExportOutcome, FormDataImportOutcome, FormField, ImportFormDataArgs, ImportXfdfArgs,
+    IndexSearchArgs, IndexSearchEvent, IpcError, LanguageImport, LayersResult, LinkArgs,
+    LinkPreview, MarkCheck, MergeAddOutcome, MergeProgressEvent, MergeRemoveArgs, MergeResult,
+    MergeRunArgs, MergeUnlockArgs, OcrArgs, OcrFocusArgs, OcrLanguages, OpenEvent, OpenIndexedArgs,
+    OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksCopyArgs, PageText,
+    PagesSource, Password, PersonalDataMatches, PrepareSignatureStampArgs, PrepareTextBoxArgs,
+    PreparedTextBox, RecentFile, RecentId, RedactionSummary, RememberedPasswords,
+    RemoteAddressArgs, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, RequestId, Rotation,
+    SanitizeArgs, SanitizeResult, SaveAttachmentResult, SaveResult, ScanCreateResult, ScanEvent,
+    ScanListResult, ScanPageMoveArgs, ScanPageRemoveArgs, ScanPageRotateArgs, ScanStartArgs,
+    SearchArgs, SearchEvent, SearchableCopyArgs, SearchableCopyResult, SensitiveArgs,
+    SensitiveFile, SensitiveId, Settings, SignArgs, SignCheck, SignResult, SignatureImage,
+    SignatureImageArgs, SignatureReport, SigningFile, SigningFileKey, SigningKey, SigningStoreKey,
+    SpeakArgs, SpeechEvent, SpeechVoice, StampImageInfo, StoreCertificate, TabId, TextBoxInfo,
     TextIndexStatus, ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockOutcome, UnlockSourceArgs,
     UpdateCheck, WatermarkContent, XfdfImportOutcome, XfdfOutcome,
 };
@@ -1675,6 +1675,32 @@ pub async fn pick_xfdf_import(
         worker_app
             .state::<Documents>()
             .prepare_xfdf_import(doc, &path)
+    })
+    .await
+}
+
+/// Lets the user choose an FDF, XFDF, XML or CSV file in the system's open dialog, reads it with a
+/// size check on the open handle, has the document's sandboxed worker parse it and check its values
+/// against the form, and returns only an opaque import id and counts (B9-05, #905, ADR 0042). The
+/// document changes only when that id comes back in an `ImportFormData` edit.
+///
+/// Refused before showing the dialog when the document author forbids filling in the form (MVP-19).
+#[tauri::command]
+pub async fn pick_form_data_import(
+    app: AppHandle,
+    window: WebviewWindow,
+    args: ImportFormDataArgs,
+) -> Result<FormDataImportOutcome, IpcError> {
+    let ImportFormDataArgs { doc } = args;
+    app.state::<Documents>().check_can_fill_form(doc)?;
+    let Some(path) = file_dialog::pick_form_data_file(&window).await? else {
+        return Ok(FormDataImportOutcome::Cancelled);
+    };
+    let worker_app = app.clone();
+    blocking(move || {
+        worker_app
+            .state::<Documents>()
+            .prepare_form_data_import(doc, &path)
     })
     .await
 }

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { PointerEventsCheckLevel } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -12,7 +12,7 @@ import type { SavingApi } from "@/features/saving/api";
 import type { EditingApi } from "@/features/thumbnails/api";
 import { rectToBox } from "@/features/viewer/layout";
 import { strings } from "@/i18n";
-import type { FormField } from "@/ipc/generated/contract";
+import type { FormDataImportOutcome, FormField } from "@/ipc/generated/contract";
 
 const t = strings.forms;
 
@@ -123,6 +123,9 @@ async function setup({
     cancel: vi.fn<ExportApi["cancel"]>(() => Promise.resolve()),
     exportFormData: vi.fn<NonNullable<ExportApi["exportFormData"]>>(() =>
       Promise.resolve({ kind: "written", count: 10, truncated: false }),
+    ),
+    pickFormDataImport: vi.fn<NonNullable<ExportApi["pickFormDataImport"]>>(() =>
+      Promise.resolve({ kind: "cancelled" }),
     ),
   } satisfies ExportApi;
   const shell = (doc: number, extra: Partial<ShellDocument> = {}) => (
@@ -726,5 +729,109 @@ describe("exporting form data (B9-05)", () => {
     const option = await screen.findByRole("option", { name: new RegExp(t.exportData.replace("…", "")) });
     await user.click(option);
     await waitFor(() => expect(exportApi.exportFormData).toHaveBeenCalledWith({ doc: 5 }));
+  });
+});
+
+describe("importing form data (B9-05)", () => {
+  const text = strings.importFormData;
+  const openMenu = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
+    return screen.findByRole("menuitem", { name: new RegExp(text.menu.replace("…", "")) });
+  };
+  const ready: FormDataImportOutcome = {
+    kind: "ready",
+    import: 7,
+    count: 2,
+    skipped: {
+      unknownField: 1,
+      hidden: 0,
+      readOnly: 0,
+      button: 0,
+      signature: 0,
+      password: 1,
+      invalidValue: 0,
+    },
+    ignored: 0,
+    sourceName: null,
+    documentName: "demo.pdf",
+    nameMismatch: false,
+  };
+
+  it("fills in the form as one edit once confirmed, and says what was left out", async () => {
+    const { editing, exportApi, user } = await setup();
+    exportApi.pickFormDataImport.mockResolvedValueOnce(ready);
+    await user.click(await openMenu(user));
+    await waitFor(() => expect(exportApi.pickFormDataImport).toHaveBeenCalledWith({ doc: 5 }));
+    const dialog = await screen.findByRole("dialog", { name: text.title });
+    expect(dialog).toHaveTextContent(text.readyCount(2));
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole("button", { name: text.confirm }));
+    expect(editing.applyEdit).toHaveBeenCalledExactlyOnceWith(5, { kind: "importFormData", import: 7 });
+    const done =
+      text.done(2) + text.doneSkipped(2, [text.skipReasons.unknownField(1), text.skipReasons.password(1)]);
+    expect(await screen.findByText(done)).toBeInTheDocument();
+  });
+
+  it("commits a value still being typed before the file is read", async () => {
+    const { editing, exportApi, user, box } = await setup({ live: true });
+    await user.type(box("Your name"), "!");
+    await user.click(await openMenu(user));
+    await waitFor(() => expect(exportApi.pickFormDataImport).toHaveBeenCalledWith({ doc: 6 }));
+    expect(editing.applyEdit).toHaveBeenCalledWith(5, expect.objectContaining({ kind: "setFieldValue" }));
+  });
+
+  it("does not open the command palette over the question", async () => {
+    const { exportApi, user } = await setup();
+    exportApi.pickFormDataImport.mockResolvedValueOnce(ready);
+    await user.click(await openMenu(user));
+    const dialog = await screen.findByRole("dialog", { name: text.title });
+    await user.keyboard("{Control>}k{/Control}");
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+  });
+
+  it("changes nothing when no file is chosen or the dialog is closed", async () => {
+    const { editing, exportApi, user } = await setup();
+    await user.click(await openMenu(user));
+    await waitFor(() => expect(exportApi.pickFormDataImport).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    exportApi.pickFormDataImport.mockResolvedValueOnce(ready);
+    await user.click(await openMenu(user));
+    const dialog = await screen.findByRole("dialog", { name: text.title });
+    await user.click(within(dialog).getByRole("button", { name: text.cancel }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+  });
+
+  it("is disabled with reason without a form or the permission to fill one in", async () => {
+    for (const [options, reason] of [
+      [{ document: { hasForm: false } }, t.resetNoForm],
+      [{ permissions: { ...ALL_PERMISSIONS, fillForms: false } }, strings.permissions.notAllowed],
+    ] as const) {
+      const { exportApi, user } = await setup(options);
+      const item = await openMenu(user);
+      expect(item).toHaveAttribute("aria-disabled", "true");
+      expect(item).toHaveTextContent(reason);
+      await user.click(item);
+      expect(exportApi.pickFormDataImport).not.toHaveBeenCalled();
+      cleanup();
+    }
+  });
+
+  it("shows an error hint when the file cannot be asked for", async () => {
+    const { exportApi, user } = await setup();
+    exportApi.pickFormDataImport.mockRejectedValueOnce({ code: "internal", message: "" });
+    await user.click(await openMenu(user));
+    expect(await screen.findByText(text.failed)).toBeInTheDocument();
+  });
+
+  it("can be found in the command palette", async () => {
+    const { exportApi, user } = await setup();
+    await user.keyboard("{Control>}k{/Control}");
+    await user.type(await screen.findByRole("combobox"), "import form data");
+    await user.click(await screen.findByRole("option", { name: new RegExp(text.menu.replace("…", "")) }));
+    await waitFor(() => expect(exportApi.pickFormDataImport).toHaveBeenCalledWith({ doc: 5 }));
   });
 });

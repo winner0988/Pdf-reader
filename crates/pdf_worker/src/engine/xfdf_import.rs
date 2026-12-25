@@ -33,8 +33,8 @@ use ipc_contract::worker::{
     ParsedXfdf, ParsedXfdfAnnotation, ParsedXfdfOutcome, PreparedXfdfAnnotation,
 };
 use quick_xml::XmlVersion;
-use quick_xml::events::Event;
 use quick_xml::events::attributes::AttrError;
+use quick_xml::events::{BytesDecl, Event};
 use quick_xml::name::{Namespace, ResolveResult};
 use quick_xml::reader::NsReader;
 
@@ -378,18 +378,7 @@ fn parse_xfdf_inner(raw: &[u8], pages: &[PageGeometry]) -> Result<ParsedXfdf, Xf
                     return Err(XfdfRefusalReason::MalformedXml);
                 }
                 seen_decl = true;
-                validate_xml_chars(decl.as_ref())?;
-                let ver = decl.xml_version().map_err(map_xml_err)?;
-                if ver != XmlVersion::Explicit1_0 {
-                    return Err(XfdfRefusalReason::MalformedXml);
-                }
-                if let Some(enc_res) = decl.encoding() {
-                    let enc = enc_res.map_err(|e| map_xml_err(e.into()))?;
-                    validate_xml_chars(&enc)?;
-                    if !enc.eq_ignore_ascii_case("UTF-8") {
-                        return Err(XfdfRefusalReason::UnsupportedEncoding);
-                    }
-                }
+                check_declaration(&decl)?;
             }
             Event::DocType(_) => {
                 return Err(XfdfRefusalReason::DocTypeForbidden);
@@ -768,7 +757,7 @@ fn projected_journal_item_bytes(item: &ParsedXfdfAnnotation) -> usize {
 }
 
 /// Upper-bound byte length of `s` when serialized as a JSON string.
-fn json_string_bytes(s: &str) -> usize {
+pub(super) fn json_string_bytes(s: &str) -> usize {
     let mut len = 2; // quotes
     for ch in s.chars() {
         len += match ch {
@@ -1609,7 +1598,7 @@ fn parse_css_color(val: &str) -> Option<Rgb> {
     None
 }
 
-fn strip_and_check_bom(raw: &[u8]) -> Result<&[u8], XfdfRefusalReason> {
+pub(super) fn strip_and_check_bom(raw: &[u8]) -> Result<&[u8], XfdfRefusalReason> {
     if raw.starts_with(&[0x00, 0x00, 0xFE, 0xFF])
         || raw.starts_with(&[0xFF, 0xFE, 0x00, 0x00])
         || raw.starts_with(&[0xFE, 0xFF])
@@ -1623,12 +1612,29 @@ fn strip_and_check_bom(raw: &[u8]) -> Result<&[u8], XfdfRefusalReason> {
     Ok(raw)
 }
 
+/// Checks an XML declaration: version 1.0, and UTF-8 if it names an encoding.
+pub(super) fn check_declaration(decl: &BytesDecl<'_>) -> Result<(), XfdfRefusalReason> {
+    validate_xml_chars(decl.as_ref())?;
+    let ver = decl.xml_version().map_err(map_xml_err)?;
+    if ver != XmlVersion::Explicit1_0 {
+        return Err(XfdfRefusalReason::MalformedXml);
+    }
+    if let Some(enc_res) = decl.encoding() {
+        let enc = enc_res.map_err(|e| map_xml_err(e.into()))?;
+        validate_xml_chars(&enc)?;
+        if !enc.eq_ignore_ascii_case("UTF-8") {
+            return Err(XfdfRefusalReason::UnsupportedEncoding);
+        }
+    }
+    Ok(())
+}
+
 fn is_xml10_char(c: char) -> bool {
     let cp = c as u32;
     matches!(cp, 0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF)
 }
 
-fn validate_xml_chars(s: &str) -> Result<(), XfdfRefusalReason> {
+pub(super) fn validate_xml_chars(s: &str) -> Result<(), XfdfRefusalReason> {
     for c in s.chars() {
         if !is_xml10_char(c) {
             return Err(XfdfRefusalReason::MalformedXml);
@@ -1637,7 +1643,7 @@ fn validate_xml_chars(s: &str) -> Result<(), XfdfRefusalReason> {
     Ok(())
 }
 
-fn resolve_general_ref(
+pub(super) fn resolve_general_ref(
     gen_ref: &quick_xml::events::BytesRef<'_>,
 ) -> Result<char, XfdfRefusalReason> {
     if let Some(ch) = gen_ref.resolve_char_ref().map_err(map_xml_err)? {
@@ -1713,7 +1719,7 @@ fn check_richtext_ns(ns: &ResolveResult<'_>) -> Result<(), XfdfRefusalReason> {
     }
 }
 
-fn map_xml_err(err: quick_xml::Error) -> XfdfRefusalReason {
+pub(super) fn map_xml_err(err: quick_xml::Error) -> XfdfRefusalReason {
     let msg = err.to_string();
     if msg.contains("UnrecognizedEntity") || msg.contains("entity") {
         return XfdfRefusalReason::EntityForbidden;
