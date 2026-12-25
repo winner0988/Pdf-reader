@@ -3,6 +3,8 @@
 //! write-only handle to a file the main process created. It never writes anything else.
 #![cfg(windows)]
 
+mod common;
+
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -394,6 +396,79 @@ fn the_worker_keeps_paragraphs_and_tables_when_keep_layout_is_true_and_omits_tab
     assert!(mupdf_read_back_text(&over_limit_bytes).contains("Over-limit page falls back"));
     let _ = std::fs::remove_file(over_limit_pdf);
     let _ = std::fs::remove_file(over_limit_out);
+}
+
+/// Older Chinese files name their layers and structure tags in Big5 or GBK. MuPDF hands such names
+/// on as the bytes of the file, and the layout export reads them while it collects the drawings.
+#[test]
+fn layer_tag_and_alternate_text_names_that_are_not_utf8_do_not_stop_the_layout_export() {
+    let page = |catalog: &str, resources: &str, begin: &str, extra: &[String]| {
+        let content =
+            format!("{begin} BDC BT /F1 14 Tf 72 640 Td (Kept text) Tj ET 72 600 200 20 re S EMC");
+        let mut objects = vec![
+            format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /StructParents 0 /Resources << /Font << /F1 5 0 R >> {resources} >> >>"
+            ),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        ];
+        objects.extend_from_slice(extra);
+        common::build_pdf(&objects)
+    };
+    let layer = |name: &str| {
+        page(
+            "/OCProperties << /OCGs [6 0 R] /D << /Order [6 0 R] >> >>",
+            "/Properties << /OC1 6 0 R >>",
+            "/OC /OC1",
+            &[format!("<< /Type /OCG /Name {name} >>")],
+        )
+    };
+    let tagged = |tag: &str, properties: &str| {
+        page(
+            "/StructTreeRoot 6 0 R /MarkInfo << /Marked true >>",
+            "",
+            &format!("/P << /MCID 0 {properties} >>"),
+            &[
+                format!(
+                    "<< /Type /StructTreeRoot /K 7 0 R /ParentTree << /Nums [0 [7 0 R]] >> /RoleMap << {tag} /P >> >>"
+                ),
+                format!("<< /Type /StructElem /S {tag} /P 6 0 R /Pg 3 0 R /K 0 >>"),
+            ],
+        )
+    };
+
+    let mut host = host();
+    for (name, pdf) in [
+        ("utf16-layer", layer("<FEFF91CD9EDE>")),
+        ("big5-layer", layer("<ADABC249>")),
+        ("big5-layer-name", layer("/#AD#AB#C2I")),
+        ("gbk-tag", tagged("/#D5#FD#CE#C4", "")),
+        ("actual-text", tagged("/Body", "/ActualText (co\\255op)")),
+        ("alt", tagged("/Body", "/Alt (co\\255op)")),
+    ] {
+        let pdf = common::temp_pdf(name, &pdf);
+        let doc = open(&mut host, &pdf);
+        let (path, file) = new_file(name);
+        host.export_docx(doc, &[0], true, &file)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        drop(file);
+        let written = std::fs::read(&path).expect("read");
+        let _ = std::fs::remove_file(&path);
+        read_and_check_docx_zip(&written);
+        // /ActualText stands in for the text it covers; the other pages keep their own words.
+        if name != "actual-text" {
+            assert!(
+                mupdf_read_back_text(&written).contains("Kept text"),
+                "{name}"
+            );
+        }
+        assert!(host.is_running(), "{name}");
+    }
 }
 
 #[test]
