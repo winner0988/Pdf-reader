@@ -3,6 +3,8 @@
 //! write-only handle to a file the main process created. It never writes anything else.
 #![cfg(windows)]
 
+mod common;
+
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -290,6 +292,10 @@ fn the_worker_keeps_paragraphs_and_tables_when_keep_layout_is_true_and_omits_tab
     ] {
         assert!(bordered_xml.contains(marker), "missing {marker}");
     }
+    assert!(
+        !bordered_xml.contains("<w:cols "),
+        "bordered table must not become columns"
+    );
     let bordered_back = mupdf_read_back_text(&bordered_layout);
     for phrase in ["Total Approved Budget", "$4,850", "APAC", "Taipei", "Tokyo"] {
         assert!(bordered_back.contains(phrase), "missing {phrase}");
@@ -316,6 +322,10 @@ fn the_worker_keeps_paragraphs_and_tables_when_keep_layout_is_true_and_omits_tab
     let borderless_xml = document_xml(&read_and_check_docx_zip(&borderless_layout));
     assert!(borderless_xml.contains("<w:tbl>"));
     assert!(borderless_xml.contains("w:val=\"none\""));
+    assert!(
+        !borderless_xml.contains("<w:cols "),
+        "borderless table must not become columns"
+    );
     assert!(mupdf_read_back_text(&borderless_layout).contains("worker-01"));
 
     let (borderless_plain_path, borderless_plain_file) = new_file("plain-borderless");
@@ -366,7 +376,11 @@ fn the_worker_keeps_paragraphs_and_tables_when_keep_layout_is_true_and_omits_tab
     let two_col_bytes = std::fs::read(&two_col_out).expect("read");
     let two_col_xml = document_xml(&read_and_check_docx_zip(&two_col_bytes));
     assert!(!two_col_xml.contains("<w:tbl>"), "{two_col_xml}");
-    let two_col_back = mupdf_read_back_text(&two_col_bytes);
+    assert!(two_col_xml.contains("<w:cols w:num=\"2\""), "{two_col_xml}");
+    let two_col_back: String = mupdf_read_back_text(&two_col_bytes)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(two_col_back.contains("Two-Column Article Sample"));
     assert!(two_col_back.contains("Right column prose lines"));
     let _ = std::fs::remove_file(two_col_pdf);
@@ -394,6 +408,269 @@ fn the_worker_keeps_paragraphs_and_tables_when_keep_layout_is_true_and_omits_tab
     assert!(mupdf_read_back_text(&over_limit_bytes).contains("Over-limit page falls back"));
     let _ = std::fs::remove_file(over_limit_pdf);
     let _ = std::fs::remove_file(over_limit_out);
+}
+
+/// Older Chinese files name their layers and structure tags in Big5 or GBK. MuPDF hands such names
+/// on as the bytes of the file, and the layout export reads them while it collects the drawings.
+#[test]
+fn layer_tag_and_alternate_text_names_that_are_not_utf8_do_not_stop_the_layout_export() {
+    let page = |catalog: &str, resources: &str, begin: &str, extra: &[String]| {
+        let content =
+            format!("{begin} BDC BT /F1 14 Tf 72 640 Td (Kept text) Tj ET 72 600 200 20 re S EMC");
+        let mut objects = vec![
+            format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /StructParents 0 /Resources << /Font << /F1 5 0 R >> {resources} >> >>"
+            ),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        ];
+        objects.extend_from_slice(extra);
+        common::build_pdf(&objects)
+    };
+    let layer = |name: &str| {
+        page(
+            "/OCProperties << /OCGs [6 0 R] /D << /Order [6 0 R] >> >>",
+            "/Properties << /OC1 6 0 R >>",
+            "/OC /OC1",
+            &[format!("<< /Type /OCG /Name {name} >>")],
+        )
+    };
+    let tagged = |tag: &str, properties: &str| {
+        page(
+            "/StructTreeRoot 6 0 R /MarkInfo << /Marked true >>",
+            "",
+            &format!("/P << /MCID 0 {properties} >>"),
+            &[
+                format!(
+                    "<< /Type /StructTreeRoot /K 7 0 R /ParentTree << /Nums [0 [7 0 R]] >> /RoleMap << {tag} /P >> >>"
+                ),
+                format!("<< /Type /StructElem /S {tag} /P 6 0 R /Pg 3 0 R /K 0 >>"),
+            ],
+        )
+    };
+
+    let mut host = host();
+    for (name, pdf) in [
+        ("utf16-layer", layer("<FEFF91CD9EDE>")),
+        ("big5-layer", layer("<ADABC249>")),
+        ("big5-layer-name", layer("/#AD#AB#C2I")),
+        ("gbk-tag", tagged("/#D5#FD#CE#C4", "")),
+        ("actual-text", tagged("/Body", "/ActualText (co\\255op)")),
+        ("alt", tagged("/Body", "/Alt (co\\255op)")),
+    ] {
+        let pdf = common::temp_pdf(name, &pdf);
+        let doc = open(&mut host, &pdf);
+        let (path, file) = new_file(name);
+        host.export_docx(doc, &[0], true, &file)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        drop(file);
+        let written = std::fs::read(&path).expect("read");
+        let _ = std::fs::remove_file(&path);
+        read_and_check_docx_zip(&written);
+        // /ActualText stands in for the text it covers; the other pages keep their own words.
+        if name != "actual-text" {
+            assert!(
+                mupdf_read_back_text(&written).contains("Kept text"),
+                "{name}"
+            );
+        }
+        assert!(host.is_running(), "{name}");
+    }
+}
+
+#[test]
+fn the_worker_keeps_columns_headers_footers_and_mixed_orientations_when_keep_layout_is_true() {
+    let mut host = host();
+
+    let find_entry = |entries: &[(String, Vec<u8>)], name: &str| -> Option<String> {
+        entries
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, b)| String::from_utf8(b.clone()).expect("UTF-8"))
+    };
+
+    // 1. Two-column article corpus sample.
+    let col_doc = open(&mut host, &corpus("benign/docx-two-column.pdf"));
+    let (col_path, col_file) = new_file("card-b-two-col");
+    host.export_docx(col_doc, &[0], true, &col_file)
+        .expect("exported");
+    drop(col_file);
+    let col_bytes = std::fs::read(&col_path).expect("read");
+    let col_entries = read_and_check_docx_zip(&col_bytes);
+    let col_xml = document_xml(&col_entries);
+    assert!(col_xml.contains("<w:cols w:num=\"2\""));
+    assert!(col_xml.contains("<w:type w:val=\"continuous\"/>"));
+    assert!(col_xml.contains("<w:br w:type=\"column\"/>"));
+    assert!(!col_xml.contains("<w:tbl>"));
+    assert!(
+        col_xml.find("1.1 Reading Order").unwrap()
+            < col_xml.find("2. Right Column Analysis").unwrap()
+    );
+    let _ = std::fs::remove_file(col_path);
+
+    // 2. Repeating header/footer with PAGE/NUMPAGES and valid OPC Content_Types/rels.
+    let hf_doc = open(&mut host, &corpus("benign/docx-header-footer.pdf"));
+    let (hf_path, hf_file) = new_file("card-b-hf");
+    host.export_docx(hf_doc, &[0, 1, 2], true, &hf_file)
+        .expect("exported");
+    drop(hf_file);
+    let hf_bytes = std::fs::read(&hf_path).expect("read");
+    let hf_entries = read_and_check_docx_zip(&hf_bytes);
+    let hf_xml = document_xml(&hf_entries);
+    let hf_ct = find_entry(&hf_entries, "[Content_Types].xml").expect("content types");
+    let hf_rels = find_entry(&hf_entries, "word/_rels/document.xml.rels").expect("rels");
+    let hf_hdr = find_entry(&hf_entries, "word/header1.xml").expect("header1");
+    let hf_ftr = find_entry(&hf_entries, "word/footer1.xml").expect("footer1");
+    assert!(hf_ct.contains("/word/header1.xml"));
+    assert!(hf_ct.contains("/word/footer1.xml"));
+    assert!(hf_rels.contains("Target=\"header1.xml\""));
+    assert!(hf_rels.contains("Target=\"footer1.xml\""));
+    assert!(!hf_xml.contains("Technical Specification Draft"));
+    assert!(hf_hdr.contains("Technical Specification Draft"));
+    assert!(hf_ftr.contains("w:instr=\" PAGE \""));
+    assert!(hf_ftr.contains("w:instr=\" NUMPAGES \""));
+    let hf_back = mupdf_read_back_text(&hf_bytes);
+    assert!(hf_back.contains("Section 1: Architecture Overview"));
+    assert!(hf_back.contains("Section 3: Verification Summary"));
+    let _ = std::fs::remove_file(hf_path);
+
+    // 3. Mixed paper sizes + landscape + blank unlink on landscape pages without headers/footers.
+    let mix_doc = open(&mut host, &corpus("benign/docx-mixed-orientation.pdf"));
+    let (mix_path, mix_file) = new_file("card-b-mixed");
+    host.export_docx(mix_doc, &[0, 1, 2, 3], true, &mix_file)
+        .expect("exported");
+    drop(mix_file);
+    let mix_bytes = std::fs::read(&mix_path).expect("read");
+    let mix_entries = read_and_check_docx_zip(&mix_bytes);
+    let mix_xml = document_xml(&mix_entries);
+    assert_eq!(mix_xml.matches("w:orient=\"landscape\"").count(), 2);
+    assert!(mix_xml.contains("rIdBlankHdr"));
+    assert!(mix_xml.contains("rIdBlankFtr"));
+    let _ = std::fs::remove_file(mix_path);
+
+    // 4. Anti-examples: varying non-page numbers and distinct headers must never be promoted.
+    for (sample, needle) in [
+        ("benign/docx-varying-header-numbers.pdf", "Invoice 1002"),
+        (
+            "benign/docx-distinct-headers.pdf",
+            "Department B - Engineering",
+        ),
+    ] {
+        let doc = open(&mut host, &corpus(sample));
+        let (path, file) = new_file("card-b-anti");
+        host.export_docx(doc, &[0, 1, 2], true, &file)
+            .expect("exported");
+        drop(file);
+        let bytes = std::fs::read(&path).expect("read");
+        let entries = read_and_check_docx_zip(&bytes);
+        assert!(
+            !entries
+                .iter()
+                .any(|(n, _)| n.contains("header") || n.contains("footer")),
+            "{sample} must not create header/footer parts"
+        );
+        let xml = document_xml(&entries);
+        assert!(xml.contains(needle), "missing {needle} in {sample}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    // 5. Partial contiguous Chinese export uses w:pgNumType w:start and keeps literal total.
+    let zh_doc = open(&mut host, &corpus("benign/docx-header-footer-zh.pdf"));
+    let (zh_path, zh_file) = new_file("card-b-zh-partial");
+    host.export_docx(zh_doc, &[1, 2, 3], true, &zh_file)
+        .expect("exported");
+    drop(zh_file);
+    let zh_bytes = std::fs::read(&zh_path).expect("read");
+    let zh_entries = read_and_check_docx_zip(&zh_bytes);
+    let zh_xml = document_xml(&zh_entries);
+    let zh_ftr = find_entry(&zh_entries, "word/footer1.xml").expect("zh footer1");
+    assert!(zh_xml.contains("<w:pgNumType w:start=\"2\"/>"));
+    assert!(zh_ftr.contains("w:instr=\" PAGE \""));
+    assert!(!zh_ftr.contains("w:instr=\" NUMPAGES \""));
+    let _ = std::fs::remove_file(zh_path);
+}
+
+#[test]
+fn the_worker_writes_lists_floating_pictures_and_vertical_text_when_keep_layout_is_true() {
+    let mut host = host();
+    let mut export = |sample: &str, pages: &[u32], keep_layout: bool| {
+        let doc = open(&mut host, &corpus(sample));
+        let (path, file) = new_file("card-c");
+        host.export_docx(doc, pages, keep_layout, &file)
+            .expect("exported");
+        drop(file);
+        let bytes = std::fs::read(&path).expect("read");
+        let _ = std::fs::remove_file(path);
+        read_and_check_docx_zip(&bytes)
+    };
+    let names = |entries: &[(String, Vec<u8>)]| {
+        entries
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+    };
+    let numbering = "word/numbering.xml".to_owned();
+
+    // 1. Lists: the bullets and numbers are Word's, not text, and text again without the layout.
+    let list = export("benign/docx-list.pdf", &[0], true);
+    assert!(names(&list).contains(&numbering));
+    let xml = document_xml(&list);
+    assert_eq!(xml.matches("<w:numPr>").count(), 6);
+    assert!(!xml.contains('•') && !xml.contains(">1."), "{xml}");
+    let plain = export("benign/docx-list.pdf", &[0], false);
+    assert!(!names(&plain).contains(&numbering));
+    let xml = document_xml(&plain);
+    assert!(xml.contains('•') && !xml.contains("<w:numPr>"), "{xml}");
+
+    // 2. What only looks like a list is none.
+    let none = export("benign/docx-not-a-list.pdf", &[0], true);
+    assert!(!names(&none).contains(&numbering));
+    assert!(document_xml(&none).contains("2026. The year"));
+
+    // 3. A picture beside its text, and in a paragraph of its own without the layout.
+    let picture = export("benign/docx-picture-beside-text.pdf", &[0], true);
+    assert!(names(&picture).contains(&"word/media/image1.png".to_owned()));
+    let xml = document_xml(&picture);
+    assert_eq!(xml.matches("<wp:anchor ").count(), 1);
+    assert!(xml.contains("<wp:wrapSquare wrapText=\"right\"/>") && !xml.contains("<wp:inline "));
+    let xml = document_xml(&export("benign/docx-picture-beside-text.pdf", &[0], false));
+    assert!(xml.contains("<wp:inline ") && !xml.contains("<wp:anchor "));
+
+    // 4. Vertical writing: the title, then the columns from right to left.
+    let xml = document_xml(&export("benign/docx-vertical-zh.pdf", &[0], true));
+    let places = ["中文直書一頁", "直書中文排版測試", "從右到左直行閱讀"].map(|text| {
+        xml.find(text)
+            .unwrap_or_else(|| panic!("no {text} in {xml}"))
+    });
+    assert!(places.is_sorted(), "{places:?}");
+    // The one more is what Word needs after a table.
+    assert_eq!(xml.matches("<w:p>").count(), 4);
+    assert_eq!(xml.matches("<w:textDirection w:val=\"tbRlV\"/>").count(), 1);
+
+    // 5. Pages of vertical writing: two are sections of it, the rows on the others are in cells.
+    let xml = document_xml(&export(
+        "benign/docx-vertical-pages-zh.pdf",
+        &[0, 1, 2, 3],
+        true,
+    ));
+    let sections: Vec<bool> = xml
+        .split("<w:sectPr>")
+        .skip(1)
+        .map(|section| section.contains("<w:textDirection w:val=\"tbRl\"/>"))
+        .collect();
+    assert_eq!(sections, [true, true, false, false]);
+    assert_eq!(xml.matches("<w:textDirection w:val=\"tbRlV\"/>").count(), 3);
+    let xml = document_xml(&export(
+        "benign/docx-vertical-pages-zh.pdf",
+        &[0, 1, 2, 3],
+        false,
+    ));
+    assert!(!xml.contains("textDirection"));
 }
 
 #[test]

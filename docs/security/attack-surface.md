@@ -24,7 +24,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 邊界 | 不可信的一方 | 通道 | 主要的防線 |
 |---|---|---|---|
-| WebView → 主行程 | 前端頁面（假設可能被注入程式碼） | Tauri IPC（`ipc:`、`http://ipc.localhost`） | capability 只開放 app 自己的 133 個命令（§4）；每個命令檢查參數（§1）；前端只拿得到代號，拿不到路徑 |
+| WebView → 主行程 | 前端頁面（假設可能被注入程式碼） | Tauri IPC（`ipc:`、`http://ipc.localhost`） | capability 只開放 app 自己的 134 個命令（§4）；每個命令檢查參數（§1）；前端只拿得到代號，拿不到路徑 |
 | worker → 主行程 | `pdf_worker`（假設已被惡意檔案控制） | worker 標準輸入、輸出上的 postcard frame，每個 ≤ `MAX_FRAME_BYTES`（80 MiB） | 沙盒（§2.1）；每個回應都先驗證（§2.2）；逾時 |
 | 掃描器 → 主行程 → 專用 worker | WIA 2.0 驅動程式送來的影像位元組（含 Windows `stisvc` 轉接的 WSD／eSCL 區域網路掃描器） | 專用 MTA 執行緒上的記憶體 `IStream`（不寫暫存檔）→ 專用沙盒 worker | `IStream::Write` 實收位元組上限 64 MiB／合計 256 MiB／200 頁／單頁逾時 300 秒；影像只在沙盒 worker 解碼並去中繼資料；主行程與 worker 不連網 |
 | 檔案 → worker | PDF 與其他要讀的檔案 | 主行程開好的唯讀檔案代號，或主行程讀好的位元組 | 沙盒；程式庫見 §2.3 |
@@ -39,9 +39,9 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 3. 寫到使用者的檔案時，先寫同一個資料夾裡新建的暫存檔，寫完（存檔還要再檢查）才改名取代。批次只寫新的檔名，不取代任何檔案（§6）。
 4. 只有 `src-tauri/src/update_check.rs` 會連網，而且只在使用者按「檢查更新」時（ADR 0009，§5）。
 
-## 1. 前端能呼叫的命令（133 個）
+## 1. 前端能呼叫的命令（134 個）
 
-- **數目一致**：`generate_handler!`、`src-tauri/build.rs` 的 `AppManifest::commands`、`src-tauri/capabilities/main.json` 的 `allow-*` 都是同樣的 133 個（整理時以 diff 確認）。CI 的 `scripts/ci/check-security-config.mjs` 檢查前兩者一致，也檢查 capability 只用它允許清單裡的權限。每個權限的用途寫在那份允許清單裡，下表不再重複。
+- **數目一致**：`generate_handler!`、`src-tauri/build.rs` 的 `AppManifest::commands`、`src-tauri/capabilities/main.json` 的 `allow-*` 都是同樣的 134 個（整理時以 diff 確認）。CI 的 `scripts/ci/check-security-config.mjs` 檢查前兩者一致，也檢查 capability 只用它允許清單裡的權限。每個權限的用途寫在那份允許清單裡，下表不再重複。
 - **自由文字**：沒有命令接受路徑或 URI。會帶自由文字的只有這些參數：密碼、剪貼簿的文字、搜尋字串、個資的關鍵字、註解與文字方塊的文字、表單欄位的值、書籤標題、浮水印與頁面標記的文字、簽章的理由、朗讀的純文字與語音代號、設定、OCR 語言代碼。
 - **參數檢查**：參數先由 serde 解碼成固定的型別，型別不對就拒絕；再由 `crates/ipc_contract/src/validate.rs` 檢查（表中寫成 `XxxArgs`）。上限都在 `crates/ipc_contract/src/limits.rs`。主行程沒有另外限制一個 IPC 訊息的大小，參數整個解碼後才檢查（§9）。
 - **對話框**：都是 Windows 的 `IFileDialog`（`src-tauri/src/file_dialog.rs`），一律加 `FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT`，只能選真的檔案，也不記入 Windows 的最近使用。另存的對話框再加 `FOS_OVERWRITEPROMPT`。
@@ -150,7 +150,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `close_window` | 使用者回答未存的變更之後，關閉視窗 | `discard` 是 false 而且還有未存的變更時，拒絕並請頁面詢問使用者 | 批次還在跑時只隱藏視窗（通知區圖示留著）；否則丟掉未存的變更，關閉視窗 | `saving.spec.ts`、`batch.spec.ts` |
 | `pick_stamp_image` | 選一張圖片做自訂圖章（B2-08）或浮水印（B6-06） | 先開對話框，之後才檢查文件（§9） | 開啟對話框（`*.png;*.jpg;*.jpeg`）；文件的 worker 讀它，只留像素（`PrepareStampImage`） | `ink-stamps.spec.ts`、`document-watermark.spec.ts`；worker `stamp_image.rs`、`watermark.rs` |
 
-### 1.8 匯出、比較與副本（14 個）
+### 1.8 匯出、比較與副本（15 個）
 
 寫出副本的命令都先由主行程問使用者存到哪裡，選到文件自己的檔案就說明並再問一次，然後由文件的 worker 以只能寫的代號寫到暫存檔，主行程再改名。原本的文件不變。
 
@@ -161,6 +161,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `export_annotations_xfdf` | 註解匯出成 ISO 19444-1 XFDF 檔（B5-09） | 作者禁止複製時拒絕 | 另存對話框，擋文件自己的檔案；`AnnotationExport`；不含路徑、作者、時間、ID | `annotation-summary.spec.ts`；`xfdf.rs` |
 | `export_form_data` | 匯出目前文件已列出的非密碼表單欄位資料為 FDF、XFDF、XML 或 CSV（B9-05、#905、ADR 0042） | 作者禁止複製時拒絕；worker 回應經 `ExportedFormData::validate` 檢查（≤ 10,000 個欄位、名稱不重複且無空層級、值 ≤ `MAX_FIELD_VALUE_BYTES`、合計 ≤ 16 MiB） | 另存對話框（`.fdf`、`.xfdf`、`.xml`、`.csv`，建議 `<原檔名>.fdf`），擋文件自己的檔案；`FormDataExport`；主行程產生內容並原子化寫檔；不含密碼／隱藏／按鈕／簽章欄位，不含路徑、`/ID`、`<ids>`、作者、時間、動作與腳本；CSV 擋公式（ADR 0043） | `forms.spec.ts`；`Forms.test.tsx`；`documents.rs`；`ipc_contract` `form_data.rs`；worker `form_data_export.rs` |
 | `pick_xfdf_import` | 選取並解析 XFDF 檔案，準備將註解匯入目前文件（B5-10、#447、ADR 0033） | 作者禁止註解時拒絕；開啟後於 handle 上檢查為一般檔案且 ≤ `MAX_XFDF_BYTES`（16 MiB），最多讀上限加 1 位元組；worker 解析結果經 `Validate` 檢查；若有文字方塊則批次準備字型並以復原日誌 JSON 格式（含十六進位字型子集）檢查總大小 ≤ `MAX_XFDF_IMPORT_BYTES`（3 MiB）；前端只拿到不透明編號、計數、略過原因種類與檔名，沒有路徑或 XML | 開啟對話框（僅 `*.xfdf`）；`ParseXfdf`、`PrepareTextBoxes`；主行程保管準備好的資料，確認後以 `apply_edit` 套用 `ImportAnnotations` | `annotation-summary.spec.ts`；`ImportXfdfDialog.test.tsx`；`documents.rs`、`imports.rs`、`recovery.rs`；worker `xfdf_import.rs`；fuzz `xfdf_import` |
+| `pick_form_data_import` | 選取並解析 FDF、XFDF、XML 或 CSV 檔案，準備把值填進目前文件的表單（B9-05、#905、ADR 0042） | 作者禁止填寫表單時拒絕（開啟對話框之前就檢查）；格式只看四種副檔名；開啟後於 handle 上檢查為一般檔案且 ≤ `MAX_FORM_DATA_BYTES`（16 MiB），最多讀上限加 1 位元組；worker 解析結果經 `Validate` 檢查（≤ 10,000 個欄位、每個值 ≤ `MAX_FIELD_VALUE_BYTES`、widget ≤ `MAX_FORM_IMPORT_WIDGETS`、日誌大小 ≤ `MAX_FORM_IMPORT_BYTES` 3 MiB）；前端只拿到不透明編號、計數、略過原因與檔名，沒有路徑或值 | 開啟對話框（`.fdf`、`.xfdf`、`.xml`、`.csv`）；`ParseFormData`；主行程保管準備好的值，確認後以 `apply_edit` 套用 `ImportFormData` | `forms.spec.ts`；`Forms.test.tsx`、`ImportFormDataDialog.test.tsx`；`documents.rs`、`imports.rs`、`recovery.rs`；worker `form_data_import.rs`；fuzz `form_data_fdf`、`form_data_xml`、`form_data_csv` |
 | `compare_text` | 比較兩份開著的文件的文字 | `CompareTextArgs`：不能和自己比；任一份的作者禁止複製時拒絕；期限 ≤ `MAX_COMPARE_DEADLINE_MILLIS`（10 秒） | 讀兩份文件的頁面文字 | `compare.spec.ts`；`src-tauri/src/compare/` |
 | `export_compare_text` | 比較結果寫成純文字或 Markdown | `ExportCompareTextArgs`：同上 | 另存對話框，兩份文件自己的檔案都擋 | `compare.spec.ts` |
 | `privacy_export` | 不含中繼資料的副本（B2-03） | 加密文件拒絕 | 另存對話框；`PrivacyCopy`（識別碼由主行程隨機產生） | `privacy-export.spec.ts` |
@@ -188,12 +189,12 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 命令 | 做什麼 | 主行程的檢查與上限 | 對話框、寫入、行程 | 測試 |
 |---|---|---|---|---|
-| `check_signing` | 文件能不能簽 | 文件代號 | — | `signing.spec.ts`；`documents.rs`（`what_cannot_be_signed_is_said_before_the_user_is_asked_anything`） |
+| `check_signing` | 文件能不能簽，並列出文件中尚未簽署的空白簽章欄位（B9-02、#902） | 文件代號；worker 回傳的空白欄位清單過 `WorkerResponse::EmptySignatureFields`（≤ 100 個、編號 > 0 不重複、名稱清理 ≤ 256 bytes）且主行程再檢查頁碼在文件頁數內 | `VerifySignatures`（檢查 DocMDP `/P 1`）、`ListEmptySignatureFields` | `signing.spec.ts`；`documents.rs`（`what_cannot_be_signed_is_said_before_the_user_is_asked_anything`、`sign_check_lists_empty_signature_fields_and_problems`） |
 | `choose_signing_file` | 選一個 PKCS #12 檔（B3-06） | 檔案 ≤ `MAX_CERTIFICATE_FILE_BYTES`（1 MiB） | 開啟對話框（`*.pfx;*.p12`）；位元組留在主行程的記憶體，前端只拿到編號與檔名 | `signing.spec.ts` |
 | `list_signing_certificates` | 使用者「個人」存放區裡有私密金鑰的憑證（唯讀，ADR 0020） | ≤ `MAX_STORE_CERTIFICATES`（100）；回傳過 `Validate`（最多一張 `lastUsed: true`，指紋本身不送出） | 不開啟金鑰 | `signing.spec.ts`；`signing.rs` |
 | `has_last_signing_certificate` | 設定檔是否記住一張這台電腦的簽署憑證指紋（B9-04、ADR 0020） | 沒有參數；只回傳布林值，不回傳指紋或憑證資訊 | 讀 `settings.json` | `signing.spec.ts`；`SignaturesSection.test.tsx`；`settings.rs` |
 | `forget_signing_certificate` | 清除設定檔記住的這台電腦簽署憑證指紋（B9-04、ADR 0020） | 沒有參數 | 寫 `settings.json` | `signing.spec.ts`；`SignaturesSection.test.tsx`；`signing.rs`；`settings.rs` |
-| `sign_document` | 做一份簽章的副本 | `SignArgs`：憑證檔的密碼過 `check_password`；理由 ≤ 256 bytes、只有一行；時區在 ±14 小時內；`place.signatureImage` 只能帶在可見簽章（結構上拒絕不可見帶圖）；憑證檔必須是上次選的那個，存放區的憑證必須是上次列出的 | 另存對話框，擋文件自己的檔案；若帶簽名圖片，主行程解密進 `Zeroizing<Vec<u8>>`、在記憶體交給 worker（不寫暫存 PNG）並於丟棄後清除，缺失回 `SignatureImageUnavailable`。PFX 由 Windows 匯入（§3）；worker 加上簽章欄位（`PrepareSignature`）；主行程寫入 CMS；新的 worker 驗證這份副本（`VerifySignatures`），再開成新分頁；只有使用這台電腦的憑證並簽署成功後，主行程寫入憑證 DER 的 SHA-256 指紋進 `settings.json`。智慧卡由 Windows 問 PIN | `signing.spec.ts`；`signing.rs` 13 個；`documents.rs`（`a_signed_copy_verifies_and_one_changed_byte_breaks_it`、`a_saved_signature_picture_is_decrypted_for_visible_and_refused_when_missing` 等） |
+| `sign_document` | 做一份簽章的副本（新建簽章欄位或簽在既有空白簽章欄位，B3-06、B9-02） | `SignArgs`：憑證檔的密碼過 `check_password`；理由 ≤ 256 bytes、只有一行；時區在 ±14 小時內；`place` 為 `corner` 或 `field`（欄位編號 > 0）時才可帶 `signatureImage`（結構上拒絕不可見帶圖）；憑證檔必須是上次選的那個，存放區的憑證必須是上次列出的 | 另存對話框，擋文件自己的檔案；若帶簽名圖片，主行程解密進 `Zeroizing<Vec<u8>>`、在記憶體交給 worker（不寫暫存 PNG）並於丟棄後清除，缺失回 `SignatureImageUnavailable`。PFX 由 Windows 匯入（§3）；worker 以增量更新準備簽章（`PrepareSignature`，簽在既有欄位時先從檔案再驗證號碼）；主行程寫入 CMS；新的 worker 驗證這份副本（`VerifySignatures`），再開成新分頁；只有使用這台電腦的憑證並簽署成功後，主行程寫入憑證 DER 的 SHA-256 指紋進 `settings.json`。智慧卡由 Windows 問 PIN | `signing.spec.ts`；`signing.rs` 13 個；`documents.rs`（`a_signed_copy_verifies_and_one_changed_byte_breaks_it`、`a_signed_existing_field_verifies_and_keeps_original_bytes`、`a_saved_signature_picture_is_decrypted_for_visible_and_refused_when_missing` 等） |
 
 ### 1.11 字型與文字方塊（7 個）
 
@@ -290,11 +291,12 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | MuPDF 1.28.7（`mupdf` =0.8.0、`mupdf-sys` =0.8.0，兩者皆來自 fork git，關閉 Markdown 讀取器並保留 Tesseract 修正，見 [mupdf-binding.md](../architecture/mupdf-binding.md)） | PDF（含內嵌的字型與圖片）、PNG、JPEG、EPUB、HTML、SVG、XPS、docx、xlsx、pptx、純文字 | C 程式庫；`owner_password.rs` 直接呼叫 C 函式 | `open_document`、`create_pdf`、`compress_images`、`exif_clean`、`stamp_image`；缺的見 #426、#427 |
 | Tesseract、Leptonica（MuPDF 內建的 Artifex 版本） | `.traineddata`、掃描頁的像素 | C++、C；呼叫集中在 `ocr.rs` | `ocr`（#431） |
 | skrifa 0.49、subsetter 0.2.6 | 文字方塊與匯入用的字型 | 純 Rust，沒有 `unsafe` | `text_box_font`（含 `InspectFont`，#428） |
-| quick-xml =0.42.0（`default-features = false`） | 匯入註解的 XFDF XML 檔（B5-10、#447、ADR 0033） | 純 Rust，解析模組 `#![forbid(unsafe_code)]`，不遞迴，拒絕 DOCTYPE 與自訂實體 | `xfdf_import` |
+| quick-xml =0.42.0（`default-features = false`） | 匯入註解的 XFDF XML 檔（B5-10、#447、ADR 0033）；匯入表單資料的 XFDF 與 XML 檔（B9-05、#905、ADR 0042） | 純 Rust，解析模組 `#![forbid(unsafe_code)]`，不遞迴，拒絕 DOCTYPE 與自訂實體 | `xfdf_import`、`form_data_xml` |
+| app 自己的 FDF 與 CSV 讀取器（`engine/form_data/`） | 匯入表單資料的 FDF 與 CSV 檔（B9-05、#905、ADR 0042、ADR 0043） | 純 Rust，`#![forbid(unsafe_code)]`，不遞迴，FDF 拒絕串流、加密與成環的參照 | `form_data_fdf`、`form_data_csv` |
 | Windows CryptoAPI（`crypt.rs`） | 簽章的 CMS 與憑證；憑證鏈只用本機的快取 | Windows | 沒有：Linux 的 fuzz 跑不到（#426 只 fuzz 讀簽章欄位） |
 | jpeg-encoder 0.7.1 | 只編碼 worker 自己渲染的像素，不解析輸入 | 純 Rust（不開 `simd`） | 不需要 |
 
-### 2.4 worker 的請求（70 個）
+### 2.4 worker 的請求（72 個）
 
 除了另外註明的，請求都送到那個分頁自己的 worker（ADR 0012）。用新的 worker 的有：驗證剛簽好的副本、批次的每個檔案、`CreatePdf`、`InspectFont`、批次的浮水印圖片、多份合併專用 worker（`MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite`），以及掃描專用 worker（`ScanAddPage`、`ScanAppendPage`、`ScanWritePdf`、`ScanBuildSource`）。
 
@@ -310,6 +312,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `GetPageFields` | 表單欄位 | `engine/forms.rs`（沒有單元測試） | `forms.spec.ts` | `read_document`（前兩頁，#426） |
 | `GetPageFieldProperties` | 一頁可編輯表單欄位的目前屬性（含隱藏欄位與未簽名簽名欄；唯讀不改文件，B7-05、#687） | `engine/form_edits.rs` | worker `form_field_edits.rs`；`documents.rs`；`forms.spec.ts` | `read_document`（前兩頁，斷言通過驗證）、`worker_messages` |
 | `VerifySignatures` | 簽章欄位、簽章字典、CMS | `engine/signatures.rs`、`signatures.rs`、`crypt.rs` | worker `signatures.rs`、`signature_poc.rs`；`signatures.spec.ts` | `read_document`（簽章欄位部分，#426） |
+| `ListEmptySignatureFields` | 文件中尚未簽署的 `/FT /Sig` 欄位（無 `/V`、Widget 位於頁面上，最多 `MAX_EMPTY_SIGNATURE_FIELDS` 100 個；清理完整名稱 ≤ 256 bytes，標出 `/Lock`、`/SV`、多個 Widget，依頁碼與由上而下排序；B9-02、#902） | `engine/signatures.rs` | worker `signatures.rs`、`engine/signing.rs`；`documents.rs`（`sign_check_lists_empty_signature_fields_and_problems`）；`signing.spec.ts` | `read_document`（斷言通過驗證）、`worker_messages` |
 | `SummariseRedactions` | 遮蔽標記會蓋到的東西 | `engine/redaction.rs` | `redaction.rs` 的單元測試；`redaction.spec.ts` | `read_document`（#426） |
 | `CheckAccessibility` | 十項唯讀 PDF 無障礙檢查（結構樹走訪受深度／節點／項目與時間上限保護，防循環，不回傳文件文字；B8-04、#834） | `engine/accessibility.rs` | `engine/accessibility.rs` 單元測試；worker `accessibility.rs`；`accessibility-check.spec.ts` | `read_document`、`worker_messages` |
 | `FindPersonalData` | 頁面文字 | `engine/personal_data.rs` | worker `personal_data.rs` | `read_document`（#426） |
@@ -320,6 +323,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `AnnotationExport` | 每一頁的註解與幾何資料，匯出 XFDF（B5-09） | `engine/xfdf.rs` | worker `engine::xfdf`；`annotation-summary.spec.ts` | `read_document`（#426） |
 | `FormDataExport` | 整份文件 app 列出的表單欄位（不含隱藏、按鈕、簽章與密碼欄位）的完整名稱、種類與目前值（含未儲存填寫），匯出表單資料（B9-05、#905、ADR 0042） | `engine/forms.rs` | worker `form_data_export.rs`；`documents.rs`；`forms.spec.ts` | `read_document`（斷言通過驗證） |
 | `ParseXfdf` | 以 `#![forbid(unsafe_code)]` 非遞迴解析 XFDF 位元組（≤ 16 MiB、僅 UTF-8、拒絕 DOCTYPE 與未宣告實體、層數 ≤ 32、≤ 10,000 筆、日誌投影 ≤ 3 MiB），依頁面轉換為頁面座標並對應樣式；只讀不改文件（B5-10、#447、ADR 0033） | `engine/xfdf_import.rs` | worker `xfdf_import.rs`；`documents.rs`；`annotation-summary.spec.ts` | `xfdf_import`、`worker_messages` |
+| `ParseFormData` | 以 `#![forbid(unsafe_code)]` 非遞迴解析 FDF、XFDF、XML 或 CSV 位元組（≤ 16 MiB；FDF 拒絕串流、加密、找不到或成環的參照，≤ `MAX_FDF_OBJECTS` 個物件；XML 拒絕 DOCTYPE 與未宣告實體；層數 ≤ 32；CSV 只接受一列值），以完整名稱對應到 app 列出的欄位並以 `setFieldValue` 的規則檢查；腳本、動作與附加檔案不讀、只計數；只讀不改文件（B9-05、#905、ADR 0042） | `engine/form_data.rs`、`engine/form_data/` | worker `engine/form_data/tests.rs`、`form_data_import.rs`；`documents.rs`；`forms.spec.ts` | `form_data_fdf`、`form_data_xml`、`form_data_csv`、`worker_messages` |
 | `GetAttachments` | 附件清單 | `engine/attachments.rs`（沒有單元測試） | worker `attachments.rs` | `read_document`（#426） |
 | `WriteAttachment` | 解碼附件（≤ 512 MiB），寫到只能寫的代號 | `engine/attachments.rs` | worker `attachments.rs` | `read_document`（至多前 2 個，上限 1 MiB，#426） |
 | `GetDocumentProperties` | 基本中繼資料、加密方式、簽章數量與附件數量 | `engine/properties.rs` | worker `properties.rs` | `read_document` |
@@ -329,8 +333,8 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `CheckEditableLine` | 再列一次、比對原文字，判斷原字型能否寫新字（讀 `ToUnicode` ≤ 1 MiB、`CIDToGIDMap`）；掃描行（含僅記憶體 OCR 頁）一律回報不用原字型 | `engine/edit_text.rs` | worker `edit_text_line.rs`、`edit_scanned_text.rs` | `worker_messages` |
 | `GetOcrPageText` | 僅由主行程在套用 `EditTextLine` 前查詢該頁是否為「無自有文字且有記憶體 OCR」並取回辨識文字（`recognised: true`、≤ `MAX_OCR_EDIT_LINES` 行、≤ `MAX_PAGE_TEXT_CHARS` 字元），只讀不改（ADR 0037） | `engine/edit_text.rs` | worker `edit_scanned_text.rs`；`documents.rs` | `worker_messages` |
 | `GetTextBox` | 文字方塊註解 | `engine/text_box.rs` | worker `text_box_worker.rs` | `read_document`（前兩頁，#426） |
-| `Edit` | 49 種編輯（§2.5） | `engine.rs`、`engine/form_edits.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs`、`replies.rs`、`xfdf_import.rs`、`form_field_edits.rs` | `edit_document`（49 種） |
-| `ExportDocx` | 頁面的文字、圖片與（`keep_layout = true` 時）段落／表格版面，寫成 .docx（#877） | `engine/docx.rs`、`engine/docx/layout.rs` | worker `docx.rs` | `open_document`（兩種 `keep_layout` 值） |
+| `Edit` | 50 種編輯（§2.5） | `engine.rs`、`engine/form_edits.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs`、`replies.rs`、`xfdf_import.rs`、`form_data_import.rs`、`form_field_edits.rs` | `edit_document`（50 種） |
+| `ExportDocx` | 頁面的文字、圖片與（`keep_layout = true` 時）段落、表格、多欄、頁首頁尾、清單、圖文並排與直書的版面，寫成 .docx（#877、#878、#879） | `engine/docx.rs`、`engine/docx/layout.rs`、`engine/docx/layout/vertical.rs`、`engine/docx/hf.rs`、`engine/docx/list.rs` | worker `docx.rs` | `open_document`（兩種 `keep_layout` 值） |
 | `Revert` | 從保留的位元組重新開啟，再做一次編輯 | `engine.rs` | worker `saving.rs`、`merge.rs` | `edit_document` |
 | `Rebase` | 把剛存的檔案當成 undo 的起點；只保留位元組，不解析 | `serve.rs` | worker `saving.rs` | 不需要 |
 | `Save` | 寫出整份文件；已簽章的文件以增量更新 | `engine.rs` | worker `saving.rs`、`save_poc.rs` | `text_box_font`、`edit_document` |
@@ -345,7 +349,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `WatermarkCopy` | 加上文字或圖片浮水印的副本 | `engine/watermark.rs` | worker `watermark.rs` | `edit_document` |
 | `PageMarksCopy` | 加上頁面標記的副本 | `engine/page_marks.rs` | worker `page_marks.rs` | `edit_document` |
 | `WriteIdentifier` | 以增量更新寫入或拿掉 app 的文件識別碼（ADR 0010） | `engine/identifier.rs` | worker `sensitive.rs` | `edit_document` |
-| `PrepareSignature` | 以增量更新加上簽章欄位，留空位給 CMS（可見簽章帶圖時驗證 PNG 並重解碼像素為 `/I` XObject） | `engine/signing.rs` | `documents.rs`（`a_prepared_copy_is_signed_in_its_room_and_nowhere_else`、`a_saved_signature_picture_is_decrypted_for_visible_and_refused_when_missing`）；`signing.spec.ts` | `edit_document` |
+| `PrepareSignature` | 以增量更新加上簽章欄位或簽進既有的空白簽章欄位（只認號碼並先從檔案再檢查一次），留空位給 CMS（可見簽章帶圖時驗證 PNG 並重解碼像素為 `/I` XObject） | `engine/signing.rs`、`engine/signatures.rs` | worker `engine/signing.rs`；`documents.rs`（`a_prepared_copy_is_signed_in_its_room_and_nowhere_else`、`a_signed_existing_field_verifies_and_keeps_original_bytes`、`a_saved_signature_picture_is_decrypted_for_visible_and_refused_when_missing`）；`signing.spec.ts` | `edit_document` |
 | `PrepareSource` | 另一個 PDF（唯讀代號、可能的密碼）做成乾淨的副本 | `engine.rs` | worker `merge.rs` | `edit_document` |
 | `MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite` | 多份合併專用 worker：唯讀代號準備乾淨副本與目錄留在記憶體（合計 ≤ 128 MiB）、移除副本、逐份放入頁面與註解、重建純標題與頁碼目錄並完整重寫到只能寫的代號（B5-03、ADR 0032） | `serve.rs`、`engine.rs`、`engine/outline.rs` | worker `merge_many.rs`；`merge_pdfs.rs` | `merge_pdfs` |
 | `PrepareStampImage` | PNG 或 JPEG（≤ 16 MiB） | `engine/stamp_image.rs` | worker `stamp_image.rs`、`watermark.rs` | `stamp_image`（#428） |
@@ -359,7 +363,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `Cancel` | 主行程目前不送；worker 收到也不處理 | `serve.rs` | — | `worker_messages` |
 | `Shutdown` | 主行程目前不送（直接結束 worker）；worker 收到就結束 | `serve.rs` | `crates/ipc_contract/src/frame.rs` | `worker_messages` |
 
-### 2.5 編輯（`WorkerEdit`，49 種）
+### 2.5 編輯（`WorkerEdit`，50 種）
 
 前端送的是 `Edit`，主行程檢查後轉成 `WorkerEdit`。插入的頁面來源與文字方塊的字型子集是主行程留著的，前端不能直接給位元組；註解作者（`author`）僅由主行程依設定填入，前端不得提供。結構不正確的頁碼標籤樹在改動頁面之前由 worker 拒絕（有上限）。
 
@@ -384,6 +388,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `CorrectRecognisedText` | 頁碼；詞索引；原文字與新文字不得空白、≤ `MAX_RECOGNISED_WORD_BYTES`（4096 位元組）、不含控制字元與隱藏格式字元（`check_recognised_word_text`） |
 | `EditTextLine` | 頁碼（`check_annotated_page`）；行號；原文字與新文字不得空白、≤ `MAX_EDITABLE_LINE_BYTES`（4096 位元組）、不含控制字元與隱藏格式字元（`check_editable_line_text`）；作者禁止修改時拒絕；字是 `PrepareTextBox` 做好、這份文件留著的模型，或沒有模型（用原字型；掃描行必須有模型）；`ocr_lines` 禁止前端傳入（`InvalidArgument`），僅由主行程以 `GetOcrPageText` 填入並經 `check_ocr_edit_lines` 檢查（非空、≤ `MAX_OCR_EDIT_LINES` 5000 行、總字數 ≤ `MAX_PAGE_TEXT_CHARS`、每行有效座標）且隨編輯留存於歷史與復原日誌（ADR 0037）。掃描行在像素與尺寸上限（≤ `MAX_PIXELS`、`MAX_SIDE`）內解碼並重新編碼為新的間接圖片物件，不原地覆寫共用物件；帶 `ocr_lines` 時另將同頁其餘水平辨識行以共用 `GlyphLessFont` 寫為 `3 Tr` 隱形文字層（不重寫已改行，重播不依賴 worker 記憶體 OCR）並清除該頁記憶體 OCR 快取。worker 移除時每個字形都要是列出的那一個、數量相符，寫完再讀回；改動後的檢查失敗回報內部錯誤，主行程重新開啟文件（docs/architecture/edit-page-text.md） |
 | `ImportAnnotations` | 前端僅送主行程保管的 `AnnotationImportId`（確認當時文件編輯計數未變動，作者禁止註解時拒絕）；主行程換成已驗證且準備好字型子集的 `PreparedXfdfAnnotation` 清單（≤ `MAX_SOURCE_ANNOTATIONS`、≤ `MAX_SOURCE_TEXT_BOXES` 個文字方塊、整次日誌大小含字型子集 ≤ `MAX_XFDF_IMPORT_BYTES` 3 MiB 且合入復原日誌 ≤ 4 MiB），由 worker 以應用程式自有的註解建立函式重建外觀，不帶作者、時間、主旨、外觀串流或動作（B5-10、#447、ADR 0033） |
+| `ImportFormData` | 前端僅送主行程保管的 `FormDataImportId`（確認當時文件編輯計數未變動，作者禁止填寫表單時拒絕）；主行程換成已驗證的 `PreparedFieldValue` 清單（值過 `check_field_value`、widget 不重複且合計 ≤ `MAX_FORM_IMPORT_WIDGETS`、整次日誌大小 ≤ `MAX_FORM_IMPORT_BYTES` 3 MiB 且合入復原日誌 ≤ 4 MiB）；worker 對照目前的欄位再檢查一次，有一個不合就整次拒絕、不改文件（B9-05、#905、ADR 0042） |
 | `AddField`、`UpdateField`、`MoveField`、`DeleteField`、`SetTabOrder` | 頁碼（`check_annotated_page`）、非零 `FieldId`、矩形有限且各邊 ≥ `MIN_FIELD_SIDE_PT`（8 pt）且在頁面內；名稱與匯出值 ≤ `MAX_FIELD_NAME_BYTES`（256 B，非空、不含 `.` 與控制字元、匯出值非 `Off`）、提示 ≤ `MAX_FIELD_TOOLTIP_BYTES`（1,024 B）、`/MaxLen` 1–`MAX_FIELD_MAX_LEN`（16,384）、框線 0–12 pt、字級 0（自動）或 4–144 pt、選項 ≤ `MAX_FIELD_OPTIONS`（1,000）、預設值 ≤ `MAX_FIELD_VALUE_BYTES`（16 KiB）、每頁與 Tab 順序清單 ≤ `MAX_FIELDS_PER_PAGE`（5,000，非空且不重複）。主行程要求作者同時允許 `modify` 與 `annotate`（擁有者密碼開啟時全允許）；worker 拒絕已簽章、含 `/XFA`、重複完整名稱（加入既有選項按鈕群組除外）與壞掉的欄位樹（`/Fields` 非陣列、`/Kids`/`/Parent` 循環）且不動文件。`/DA` 僅由型別化值組出，絕不寫 `/A`、`/AA`、`/JS`、`/CO`、`/XFA`、`/NeedAppearances`、`/RV`、`/DS` 或簽名欄的 `/V`、`/Lock`、`/SV`（B7-05、#687、ADR 0030） |
 
 測試：`documents.rs` 的編輯測試（`annotations_are_added_changed_removed_and_undone_like_any_edit`、`drawings_and_stamps_are_added_moved_removed_and_undone_like_any_annotation` 等）、`ipc_contract` 的驗證測試、worker 的整合測試與上面列的 E2E。fuzz：`edit_document`。
@@ -408,7 +413,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 項目 | 設定 | 檢查 |
 |---|---|---|
-| capability | `src-tauri/capabilities/main.json`：只給 `main` 視窗；133 個 `allow-*`；沒有 `core:*`、`dialog`、`fs`；沒有 `remote`，外部網頁拿不到 IPC | `check-security-config.mjs`（靜態）；`refused-commands.spec.ts`（#425） |
+| capability | `src-tauri/capabilities/main.json`：只給 `main` 視窗；134 個 `allow-*`；沒有 `core:*`、`dialog`、`fs`；沒有 `remote`，外部網頁拿不到 IPC | `check-security-config.mjs`（靜態）；`refused-commands.spec.ts`（#425） |
 | CSP | `default-src 'self'`、`script-src 'self'`、`style-src 'self'`、`img-src 'self' data: blob:`、`font-src 'self'`、`connect-src ipc: http://ipc.localhost`、`object-src`／`base-uri`／`form-action`／`frame-src` 都是 `'none'` | `check-security-config.mjs`（正式版與 `vite.config.ts` 的開發用 CSP）；`check-dist.mjs`（建置產物不引用外部資源）；`csp.spec.ts`（#613） |
 | 全域 API | `withGlobalTauri: false` | — |
 | 開發人員工具 | `tauri` 沒有開 `devtools` 功能，正式版沒有開發人員工具 | 人工檢查（manual-checks §3） |
