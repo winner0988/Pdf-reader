@@ -6,11 +6,13 @@ import {
   LIMITS,
   type CertificateDate,
   type DocumentId,
+  type EmptySignatureField,
   type ErrorCode,
   type PageCorner,
   type SignArgs,
   type SignCheck,
   type SignatureImageId,
+  type SignaturePlace,
   type SigningKey,
   type StoreCertificate,
 } from "@/ipc/generated/contract";
@@ -59,8 +61,25 @@ export function dateOf({ year, month, day }: CertificateDate): string {
   return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
+/** Where the user chose to place the signature: a new signature, or an existing empty field. */
+export type SignTarget = { kind: "new" } | { kind: "field"; field: number };
+
+/** The empty signature fields of `fields` that can be signed into, in the order given. */
+export function usableFields(fields: readonly EmptySignatureField[]): EmptySignatureField[] {
+  return fields.filter((field) => field.problem === null);
+}
+
+/**
+ * Default signing target when the dialog opens (B9-02, #902): the first usable empty signature
+ * field (ordered by page then top-to-bottom), or a new signature when none is usable.
+ */
+export function defaultTarget(fields: readonly EmptySignatureField[]): SignTarget {
+  const first = usableFields(fields)[0];
+  return first ? { kind: "field", field: first.field } : { kind: "new" };
+}
+
 /** Why the document cannot be signed, said when the dialog opens; nothing for one that can be. */
-export const REFUSALS: Partial<Record<SignCheck, string>> = {
+export const REFUSALS: Partial<Record<SignCheck["kind"], string>> = {
   encrypted: t.encrypted,
   unsaved: t.unsaved,
   certified: t.certified,
@@ -80,19 +99,30 @@ export function argsOf(
   key: SigningKey,
   form: SignForm,
   page: number,
+  target: SignTarget = { kind: "new" },
+  fieldVisible = true,
   now: Date = new Date(),
 ): SignArgs {
   const reason = form.reason.trim();
   const signatureImage = form.withPicture && form.signatureImage !== null ? form.signatureImage : undefined;
+  let place: SignaturePlace | null;
+  if (target.kind === "field") {
+    place =
+      fieldVisible && signatureImage !== undefined
+        ? { kind: "field", field: target.field, signatureImage }
+        : { kind: "field", field: target.field };
+  } else if (form.corner === null) {
+    place = null;
+  } else {
+    place =
+      signatureImage === undefined
+        ? { kind: "corner", pageIndex: page - 1, corner: form.corner }
+        : { kind: "corner", pageIndex: page - 1, corner: form.corner, signatureImage };
+  }
   return {
     doc,
     key,
-    place:
-      form.corner === null
-        ? null
-        : signatureImage === undefined
-          ? { pageIndex: page - 1, corner: form.corner }
-          : { pageIndex: page - 1, corner: form.corner, signatureImage },
+    place,
     reason: reason === "" ? null : reason,
     utcOffsetMinutes: -now.getTimezoneOffset(),
   };

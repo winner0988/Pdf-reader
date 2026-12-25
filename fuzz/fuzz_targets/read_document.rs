@@ -103,6 +103,13 @@ fn exercise_document(document: &PdfDocument) {
             let _ = field.contents();
         }
     }
+    if let Ok(fields) = document.empty_signature_fields() {
+        let response = WorkerResponse::EmptySignatureFields {
+            request: RequestId(1),
+            fields,
+        };
+        assert!(response.validate().is_ok(), "{response:?}");
+    }
     let _ = document.document_properties();
     let _ = document.document_fonts();
     let _ = document.accessibility_check();

@@ -40,6 +40,7 @@ Fixed English terminology for PDF Reader interface translations, aligned with `C
 | 數位簽章 | Digital Signatures | Digital signature verification and details |
 | 簽署文件 | Sign Document | Applying digital signature with certificate |
 | 扁平化表單 | Flatten Form | Baking form field values into page content |
+| 匯入表單資料 | Import Form Data | Filling in a form from an FDF, XFDF, XML or CSV file |
 | 匯出註解摘要 | Export Annotation Summary | Plain text or Markdown summary of annotations |
 | 匯出註解（XFDF） | Export Annotations (XFDF) | Standard XFDF export of annotations |
 | 視覺比較 | Visual Compare | Side-by-side rendering comparison |

@@ -1866,6 +1866,122 @@ def benign_signed_docmdp() -> bytes:
     return signed_sample("signed-docmdp-p1", CERTIFIED_TEXT, certify=True)
 
 
+def benign_signature_field_unsigned() -> bytes:
+    """One page with one visible empty signature field (#902)."""
+    doc = Document("signature-field-unsigned")
+    doc.reserve_pages(1)
+    field = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (ApplicantSig)"
+        f" /Rect [72 100 320 172] /F 4 /P {doc.page_nums[0]} 0 R >>"
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{field} 0 R] >>"
+    doc.set_page(0, Page(lines=[(72, 720, 18, "Empty signature field sample")], annots=[field]))
+    return doc.build()
+
+
+def benign_signature_fields_two_pages() -> bytes:
+    """Two pages with one visible empty signature field on each page (#902)."""
+    doc = Document("signature-fields-two-pages")
+    doc.reserve_pages(2)
+    f1 = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Page1Sig)"
+        f" /Rect [72 120 300 190] /F 4 /P {doc.page_nums[0]} 0 R >>"
+    )
+    f2 = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Page2Sig)"
+        f" /Rect [72 120 300 190] /F 4 /P {doc.page_nums[1]} 0 R >>"
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{f1} 0 R {f2} 0 R] >>"
+    doc.set_page(0, Page(lines=[(72, 720, 18, "Two-page signature form - Page 1")], annots=[f1]))
+    doc.set_page(1, Page(lines=[(72, 720, 18, "Two-page signature form - Page 2")], annots=[f2]))
+    return doc.build()
+
+
+def benign_signature_field_hidden() -> bytes:
+    """One page with a hidden empty signature field (/F 2, #902)."""
+    doc = Document("signature-field-hidden")
+    doc.reserve_pages(1)
+    field = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (HiddenSig)"
+        f" /Rect [72 100 300 172] /F 2 /P {doc.page_nums[0]} 0 R >>"
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{field} 0 R] >>"
+    doc.set_page(0, Page(lines=[(72, 720, 18, "Hidden signature field sample")], annots=[field]))
+    return doc.build()
+
+
+def benign_signature_field_locked() -> bytes:
+    """One page with an empty signature field carrying /Lock (FieldMDP, #902)."""
+    doc = Document("signature-field-locked")
+    doc.reserve_pages(1)
+    lock = doc.pdf.add("<< /Type /SigFieldLock /Action /All >>")
+    field = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (LockedSig)"
+        f" /Rect [72 100 320 172] /F 4 /Lock {lock} 0 R /P {doc.page_nums[0]} 0 R >>"
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{field} 0 R] >>"
+    doc.set_page(0, Page(lines=[(72, 720, 18, "Locked signature field sample")], annots=[field]))
+    return doc.build()
+
+
+def benign_signature_field_seed_value() -> bytes:
+    """One page with an empty signature field carrying /SV (seed value, #902)."""
+    doc = Document("signature-field-seed-value")
+    doc.reserve_pages(1)
+    sv = doc.pdf.add("<< /Type /SV /Filter /Adobe.PPKLite /Ff 1 >>")
+    field = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (SeedValueSig)"
+        f" /Rect [72 100 320 172] /F 4 /SV {sv} 0 R /P {doc.page_nums[0]} 0 R >>"
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{field} 0 R] >>"
+    doc.set_page(0, Page(lines=[(72, 720, 18, "Seed value signature field sample")], annots=[field]))
+    return doc.build()
+
+
+def benign_signature_fields_one_signed_one_unsigned() -> bytes:
+    """One page with one already-signed field and one empty signature field (#902)."""
+    doc = Document("signature-fields-one-signed-one-unsigned")
+    doc.reserve_pages(1)
+    signed_field = doc.pdf.reserve()
+    signature = doc.pdf.reserve()
+    empty_field = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Countersignature)"
+        f" /Rect [320 100 540 172] /F 4 /P {doc.page_nums[0]} 0 R >>"
+    )
+    doc.pdf.set(
+        signature,
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached"
+        f" /Name {pdf_string(SIGNER_NAME)} /Reason (Test corpus sample; the certificate is not trusted)"
+        " /M (D:20260101000000Z)"
+        f" /ByteRange {BYTE_RANGE_PLACEHOLDER} /Contents <{'0' * SIGNATURE_HEX_DIGITS}> >>",
+    )
+    doc.pdf.set(
+        signed_field,
+        f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /V {signature} 0 R"
+        f" /Rect [72 100 280 172] /F 132 /P {doc.page_nums[0]} 0 R >>",
+    )
+    doc.catalog_extra += f" /AcroForm << /Fields [{signed_field} 0 R {empty_field} 0 R] /SigFlags 3 >>"
+    doc.set_page(
+        0,
+        Page(
+            lines=[(72, 720, 18, "One signed and one empty signature field")],
+            annots=[signed_field, empty_field],
+        ),
+    )
+    data = bytearray(doc.build())
+
+    start = data.index(b"<" + b"0" * SIGNATURE_HEX_DIGITS + b">")
+    end = start + SIGNATURE_HEX_DIGITS + 2
+    byte_range = f"[0 {start} {end} {len(data) - end}]".ljust(len(BYTE_RANGE_PLACEHOLDER)).encode("ascii")
+    at = data.index(BYTE_RANGE_PLACEHOLDER.encode("ascii"))
+    data[at:at + len(byte_range)] = byte_range
+    cms = cms_detached_signature(bytes(data[:start] + data[end:])).hex().upper()
+    if len(cms) > SIGNATURE_HEX_DIGITS:
+        raise AssertionError("the CMS signature does not fit in /Contents")
+    data[start + 1:end - 1] = cms.ljust(SIGNATURE_HEX_DIGITS, "0").encode("ascii")
+    return bytes(data)
+
+
 # --------------------------------------------------------------------------- malicious
 
 
@@ -4785,6 +4901,31 @@ SAMPLES = [
            "Certification signature with DocMDP P=1 (no changes allowed), same test certificate.",
            "Opens; the app must never write to it: a document identifier would break the certification "
            "(ADR 0010).", 1, text=[CERTIFIED_TEXT]),
+    Sample("benign/signature-field-unsigned.pdf", benign_signature_field_unsigned,
+           "One page with one visible empty signature field 'ApplicantSig' (#902).",
+           "Opens; signing lists 'ApplicantSig' on page 1 as usable and signs into it without adding Signature1.",
+           1, text=["Empty signature field sample"]),
+    Sample("benign/signature-fields-two-pages.pdf", benign_signature_fields_two_pages,
+           "Two pages with one visible empty signature field on each page ('Page1Sig', 'Page2Sig', #902).",
+           "Opens; signing lists both fields ordered by page and defaults to 'Page1Sig'.",
+           2, text=["Two-page signature form - Page 1", "Two-page signature form - Page 2"]),
+    Sample("benign/signature-field-hidden.pdf", benign_signature_field_hidden,
+           "One page with a hidden empty signature field 'HiddenSig' (/F 2, #902).",
+           "Opens; signing lists 'HiddenSig' as invisible and signs it without an appearance stream.",
+           1, text=["Hidden signature field sample"]),
+    Sample("benign/signature-field-locked.pdf", benign_signature_field_locked,
+           "One page with an empty signature field 'LockedSig' carrying /Lock (FieldMDP, #902).",
+           "Opens; signing lists 'LockedSig' as disabled with FieldLock and refuses to sign into it.",
+           1, text=["Locked signature field sample"]),
+    Sample("benign/signature-field-seed-value.pdf", benign_signature_field_seed_value,
+           "One page with an empty signature field 'SeedValueSig' carrying /SV (seed value, #902).",
+           "Opens; signing lists 'SeedValueSig' as disabled with SeedValue and refuses to sign into it.",
+           1, text=["Seed value signature field sample"]),
+    Sample("benign/signature-fields-one-signed-one-unsigned.pdf", benign_signature_fields_one_signed_one_unsigned,
+           "One page with one already-signed field ('Signature1', test certificate) and one empty field "
+           "('Countersignature', #902).",
+           "Opens; 'Signature1' verifies as valid (untrusted) and signing lists only 'Countersignature'.",
+           1, text=["One signed and one empty signature field"]),
     Sample("benign/redaction-sample.pdf", benign_redaction_sample,
            f"A page with '{REDACTION_SECRET}' in visible text, a sticky note, a text field, a link, a bookmark and the "
            "document title; an image and a vector rectangle reach into the area (ADR 0016, B2-22).",
@@ -5457,6 +5598,126 @@ CERTIFICATE_SAMPLES = [
 ]
 
 
+# --------------------------------------------------------------------------- form data
+
+
+def fdf_file(fields: str, *, extra: str = "", more: str = "", trailer: str = "") -> bytes:
+    """An FDF file as Acrobat lays one out: a comment of high bytes, one object, a trailer."""
+    return (
+        b"%FDF-1.2\n%\xe2\xe3\xcf\xd3\n"
+        + f"1 0 obj\n<< /FDF << /F (form-data-export.pdf) {extra}/Fields [ {fields} ] >> >>\nendobj\n"
+          f"{more}trailer\n<< /Root 1 0 R {trailer}>>\n%%EOF\n".encode("latin-1")
+    )
+
+
+def xfdf_file(fields: str, *, head: str = "", rest: str = "") -> bytes:
+    return (
+        f'<?xml version="1.0" encoding="UTF-8"?>\n{head}'
+        '<xfdf xmlns="http://ns.adobe.com/xfdf/" xml:space="preserve">\n'
+        f'<f href="form-data-export.pdf"/>\n<fields>\n{fields}\n</fields>\n{rest}</xfdf>\n'
+    ).encode("utf-8")
+
+
+def xml_data_file(fields: str, *, head: str = "") -> bytes:
+    return (
+        f'<?xml version="1.0" encoding="UTF-8"?>\n{head}'
+        f'<fields xmlns:xfdf="http://ns.adobe.com/xfdf-transition/">{fields}</fields>\n'
+    ).encode("utf-8")
+
+
+FDF_NAME = "<< /T (name) /V (New name) >>"
+XFDF_NAME = '<field name="name"><value>New name</value></field>'
+FORM_DATA_PERSON = "申請人"
+
+FORM_DATA_PDF_DOC = (
+    "<< /T (name) /V (caf\\351 \\200 \\(one\\) (two)) >> "
+    f"<< /T {utf16_hex(FORM_DATA_PERSON)} /Kids [ 2 0 R << /T (1st addr/zip) /V {utf16_hex('100')} >> ] >> "
+    "<< /T (agree) /V /Off >> << /T (size) /V /Large >> << /T (country) /V (JP) >>"
+)
+
+DOCTYPE = "<!DOCTYPE xfdf>\n"
+EXTERNAL_ENTITY = (
+    '<!DOCTYPE fields [ <!ENTITY remote SYSTEM "https://beacon.example.invalid/x"> ]>\n'
+)
+
+# Form data to fill in `benign/form-data-export.pdf` with (#905, ADR 0042), not PDFs: listed under
+# "formData" in the manifest. `refused` is the reason the import gives (`FormDataRefusalReason`),
+# or None for a file it takes.
+FORM_DATA_SAMPLES = [
+    ("form-data/fields.fdf", None,
+     lambda: fdf_file(FORM_DATA_PDF_DOC,
+                      more=f"2 0 obj\n<< /T {utf16_hex('姓名')} /V {utf16_hex('陳小華')} >>\nendobj\n"),
+     "FDF with escaped PDFDocEncoding, UTF-16 hexadecimal strings, a field that is an object of its own, "
+     "and states written as names."),
+    ("form-data/active-content.fdf", None,
+     lambda: fdf_file(
+         FDF_NAME[:-3] + " /A << /S /Launch /F (does-not-exist.example.exe) >>"
+         " /AA << /K << /S /JavaScript /JS (app.alert\\(1\\)) >> >> >>",
+         extra="/JavaScript << /Doc [ (x) (app.alert\\(1\\)) ] >> /EmbeddedFDFs [ (x.fdf) ] /Pages [ ] "),
+     "FDF that also declares scripts, a launch action, embedded files and pages: none is read, all "
+     "five are counted."),
+    ("form-data/annotations.xfdf", None,
+     lambda: xfdf_file(
+         XFDF_NAME, rest='<ids original="00" modified="01"/>\n<annots><text page="0" rect="0,0,9,9">'
+                         "<contents>Not imported</contents></text></annots>\n"),
+     "XFDF with annotations and identifiers besides its field: only the field is read."),
+    ("form-data/original-names.xml", None,
+     lambda: xml_data_file(
+         f"\n<name>New name</name>\n<{FORM_DATA_PERSON}>\n<姓名>陳小華</姓名>\n"
+         '<_1st_addr xfdf:original="1st addr/zip">100</_1st_addr>\n'
+         f"</{FORM_DATA_PERSON}>\n"),
+     "XML as Acrobat's Export Data writes it, with a field name kept in an attribute."),
+    ("form-data/unix-lines.csv", None,
+     lambda: "name,country,\"notes\"\nNew name,JP,\"one\ntwo, \"\"three\"\"\"\n".encode("utf-8"),
+     "CSV without a byte order mark, with line feeds only and a quoted cell of two lines."),
+    ("form-data/doctype.xfdf", "docTypeForbidden",
+     lambda: xfdf_file(XFDF_NAME, head=DOCTYPE), "XFDF with a document type declaration."),
+    ("form-data/external-entity.xml", "docTypeForbidden",
+     lambda: xml_data_file("<name>&remote;</name>", head=EXTERNAL_ENTITY),
+     "XML whose value is an external entity on a `.invalid` host."),
+    ("form-data/unknown-entity.xfdf", "entityForbidden",
+     lambda: xfdf_file('<field name="name"><value>&remote;</value></field>'),
+     "XFDF whose value names an entity that is not one of the five of XML."),
+    ("form-data/utf-16.xfdf", "unsupportedEncoding",
+     lambda: b"\xff\xfe" + xfdf_file(XFDF_NAME).decode("utf-8").encode("utf-16-le"),
+     "XFDF in UTF-16."),
+    ("form-data/big5.csv", "unsupportedEncoding",
+     lambda: "name\r\n陳小華\r\n".encode("big5"), "CSV in Big5."),
+    ("form-data/deep.xfdf", "depthExceeded",
+     lambda: xfdf_file('<field name="a">' * 31 + "</field>" * 31),
+     "XFDF with 33 elements inside one another."),
+    ("form-data/deep.fdf", "depthExceeded",
+     lambda: fdf_file("[" * 30 + "]" * 30), "FDF with 33 dictionaries and arrays inside one another."),
+    ("form-data/unclosed.xfdf", "malformed",
+     lambda: xfdf_file('<field name="name"><value>New name</field>'), "XFDF that is not well-formed."),
+    ("form-data/not-form-data.xml", "notFormData",
+     lambda: b"<html><name>New name</name></html>\n", "XML that is something else."),
+    ("form-data/not-fdf.fdf", "notFormData",
+     lambda: fdf_file(FDF_NAME).replace(b"%FDF-1.2", b"%PDF-1.2"), "A PDF header in an FDF file."),
+    ("form-data/stream.fdf", "streamForbidden",
+     lambda: fdf_file(FDF_NAME, more="2 0 obj\n<< /Length 3 >>\nstream\nabc\nendstream\nendobj\n"),
+     "FDF with a stream no field uses."),
+    ("form-data/encrypted.fdf", "encrypted",
+     lambda: fdf_file(FDF_NAME, trailer="/Encrypt << /Filter /Standard >> "), "FDF that says it is encrypted."),
+    ("form-data/kids-cycle.fdf", "brokenReference",
+     lambda: fdf_file("2 0 R", more="2 0 obj\n<< /T (a) /Kids [ 2 0 R ] >>\nendobj\n"),
+     "FDF whose field is inside itself."),
+    ("form-data/reference-cycle.fdf", "brokenReference",
+     lambda: fdf_file("<< /T (name) /V 2 0 R >>", more="2 0 obj\n3 0 R\nendobj\n3 0 obj\n2 0 R\nendobj\n"),
+     "FDF whose value is a reference to a reference to itself."),
+    ("form-data/missing-object.fdf", "brokenReference",
+     lambda: fdf_file("<< /T (name) /V 9 0 R >>"), "FDF whose value is an object the file does not have."),
+    ("form-data/two-rows.csv", "notOneRow",
+     lambda: b"name,country\r\nA,JP\r\nB,TW\r\n", "CSV with two rows of values."),
+    ("form-data/uneven.csv", "unevenRows",
+     lambda: b"name,country\r\nA\r\n", "CSV with fewer values than names."),
+    ("form-data/twice.csv", "duplicateField",
+     lambda: b"name,name\r\nA,B\r\n", "CSV that names a field twice."),
+    ("form-data/stray-quote.csv", "malformed",
+     lambda: b'name\r\nA "quoted" word\r\n', "CSV with quotes inside a cell that has none around it."),
+]
+
+
 # Files to make a PDF of, not PDFs: listed under "sources" in the manifest.
 SOURCE_SAMPLES = [
     ("sources/text.txt", source_text,
@@ -5547,6 +5808,23 @@ def main() -> int:
             "category": "sources",
             "purpose": purpose,
             "expected": expected,
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        })
+    manifest["formData"] = []
+    for path, refused, build, purpose in FORM_DATA_SAMPLES:
+        data = build()
+        if data != build():
+            raise AssertionError(f"{path} is not deterministic")
+        target = ROOT / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        manifest["formData"].append({
+            "path": path,
+            "category": "form-data",
+            "purpose": purpose,
+            "expected": f"Refused as a whole: {refused} (#905)." if refused else "Fills in its fields (#905).",
+            "refused": refused,
             "bytes": len(data),
             "sha256": hashlib.sha256(data).hexdigest(),
         })
