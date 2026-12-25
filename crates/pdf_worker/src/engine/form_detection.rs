@@ -32,7 +32,9 @@ use mupdf::{
     StrokeState, TextPageFlags, WriteMode,
 };
 
-use super::form_edits::{check_rect_in_page, collect_existing_full_names, count_page_widgets};
+use super::form_edits::{
+    AddingFields, check_page_has_room, check_rect_in_page, collect_existing_full_names,
+};
 use super::{EngineError, PdfDocument};
 use geometry::{Candidate, HLine, Kind, PageShapes, Run, TooComplex, VLine};
 
@@ -75,7 +77,7 @@ impl PdfDocument {
 
     /// Creates `fields` on the page, all or none (see the module's description).
     pub fn add_fields(&mut self, page_index: u32, fields: &[NewField]) -> Result<(), EngineError> {
-        let names = self.check_fields_to_add(page_index, fields)?;
+        let mut adding = self.check_fields_to_add(page_index, fields)?;
         self.add_each(fields, |document, field| {
             document
                 .add_field_among(
@@ -83,12 +85,18 @@ impl PdfDocument {
                     field.field_kind,
                     field.rect,
                     &field.properties,
-                    Some(&names),
+                    Some(&mut adding),
                 )
                 .map(drop)
         })?;
-        // The form can still be read, and has every new name: a form that was at the limit of
-        // what is walked would otherwise never be editable again.
+        self.finish_adding(adding)
+            .map_err(|_| EngineError::EditNotVerified("the appearances of the new fields"))?;
+        self.check_added(fields)
+    }
+
+    /// The form can still be read, and has every new name: a form that was at the limit
+    /// of what is walked would otherwise never be editable again.
+    fn check_added(&self, fields: &[NewField]) -> Result<(), EngineError> {
         let after = collect_existing_full_names(&self.doc)
             .map_err(|_| EngineError::EditNotVerified("the form after its new fields"))?;
         let all_there = fields
@@ -102,12 +110,12 @@ impl PdfDocument {
     }
 
     /// Everything `add_field` would refuse, for all of `fields` and before any change. Returns
-    /// the names the document already has.
+    /// what they have in common, so that it is looked up only once.
     fn check_fields_to_add(
         &self,
         page_index: u32,
         fields: &[NewField],
-    ) -> Result<HashSet<String>, EngineError> {
+    ) -> Result<AddingFields, EngineError> {
         self.ensure_form_editable()?;
         check_new_fields(fields).map_err(|_| EngineError::InvalidEdit("invalid new fields"))?;
         if page_index >= self.page_count()? {
@@ -117,12 +125,7 @@ impl PdfDocument {
         for field in fields {
             check_rect_in_page(&page, field.rect)?;
         }
-        if count_page_widgets(&self.doc, page_index)? + fields.len() > MAX_FIELDS_PER_PAGE as usize
-        {
-            return Err(EngineError::InvalidEdit(
-                "page has reached the maximum number of form fields",
-            ));
-        }
+        check_page_has_room(&self.doc, page_index, fields.len())?;
         let names = collect_existing_full_names(&self.doc)?.all_names;
         for name in fields.iter().filter_map(|f| f.properties.name.as_deref()) {
             // As `add_field` writes it; the message's check already refuses what this changes.
@@ -133,7 +136,11 @@ impl PdfDocument {
                 return Err(EngineError::InvalidEdit("duplicate form field name"));
             }
         }
-        Ok(names)
+        Ok(AddingFields {
+            page,
+            names,
+            unfinished: Vec::new(),
+        })
     }
 
     /// Runs `add` for each field. Its first error, whatever it is, says that the document is no
@@ -764,6 +771,7 @@ const UNIT: Rect = Rect {
 
 #[cfg(test)]
 mod tests {
+    use super::super::form_edits::WALKS;
     use super::*;
     use ipc_contract::types::NewFieldProperties;
     use ipc_contract::validate::Validate;
@@ -891,5 +899,187 @@ mod tests {
             assert_eq!(calls, 2);
         }
         document.add_fields(0, &fields).unwrap();
+    }
+
+    /// One page with `fields` text fields without appearances, one below the other.
+    fn page_with(fields: usize) -> PdfDocument {
+        let refs =
+            |from: usize| -> String { (0..fields).map(|n| format!("{} 0 R ", from + n)).collect() };
+        let mut objects = vec![
+            format!(
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{}] >> >>",
+                refs(4)
+            ),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [{}] >>",
+                refs(4)
+            ),
+        ];
+        objects.extend((0..fields).map(|n| {
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (old{n}) /Rect [400 {0} 420 {1}] >>",
+                n % 700,
+                n % 700 + 10
+            )
+        }));
+        let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+        PdfDocument::open(&super::super::tests::build_pdf(&objects), None).unwrap()
+    }
+
+    fn fields_to_add(count: usize) -> Vec<NewField> {
+        (0..count)
+            .map(|n| {
+                let (x, y) = (20.0 + 40.0 * (n % 8) as f32, 20.0 + 20.0 * (n / 8) as f32);
+                let checkbox = n % 3 == 1;
+                NewField {
+                    field_kind: if checkbox {
+                        NewFieldKind::Checkbox
+                    } else {
+                        NewFieldKind::Text
+                    },
+                    rect: Rect {
+                        x0: x,
+                        y0: y,
+                        x1: x + if checkbox { 10.0 } else { 30.0 },
+                        y1: y + 10.0,
+                    },
+                    properties: NewFieldProperties {
+                        name: Some(format!("new{n}")),
+                        tooltip: Some("姓名 name".to_owned()),
+                        ..NewFieldProperties::default()
+                    },
+                }
+            })
+            .collect()
+    }
+
+    /// Loading the page and walking the form take time for everything that is there already: with
+    /// a full page, once for each new field took longer than the worker may take.
+    #[test]
+    fn many_fields_walk_the_page_and_the_form_no_more_often_than_one() {
+        let walks = |count: usize| {
+            let mut document = page_with(20);
+            let before = WALKS.with(std::cell::Cell::get);
+            document.add_fields(0, &fields_to_add(count)).unwrap();
+            WALKS.with(std::cell::Cell::get) - before
+        };
+        let one = walks(1);
+        assert!((1..=8).contains(&one), "{one}");
+        assert_eq!(walks(3), one);
+        assert_eq!(walks(200), one);
+    }
+
+    /// Making the appearances in one pass gives those that making the fields one by one gives.
+    #[test]
+    fn fields_made_together_look_like_those_made_one_by_one() {
+        let mut fields = fields_to_add(9);
+        fields[4].properties.checked = true;
+        fields[6].properties.multiline = true;
+        let mut together = page_with(2);
+        together.add_fields(0, &fields).unwrap();
+        let mut single = page_with(2);
+        for field in &fields {
+            single
+                .add_field(0, field.field_kind, field.rect, &field.properties)
+                .unwrap();
+        }
+        let made = |document: &PdfDocument| -> Vec<_> {
+            let page = document.pdf_page(0).unwrap();
+            let listed = match document.page_field_properties(0).unwrap() {
+                PageFieldProperties::Usable { fields } => fields,
+                other => panic!("{other:?}"),
+            };
+            page.widgets()
+                .zip(listed)
+                .skip(2)
+                .map(|(widget, mut field)| {
+                    // The objects are made in another order.
+                    field.id = ipc_contract::types::FieldId(1);
+                    field.group = field.id;
+                    let object = widget.annotation().object();
+                    assert!(object.get_dict("Lang").unwrap().is_none());
+                    let state = object
+                        .get_dict("AS")
+                        .unwrap()
+                        .map(|state| state.as_name().unwrap().to_vec());
+                    let look = object.get_dict("AP").unwrap().unwrap();
+                    let look = look.get_dict("N").unwrap().unwrap();
+                    let look = if look.is_stream().unwrap() {
+                        look
+                    } else {
+                        look.get_dict("Yes").unwrap().unwrap()
+                    };
+                    (field, state, look.read_stream().unwrap())
+                })
+                .collect()
+        };
+        let (together, single) = (made(&together), made(&single));
+        assert_eq!(together.len(), 9);
+        assert_eq!(together, single);
+    }
+
+    #[test]
+    fn a_name_that_is_not_there_afterwards_is_an_error_after_the_change() {
+        let mut document = page_with(1);
+        let fields = fields_to_add(3);
+        assert!(matches!(
+            document.check_added(&fields),
+            Err(EngineError::EditNotVerified(_))
+        ));
+        document.add_fields(0, &fields).unwrap();
+        document.check_added(&fields).unwrap();
+    }
+
+    /// Entries that are no fields count too when the form is walked.
+    #[test]
+    fn a_form_that_could_not_be_read_afterwards_is_an_error_after_the_change() {
+        let form_of = |entries: usize| {
+            let fields = "null ".repeat(entries);
+            let catalog =
+                format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{fields}] >> >>");
+            let bytes = super::super::tests::build_pdf(&[
+                &catalog,
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+            ]);
+            PdfDocument::open(&bytes, None).unwrap()
+        };
+        let limit = super::super::forms::MAX_GROUP_WIDGETS;
+        form_of(limit - 2).add_fields(0, &fields_to_add(2)).unwrap();
+        assert!(matches!(
+            form_of(limit - 1).add_fields(0, &fields_to_add(2)),
+            Err(EngineError::EditNotVerified(_))
+        ));
+    }
+
+    #[test]
+    fn a_page_takes_no_more_fields_than_it_may_have() {
+        let mut document = page_with(MAX_FIELDS_PER_PAGE as usize - 2);
+        assert!(matches!(
+            document.add_fields(0, &fields_to_add(3)),
+            Err(EngineError::InvalidEdit(_))
+        ));
+        document.add_fields(0, &fields_to_add(2)).unwrap();
+    }
+
+    #[test]
+    fn places_that_are_no_numbers_are_dropped() {
+        assert_eq!(area_of([(0.0, 0.0), (f32::NAN, 1.0)]), None);
+        assert_eq!(area_of([(0.0, f32::INFINITY), (1.0, 1.0)]), None);
+        let mut collector = Collector::new().unwrap();
+        let mut walker = Walker {
+            collector: &mut collector,
+            ctm: Matrix::IDENTITY,
+            paint: Paint::Thin,
+            start: (0.0, 0.0),
+            at: (0.0, 5.0),
+            area: None,
+            crooked: None,
+        };
+        walker.go((f32::INFINITY, 5.0), true, &[]);
+        walker.go((f32::NAN, f32::NAN), true, &[]);
+        walker.end_part();
+        assert!(collector.h.is_empty() && collector.v.is_empty() && collector.ink.is_empty());
     }
 }

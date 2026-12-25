@@ -35,7 +35,7 @@ use mupdf::{Buffer, Font, SimpleFontEncoding};
 use super::annotations::binding_rect;
 use super::forms::{
     MAX_FIELD_DEPTH, MAX_GROUP_WIDGETS, button_state, has_script, on_state, push_pdf_num,
-    raw_options, set_button_state,
+    raw_options, return_language, set_button_state,
 };
 use super::{EngineError, PdfDocument};
 
@@ -135,17 +135,19 @@ impl PdfDocument {
         self.add_field_among(page_index, field_kind, rect, properties, None)
     }
 
-    /// `add_field`, with the names the document's fields have if the caller knows them: adding
-    /// many fields must not walk a large form once for each (B9-09, #929).
+    /// `add_field`, or one of many: what `adding` holds is then not looked up again for each, or
+    /// adding them would take the time of the whole page and form for every one (B9-09, #929).
     pub(super) fn add_field_among(
         &mut self,
         page_index: u32,
         field_kind: NewFieldKind,
         rect: Rect,
         properties: &NewFieldProperties,
-        known_names: Option<&HashSet<String>>,
+        mut adding: Option<&mut AddingFields>,
     ) -> Result<FieldId, EngineError> {
-        self.ensure_form_editable()?;
+        if adding.is_none() {
+            self.ensure_form_editable()?;
+        }
         check_field_rect(&rect).map_err(|_| EngineError::InvalidEdit("invalid field rectangle"))?;
         check_new_field_properties(field_kind, properties)
             .map_err(|_| EngineError::InvalidEdit("invalid field properties"))?;
@@ -154,23 +156,22 @@ impl PdfDocument {
         if page_index >= page_count {
             return Err(EngineError::PageOutOfRange(page_index));
         }
-        let mut page = self.pdf_page(page_index)?;
-        check_rect_in_page(&page, rect)?;
-        if count_page_widgets(&self.doc, page_index)? >= MAX_FIELDS_PER_PAGE as usize {
-            return Err(EngineError::InvalidEdit(
-                "page has reached the maximum number of form fields",
-            ));
-        }
-
-        // Validate existing field tree (acyclic, `/Fields` is array) and collect all full names.
-        let collected;
-        let existing_names = match known_names {
-            Some(names) => names,
-            None => {
-                collected = collect_existing_full_names(&self.doc)?.all_names;
-                &collected
-            }
+        let mut own_page = match adding {
+            Some(_) => None,
+            None => Some(self.pdf_page(page_index)?),
         };
+        let collected;
+        let (page, existing_names) = match (adding.as_deref_mut(), own_page.as_mut()) {
+            (Some(adding), _) => (&mut adding.page, &adding.names),
+            (None, Some(page)) => {
+                check_page_has_room(&self.doc, page_index, 1)?;
+                // Validate existing field tree (acyclic, `/Fields` is array) and collect all full names.
+                collected = collect_existing_full_names(&self.doc)?.all_names;
+                (page, &collected)
+            }
+            (None, None) => return Err(EngineError::PageOutOfRange(page_index)),
+        };
+        check_rect_in_page(page, rect)?;
 
         // Pre-validate radio group target or new field name BEFORE mutating `self.doc`.
         let radio_parent_xref = if field_kind == NewFieldKind::Radio
@@ -344,8 +345,13 @@ impl PdfDocument {
                 }
                 fields_arr.array_push(self.doc.new_indirect(widget_xref, 0)?)?;
                 drop(annot);
-                drop(page);
-                self.refresh_text_or_choice_widget(page_index, widget_xref, val)?;
+                drop(own_page.take());
+                match adding {
+                    Some(adding) => adding
+                        .unfinished
+                        .push((widget_xref, NewLook::Text(val.to_owned()))),
+                    None => self.refresh_text_or_choice_widget(page_index, widget_xref, val)?,
+                }
             }
             NewFieldKind::Checkbox => {
                 let name = resolved_name.as_deref().unwrap_or("Check1");
@@ -373,8 +379,13 @@ impl PdfDocument {
                 widget_obj.dict_put("DV", PdfObject::new_name(state)?)?;
                 fields_arr.array_push(self.doc.new_indirect(widget_xref, 0)?)?;
                 drop(annot);
-                drop(page);
-                self.refresh_button_widget(page_index, widget_xref, export, state)?;
+                drop(own_page.take());
+                match adding {
+                    Some(adding) => adding
+                        .unfinished
+                        .push((widget_xref, NewLook::Button(state.to_owned()))),
+                    None => self.refresh_button_widget(page_index, widget_xref, export, state)?,
+                }
             }
             NewFieldKind::Radio => {
                 let export = resolved_export_value.as_deref().unwrap_or("Choice1");
@@ -393,7 +404,7 @@ impl PdfDocument {
                     kids.array_push(widget_ref)?;
                     widget_obj.dict_put("Parent", parent_ref)?;
                     drop(annot);
-                    drop(page);
+                    drop(own_page.take());
                     let final_as = if properties.checked { export } else { "Off" };
                     self.refresh_button_widget(page_index, widget_xref, export, final_as)?;
                     if properties.checked {
@@ -433,7 +444,7 @@ impl PdfDocument {
                     widget_obj.dict_put("Parent", parent_ref.try_clone()?)?;
                     fields_arr.array_push(parent_ref)?;
                     drop(annot);
-                    drop(page);
+                    drop(own_page.take());
                     self.refresh_button_widget(page_index, widget_xref, export, state)?;
                 }
             }
@@ -464,7 +475,7 @@ impl PdfDocument {
                 }
                 fields_arr.array_push(self.doc.new_indirect(widget_xref, 0)?)?;
                 drop(annot);
-                drop(page);
+                drop(own_page.take());
                 self.refresh_text_or_choice_widget(page_index, widget_xref, val)?;
             }
             NewFieldKind::List => {
@@ -493,7 +504,7 @@ impl PdfDocument {
                 }
                 fields_arr.array_push(self.doc.new_indirect(widget_xref, 0)?)?;
                 drop(annot);
-                drop(page);
+                drop(own_page.take());
                 self.refresh_text_or_choice_widget(page_index, widget_xref, val)?;
             }
             NewFieldKind::Signature => {
@@ -522,7 +533,7 @@ impl PdfDocument {
                 write_signature_appearance(&mut self.doc, &mut widget_obj)?;
                 fields_arr.array_push(self.doc.new_indirect(widget_xref, 0)?)?;
                 drop(annot);
-                drop(page);
+                drop(own_page.take());
             }
         }
 
@@ -1224,6 +1235,8 @@ impl PdfDocument {
     // ------------------------------------------------------------------------
 
     pub(super) fn ensure_form_editable(&self) -> Result<(), EngineError> {
+        #[cfg(test)]
+        count_walk();
         if self.is_signed() {
             return Err(EngineError::InvalidEdit(
                 "cannot edit form fields in a signed document",
@@ -1466,6 +1479,49 @@ impl PdfDocument {
         self.update_text_or_choice_appearance(&mut widget, value)
     }
 
+    /// Gives the fields made with `adding` their appearances, all in one pass: whichever widget
+    /// asks for it, MuPDF goes through every annotation of the page, and tries again those that
+    /// have no appearance.
+    pub(super) fn finish_adding(&mut self, adding: AddingFields) -> Result<(), EngineError> {
+        let mut looks: HashMap<i32, NewLook> = adding.unfinished.into_iter().collect();
+        let mut widgets = Vec::with_capacity(looks.len());
+        for widget in adding.page.widgets() {
+            if let Some(look) = looks.remove(&widget.xref()?) {
+                widgets.push((widget, look));
+            }
+        }
+        if !looks.is_empty() {
+            return Err(EngineError::InvalidEdit("no such form field on the page"));
+        }
+        let mut lent = Vec::new();
+        for (widget, look) in &widgets {
+            if matches!(look, NewLook::Text(_)) {
+                lent.push(self.lend_language(&widget.annotation().object())?);
+            }
+        }
+        // A button has the name of its state when it is on in `/AS` until then.
+        let Some((first, _)) = widgets.first_mut() else {
+            return Ok(());
+        };
+        #[cfg(test)]
+        count_walk();
+        first.update()?;
+        for lent in lent {
+            return_language(lent)?;
+        }
+        for (widget, look) in &widgets {
+            match look {
+                NewLook::Text(value) => self.postprocess_appearance(widget, value)?,
+                NewLook::Button(state) => {
+                    let mut obj = widget.annotation().object();
+                    strip_zapf_dingbats_encoding(&self.doc, &obj)?;
+                    obj.dict_put("AS", PdfObject::new_name(state)?)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Synthesizes `/AP /N` for a checkbox or radio button with `on_state` as the ON state name,
     /// strips `/Encoding` from ZapfDingbats (owner 2026-12-15 decision), and sets `/AS` to
     /// `final_as`.
@@ -1496,6 +1552,49 @@ impl PdfDocument {
 // Pure helpers
 // ============================================================================
 
+/// What adding several fields to one page looks up once: the page, which stays loaded with the
+/// fields made so far, and the names the document had before. The caller has checked that the
+/// page has room for all of them, and that their names differ.
+pub(super) struct AddingFields {
+    pub(super) page: mupdf::pdf::PdfPage,
+    pub(super) names: HashSet<String>,
+    /// The fields made so far, for [`PdfDocument::finish_adding`].
+    pub(super) unfinished: Vec<(i32, NewLook)>,
+}
+
+/// What a new field still needs for its appearance: its value, or the state it is left in.
+pub(super) enum NewLook {
+    Text(String),
+    Button(String),
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often a page was loaded, its widgets counted or their appearances updated, and the
+    /// form walked for its names or signatures: what takes time in proportion to what a document
+    /// already has.
+    pub(super) static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn count_walk() {
+    WALKS.with(|walks| walks.set(walks.get() + 1));
+}
+
+/// Refuses if the page would have more than [`MAX_FIELDS_PER_PAGE`] with `more` fields.
+pub(super) fn check_page_has_room(
+    doc: &mupdf::pdf::PdfDocument,
+    page_index: u32,
+    more: usize,
+) -> Result<(), EngineError> {
+    if count_page_widgets(doc, page_index)? + more > MAX_FIELDS_PER_PAGE as usize {
+        return Err(EngineError::InvalidEdit(
+            "page has reached the maximum number of form fields",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) struct ExistingFieldNames {
     pub(super) all_names: HashSet<String>,
     by_xref: HashMap<i32, String>,
@@ -1505,6 +1604,8 @@ pub(super) struct ExistingFieldNames {
 pub(super) fn collect_existing_full_names(
     doc: &mupdf::pdf::PdfDocument,
 ) -> Result<ExistingFieldNames, EngineError> {
+    #[cfg(test)]
+    count_walk();
     let mut out = ExistingFieldNames {
         all_names: HashSet::new(),
         by_xref: HashMap::new(),
@@ -2182,10 +2283,12 @@ pub(super) fn check_rect_in_page(
     Ok(())
 }
 
-pub(super) fn count_page_widgets(
+fn count_page_widgets(
     doc: &mupdf::pdf::PdfDocument,
     page_index: u32,
 ) -> Result<usize, EngineError> {
+    #[cfg(test)]
+    count_walk();
     let page_obj = doc.find_page(
         i32::try_from(page_index).map_err(|_| EngineError::PageOutOfRange(page_index))?,
     )?;
