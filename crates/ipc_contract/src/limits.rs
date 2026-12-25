@@ -374,6 +374,9 @@ pub const MAX_FORM_DATA_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 /// and the report says so.
 pub const MAX_SIGNATURES: u32 = 100;
 
+/// Most empty signature fields listed for signing (B9-02, #902); the rest are not listed.
+pub const MAX_EMPTY_SIGNATURE_FIELDS: u32 = 100;
+
 /// Largest signature the worker verifies (B2-14): the bytes of its `/Contents` value, which the
 /// file holds as hex text twice as long. A signature is a few kilobytes; one of this size has
 /// little but padding or many certificates.
@@ -634,3 +637,24 @@ pub const MAX_XFDF_DEPTH: usize = 32;
 /// font subsets) accepted for a single XFDF annotation import (B5-10, #447, ADR 0033).
 /// Leaves 1 MiB headroom below the 4 MiB `MAX_JOURNAL_BYTES` limit.
 pub const MAX_XFDF_IMPORT_BYTES: usize = 3 * 1024 * 1024;
+
+/// Largest FDF, XFDF, XML or CSV file read for importing form data (B9-05, #905, ADR 0042), in
+/// bytes: the same as an XFDF file of annotations. Checked on the open file handle in the main
+/// process, and again by the worker.
+pub const MAX_FORM_DATA_BYTES: usize = MAX_XFDF_BYTES;
+
+/// Most dictionaries and arrays inside one another in an FDF file, and most fields inside one
+/// another (B9-05, #905, ADR 0042): the same as the elements of an XFDF file.
+pub const MAX_FDF_DEPTH: usize = MAX_XFDF_DEPTH;
+
+/// Most PDF objects kept from an FDF file (B9-05, #905, ADR 0042). A field takes about five (its
+/// dictionary, name, value, kids, and the reference to it); what the import does not read is not
+/// kept and does not count.
+pub const MAX_FDF_OBJECTS: usize = 200_000;
+
+/// Most places (widgets) one form data import fills in, all its fields together (B9-05, #905).
+pub const MAX_FORM_IMPORT_WIDGETS: u32 = 50_000;
+
+/// Largest crash-recovery journal size (in JSON bytes) of the values of one form data import
+/// (B9-05, #905, ADR 0042): the same as an import of annotations.
+pub const MAX_FORM_IMPORT_BYTES: usize = MAX_XFDF_IMPORT_BYTES;

@@ -295,7 +295,8 @@
   - **這台電腦的憑證**（signing.sourceStore）：列出 `list_signing_certificates` 給的憑證，每張一個單選按鈕，名稱是主旨，說明是 signing.certificateDetail（簽發者與有效到哪一天）；上次使用的那一張（`lastUsed`）在名稱旁標示 signing.lastUsed；不能用的停用，說明後面加上原因（signing.problems.*）。預設選上次用的那一張（若仍在清單且可以簽署），否則選第一張可以簽署的。讀取中顯示 signing.listing，失敗顯示 signing.listFailed（`role="alert"`），沒有可以簽署的顯示 signing.noCertificates。「重新整理」再讀一次（插入卡片之後）。最後是 signing.pinNote。不需要密碼；
   - **憑證檔**（signing.sourceFile）：「選擇憑證檔…」開啟系統的開啟對話框（只列 `.pfx`、`.p12`），選好後顯示檔名，還沒選時顯示 signing.noFile；「憑證檔的密碼」。
   - 有可以簽署的這台電腦的憑證時預設用它，否則預設用憑證檔；
-- 接著：「簽章的外觀」兩個單選按鈕：顯示在目前這一頁的角落（預設；「位置」選單選四個角之一，預設右下角；下方提供「簽名圖片與文字」勾選框（signing.usePicture），勾選時列出已存簽名圖片縮圖與 radio 群組並預設選第一個、未達上限時可「新增簽名圖片…」，若還沒有任何已存簽名則顯示 signing.noPictures 與「建立簽名圖片…」按鈕開啟既有建立流程並於完成後自動選取且將焦點帶回新選項目，尚未有可選圖片前「選擇位置並簽署…」停用），或不顯示在頁面上（此時停用圖片勾選與圖片選項，也不會送出圖片）；「原因（選填）」，太長時顯示 signing.reasonTooLong；signing.note。沒有可以用的憑證、沒有選憑證檔或沒有密碼、原因太長時，「選擇位置並簽署…」停用。
+- 接著：若文件含有尚未簽署的空白簽章欄位，顯示「簽在哪裡」（signing.whereTitle）：依頁碼與由上而下順序列出最多 100 個空白欄位（signing.fieldLabel；沒有名稱時以 signing.unnamedField 顯示；有 `/Lock`、`/SV` 或多個 Widget 的欄位停用並以 signing.fieldProblems.* 說明原因；隱藏欄位附 signing.hiddenFieldDetail）以及「新的簽章」（signing.newSignature）；有可用欄位時預設選第一個可用欄位，否則預設「新的簽章」。
+- 接著：「簽章的外觀」：選既有可見欄位時可直接勾選「簽名圖片與文字」；選既有隱藏欄位時不顯示外觀區塊，改以 signing.hiddenFieldNote 說明將簽成看不見的簽章；選「新的簽章」時顯示兩個單選按鈕：顯示在目前這一頁的角落（預設；「位置」選單選四個角之一，預設右下角；下方提供「簽名圖片與文字」勾選框（signing.usePicture），勾選時列出已存簽名圖片縮圖與 radio 群組並預設選第一個、未達上限時可「新增簽名圖片…」，若還沒有任何已存簽名則顯示 signing.noPictures 與「建立簽名圖片…」按鈕開啟既有建立流程並於完成後自動選取且將焦點帶回新選項目，尚未有可選圖片前「選擇位置並簽署…」停用），或不顯示在頁面上（此時停用圖片勾選與圖片選項，也不會送出圖片）；「原因（選填）」，太長時顯示 signing.reasonTooLong；signing.note。沒有可以用的憑證、沒有選憑證檔或沒有密碼、原因太長時，「選擇位置並簽署…」停用。
 - **選擇位置並簽署…**：主行程先取得憑證與私鑰。密碼不對或不是憑證、過期、還沒生效、不能用來簽署、這台電腦的憑證已不在或私鑰拿不到（卡片拔出）時，在另存對話框出現之前就顯示原因（`role="alert"`），密碼欄清空，選的檔案留著。接著顯示系統的另存對話框，建議檔名 `<原檔名>（已簽署）.pdf`，已存在時由對話框詢問是否取代；選到原本的檔案時以訊息方塊說明（SIGNED_COPY_SAME_FILE_MESSAGE）再顯示一次。關閉系統的對話框時回到這個對話框，密碼還在，可以再試。簽署中顯示 signing.running，欄位與按鈕停用，不能關閉對話框。卡片要 PIN 時，由 Windows 或卡片的程式在 app 的視窗上詢問；使用者在那裡取消時，對話框不顯示錯誤，可以再試。
 - **結果**：成功後對話框換成結果（標題 signing.resultTitle，`role="status"`）：signing.result。簽好的副本已在新分頁開啟，它的簽章提示列說明簽章的狀況（B2-14）。按「完成」（signing.done）關閉。
 - 失敗、完成或關閉對話框時，密碼欄位清空；app 不記住憑證檔或密碼。
@@ -539,6 +540,10 @@ app 在編輯途中當機、被強制結束或斷電時，下次開啟同一個�
 - 填寫失敗時，欄位回到原來的值，狀態列顯示 forms.failed；未儲存的變更太多時顯示 pages.saveFirst。
 - **扁平化**：「⋯」→ forms.flatten（只在文件有表單時出現）；對話框 forms.flattenDialog.title 說明欄位會成為頁面的一部分、可以復原；按 forms.flattenDialog.confirm 後立刻顯示另存新檔的對話框（原檔不變）。有簽章的文件不能扁平化（forms.flattenFailed）。扁平化之後頁面上沒有欄位，選單裡也不再有這個項目。
 - **清除表單**：「⋯」→ forms.reset（在 forms.flatten 旁邊，以及命令面板）；沒有表單時停用並標示 forms.resetNoForm，作者不允許時停用並標示 permissions.notAllowed。點擊後確認對話框（forms.resetDialog.title）說明將清除的可填寫欄位數與可復原；確認後送出 `resetForm`，將可填寫欄位恢復為檔案預設值（`/DV`）或清空，狀態列顯示 forms.resetDone（沒有可填寫欄位時不開對話框並顯示 forms.resetEmpty；失敗顯示 forms.resetFailed）。
+- **匯入表單資料（B9-05，#905）**：「⋯」→ importFormData.menu（在「匯出表單資料…」旁邊，以及命令面板）；沒有表單時停用並標示 forms.resetNoForm，作者不允許填寫時停用並標示 permissions.notAllowed。正在輸入的欄位先送出，再開啟檔案選擇（`.fdf`、`.xfdf`、`.xml`、`.csv`）；取消就沒有任何改變。
+  - **可以匯入**：對話框 importFormData.title 顯示 importFormData.readyCount、略過的數目與每個原因（importFormData.skipReasons.*）、檔案裡沒有讀取的項目（importFormData.ignored）；檔案記錄的檔名和目前文件不同時加上 importFormData.nameMismatch，按鈕改成 importFormData.confirmAnyway。
+  - 確認後一次填完，狀態列顯示 importFormData.done，有略過的再加 importFormData.doneSkipped（數目與原因）；`Ctrl+Z` 一次復原。文件在確認前有別的變更時顯示 importFormData.staleDocument。
+  - **沒有可填的欄位**（importFormData.emptyTitle）與**拒絕的檔案**（importFormData.refusedTitle，原因是 importFormData.refusal.*）：只能關閉，文件不變。
 - **編輯表單欄位（B7-05，#687）**：「⋯」→ forms.editMode.menu（及命令面板 `editFormFields`）。沒有文件、作者不允許修改或加註解（forms.editMode.notAllowed）、有數位簽章（forms.editMode.signedBlocked）或有 XFA 表單（forms.editMode.xfaBlocked）時停用；沒有表單的文件可以進入。若進入後才偵測到 XFA，顯示對話框 forms.editMode.xfaDialog 建議先做「分享前淨化…」的副本再編輯。
   - **上方工具列**：六種欄位種類按鈕（文字欄位、核取方塊、選項按鈕、下拉選單、清單方塊、簽名欄）、「在目前頁中央新增」按鈕（純鍵盤建立）與「完成編輯」。
   - **頁面上**：點欄位是選取不是填寫；選種類後拖曳畫出位置，或以鍵盤放在可見區域中央；選取後拖曳移動或拖曳八個控制點縮放，方向鍵移動 1 點（加 `Shift` 10 點）、`Ctrl`＋方向鍵縮放 1 點（加 `Shift` 10 點）、`Delete` 刪除；`Esc` 先取消放置或取消選取，再按一次離開編輯模式並恢復填寫。
@@ -1535,6 +1540,10 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | signing.pinNote | 如果這張憑證要 PIN，會由 Windows 或卡片的程式詢問，app 不會看到 PIN。 |
 | signing.fileLabel／signing.chooseFile／signing.noFile | 憑證檔／選擇憑證檔…／尚未選擇（.pfx 或 .p12） |
 | signing.passwordLabel | 憑證檔的密碼 |
+| signing.whereTitle／signing.newSignature | 簽在哪裡／新的簽章 |
+| signing.unnamedField／signing.fieldLabel(name, page) | 未命名簽章欄位／<name>（第 <page> 頁） |
+| signing.hiddenFieldDetail／signing.hiddenFieldNote | 隱藏欄位，將簽成看不見的簽章／這個欄位在頁面上是隱藏的，將簽成看不見的簽章。 |
+| signing.fieldProblems.fieldLock／seedValue／multipleWidgets | 會鎖住其他欄位，目前不支援／有簽署條件限制，目前不支援／欄位有多個位置，目前不支援 |
 | signing.appearanceTitle | 簽章的外觀 |
 | signing.visible(page) | 顯示在目前這一頁（第 <page> 頁）的角落 |
 | signing.cornerLabel／signing.corners.topLeft／topRight／bottomLeft／bottomRight | 位置／左上角／右上角／左下角／右下角 |
@@ -1617,6 +1626,17 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | forms.resetDialog.title | 清除表單 |
 | forms.resetDialog.description(count) | 會將這份文件 <count> 個可填寫的欄位恢復為檔案的預設值；沒有預設值的欄位會清空。可以用「復原」（Ctrl+Z）取消。 |
 | forms.resetDialog.confirm／forms.resetDialog.cancel | 清除表單／取消 |
+| importFormData.menu／importFormData.title | 匯入表單資料…／匯入表單資料 |
+| importFormData.readyCount(count) | 即將填入 <count> 個欄位，欄位原有的值會被取代。 |
+| importFormData.skippedTotal(count) | 將略過 <count> 個欄位： |
+| importFormData.skipReasons.* | 文件沒有這個名稱的欄位／隱藏的欄位／唯讀的欄位／按鈕／簽章欄位／密碼欄位／值不符合欄位的規則（各加「：<count> 個」） |
+| importFormData.ignored(count) | 檔案裡另有 <count> 個表單資料以外的項目（例如腳本、動作或附加檔案），沒有讀取，也不會執行。 |
+| importFormData.nameMismatch(source, current) | 這份資料是給「<source>」的，目前的文件是「<current>」，欄位可能對不上。仍要匯入嗎？ |
+| importFormData.confirm／confirmAnyway／cancel／close | 匯入／仍要匯入／取消／關閉 |
+| importFormData.done(count)／doneSkipped(count, reasons) | 已填入 <count> 個欄位。／略過 <count> 個（<reasons>）。 |
+| importFormData.emptyTitle／refusedTitle | 沒有可以填入的欄位／無法匯入表單資料 |
+| importFormData.refusal.* | 每一種拒絕原因各一句（見 `src/i18n/zh-TW.ts`） |
+| importFormData.staleDocument／failed | 文件在匯入前已變更，請重新選擇檔案再試。／匯入失敗，請再試一次。 |
 | menu.editFormFields／forms.editMode.menu | 編輯表單欄位 |
 | forms.editMode.exitMode | 完成編輯 |
 | forms.editMode.notAllowed／signedBlocked／xfaBlocked | 文件作者不允許修改或加註解／有數位簽章的文件不能編輯表單欄位／有 XFA 表單，請先做「分享前淨化」的副本 |
