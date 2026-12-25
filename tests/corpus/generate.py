@@ -4701,12 +4701,9 @@ def benign_docx_picture_beside_text() -> bytes:
     return doc.build()
 
 
-def benign_docx_vertical_zh() -> bytes:
-    """One page with a horizontal Chinese title and two columns of vertical writing (#879)."""
-    doc = Document("docx-vertical-zh")
-    title = "中文直書一頁"
-    columns = [(480, "直書中文排版測試"), (430, "從右到左直行閱讀")]
-    codes = sorted({ord(ch) for ch in title + "".join(text for _, text in columns)})
+def _chinese_fonts(doc: Document, text: str) -> tuple[int, int]:
+    """MingLiU, not embedded, for the letters of `text`: written horizontally and vertically."""
+    codes = sorted({ord(ch) for ch in text})
     bfchars = "\n".join(f"<{c:04X}> <{c:04X}>" for c in codes)
     to_unicode = (
         "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
@@ -4733,15 +4730,98 @@ def benign_docx_vertical_zh() -> bytes:
         )
         for way in "HV"
     )
-    ops = [f"BT /F2 18 Tf 72 730 Td <{title.encode('utf-16-be').hex().upper()}> Tj ET"]
-    ops += [
-        f"BT /F3 18 Tf {x} 680 Td <{text.encode('utf-16-be').hex().upper()}> Tj ET"
-        for x, text in columns
-    ]
+    return horizontal, vertical
+
+
+def _chinese_text_op(font: str, size: int, x: int, y: int, text: str) -> str:
+    return f"BT /{font} {size} Tf {x} {y} Td <{text.encode('utf-16-be').hex().upper()}> Tj ET"
+
+
+def benign_docx_vertical_zh() -> bytes:
+    """One page with a horizontal Chinese title and two columns of vertical writing (#879)."""
+    doc = Document("docx-vertical-zh")
+    title = "中文直書一頁"
+    columns = [(480, "直書中文排版測試"), (430, "從右到左直行閱讀")]
+    horizontal, vertical = _chinese_fonts(doc, title + "".join(text for _, text in columns))
+    ops = [_chinese_text_op("F2", 18, 72, 730, title)]
+    ops += [_chinese_text_op("F3", 18, x, 680, text) for x, text in columns]
     doc.add_pages([Page(
         extra_content=("\n".join(ops) + "\n").encode("latin-1"),
         fonts=f"/F2 {horizontal} 0 R /F3 {vertical} 0 R ",
     )])
+    return doc.build()
+
+
+def benign_docx_vertical_pages_zh() -> bytes:
+    """Four pages of vertical writing: a letter over two pages, two rows, beside a picture (#949)."""
+    doc = Document("docx-vertical-pages-zh")
+    # Written for this sample.
+    sentence = (
+        "直書的文件由上往下寫，寫滿一行以後，從左邊的下一行繼續。"
+        "匯出成可以編輯的檔案時，每一行的位置、行距與段落開頭的空格都要和原來的頁面一樣，"
+        "加進新的字以後，後面的字會自己往左邊移。"
+    )
+    opening, signature, date = "各位讀者：", "測試語料庫　敬上", "二〇二六年十二月"
+    rows_title, picture_title = "上下兩排的直書", "圖片旁邊的直書"
+    numbers = [f"第 {number} 頁" for number in range(1, 5)]
+    fonts = _chinese_fonts(
+        doc, "".join([sentence, opening, signature, date, rows_title, picture_title, *numbers])
+    )
+
+    def paragraph(size: int, pitch: int, x: int, y: int, per_line: int, text: str,
+                  indent: int = 2) -> tuple[list[str], int]:
+        """Lines of `per_line` letters from `x` to the left, and where the next line would be."""
+        ops = []
+        while text:
+            count = per_line - indent
+            ops.append(_chinese_text_op("F3", size, x, y - indent * size, text[:count]))
+            text, x, indent = text[count:], x - pitch, 0
+        return ops, x
+
+    pages = []
+    first, x = paragraph(14, 26, 520, 710, 42, opening, 0)
+    for times in (3, 2, 1):
+        ops, x = paragraph(14, 26, x, 710, 42, sentence * times)
+        first += ops
+    pages.append(first)
+
+    second, x = paragraph(14, 26, 520, 710, 42, sentence * 2)
+    second += paragraph(14, 26, x - 26, 710, 42, signature, 24)[0]
+    second += paragraph(14, 26, x - 52, 710, 42, date, 24)[0]
+    pages.append(second)
+
+    rows = [_chinese_text_op("F2", 18, 72, 730, rows_title)]
+    for y in (690, 390):
+        rows += paragraph(12, 20, 530, y, 22, sentence * 2)[0]
+    pages.append(rows)
+
+    beside = [
+        _chinese_text_op("F2", 18, 72, 730, picture_title),
+        "q 180 0 0 140 72 430 cm /Im1 Do Q",
+    ]
+    beside += paragraph(12, 20, 530, 690, 38, sentence * 3)[0]
+    pages.append(beside)
+
+    image = doc.pdf.add_stream(
+        "/Type /XObject /Subtype /Image /Width 18 /Height 14 "
+        "/ColorSpace /DeviceRGB /BitsPerComponent 8 ",
+        bytes(
+            channel
+            for row in range(14)
+            for column in range(18)
+            for channel in ((60, 110, 180) if (row // 2 + column // 2) % 2 else (225, 235, 245))
+        ),
+    )
+    doc.add_pages([
+        Page(
+            extra_content=(
+                "\n".join([*ops, _chinese_text_op("F2", 10, 290, 30, number)]) + "\n"
+            ).encode("latin-1"),
+            fonts=f"/F2 {fonts[0]} 0 R /F3 {fonts[1]} 0 R ",
+            resources=f"/XObject << /Im1 {image} 0 R >> ",
+        )
+        for ops, number in zip(pages, numbers)
+    ])
     return doc.build()
 
 
@@ -5103,8 +5183,12 @@ SAMPLES = [
            1, text=["Figure Beside Paragraph Layout", "floating anchor", "Below the figure-and-text row"]),
     Sample("benign/docx-vertical-zh.pdf", benign_docx_vertical_zh,
            "One page with a horizontal Chinese title and two columns of vertical Chinese writing, right to left (ADR 0041, #879).",
-           "Word export with keepLayout=true writes three whole paragraphs: the title, the right column, then the left one.",
+           "Word export with keepLayout=true writes three whole paragraphs: the title, then the right column and the left one in a cell of vertical text.",
            1, text=["中文直書一頁"]),
+    Sample("benign/docx-vertical-pages-zh.pdf", benign_docx_vertical_pages_zh,
+           "Four pages of vertical Chinese writing with page numbers: a letter over two pages with first-line indents and a signature at the foot, two rows of lines above one another, and lines beside a picture (#949).",
+           "Word export with keepLayout=true writes the first two pages as sections of vertical writing (w:textDirection in w:sectPr) and the rows on the others as cells of vertical text; keepLayout=false writes horizontal paragraphs.",
+           4, text=["上下兩排的直書", "圖片旁邊的直書"]),
     # malicious
     Sample("malicious/js-document-level.pdf", malicious_js_document, "Document-level JavaScript in the names tree.",
            "No script runs; finding reported.", 1, ["javaScript"]),

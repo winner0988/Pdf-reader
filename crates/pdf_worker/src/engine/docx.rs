@@ -3062,6 +3062,8 @@ BT /F1 9 Tf 72 42 Td (Page 8) Tj ET\n",
     mod card_c {
         //! Lists, pictures with text beside them and vertical writing (ADR 0041, #879, card C).
 
+        mod vertical_writing;
+
         use std::collections::{BTreeMap, BTreeSet};
 
         use super::*;
@@ -3262,8 +3264,13 @@ BT /F1 9 Tf 72 42 Td (Page 8) Tj ET\n",
             )
         }
 
-        /// A page with Chinese text: F2 writes it horizontally, F3 vertically; F1 is Helvetica.
+        /// A page of 612 by 792 points with Chinese text, as in `chinese_pages`.
         fn chinese_page(content: &str) -> Vec<u8> {
+            chinese_pages(&[(612, 792, content)])
+        }
+
+        /// Pages with Chinese text: F2 writes it horizontally, F3 vertically; F1 is Helvetica.
+        fn chinese_pages(pages: &[(u32, u32, &str)]) -> Vec<u8> {
             let latin = |name: &str| format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name} >>");
             let chinese = |way: char| {
                 format!(
@@ -3281,7 +3288,7 @@ BT /F1 9 Tf 72 42 Td (Page 8) Tj ET\n",
                     chinese('V'),
                     latin("Courier"),
                 ],
-                &[(612, 792, content)],
+                pages,
             )
         }
 
@@ -4118,9 +4125,10 @@ two-column layout band / borderless table row instead of sequential inline block
         #[test]
         fn the_vertical_sample_is_three_whole_paragraphs() {
             let docx = export(&corpus("benign/docx-vertical-zh.pdf"));
+            // Word needs a paragraph after a table.
             assert_eq!(
                 texts(&docx),
-                ["中文直書一頁", "直書中文排版測試", "從右到左直行閱讀"]
+                ["中文直書一頁", "直書中文排版測試", "從右到左直行閱讀", ""]
             );
         }
 
@@ -4324,6 +4332,7 @@ two-column layout band / borderless table row instead of sequential inline block
                 "docx-header-footer-zh.pdf",
                 "docx-header-footer.pdf",
                 "docx-mixed-orientation.pdf",
+                "docx-vertical-pages-zh.pdf",
                 // Text over other text again.
                 "recognised-text-layer.pdf",
             ];
