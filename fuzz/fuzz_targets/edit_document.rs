@@ -13,17 +13,18 @@ use ipc_contract::form_detection::{FieldDetection, NewField};
 use ipc_contract::types::{
     AnnotationId, AnnotationImportId, BookmarkId, CalloutLine, CropMargins, Edit,
     EditableLinesPage, FieldBorderStyle, FieldColor, FieldFont, FieldId, FieldKind, FieldMaxLen,
-    FieldOption, FieldPropertiesPatch, HighlightColor, HighlightMark, InkColor, InkWidth, LinkId,
-    NewFieldKind, NewFieldProperties, NewLinkTarget, PageCorner, PageMarkPages, PageMarkPosition,
-    PageMarks, PageNumberFormat, PageNumberMark, Point, Quad, Rect, Restrictions, Rgb, Rotation,
-    SanitizeOptions, Shape, SourceId, StampImageId, StampName, SymbolKind, TextAlign,
-    TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark, WatermarkContent, WatermarkPages,
-    WatermarkPlace,
+    FieldOption, FieldPropertiesPatch, FormDataImportId, HighlightColor, HighlightMark, InkColor,
+    InkWidth, LinkId, NewFieldKind, NewFieldProperties, NewLinkTarget, PageCorner, PageMarkPages,
+    PageMarkPosition, PageMarks, PageNumberFormat, PageNumberMark, Point, Quad, Rect, Restrictions,
+    Rgb, Rotation, SanitizeOptions, Shape, SourceId, StampImageId, StampName, SymbolKind,
+    TextAlign, TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark, WatermarkContent,
+    WatermarkPages, WatermarkPlace,
 };
 use ipc_contract::validate::Validate;
 use ipc_contract::worker::{
-    NewSignature, PageNumberParts, PreparedXfdfAnnotation, SigningTime, VisibleSignature,
-    WorkerEdit, WorkerPageMarks,
+    ExistingFieldSignature, FieldWidget, NewSignature, PageNumberParts, PreparedFieldValue,
+    PreparedXfdfAnnotation, SignatureTarget, SigningTime, VisibleSignature, WorkerEdit,
+    WorkerPageMarks,
 };
 use libfuzzer_sys::arbitrary::Unstructured;
 use libfuzzer_sys::fuzz_target;
@@ -167,7 +168,7 @@ fuzz_target!(|data: &[u8]| {
     let mut applied_edits = Vec::new();
 
     for _ in 0..num_edits {
-        let kind = u.int_in_range(0..=49).unwrap_or(0);
+        let kind = u.int_in_range(0..=50).unwrap_or(0);
         let p = (u.int_in_range(0..=255).unwrap_or(0) as u32) % page_count;
 
         let edit = match kind {
@@ -885,7 +886,10 @@ fuzz_target!(|data: &[u8]| {
                     .map_or(FieldId(pick as u32 + 1), |f| f.id);
                 Edit::DeleteField { field: target }
             }
-            49 => {
+            48 => Edit::ImportFormData {
+                import: FormDataImportId(1),
+            },
+            50 => {
                 // What the page suggests, as the app sends it back; else two made-up fields.
                 let detected = match document.detect_form_fields(p) {
                     Ok(FieldDetection::Found(fields)) if !fields.is_empty() => fields
@@ -985,6 +989,22 @@ fuzz_target!(|data: &[u8]| {
                 }
                 Some(items)
             },
+            |_import_id| {
+                let listed = document.page_fields(p).unwrap_or_default();
+                Some(
+                    listed
+                        .into_iter()
+                        .take(16)
+                        .map(|field| PreparedFieldValue {
+                            value: field.on_value.unwrap_or_else(|| "Fuzz import".to_owned()),
+                            widgets: vec![FieldWidget {
+                                page: p,
+                                field: field.id,
+                            }],
+                        })
+                        .collect(),
+                )
+            },
         ) {
             Ok(w) => w,
             Err(_) => continue,
@@ -1077,6 +1097,28 @@ fuzz_target!(|data: &[u8]| {
             let _ = write_identifier(pdf_bytes, None, Some(&id), &mut sink());
         }
         8 => {
+            let picture = (header[1] & 1 == 1).then(|| stamp_png.to_vec());
+            let target = match header[2] % 3 {
+                0 => SignatureTarget::Corner(VisibleSignature {
+                    page_index: 0,
+                    corner: PageCorner::BottomRight,
+                    lines: vec!["Digitally signed".to_string()],
+                    picture,
+                }),
+                1 => {
+                    let field = document
+                        .empty_signature_fields()
+                        .ok()
+                        .and_then(|fields| fields.first().map(|f| f.field))
+                        .unwrap_or(u32::from(header[3]).max(1));
+                    SignatureTarget::ExistingField(ExistingFieldSignature {
+                        field,
+                        lines: vec!["Digitally signed".to_string()],
+                        picture,
+                    })
+                }
+                _ => SignatureTarget::Invisible,
+            };
             let signature = NewSignature {
                 signer: "Signer".to_string(),
                 reason: Some("Fuzz".to_string()),
@@ -1089,12 +1131,7 @@ fuzz_target!(|data: &[u8]| {
                     second: 0,
                     utc_offset_minutes: 0,
                 },
-                visible: Some(VisibleSignature {
-                    page_index: 0,
-                    corner: PageCorner::BottomRight,
-                    lines: vec!["Digitally signed".to_string()],
-                    picture: (header[1] & 1 == 1).then(|| stamp_png.to_vec()),
-                }),
+                target,
             };
             let _ = prepare_signature(pdf_bytes, &signature, &mut sink());
         }

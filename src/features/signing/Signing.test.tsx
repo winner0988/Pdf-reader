@@ -10,10 +10,21 @@ import { demoDocument } from "@/features/shell/demo";
 import type { ShellState } from "@/features/shell/model";
 import { ReaderShell } from "@/features/shell/ReaderShell";
 import type { SigningApi } from "@/features/signing/api";
-import { argsOf, dateOf, DEFAULT_FORM, defaultCertificate, failure, reasonFits, usable } from "@/features/signing/signing";
+import {
+  argsOf,
+  dateOf,
+  DEFAULT_FORM,
+  defaultCertificate,
+  defaultTarget,
+  failure,
+  reasonFits,
+  usable,
+  usableFields,
+} from "@/features/signing/signing";
 import { strings } from "@/i18n";
 import {
   LIMITS,
+  type EmptySignatureField,
   type SignCheck,
   type SignatureImage,
   type SignResult,
@@ -49,9 +60,11 @@ const EXPIRED: StoreCertificate = {
   lastUsed: false,
 };
 
+const READY: SignCheck = { kind: "ready", fields: [] };
+
 /** The main process, with no certificate on this computer unless `listed` says so. */
 function fakeApi(
-  check: SignCheck = "ready",
+  check: SignCheck = READY,
   sign?: SigningApi["sign"],
   listed: StoreCertificate[] = [],
   hasLast = false,
@@ -123,15 +136,23 @@ describe("what is sent to sign (B3-06)", () => {
   it("sends the page shown as an index, a reason only if there is one, and this computer's time zone", () => {
     const now = new Date();
     const file = { kind: "file", file: 3, password: PASSWORD } as const;
-    expect(argsOf(5, file, DEFAULT_FORM, 2, now)).toEqual({
+    expect(argsOf(5, file, DEFAULT_FORM, 2, { kind: "new" }, true, now)).toEqual({
       doc: 5,
       key: file,
-      place: { pageIndex: 1, corner: "bottomRight" },
+      place: { kind: "corner", pageIndex: 1, corner: "bottomRight" },
       reason: null,
       utcOffsetMinutes: -now.getTimezoneOffset(),
     });
     expect(
-      argsOf(5, file, { corner: null, reason: "  同意  ", withPicture: true, signatureImage: 3 }, 2, now),
+      argsOf(
+        5,
+        file,
+        { corner: null, reason: "  同意  ", withPicture: true, signatureImage: 3 },
+        2,
+        { kind: "new" },
+        true,
+        now,
+      ),
     ).toMatchObject({
       place: null,
       reason: "同意",
@@ -142,11 +163,13 @@ describe("what is sent to sign (B3-06)", () => {
         { kind: "store", certificate: 7 },
         { corner: "topLeft", reason: "   ", withPicture: false, signatureImage: null },
         1,
+        { kind: "new" },
+        true,
         now,
       ),
     ).toMatchObject({
       key: { kind: "store", certificate: 7 },
-      place: { pageIndex: 0, corner: "topLeft" },
+      place: { kind: "corner", pageIndex: 0, corner: "topLeft" },
       reason: null,
     });
     expect(
@@ -155,10 +178,39 @@ describe("what is sent to sign (B3-06)", () => {
         file,
         { corner: "bottomLeft", reason: "", withPicture: true, signatureImage: 4 },
         1,
+        { kind: "new" },
+        true,
         now,
       ),
     ).toMatchObject({
-      place: { pageIndex: 0, corner: "bottomLeft", signatureImage: 4 },
+      place: { kind: "corner", pageIndex: 0, corner: "bottomLeft", signatureImage: 4 },
+    });
+    // Existing visible field with picture, and hidden field (picture dropped).
+    expect(
+      argsOf(
+        5,
+        file,
+        { corner: "bottomRight", reason: "", withPicture: true, signatureImage: 4 },
+        1,
+        { kind: "field", field: 12 },
+        true,
+        now,
+      ),
+    ).toMatchObject({
+      place: { kind: "field", field: 12, signatureImage: 4 },
+    });
+    expect(
+      argsOf(
+        5,
+        file,
+        { corner: "bottomRight", reason: "", withPicture: true, signatureImage: 4 },
+        1,
+        { kind: "field", field: 12 },
+        false,
+        now,
+      ),
+    ).toMatchObject({
+      place: { kind: "field", field: 12 },
     });
   });
 
@@ -207,10 +259,10 @@ describe("the signing dialog (B3-06)", () => {
   });
 
   it.each([
-    ["unsaved", t.unsaved],
-    ["certified", t.certified],
-    ["encrypted", t.encrypted],
-  ] as const)("says why a %s document cannot be signed, and asks nothing", async (check, message) => {
+    [{ kind: "unsaved" }, t.unsaved],
+    [{ kind: "certified" }, t.certified],
+    [{ kind: "encrypted" }, t.encrypted],
+  ] as const)("says why a $kind document cannot be signed, and asks nothing", async (check, message) => {
     const api = fakeApi(check);
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
@@ -237,7 +289,7 @@ describe("the signing dialog (B3-06)", () => {
     expect(args).toMatchObject({
       doc: 5,
       key: { kind: "file", file: 3, password: PASSWORD },
-      place: { pageIndex: 0, corner: "bottomRight" },
+      place: { kind: "corner", pageIndex: 0, corner: "bottomRight" },
       reason: "同意本合約",
     });
     expect(Object.keys(args).sort()).toEqual(["doc", "key", "place", "reason", "utcOffsetMinutes"]);
@@ -255,7 +307,7 @@ describe("the signing dialog (B3-06)", () => {
     await fillIn(user, dialog);
     await user.selectOptions(within(dialog).getByLabelText(t.cornerLabel), t.corners.topLeft);
     await user.click(within(dialog).getByRole("button", { name: t.start }));
-    expect(sent(api).place).toEqual({ pageIndex: 0, corner: "topLeft" });
+    expect(sent(api).place).toEqual({ kind: "corner", pageIndex: 0, corner: "topLeft" });
   });
 
   it("can sign so that nothing shows on the page", async () => {
@@ -270,7 +322,7 @@ describe("the signing dialog (B3-06)", () => {
   });
 
   it("forgets the password when signing fails, and never shows it", async () => {
-    const api = fakeApi("ready", () => Promise.reject({ code: "certificateUnreadable", message: "" }));
+    const api = fakeApi(READY, () => Promise.reject({ code: "certificateUnreadable", message: "" }));
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
     await fillIn(user, dialog);
@@ -287,7 +339,7 @@ describe("the signing dialog (B3-06)", () => {
   });
 
   it("stays as it was when the user closes the save dialog", async () => {
-    const api = fakeApi("ready", () => Promise.resolve(null as SignResult | null));
+    const api = fakeApi(READY, () => Promise.resolve(null as SignResult | null));
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
     await fillIn(user, dialog);
@@ -326,7 +378,7 @@ describe("the signing dialog (B3-06)", () => {
 
 describe("signing with a certificate of this computer (B3-06)", () => {
   it("signs with the certificate on a card by its number alone, and asks for no password", async () => {
-    const api = fakeApi("ready", undefined, [CARD, EXPIRED]);
+    const api = fakeApi(READY, undefined, [CARD, EXPIRED]);
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
     // This computer's certificates come first when one can sign, and it is chosen.
@@ -344,7 +396,7 @@ describe("signing with a certificate of this computer (B3-06)", () => {
   });
 
   it("shows why a certificate cannot sign, and does not let it be chosen", async () => {
-    const api = fakeApi("ready", undefined, [CARD, EXPIRED]);
+    const api = fakeApi(READY, undefined, [CARD, EXPIRED]);
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
     const expired = await within(dialog).findByRole("radio", { name: EXPIRED.subject });
@@ -355,7 +407,7 @@ describe("signing with a certificate of this computer (B3-06)", () => {
   });
 
   it("turns to a certificate file when this computer has no certificate that signs", async () => {
-    const api = fakeApi("ready", undefined, [EXPIRED]);
+    const api = fakeApi(READY, undefined, [EXPIRED]);
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
     expect(await within(dialog).findByRole("button", { name: t.chooseFile })).toBeInTheDocument();
@@ -368,7 +420,7 @@ describe("signing with a certificate of this computer (B3-06)", () => {
   });
 
   it("lists the certificates again when asked, after a card is put in", async () => {
-    const api = fakeApi("ready");
+    const api = fakeApi(READY);
     api.listCertificates.mockResolvedValueOnce([]).mockResolvedValueOnce([CARD]);
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
@@ -380,7 +432,7 @@ describe("signing with a certificate of this computer (B3-06)", () => {
   });
 
   it("says nothing when the PIN was not given, and says so when the card was taken out", async () => {
-    const api = fakeApi("ready", () => Promise.reject({ code: "cancelled", message: "" }), [CARD]);
+    const api = fakeApi(READY, () => Promise.reject({ code: "cancelled", message: "" }), [CARD]);
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
     const start = await within(dialog).findByRole("button", { name: t.start });
@@ -398,7 +450,7 @@ describe("signing with a certificate of this computer (B3-06)", () => {
   });
 
   it("reads the certificates once more, and says so, when that failed", async () => {
-    const api = fakeApi("ready");
+    const api = fakeApi(READY);
     api.listCertificates.mockRejectedValueOnce({ code: "internal", message: "" });
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
@@ -409,7 +461,7 @@ describe("signing with a certificate of this computer (B3-06)", () => {
   });
 
   it("selects the last used usable certificate by default and marks it", async () => {
-    const api = fakeApi("ready", undefined, [CARD, SECOND_CARD, EXPIRED]);
+    const api = fakeApi(READY, undefined, [CARD, SECOND_CARD, EXPIRED]);
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
 
@@ -425,7 +477,7 @@ describe("signing with a certificate of this computer (B3-06)", () => {
 
   it("falls back to the first usable certificate when the last used one cannot sign", async () => {
     const lastExpired: StoreCertificate = { ...EXPIRED, lastUsed: true };
-    const api = fakeApi("ready", undefined, [CARD, lastExpired]);
+    const api = fakeApi(READY, undefined, [CARD, lastExpired]);
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
 
@@ -435,7 +487,7 @@ describe("signing with a certificate of this computer (B3-06)", () => {
   });
 
   it("forgets the remembered certificate from settings", async () => {
-    const api = fakeApi("ready", undefined, [CARD], true);
+    const api = fakeApi(READY, undefined, [CARD], true);
     const { user } = renderShell(api);
     await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
     await user.click(await screen.findByRole("menuitem", { name: strings.menu.settings }));
@@ -455,7 +507,7 @@ describe("signing with a certificate of this computer (B3-06)", () => {
 
 describe("visible signature with saved picture (#744)", () => {
   it("lists saved signature pictures with thumbnails and sends the selected id", async () => {
-    const api = fakeApi("ready", undefined, [CARD]);
+    const api = fakeApi(READY, undefined, [CARD]);
     const sigApi = fakeSignaturesApi([
       { id: 7, width: 120, height: 60 },
       { id: 9, width: 140, height: 60 },
@@ -478,6 +530,7 @@ describe("visible signature with saved picture (#744)", () => {
     await user.click(within(dialog).getByRole("button", { name: t.start }));
 
     expect(sent(api).place).toEqual({
+      kind: "corner",
       pageIndex: 0,
       corner: "bottomRight",
       signatureImage: 9,
@@ -485,7 +538,7 @@ describe("visible signature with saved picture (#744)", () => {
   });
 
   it("opens the #587 creation dialog when none exist, auto-selects the created signature, and enables signing", async () => {
-    const api = fakeApi("ready", undefined, [CARD]);
+    const api = fakeApi(READY, undefined, [CARD]);
     const sigApi = fakeSignaturesApi([]);
     const { user } = renderShell(api, false, sigApi);
     const dialog = await openDialog(user);
@@ -512,6 +565,7 @@ describe("visible signature with saved picture (#744)", () => {
 
     await user.click(start);
     expect(sent(api).place).toEqual({
+      kind: "corner",
       pageIndex: 0,
       corner: "bottomRight",
       signatureImage: 1,
@@ -519,7 +573,7 @@ describe("visible signature with saved picture (#744)", () => {
   });
 
   it("disables picture controls and omits signatureImage when invisible is selected", async () => {
-    const api = fakeApi("ready", undefined, [CARD]);
+    const api = fakeApi(READY, undefined, [CARD]);
     const sigApi = fakeSignaturesApi([{ id: 7, width: 120, height: 60 }]);
     const { user } = renderShell(api, false, sigApi);
     const dialog = await openDialog(user);
@@ -540,7 +594,7 @@ describe("visible signature with saved picture (#744)", () => {
   });
 
   it("supports keyboard toggling, selection, and error display for unavailable picture", async () => {
-    const api = fakeApi("ready", () => Promise.reject({ code: "signatureImageUnavailable", message: "" }), [CARD]);
+    const api = fakeApi(READY, () => Promise.reject({ code: "signatureImageUnavailable", message: "" }), [CARD]);
     const sigApi = fakeSignaturesApi([
       { id: 3, width: 120, height: 60 },
       { id: 4, width: 120, height: 60 },
@@ -572,5 +626,100 @@ describe("visible signature with saved picture (#744)", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       strings.error.messages.signatureImageUnavailable,
     );
+  });
+});
+
+describe("signing into an existing empty signature field (#902)", () => {
+  const FIELDS: EmptySignatureField[] = [
+    { field: 10, name: "LockedField", pageIndex: 0, visible: true, problem: "fieldLock" },
+    { field: 11, name: "ManagerSig", pageIndex: 0, visible: true, problem: null },
+    { field: 12, name: "HiddenSig", pageIndex: 1, visible: false, problem: null },
+    { field: 13, name: "SeedField", pageIndex: 1, visible: true, problem: "seedValue" },
+    { field: 14, name: "MultiField", pageIndex: 1, visible: true, problem: "multipleWidgets" },
+  ];
+
+  it("filters usable fields and picks the first usable field as default", () => {
+    expect(usableFields(FIELDS).map((f) => f.field)).toEqual([11, 12]);
+    expect(defaultTarget(FIELDS)).toEqual({ kind: "field", field: 11 });
+    expect(defaultTarget([FIELDS[0]!, FIELDS[3]!, FIELDS[4]!])).toEqual({ kind: "new" });
+    expect(defaultTarget([])).toEqual({ kind: "new" });
+  });
+
+  it("shows the where-to-sign choices, defaults to the first usable field, and explains disabled ones", async () => {
+    const api = fakeApi({ kind: "ready", fields: FIELDS }, undefined, [CARD]);
+    const sigApi = fakeSignaturesApi([{ id: 5, width: 120, height: 60 }]);
+    const { user } = renderShell(api, false, sigApi);
+    const dialog = await openDialog(user);
+
+    const lockedRadio = await within(dialog).findByRole("radio", {
+      name: t.fieldLabel("LockedField", 1),
+    });
+    const managerRadio = within(dialog).getByRole("radio", { name: t.fieldLabel("ManagerSig", 1) });
+    const hiddenRadio = within(dialog).getByRole("radio", { name: t.fieldLabel("HiddenSig", 2) });
+    const seedRadio = within(dialog).getByRole("radio", { name: t.fieldLabel("SeedField", 2) });
+    const multiRadio = within(dialog).getByRole("radio", { name: t.fieldLabel("MultiField", 2) });
+    const newRadio = within(dialog).getByRole("radio", { name: t.newSignature });
+
+    expect(lockedRadio).toBeDisabled();
+    expect(lockedRadio).toHaveAccessibleDescription(t.fieldProblems.fieldLock);
+    expect(seedRadio).toBeDisabled();
+    expect(seedRadio).toHaveAccessibleDescription(t.fieldProblems.seedValue);
+    expect(multiRadio).toBeDisabled();
+    expect(multiRadio).toHaveAccessibleDescription(t.fieldProblems.multipleWidgets);
+
+    // First usable field is selected by default; corner selector is not shown.
+    expect(managerRadio).toBeChecked();
+    expect(newRadio).not.toBeChecked();
+    expect(hiddenRadio).toBeEnabled();
+    expect(within(dialog).queryByLabelText(t.cornerLabel)).toBeNull();
+
+    // Visible existing field still supports saved signature picture.
+    await user.click(within(dialog).getByRole("checkbox", { name: t.usePicture }));
+    await within(dialog).findByRole("radio", { name: t.pictureItemLabel(0) });
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+
+    expect(sent(api).place).toEqual({ kind: "field", field: 11, signatureImage: 5 });
+  });
+
+  it("signs a hidden field invisibly without sending signatureImage, and allows switching to new signature", async () => {
+    const api = fakeApi({ kind: "ready", fields: FIELDS }, undefined, [CARD]);
+    const sigApi = fakeSignaturesApi([{ id: 5, width: 120, height: 60 }]);
+    const { user } = renderShell(api, false, sigApi);
+    const dialog = await openDialog(user);
+
+    await user.click(await within(dialog).findByRole("checkbox", { name: t.usePicture }));
+    await within(dialog).findByRole("radio", { name: t.pictureItemLabel(0) });
+
+    // Switch to hidden field.
+    const hiddenRadio = within(dialog).getByRole("radio", { name: t.fieldLabel("HiddenSig", 2) });
+    expect(hiddenRadio).toHaveAccessibleDescription(t.hiddenFieldDetail);
+    await user.click(hiddenRadio);
+    expect(within(dialog).getByText(t.hiddenFieldNote)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("checkbox", { name: t.usePicture })).toBeNull();
+
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(sent(api).place).toEqual({ kind: "field", field: 12 });
+  });
+
+  it("defaults to new signature when every empty signature field is disabled", async () => {
+    const disabledOnly = [FIELDS[0]!, FIELDS[3]!, FIELDS[4]!];
+    const api = fakeApi({ kind: "ready", fields: disabledOnly }, undefined, [CARD]);
+    const { user } = renderShell(api);
+    const dialog = await openDialog(user);
+
+    const newRadio = await within(dialog).findByRole("radio", { name: t.newSignature });
+    expect(newRadio).toBeChecked();
+    expect(within(dialog).getByLabelText(t.cornerLabel)).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(sent(api).place).toEqual({ kind: "corner", pageIndex: 0, corner: "bottomRight" });
+  });
+
+  it("omits the where-to-sign section when the document has no empty signature fields", async () => {
+    const api = fakeApi(READY, undefined, [CARD]);
+    const { user } = renderShell(api);
+    const dialog = await openDialog(user);
+    await within(dialog).findByRole("button", { name: t.start });
+    expect(within(dialog).queryByText(t.whereTitle)).toBeNull();
   });
 });

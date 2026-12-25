@@ -56,6 +56,8 @@ enum Kind {
     SaveFormData { file_name: String },
     /// One XFDF file whose annotations are imported into the document (#447).
     OpenXfdf,
+    /// One FDF, XFDF, XML or CSV file to fill in the form with (B9-05, #905, ADR 0042).
+    OpenFormData,
     /// Where to save exported text comparison (B3-24, E9), suggesting `file_name`.
     SaveCompareText { file_name: String, markdown: bool },
     /// Where to save a document as another file (B2-02), suggesting `file_name`.
@@ -194,6 +196,14 @@ pub async fn save_form_data_file(
 /// Asks for one XFDF file to import annotations from (#447). `None` if the user cancelled.
 pub async fn pick_xfdf_file(window: &WebviewWindow) -> Result<Option<PathBuf>, IpcError> {
     Ok(run(window, Kind::OpenXfdf)
+        .await?
+        .and_then(|mut paths| paths.pop()))
+}
+
+/// Asks for one form data file to fill in the form with (B9-05, #905). `None` if the user
+/// cancelled. Its extension says the format.
+pub async fn pick_form_data_file(window: &WebviewWindow) -> Result<Option<PathBuf>, IpcError> {
+    Ok(run(window, Kind::OpenFormData)
         .await?
         .and_then(|mut paths| paths.pop()))
 }
@@ -512,6 +522,7 @@ fn options(kind: &Kind, defaults: FILEOPENDIALOGOPTIONS) -> FILEOPENDIALOGOPTION
         | Kind::OpenFont
         | Kind::OpenPagesSource
         | Kind::OpenXfdf
+        | Kind::OpenFormData
         | Kind::OpenImage
         | Kind::OpenWatermarkImage
         | Kind::OpenCertificate => common,
@@ -614,6 +625,7 @@ fn new_dialog(kind: &Kind) -> windows::core::Result<IFileDialog> {
             | Kind::OpenBatchFiles
             | Kind::OpenPagesSource
             | Kind::OpenXfdf
+            | Kind::OpenFormData
             | Kind::OpenMergeSources
             | Kind::PickFolder { .. }
             | Kind::OpenLanguageData
@@ -648,6 +660,16 @@ fn source_filters(strings: &Strings) -> Vec<(&'static str, String)> {
             strings.create_office_filter_name,
             of(&[CreateKind::Docx, CreateKind::Xlsx, CreateKind::Pptx]),
         ),
+    ]
+}
+
+/// The formats of form data (ADR 0042), in the order `FormDataFormat::from_path_or_filter` knows.
+fn form_data_filters(strings: &Strings) -> [(&'static str, String); 4] {
+    [
+        (strings.fdf_filter_name, "*.fdf".to_owned()),
+        (strings.xfdf_filter_name, "*.xfdf".to_owned()),
+        (strings.xml_filter_name, "*.xml".to_owned()),
+        (strings.csv_filter_name, "*.csv".to_owned()),
     ]
 }
 
@@ -689,12 +711,18 @@ fn configure(dialog: &IFileDialog, kind: &Kind, strings: &Strings) -> windows::c
         ),
         Kind::SaveFormData { .. } => (
             strings.export_form_data_dialog_title,
-            vec![
-                (strings.fdf_filter_name, "*.fdf".to_owned()),
-                (strings.xfdf_filter_name, "*.xfdf".to_owned()),
-                (strings.xml_filter_name, "*.xml".to_owned()),
-                (strings.csv_filter_name, "*.csv".to_owned()),
-            ],
+            form_data_filters(strings).to_vec(),
+        ),
+        Kind::OpenFormData => (
+            strings.import_form_data_dialog_title,
+            // All four at once first: the user looks for a file, not for a format.
+            [(
+                strings.form_data_filter_name,
+                "*.fdf;*.xfdf;*.xml;*.csv".to_owned(),
+            )]
+            .into_iter()
+            .chain(form_data_filters(strings))
+            .collect(),
         ),
         Kind::OpenXfdf => (
             strings.import_xfdf_dialog_title,
@@ -980,6 +1008,10 @@ mod tests {
                 && form_data(FOS_OVERWRITEPROMPT)
                 && form_data(FOS_FORCEFILESYSTEM)
         );
+
+        let import = options_of(Kind::OpenFormData);
+        assert!(import(FOS_DONTADDTORECENT) && import(FOS_FORCEFILESYSTEM));
+        assert!(!import(FOS_ALLOWMULTISELECT));
 
         let compare = options_of(Kind::SaveCompareText {
             file_name: "比較.md".to_owned(),

@@ -9,12 +9,14 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::PROTOCOL_VERSION;
+use crate::form_data::FormDataFormat;
 use crate::form_detection::{FieldDetection, NewField};
 use crate::types::{
     AccessibilityReport, AnnotationId, AnnotationImportId, AnnotationSummary, AttachmentId,
     AttachmentSource, BatesMark, BookmarkId, CalloutLine, CreateKind, CropMargins, DocumentFonts,
-    DocumentId, DocumentPermissions, Edit, ErrorCode, FieldId, FieldPropertiesPatch,
-    FindPersonalDataQuery, FontRefusal, FormField, HeaderFooterMarks, HighlightColor,
+    DocumentId, DocumentPermissions, Edit, EmptySignatureField, ErrorCode, FieldId,
+    FieldPropertiesPatch, FindPersonalDataQuery, FontRefusal, FormDataImportId,
+    FormDataRefusalReason, FormDataSkipCounts, FormField, HeaderFooterMarks, HighlightColor,
     HighlightMark, ImageQuality, InkColor, InkWidth, LayersResult, LinkId, MergeSourceId,
     NewFieldKind, NewFieldProperties, NewLinkTarget, OutlineResult, PageAnnotation, PageCorner,
     PageFieldProperties, PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksError,
@@ -188,6 +190,44 @@ pub struct ExportedFormField {
 pub struct ExportedFormData {
     pub fields: Vec<ExportedFormField>,
     pub truncated: bool,
+}
+
+/// One place on a page where a form field is shown and filled in (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FieldWidget {
+    pub page: u32,
+    pub field: FieldId,
+}
+
+/// The checked value of one field of a form data import, and the widgets of the field (B9-05,
+/// #905, ADR 0042). Kept by the main process and in the crash recovery journal; the worker checks
+/// it again when `WorkerEdit::ImportFormData` fills it in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreparedFieldValue {
+    /// As in `Edit::SetFieldValue`: the text, the option's value, or the state of the button.
+    pub value: String,
+    pub widgets: Vec<FieldWidget>,
+}
+
+/// What the worker makes of a form data file, checked against the document's fields without
+/// changing it (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParsedFormData {
+    pub fields: Vec<PreparedFieldValue>,
+    pub skipped: FormDataSkipCounts,
+    /// Parts of an FDF file that are never read (scripts, actions, annotations…), only counted.
+    pub ignored: u32,
+    /// Cleaned base name of the PDF the file belongs to, if it says so (never a path).
+    pub source_name: Option<String>,
+}
+
+/// Outcome of `WorkerRequest::ParseFormData` (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ParsedFormDataOutcome {
+    Parsed(ParsedFormData),
+    Refused(FormDataRefusalReason),
 }
 
 /// One annotation parsed from an untrusted XFDF file in the sandboxed worker (B5-10, #447, ADR 0033).
@@ -483,7 +523,7 @@ mod hex_when_text {
     }
 }
 
-/// What a signed copy says of its signature, besides the room for it (B3-06, ADR 0020).
+/// What a signed copy says of its signature, besides the room for it (B3-06, B9-02, ADR 0020).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewSignature {
     /// Who signs, as their certificate names them (its common name): `/Name`.
@@ -492,8 +532,20 @@ pub struct NewSignature {
     pub reason: Option<String>,
     /// When, on the computer's clock: `/M`.
     pub time: SigningTime,
-    /// A box on a page that shows the signature; none: it is seen on no page.
-    pub visible: Option<VisibleSignature>,
+    /// Where the signature goes: a new invisible field, a new visible field in a corner, or an
+    /// existing empty signature field already in the document.
+    pub target: SignatureTarget,
+}
+
+/// Where the worker places a signature (B3-06, B9-02, ADR 0020).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignatureTarget {
+    /// A new invisible signature field on the first page with no area.
+    Invisible,
+    /// A new visible signature field in a corner of a page.
+    Corner(VisibleSignature),
+    /// An existing empty signature field already in the document (B9-02, #902).
+    ExistingField(ExistingFieldSignature),
 }
 
 /// A time on the computer's clock, in its time zone (B3-06): what a signature's `/M` says.
@@ -536,6 +588,36 @@ impl std::fmt::Debug for VisibleSignature {
 }
 
 impl Drop for VisibleSignature {
+    fn drop(&mut self) {
+        self.picture.zeroize();
+    }
+}
+
+/// Signing into an existing empty signature field already in the document (B9-02, #902). The
+/// worker re-checks `field` from the file and never trusts anything else sent back. If the field
+/// is hidden or has no area, `lines` and `picture` are ignored and no appearance is drawn.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExistingFieldSignature {
+    /// Field dictionary's PDF object number (> 0).
+    pub field: u32,
+    pub lines: Vec<String>,
+    /// Optional PNG bytes of a saved signature image (B6-02, #744) for visible fields. Wiped on
+    /// drop.
+    pub picture: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for ExistingFieldSignature {
+    /// Logs only whether a picture is present and its byte count, never the PNG bytes themselves.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExistingFieldSignature")
+            .field("field", &self.field)
+            .field("lines", &self.lines)
+            .field("picture_bytes", &self.picture.as_ref().map(Vec::len))
+            .finish()
+    }
+}
+
+impl Drop for ExistingFieldSignature {
     fn drop(&mut self) {
         self.picture.zeroize();
     }
@@ -1063,6 +1145,8 @@ pub enum WorkerEdit {
     DeleteField { field: FieldId },
     /// As [`Edit::SetTabOrder`] (B7-05, #687, ADR 0030).
     SetTabOrder { page: u32, fields: Vec<FieldId> },
+    /// As [`Edit::ImportFormData`], with the prepared values (B9-05, #905, ADR 0042).
+    ImportFormData { fields: Vec<PreparedFieldValue> },
     /// As [`Edit::AddFields`] (B9-09, #929).
     AddFields { page: u32, fields: Vec<NewField> },
 }
@@ -1095,6 +1179,8 @@ pub enum UnknownFile {
     TextBox,
     /// The prepared XFDF annotation import.
     Import,
+    /// The prepared form data import.
+    FormData,
 }
 
 impl WorkerEdit {
@@ -1102,13 +1188,15 @@ impl WorkerEdit {
     /// `source` gives the clean copy of that file (B2-06). A picture stamp names its picture;
     /// `picture` gives the PNG file of it (B2-08). A text box names its prepared words; `text_box`
     /// gives the model of them (B2-28). An XFDF import names its prepared annotations; `import`
-    /// gives them (B5-10). The worker is sent them with the edit.
+    /// gives them (B5-10), as `form_data` gives the values of a form data import (B9-05). The
+    /// worker is sent them with the edit.
     pub fn of(
         edit: &Edit,
         source: impl Fn(SourceId) -> Option<(Vec<u8>, Vec<InsertedTextBox>)>,
         picture: impl Fn(StampImageId) -> Option<Vec<u8>>,
         text_box: impl Fn(TextBoxModelId) -> Option<TextBoxModel>,
         import: impl Fn(AnnotationImportId) -> Option<Vec<PreparedXfdfAnnotation>>,
+        form_data: impl Fn(FormDataImportId) -> Option<Vec<PreparedFieldValue>>,
     ) -> Result<Self, UnknownFile> {
         Ok(match edit {
             Edit::RotatePages { pages, by } => WorkerEdit::RotatePages {
@@ -1459,6 +1547,9 @@ impl WorkerEdit {
             Edit::ImportAnnotations { import: id } => WorkerEdit::ImportAnnotations {
                 items: import(*id).ok_or(UnknownFile::Import)?,
             },
+            Edit::ImportFormData { import: id } => WorkerEdit::ImportFormData {
+                fields: form_data(*id).ok_or(UnknownFile::FormData)?,
+            },
             Edit::AddField {
                 page,
                 field_kind,
@@ -1560,6 +1651,13 @@ pub enum WorkerRequest {
     /// with Windows' own cryptography and what Windows has on this computer. Answered by
     /// `Signatures`.
     VerifySignatures {
+        request: RequestId,
+        doc: DocumentId,
+    },
+    /// Lists unsigned signature fields (`/FT /Sig`, no `/V`) already in the document (B9-02,
+    /// #902), ordered by page then top-to-bottom, at most `MAX_EMPTY_SIGNATURE_FIELDS`. Answered
+    /// by `EmptySignatureFields`.
+    ListEmptySignatureFields {
         request: RequestId,
         doc: DocumentId,
     },
@@ -2060,6 +2158,14 @@ pub enum WorkerRequest {
         page_index: u32,
     },
     Shutdown,
+    /// Parses an untrusted form data file and checks its values against the fields of `doc`,
+    /// without changing the document (B9-05, #905, ADR 0042). Answered by `FormDataParsed`.
+    ParseFormData {
+        request: RequestId,
+        doc: DocumentId,
+        format: FormDataFormat,
+        bytes: Vec<u8>,
+    },
 }
 
 /// Worker -> main process. Every value is untrusted until [`crate::validate`] accepts it.
@@ -2112,6 +2218,11 @@ pub enum WorkerResponse {
     Signatures {
         request: RequestId,
         report: SignatureReport,
+    },
+    /// `ListEmptySignatureFields` is answered (B9-02, #902).
+    EmptySignatureFields {
+        request: RequestId,
+        fields: Vec<EmptySignatureField>,
     },
     /// `SummariseRedactions` is answered.
     RedactionSummary {
@@ -2418,6 +2529,11 @@ pub enum WorkerResponse {
         request: Option<RequestId>,
         error: WorkerError,
     },
+    /// The answer to `ParseFormData` (B9-05, #905, ADR 0042).
+    FormDataParsed {
+        request: RequestId,
+        outcome: ParsedFormDataOutcome,
+    },
 }
 
 /// What `OcrPage` found out about a page (B2-10).
@@ -2687,7 +2803,7 @@ mod tests {
             author: None,
         };
         let model = |id: TextBoxModelId| (id == TextBoxModelId(4)).then(sample_model);
-        let made = WorkerEdit::of(&edit, |_| None, |_| None, model, |_| None).unwrap();
+        let made = WorkerEdit::of(&edit, |_| None, |_| None, model, |_| None, |_| None).unwrap();
         let WorkerEdit::PlaceTextBox {
             page,
             model: sent,
@@ -2706,7 +2822,7 @@ mod tests {
         assert_eq!(postcard::from_bytes::<WorkerEdit>(&bytes).unwrap(), made);
         // Words that the document does not have are no edit.
         assert_eq!(
-            WorkerEdit::of(&edit, |_| None, |_| None, |_| None, |_| None),
+            WorkerEdit::of(&edit, |_| None, |_| None, |_| None, |_| None, |_| None),
             Err(UnknownFile::TextBox)
         );
     }
@@ -2728,8 +2844,15 @@ mod tests {
         };
         let models = |id: TextBoxModelId| (id == TextBoxModelId(4)).then(sample_model);
         // Without new words, none are looked for: the box keeps the words it has.
-        let kept =
-            WorkerEdit::of(&edit(None, None), |_| None, |_| None, |_| None, |_| None).unwrap();
+        let kept = WorkerEdit::of(
+            &edit(None, None),
+            |_| None,
+            |_| None,
+            |_| None,
+            |_| None,
+            |_| None,
+        )
+        .unwrap();
         assert!(matches!(
             kept,
             WorkerEdit::SetTextBox {
@@ -2750,6 +2873,7 @@ mod tests {
             |_| None,
             models,
             |_| None,
+            |_| None,
         )
         .unwrap();
         let WorkerEdit::SetTextBox {
@@ -2763,7 +2887,14 @@ mod tests {
         assert_eq!(*words, sample_model());
         assert_eq!(rect, Some(grown));
         assert_eq!(
-            WorkerEdit::of(&edit(Some(9), None), |_| None, |_| None, models, |_| None),
+            WorkerEdit::of(
+                &edit(Some(9), None),
+                |_| None,
+                |_| None,
+                models,
+                |_| None,
+                |_| None
+            ),
             Err(UnknownFile::TextBox)
         );
         for edit in [&kept, &new] {
@@ -2811,7 +2942,8 @@ mod tests {
         };
         let source_fn =
             |id: SourceId| (id == SourceId(5)).then(|| (vec![1, 2, 3, 4], vec![tb.clone()]));
-        let made = WorkerEdit::of(&edit, source_fn, |_| None, |_| None, |_| None).unwrap();
+        let made =
+            WorkerEdit::of(&edit, source_fn, |_| None, |_| None, |_| None, |_| None).unwrap();
         assert_eq!(
             made,
             WorkerEdit::InsertPages {
@@ -2824,7 +2956,7 @@ mod tests {
         assert_eq!(postcard::from_bytes::<WorkerEdit>(&bytes).unwrap(), made);
 
         assert_eq!(
-            WorkerEdit::of(&edit, |_| None, |_| None, |_| None, |_| None),
+            WorkerEdit::of(&edit, |_| None, |_| None, |_| None, |_| None, |_| None),
             Err(UnknownFile::Source)
         );
     }
@@ -2860,7 +2992,8 @@ mod tests {
         };
         let source_fn =
             |id: SourceId| (id == SourceId(5)).then(|| (vec![1, 2, 3, 4], vec![tb.clone()]));
-        let made = WorkerEdit::of(&edit, source_fn, |_| None, |_| None, |_| None).unwrap();
+        let made =
+            WorkerEdit::of(&edit, source_fn, |_| None, |_| None, |_| None, |_| None).unwrap();
         assert_eq!(
             made,
             WorkerEdit::ReplacePages {
@@ -2876,7 +3009,7 @@ mod tests {
         assert_eq!(postcard::from_bytes::<WorkerEdit>(&bytes).unwrap(), made);
 
         assert_eq!(
-            WorkerEdit::of(&edit, |_| None, |_| None, |_| None, |_| None),
+            WorkerEdit::of(&edit, |_| None, |_| None, |_| None, |_| None, |_| None),
             Err(UnknownFile::Source)
         );
     }
@@ -2918,6 +3051,7 @@ mod tests {
         assert_eq!(
             WorkerEdit::of(
                 &Edit::ApplyRedactions,
+                |_| None,
                 |_| None,
                 |_| None,
                 |_| None,
@@ -2987,8 +3121,15 @@ mod tests {
             ),
         ];
         for (frontend_edit, worker_edit) in edits {
-            let made =
-                WorkerEdit::of(&frontend_edit, |_| None, |_| None, |_| None, |_| None).unwrap();
+            let made = WorkerEdit::of(
+                &frontend_edit,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None,
+            )
+            .unwrap();
             assert_eq!(made, worker_edit);
             let bytes = postcard::to_allocvec(&made).unwrap();
             assert_eq!(postcard::from_bytes::<WorkerEdit>(&bytes).unwrap(), made);
@@ -3475,7 +3616,7 @@ mod tests {
             target: NewLinkTarget::Page { page: 3 },
         };
         let worker_edit =
-            WorkerEdit::of(&app_edit, |_| None, |_| None, |_| None, |_| None).unwrap();
+            WorkerEdit::of(&app_edit, |_| None, |_| None, |_| None, |_| None, |_| None).unwrap();
         assert_eq!(worker_edit, edits[0]);
     }
 
@@ -3502,7 +3643,8 @@ mod tests {
             watermark: watermark.clone(),
             image: None,
         };
-        let worker_edit = WorkerEdit::of(&edit, |_| None, |_| None, |_| None, |_| None).unwrap();
+        let worker_edit =
+            WorkerEdit::of(&edit, |_| None, |_| None, |_| None, |_| None, |_| None).unwrap();
         let bytes = postcard::to_allocvec(&worker_edit).unwrap();
         let back = postcard::from_bytes::<WorkerEdit>(&bytes).unwrap();
         assert_eq!(back, worker_edit);
@@ -3521,7 +3663,7 @@ mod tests {
             image: Some(StampImageId(99)),
         };
         assert_eq!(
-            WorkerEdit::of(&pic_edit, |_| None, |_| None, |_| None, |_| None),
+            WorkerEdit::of(&pic_edit, |_| None, |_| None, |_| None, |_| None, |_| None),
             Err(UnknownFile::Picture)
         );
 
@@ -3536,6 +3678,7 @@ mod tests {
                     None
                 }
             },
+            |_| None,
             |_| None,
             |_| None,
         )
@@ -3668,11 +3811,11 @@ mod tests {
                     second: 0,
                     utc_offset_minutes: 480,
                 },
-                visible: Some(VisibleSignature {
+                target: SignatureTarget::Corner(VisibleSignature {
                     page_index: 0,
                     corner: PageCorner::BottomRight,
                     lines: vec!["Jane Doe".to_owned()],
-                    picture: Some(secret),
+                    picture: Some(secret.clone()),
                 }),
             },
         };
@@ -3686,6 +3829,46 @@ mod tests {
         assert_eq!(
             postcard::from_bytes::<WorkerRequest>(&bytes).unwrap(),
             request
+        );
+
+        let existing = WorkerRequest::PrepareSignature {
+            request: RequestId(10),
+            doc: DocumentId(3),
+            file: FileHandle(0x124),
+            signature: NewSignature {
+                signer: "Jane Doe".to_owned(),
+                reason: None,
+                time: SigningTime {
+                    year: 2026,
+                    month: 12,
+                    day: 22,
+                    hour: 12,
+                    minute: 0,
+                    second: 0,
+                    utc_offset_minutes: 480,
+                },
+                target: SignatureTarget::ExistingField(ExistingFieldSignature {
+                    field: 42,
+                    lines: vec!["Jane Doe".to_owned()],
+                    picture: Some(secret),
+                }),
+            },
+        };
+        let existing_debug = format!("{existing:?}");
+        assert!(
+            existing_debug.contains("picture_bytes: Some(8)"),
+            "{existing_debug}"
+        );
+        assert!(
+            !existing_debug.contains("186")
+                && !existing_debug.contains("254")
+                && !existing_debug.contains("137"),
+            "{existing_debug}"
+        );
+        let existing_bytes = postcard::to_stdvec(&existing).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<WorkerRequest>(&existing_bytes).unwrap(),
+            existing
         );
     }
 

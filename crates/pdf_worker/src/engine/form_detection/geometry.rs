@@ -413,12 +413,13 @@ impl Page<'_> {
                 + self.shapes.ink.len()
                 + self.shapes.runs.len(),
         )?;
+        let whole = place;
         let in_the_way = (self.shapes.runs.iter().map(|run| body(&run.area)))
             .chain(
                 self.shapes
                     .ink
                     .iter()
-                    .filter(|ink| !is_behind(ink, &place))
+                    .filter(|ink| !is_behind(ink, &whole))
                     .copied(),
             )
             .chain(self.h.iter().map(|h| Rect {
@@ -576,7 +577,7 @@ fn join_vertical(lines: &[VLine]) -> Vec<VLine> {
 /// `[across, from, to]`: pieces at most a point apart across that touch become one.
 fn join(mut lines: Vec<[f32; 3]>) -> Vec<[f32; 3]> {
     lines.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    let mut joined = Vec::with_capacity(lines.len());
+    let mut joined: Vec<[f32; 3]> = Vec::with_capacity(lines.len());
     let mut rest = lines.as_mut_slice();
     while let Some(first) = rest.first() {
         let limit = first[0] + 1.0;

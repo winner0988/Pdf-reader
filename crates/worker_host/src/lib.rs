@@ -1014,6 +1014,7 @@ fn response_request(response: &WorkerResponse) -> Option<RequestId> {
         | WorkerResponse::PageFieldProperties { request, .. }
         | WorkerResponse::FieldDetection { request, .. }
         | WorkerResponse::Signatures { request, .. }
+        | WorkerResponse::EmptySignatureFields { request, .. }
         | WorkerResponse::RedactionSummary { request, .. }
         | WorkerResponse::AccessibilityReport { request, .. }
         | WorkerResponse::PersonalDataMatches { request, .. }
@@ -1060,6 +1061,7 @@ fn response_request(response: &WorkerResponse) -> Option<RequestId> {
         | WorkerResponse::ScanPdfWritten { request, .. }
         | WorkerResponse::ScanSourceBuilt { request, .. }
         | WorkerResponse::XfdfParsed { request, .. }
+        | WorkerResponse::FormDataParsed { request, .. }
         | WorkerResponse::PageBlocks { request, .. } => Some(*request),
         WorkerResponse::Error { request, .. } => *request,
     }
@@ -1096,6 +1098,9 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         }
         WorkerRequest::VerifySignatures { .. } => {
             matches!(response, WorkerResponse::Signatures { .. })
+        }
+        WorkerRequest::ListEmptySignatureFields { .. } => {
+            matches!(response, WorkerResponse::EmptySignatureFields { .. })
         }
         WorkerRequest::SummariseRedactions { .. } => {
             matches!(response, WorkerResponse::RedactionSummary { .. })
@@ -1221,6 +1226,9 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         }
         WorkerRequest::ParseXfdf { .. } => {
             matches!(response, WorkerResponse::XfdfParsed { .. })
+        }
+        WorkerRequest::ParseFormData { .. } => {
+            matches!(response, WorkerResponse::FormDataParsed { .. })
         }
         WorkerRequest::GetPageBlocks { .. } => {
             matches!(response, WorkerResponse::PageBlocks { .. })

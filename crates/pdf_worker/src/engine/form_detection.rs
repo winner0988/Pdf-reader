@@ -26,9 +26,10 @@ use ipc_contract::text::{clean_display_text, clean_field_text};
 use ipc_contract::types::{NewFieldKind, PageFieldProperties, Rect};
 use ipc_contract::validate::check_field_name;
 use mupdf::pdf::PdfPage;
+use mupdf::text_page::TextBlockType;
 use mupdf::{
     ColorParams, Colorspace, Device, Image, Matrix, NativeDevice, Path, PathWalker, Shade,
-    StrokeState, TextBlockType, TextPageFlags, WriteMode,
+    StrokeState, TextPageFlags, WriteMode,
 };
 
 use super::form_edits::{check_rect_in_page, collect_existing_full_names, count_page_widgets};
