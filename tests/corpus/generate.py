@@ -1772,12 +1772,13 @@ def benign_form_detection() -> bytes:
 
     helv = doc.pdf.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
     name = doc.pdf.add(
-        f"<< /Type /Annot /Subtype /Widget /Rect [110 699 300 715] /F 4 /P {doc.page_nums[2]} 0 R"
+        f"<< /Type /Annot /Subtype /Widget /Rect [110 669 300 685] /F 4 /P {doc.page_nums[2]} 0 R"
         " /FT /Tx /T (Email) /DA (/Helv 11 Tf 0 g) >>"
     )
     partly = "0.5 w\n" + words(72, 740, "One field is there", 20)
-    partly += words(72, 700, "Name:") + rule(110, 300, 698)
-    partly += words(72, 660, "Email:") + rule(110, 300, 658)
+    # Lower than on page one: words at the same place on several pages are a header to the Word export.
+    partly += words(72, 670, "Name:") + rule(110, 300, 668)
+    partly += words(72, 630, "Email:") + rule(110, 300, 628)
     doc.set_page(2, Page(extra_content=partly.encode("latin-1"), annots=[name]))
     doc.catalog_extra = (
         f" /AcroForm << /Fields [{name} 0 R] /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv {helv} 0 R >> >> >>"
