@@ -1,9 +1,9 @@
 # ADR 0044：匯出 Word 的直書在 Word 裡也是直書：整頁直書寫成直書的節，其他頁面寫成直書的表格格子，算不出放得下時才寫成橫的段落；補充 ADR 0041
 
 ## 狀態
-提議中
+已接受
 
-（工作卡 [#949](https://github.com/winner0988/Pdf-reader/issues/949)。負責人 2026-12-25 用 Word 看 [#946](https://github.com/winner0988/Pdf-reader/pull/946) 的直書樣本，指出它沒有由右到左，並在 Claude Code 的對話中選了「先合併 #946，再做直書」。這份只改 [ADR 0041](0041-docx-layout.md)「範圍」裡「直書：照現在的做法，排成橫的段落、由右到左一行一行」這一條，其他決定不變。）
+（工作卡 [#949](https://github.com/winner0988/Pdf-reader/issues/949)。負責人 2026-12-25 用 Word 看 [#946](https://github.com/winner0988/Pdf-reader/pull/946) 的直書樣本，指出它沒有由右到左，並在 Claude Code 的對話中選了「先合併 #946，再做直書」；做好後同一天在對話中接受這份 ADR〔[#952](https://github.com/winner0988/Pdf-reader/pull/952)〕。這份只改 [ADR 0041](0041-docx-layout.md)「範圍」裡「直書：照現在的做法，排成橫的段落、由右到左一行一行」這一條，其他決定不變。）
 
 ## 背景
 - ADR 0041 把直書排成橫的段落。字的順序是對的，但在 Word 裡看起來不是直書：公文、書信、書籍這類文件的樣子與閱讀方向都變了，使用者要自己改回來。
