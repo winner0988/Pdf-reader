@@ -13,18 +13,19 @@ use crate::form_data::FormDataFormat;
 use crate::types::{
     AccessibilityReport, AnnotationId, AnnotationImportId, AnnotationSummary, AttachmentId,
     AttachmentSource, BatesMark, BookmarkId, CalloutLine, CreateKind, CropMargins, DocumentFonts,
-    DocumentId, DocumentPermissions, Edit, ErrorCode, FieldId, FieldPropertiesPatch,
-    FindPersonalDataQuery, FontRefusal, FormDataImportId, FormDataRefusalReason,
-    FormDataSkipCounts, FormField, HeaderFooterMarks, HighlightColor, HighlightMark, ImageQuality,
-    InkColor, InkWidth, LayersResult, LinkId, MergeSourceId, NewFieldKind, NewFieldProperties,
-    NewLinkTarget, OutlineResult, PageAnnotation, PageCorner, PageFieldProperties, PageLink,
-    PageMarkPages, PageMarkPosition, PageMarks, PageMarksError, PageNumberFormat, PageNumberMark,
-    PageSize, PageText, Password, PdfDate, PersonalDataMatches, Point, Quad, RasterRegion, Rect,
-    RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb, Rotation, SanitizeOptions,
-    SanitizeReport, SearchHit, SearchableSkippedPage, SecurityReport, Shape, SignatureReport,
-    SourceId, StampImageId, StampName, SymbolKind, TextBoxInfo, TextBoxModelId, TextBoxStyle,
-    TextLine, TextMarkKind, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
-    XfdfRefusalReason, XfdfSkipCounts, format_bates_value, resolve_marked_pages,
+    DocumentId, DocumentPermissions, Edit, EmptySignatureField, ErrorCode, FieldId,
+    FieldPropertiesPatch, FindPersonalDataQuery, FontRefusal, FormDataImportId,
+    FormDataRefusalReason, FormDataSkipCounts, FormField, HeaderFooterMarks, HighlightColor,
+    HighlightMark, ImageQuality, InkColor, InkWidth, LayersResult, LinkId, MergeSourceId,
+    NewFieldKind, NewFieldProperties, NewLinkTarget, OutlineResult, PageAnnotation, PageCorner,
+    PageFieldProperties, PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksError,
+    PageNumberFormat, PageNumberMark, PageSize, PageText, Password, PdfDate, PersonalDataMatches,
+    Point, Quad, RasterRegion, Rect, RedactionCheck, RedactionSummary, RequestId, Restrictions,
+    Rgb, Rotation, SanitizeOptions, SanitizeReport, SearchHit, SearchableSkippedPage,
+    SecurityReport, Shape, SignatureReport, SourceId, StampImageId, StampName, SymbolKind,
+    TextBoxInfo, TextBoxModelId, TextBoxStyle, TextLine, TextMarkKind, Watermark, WatermarkContent,
+    WatermarkPages, WatermarkPlace, XfdfRefusalReason, XfdfSkipCounts, format_bates_value,
+    resolve_marked_pages,
 };
 
 /// A block of a page, in the order MuPDF reads them, as the Markdown export takes it (ADR 0040,
@@ -521,7 +522,7 @@ mod hex_when_text {
     }
 }
 
-/// What a signed copy says of its signature, besides the room for it (B3-06, ADR 0020).
+/// What a signed copy says of its signature, besides the room for it (B3-06, B9-02, ADR 0020).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewSignature {
     /// Who signs, as their certificate names them (its common name): `/Name`.
@@ -530,8 +531,20 @@ pub struct NewSignature {
     pub reason: Option<String>,
     /// When, on the computer's clock: `/M`.
     pub time: SigningTime,
-    /// A box on a page that shows the signature; none: it is seen on no page.
-    pub visible: Option<VisibleSignature>,
+    /// Where the signature goes: a new invisible field, a new visible field in a corner, or an
+    /// existing empty signature field already in the document.
+    pub target: SignatureTarget,
+}
+
+/// Where the worker places a signature (B3-06, B9-02, ADR 0020).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignatureTarget {
+    /// A new invisible signature field on the first page with no area.
+    Invisible,
+    /// A new visible signature field in a corner of a page.
+    Corner(VisibleSignature),
+    /// An existing empty signature field already in the document (B9-02, #902).
+    ExistingField(ExistingFieldSignature),
 }
 
 /// A time on the computer's clock, in its time zone (B3-06): what a signature's `/M` says.
@@ -574,6 +587,36 @@ impl std::fmt::Debug for VisibleSignature {
 }
 
 impl Drop for VisibleSignature {
+    fn drop(&mut self) {
+        self.picture.zeroize();
+    }
+}
+
+/// Signing into an existing empty signature field already in the document (B9-02, #902). The
+/// worker re-checks `field` from the file and never trusts anything else sent back. If the field
+/// is hidden or has no area, `lines` and `picture` are ignored and no appearance is drawn.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExistingFieldSignature {
+    /// Field dictionary's PDF object number (> 0).
+    pub field: u32,
+    pub lines: Vec<String>,
+    /// Optional PNG bytes of a saved signature image (B6-02, #744) for visible fields. Wiped on
+    /// drop.
+    pub picture: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for ExistingFieldSignature {
+    /// Logs only whether a picture is present and its byte count, never the PNG bytes themselves.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExistingFieldSignature")
+            .field("field", &self.field)
+            .field("lines", &self.lines)
+            .field("picture_bytes", &self.picture.as_ref().map(Vec::len))
+            .finish()
+    }
+}
+
+impl Drop for ExistingFieldSignature {
     fn drop(&mut self) {
         self.picture.zeroize();
     }
@@ -1597,6 +1640,13 @@ pub enum WorkerRequest {
         request: RequestId,
         doc: DocumentId,
     },
+    /// Lists unsigned signature fields (`/FT /Sig`, no `/V`) already in the document (B9-02,
+    /// #902), ordered by page then top-to-bottom, at most `MAX_EMPTY_SIGNATURE_FIELDS`. Answered
+    /// by `EmptySignatureFields`.
+    ListEmptySignatureFields {
+        request: RequestId,
+        doc: DocumentId,
+    },
     /// What applying the redaction marks of `doc` would do besides removing what their areas
     /// reach (B2-19, ADR 0016). Answered by `RedactionSummary`.
     SummariseRedactions {
@@ -2148,6 +2198,11 @@ pub enum WorkerResponse {
     Signatures {
         request: RequestId,
         report: SignatureReport,
+    },
+    /// `ListEmptySignatureFields` is answered (B9-02, #902).
+    EmptySignatureFields {
+        request: RequestId,
+        fields: Vec<EmptySignatureField>,
     },
     /// `SummariseRedactions` is answered.
     RedactionSummary {
@@ -3736,11 +3791,11 @@ mod tests {
                     second: 0,
                     utc_offset_minutes: 480,
                 },
-                visible: Some(VisibleSignature {
+                target: SignatureTarget::Corner(VisibleSignature {
                     page_index: 0,
                     corner: PageCorner::BottomRight,
                     lines: vec!["Jane Doe".to_owned()],
-                    picture: Some(secret),
+                    picture: Some(secret.clone()),
                 }),
             },
         };
@@ -3754,6 +3809,46 @@ mod tests {
         assert_eq!(
             postcard::from_bytes::<WorkerRequest>(&bytes).unwrap(),
             request
+        );
+
+        let existing = WorkerRequest::PrepareSignature {
+            request: RequestId(10),
+            doc: DocumentId(3),
+            file: FileHandle(0x124),
+            signature: NewSignature {
+                signer: "Jane Doe".to_owned(),
+                reason: None,
+                time: SigningTime {
+                    year: 2026,
+                    month: 12,
+                    day: 22,
+                    hour: 12,
+                    minute: 0,
+                    second: 0,
+                    utc_offset_minutes: 480,
+                },
+                target: SignatureTarget::ExistingField(ExistingFieldSignature {
+                    field: 42,
+                    lines: vec!["Jane Doe".to_owned()],
+                    picture: Some(secret),
+                }),
+            },
+        };
+        let existing_debug = format!("{existing:?}");
+        assert!(
+            existing_debug.contains("picture_bytes: Some(8)"),
+            "{existing_debug}"
+        );
+        assert!(
+            !existing_debug.contains("186")
+                && !existing_debug.contains("254")
+                && !existing_debug.contains("137"),
+            "{existing_debug}"
+        );
+        let existing_bytes = postcard::to_stdvec(&existing).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<WorkerRequest>(&existing_bytes).unwrap(),
+            existing
         );
     }
 

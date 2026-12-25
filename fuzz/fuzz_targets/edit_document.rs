@@ -21,8 +21,9 @@ use ipc_contract::types::{
 };
 use ipc_contract::validate::Validate;
 use ipc_contract::worker::{
-    FieldWidget, NewSignature, PageNumberParts, PreparedFieldValue, PreparedXfdfAnnotation,
-    SigningTime, VisibleSignature, WorkerEdit, WorkerPageMarks,
+    ExistingFieldSignature, FieldWidget, NewSignature, PageNumberParts, PreparedFieldValue,
+    PreparedXfdfAnnotation, SignatureTarget, SigningTime, VisibleSignature, WorkerEdit,
+    WorkerPageMarks,
 };
 use libfuzzer_sys::arbitrary::Unstructured;
 use libfuzzer_sys::fuzz_target;
@@ -1061,6 +1062,28 @@ fuzz_target!(|data: &[u8]| {
             let _ = write_identifier(pdf_bytes, None, Some(&id), &mut sink());
         }
         8 => {
+            let picture = (header[1] & 1 == 1).then(|| stamp_png.to_vec());
+            let target = match header[2] % 3 {
+                0 => SignatureTarget::Corner(VisibleSignature {
+                    page_index: 0,
+                    corner: PageCorner::BottomRight,
+                    lines: vec!["Digitally signed".to_string()],
+                    picture,
+                }),
+                1 => {
+                    let field = document
+                        .empty_signature_fields()
+                        .ok()
+                        .and_then(|fields| fields.first().map(|f| f.field))
+                        .unwrap_or(u32::from(header[3]).max(1));
+                    SignatureTarget::ExistingField(ExistingFieldSignature {
+                        field,
+                        lines: vec!["Digitally signed".to_string()],
+                        picture,
+                    })
+                }
+                _ => SignatureTarget::Invisible,
+            };
             let signature = NewSignature {
                 signer: "Signer".to_string(),
                 reason: Some("Fuzz".to_string()),
@@ -1073,12 +1096,7 @@ fuzz_target!(|data: &[u8]| {
                     second: 0,
                     utc_offset_minutes: 0,
                 },
-                visible: Some(VisibleSignature {
-                    page_index: 0,
-                    corner: PageCorner::BottomRight,
-                    lines: vec!["Digitally signed".to_string()],
-                    picture: (header[1] & 1 == 1).then(|| stamp_png.to_vec()),
-                }),
+                target,
             };
             let _ = prepare_signature(pdf_bytes, &signature, &mut sink());
         }

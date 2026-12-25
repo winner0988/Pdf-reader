@@ -437,6 +437,85 @@
       "sha256": "ed14d6c030f828ebc8d7a4fcc11748e56a5956f6e9a046929c983e9d4784be9f"
     },
     {
+      "path": "benign/signature-field-unsigned.pdf",
+      "category": "benign",
+      "purpose": "One page with one visible empty signature field 'ApplicantSig' (#902).",
+      "expected": "Opens; signing lists 'ApplicantSig' on page 1 as usable and signs into it without adding Signature1.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Empty signature field sample"
+      ],
+      "bytes": 897,
+      "sha256": "4251d34915e28418ad22a9a02929e4924a4d2f89b6b4089ca3dac089c479d3a8"
+    },
+    {
+      "path": "benign/signature-fields-two-pages.pdf",
+      "category": "benign",
+      "purpose": "Two pages with one visible empty signature field on each page ('Page1Sig', 'Page2Sig', #902).",
+      "expected": "Opens; signing lists both fields ordered by page and defaults to 'Page1Sig'.",
+      "pages": 2,
+      "findings": [],
+      "text": [
+        "Two-page signature form - Page 1",
+        "Two-page signature form - Page 2"
+      ],
+      "bytes": 1339,
+      "sha256": "aa5331ee1ed1d804c708c6ad7dbd19fbe128b99ec98049acf1007efe1a864551"
+    },
+    {
+      "path": "benign/signature-field-hidden.pdf",
+      "category": "benign",
+      "purpose": "One page with a hidden empty signature field 'HiddenSig' (/F 2, #902).",
+      "expected": "Opens; signing lists 'HiddenSig' as invisible and signs it without an appearance stream.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Hidden signature field sample"
+      ],
+      "bytes": 895,
+      "sha256": "8c50ad7f45630c62d7f365741e3520d7289145eb1079d11ded8dc5a1488aa3c4"
+    },
+    {
+      "path": "benign/signature-field-locked.pdf",
+      "category": "benign",
+      "purpose": "One page with an empty signature field 'LockedSig' carrying /Lock (FieldMDP, #902).",
+      "expected": "Opens; signing lists 'LockedSig' as disabled with FieldLock and refuses to sign into it.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Locked signature field sample"
+      ],
+      "bytes": 981,
+      "sha256": "dac0e6cc2dc804016d00c02b9e2be756162bbc86f7457a8d5370a86f4badc513"
+    },
+    {
+      "path": "benign/signature-field-seed-value.pdf",
+      "category": "benign",
+      "purpose": "One page with an empty signature field 'SeedValueSig' carrying /SV (seed value, #902).",
+      "expected": "Opens; signing lists 'SeedValueSig' as disabled with SeedValue and refuses to sign into it.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Seed value signature field sample"
+      ],
+      "bytes": 992,
+      "sha256": "96d1b43409fc6858269187df73eb7df15cc916ad423a26c1509ef80e06e20429"
+    },
+    {
+      "path": "benign/signature-fields-one-signed-one-unsigned.pdf",
+      "category": "benign",
+      "purpose": "One page with one already-signed field ('Signature1', test certificate) and one empty field ('Countersignature', #902).",
+      "expected": "Opens; 'Signature1' verifies as valid (untrusted) and signing lists only 'Countersignature'.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "One signed and one empty signature field"
+      ],
+      "bytes": 9581,
+      "sha256": "1a54e3d2073013424eb7986618ca2e7d174225629e06a2e1f252e486095354ce"
+    },
+    {
       "path": "benign/redaction-sample.pdf",
       "category": "benign",
       "purpose": "A page with 'SECRET-ALPHA-123' in visible text, a sticky note, a text field, a link, a bookmark and the document title; an image and a vector rectangle reach into the area (ADR 0016, B2-22).",

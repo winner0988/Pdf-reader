@@ -371,3 +371,61 @@ fn a_signature_the_form_no_longer_has_is_not_the_one_the_range_leaves_out() {
     let report = report_of(&updated, "signed-swapped");
     assert_eq!(only(&report).status, SignatureStatus::Invalid);
 }
+
+fn empty_fields_of(pdf: &[u8], name: &str) -> Vec<ipc_contract::types::EmptySignatureField> {
+    let path = common::temp_pdf(name, pdf);
+    let mut host = WorkerHost::new(
+        Path::new(env!("CARGO_BIN_EXE_pdf_worker")),
+        HostConfig::default(),
+    );
+    let (doc, opened) = host.open(&path).expect("open");
+    assert!(
+        matches!(opened, WorkerResponse::Opened { .. }),
+        "{opened:?}"
+    );
+    let answer = host
+        .request(|request| WorkerRequest::ListEmptySignatureFields { request, doc })
+        .expect("list empty signature fields");
+    match answer {
+        WorkerResponse::EmptySignatureFields { fields, .. } => fields,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn empty_signature_fields_worker_request_lists_corpus_samples_and_one_signed_verifies() {
+    use ipc_contract::types::SignatureFieldProblem;
+
+    let one_signed = corpus("benign/signature-fields-one-signed-one-unsigned.pdf");
+    let report = report_of(&one_signed, "one-signed-one-empty");
+    let sig = only(&report);
+    assert_eq!(sig.status, SignatureStatus::Valid);
+    assert!(!sig.signer_trusted);
+    assert_eq!(sig.field_name.as_deref(), Some("Signature1"));
+
+    let fields = empty_fields_of(&one_signed, "one-signed-one-empty-list");
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0].name, "Countersignature");
+    assert_eq!(fields[0].problem, None);
+
+    let two_pages = empty_fields_of(
+        &corpus("benign/signature-fields-two-pages.pdf"),
+        "two-pages-empty",
+    );
+    assert_eq!(two_pages.len(), 2);
+    assert_eq!(two_pages[0].name, "Page1Sig");
+    assert_eq!(two_pages[0].page_index, 0);
+    assert_eq!(two_pages[1].name, "Page2Sig");
+    assert_eq!(two_pages[1].page_index, 1);
+
+    let locked = empty_fields_of(&corpus("benign/signature-field-locked.pdf"), "locked-empty");
+    assert_eq!(locked.len(), 1);
+    assert_eq!(locked[0].problem, Some(SignatureFieldProblem::FieldLock));
+
+    let sv = empty_fields_of(
+        &corpus("benign/signature-field-seed-value.pdf"),
+        "seed-value-empty",
+    );
+    assert_eq!(sv.len(), 1);
+    assert_eq!(sv[0].problem, Some(SignatureFieldProblem::SeedValue));
+}

@@ -1827,10 +1827,47 @@ export type UnverifiableReason = "unsupportedFormat" | "unsupportedAlgorithm" | 
 export type Certification = "noChanges" | "fillForms" | "fillFormsAndAnnotate";
 
 /**
- * Whether the document shown can be signed (B3-06, ADR 0020, docs/architecture/signing.md):
- * asked when the dialog opens. The first reason it cannot be, or that it can.
+ * Why an empty signature field already in the document cannot be signed into in this version
+ * (B9-02, #902).
  */
-export type SignCheck = "ready" | "encrypted" | "unsaved" | "certified";
+export type SignatureFieldProblem = "fieldLock" | "seedValue" | "multipleWidgets";
+
+/**
+ * An unsigned signature field (`/FT /Sig`, no `/V`) already in the document (B9-02, #902).
+ * The page receives its number (`field`), cleaned full name, 0-based page index, whether it is
+ * visible on the page, and why it cannot be signed into if it cannot. When signing, the worker
+ * re-validates `field` from the file and never trusts anything else sent back.
+ */
+export type EmptySignatureField = { 
+/**
+ * The field dictionary's PDF object number (> 0).
+ */
+field: number, 
+/**
+ * Full field name (joined with `.` from ancestors' `/T`), cleaned display text, up to
+ * `MAX_SIGNATURE_TEXT_BYTES` bytes.
+ */
+name: string, 
+/**
+ * 0-based page index of the field's widget.
+ */
+pageIndex: number, 
+/**
+ * Whether the widget is visible on the page (not hidden/invisible/no-view and has positive
+ * area).
+ */
+visible: boolean, 
+/**
+ * Why this field cannot be signed into in this version; `None` if it can be.
+ */
+problem: SignatureFieldProblem | null, };
+
+/**
+ * Whether the document shown can be signed (B3-06, B9-02, ADR 0020,
+ * docs/architecture/signing.md): asked when the dialog opens. The first reason it cannot be, or
+ * that it can, together with any empty signature fields already in the document.
+ */
+export type SignCheck = { "kind": "ready", fields: Array<EmptySignatureField>, } | { "kind": "encrypted" } | { "kind": "unsaved" } | { "kind": "certified" };
 
 /**
  * A corner of a page, as the page is shown (B3-06).
@@ -1838,12 +1875,21 @@ export type SignCheck = "ready" | "encrypted" | "unsaved" | "certified";
 export type PageCorner = "topLeft" | "topRight" | "bottomLeft" | "bottomRight";
 
 /**
- * Where a visible signature goes (B3-06): a box with the signer, the date and the reason, in a
- * corner of a page, with an optional saved signature picture (B7-09).
+ * Where a signature goes (B3-06, B9-02): a new visible signature box in a corner of a page, or
+ * an existing empty signature field already in the document. `SignArgs::place` being `None`
+ * means a new invisible signature (seen on no page).
  */
-export type SignaturePlace = { pageIndex: number, corner: PageCorner, 
+export type SignaturePlace = { "kind": "corner", pageIndex: number, corner: PageCorner, 
 /**
  * Optional saved signature image (B6-02, #744); allowed only for visible signatures.
+ */
+signatureImage?: SignatureImageId, } | { "kind": "field", 
+/**
+ * The field dictionary's PDF object number (> 0).
+ */
+field: number, 
+/**
+ * Optional saved signature image (B6-02, #744) for visible existing fields.
  */
 signatureImage?: SignatureImageId, };
 
@@ -3123,6 +3169,7 @@ export const LIMITS = {
   maxAttachmentNameBytes: 255,
   maxAttachmentDescBytes: 1024,
   maxSigningReasonBytes: 256,
+  maxEmptySignatureFields: 100,
   maxComparePages: 2000,
   maxCompareTokens: 500000,
   maxCompareDiffItems: 2000,

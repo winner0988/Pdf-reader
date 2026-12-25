@@ -2226,7 +2226,7 @@ pub async fn sign_document(
             code: ErrorCode::UnknownDocument,
             message: "no such open document".to_owned(),
         })?;
-    if let Some(id) = place.and_then(|chosen| chosen.signature_image) {
+    if let Some(id) = place.and_then(|chosen| chosen.signature_image()) {
         // Fail before prompting PIN or file dialog if the selected image is gone (#744).
         drop(signing::load_signature_picture(
             &app.state::<SignatureImages>(),

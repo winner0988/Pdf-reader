@@ -1013,6 +1013,7 @@ fn response_request(response: &WorkerResponse) -> Option<RequestId> {
         | WorkerResponse::PageFields { request, .. }
         | WorkerResponse::PageFieldProperties { request, .. }
         | WorkerResponse::Signatures { request, .. }
+        | WorkerResponse::EmptySignatureFields { request, .. }
         | WorkerResponse::RedactionSummary { request, .. }
         | WorkerResponse::AccessibilityReport { request, .. }
         | WorkerResponse::PersonalDataMatches { request, .. }
@@ -1093,6 +1094,9 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         }
         WorkerRequest::VerifySignatures { .. } => {
             matches!(response, WorkerResponse::Signatures { .. })
+        }
+        WorkerRequest::ListEmptySignatureFields { .. } => {
+            matches!(response, WorkerResponse::EmptySignatureFields { .. })
         }
         WorkerRequest::SummariseRedactions { .. } => {
             matches!(response, WorkerResponse::RedactionSummary { .. })

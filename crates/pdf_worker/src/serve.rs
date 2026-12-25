@@ -377,6 +377,19 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     ),
                 })
             }
+            WorkerRequest::ListEmptySignatureFields { request, doc } => {
+                Some(match documents.get(&doc) {
+                    Some(document) => match document.empty_signature_fields() {
+                        Ok(fields) => WorkerResponse::EmptySignatureFields { request, fields },
+                        Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                    },
+                    None => error(
+                        request,
+                        WorkerErrorCode::UnknownDocument,
+                        "unknown document",
+                    ),
+                })
+            }
             WorkerRequest::SummariseRedactions { request, doc } => {
                 Some(match documents.get(&doc) {
                     None => error(

@@ -13,30 +13,31 @@ use ipc_contract::types::{
     AttachmentId, AttachmentSource, BatesMark, BlockedAction, BookmarkId, Certification,
     CreateKind, DocumentFontEntry, DocumentFonts, DocumentId, DocumentPermissions,
     EditableFormField, EditableLine, EditableLineFont, EditableLinesPage, EditableLinesUnusable,
-    FieldBorderStyle, FieldColor, FieldColorValue, FieldFont, FieldId, FieldKind, FieldMaxLen,
-    FieldMaxLenValue, FieldOption, FieldPropertiesPatch, FieldTextColorValue,
-    FindPersonalDataQuery, FindingKind, FontRefusal, FormDataRefusalReason, FormDataSkipCounts,
-    FormEditUnusable, FormField, HeaderFooterMarks, HighlightColor, HighlightMark, ImageQuality,
-    InkColor, InkWidth, LayerEntry, LayerEntryKind, LayersResult, LinkId, LinkTarget, NewFieldKind,
-    NewFieldProperties, OutlineItem, OutlineResult, PageAnnotation, PageCorner,
-    PageFieldProperties, PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageNumberFormat,
-    PageNumberMark, PageSize, PageText, Password, PdfDate, PersonalDataCategory, PersonalDataMatch,
-    PersonalDataMatches, PictureView, Point, Quad, RasterRegion, RecognisedWord,
-    RecognisedWordsPage, RecognisedWordsUnusable, Rect, RedactionCheck, RedactionSummary,
-    RequestId, Restrictions, Rgb, Rotation, SanitizeOptions, SanitizeReport, SearchHit,
-    SecurityFinding, SecurityReport, Shape, SignatureInfo, SignatureReport, SignatureStatus,
-    StampName, SymbolKind, TextAlign, TextBoxInfo, TextBoxStyle, TextLine, TextMarkKind,
-    UnverifiableReason, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
-    XfdfRefusalReason, XfdfSkipCounts,
+    EmptySignatureField, FieldBorderStyle, FieldColor, FieldColorValue, FieldFont, FieldId,
+    FieldKind, FieldMaxLen, FieldMaxLenValue, FieldOption, FieldPropertiesPatch,
+    FieldTextColorValue, FindPersonalDataQuery, FindingKind, FontRefusal, FormDataRefusalReason,
+    FormDataSkipCounts, FormEditUnusable, FormField, HeaderFooterMarks, HighlightColor,
+    HighlightMark, ImageQuality, InkColor, InkWidth, LayerEntry, LayerEntryKind, LayersResult,
+    LinkId, LinkTarget, NewFieldKind, NewFieldProperties, OutlineItem, OutlineResult,
+    PageAnnotation, PageCorner, PageFieldProperties, PageLink, PageMarkPages, PageMarkPosition,
+    PageMarks, PageNumberFormat, PageNumberMark, PageSize, PageText, Password, PdfDate,
+    PersonalDataCategory, PersonalDataMatch, PersonalDataMatches, PictureView, Point, Quad,
+    RasterRegion, RecognisedWord, RecognisedWordsPage, RecognisedWordsUnusable, Rect,
+    RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb, Rotation, SanitizeOptions,
+    SanitizeReport, SearchHit, SecurityFinding, SecurityReport, Shape, SignatureFieldProblem,
+    SignatureInfo, SignatureReport, SignatureStatus, StampName, SymbolKind, TextAlign, TextBoxInfo,
+    TextBoxStyle, TextLine, TextMarkKind, UnverifiableReason, Watermark, WatermarkContent,
+    WatermarkPages, WatermarkPlace, XfdfRefusalReason, XfdfSkipCounts,
 };
 use ipc_contract::worker::{
-    CreateSource, EditableLineCheck, FieldWidget, FileHandle, FontData, InsertedTextBox,
-    ModelGlyph, NewSignature, OcrFinished, OcrOutcome, OcrPageState, OpenedDocument, PageBlock,
-    PageBlockSource, PageNumberParts, ParsedFormData, ParsedFormDataOutcome, ParsedXfdf,
-    ParsedXfdfAnnotation, ParsedXfdfOutcome, PasswordKey, PreparedFieldValue, PreparedTextBoxModel,
-    PreparedXfdfAnnotation, Raster, SigningTime, SourceTextBox, TextBoxModel, VisibleSignature,
-    WorkerAttachment, WorkerDocumentProperties, WorkerEdit, WorkerError, WorkerErrorCode,
-    WorkerPageMarks, WorkerRequest, WorkerResponse, WorkerWatermark,
+    CreateSource, EditableLineCheck, ExistingFieldSignature, FieldWidget, FileHandle, FontData,
+    InsertedTextBox, ModelGlyph, NewSignature, OcrFinished, OcrOutcome, OcrPageState,
+    OpenedDocument, PageBlock, PageBlockSource, PageNumberParts, ParsedFormData,
+    ParsedFormDataOutcome, ParsedXfdf, ParsedXfdfAnnotation, ParsedXfdfOutcome, PasswordKey,
+    PreparedFieldValue, PreparedTextBoxModel, PreparedXfdfAnnotation, Raster, SignatureTarget,
+    SigningTime, SourceTextBox, TextBoxModel, VisibleSignature, WorkerAttachment,
+    WorkerDocumentProperties, WorkerEdit, WorkerError, WorkerErrorCode, WorkerPageMarks,
+    WorkerRequest, WorkerResponse, WorkerWatermark,
 };
 
 /// The words of a text box, as a worker would prepare them (a small one).
@@ -281,6 +282,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 truncated: true,
             },
         },
+        WorkerResponse::EmptySignatureFields {
+            request,
+            fields: vec![
+                EmptySignatureField {
+                    field: 12,
+                    name: "Section1.Approval".to_owned(),
+                    page_index: 0,
+                    visible: true,
+                    problem: None,
+                },
+                EmptySignatureField {
+                    field: 15,
+                    name: "LockedSig".to_owned(),
+                    page_index: 1,
+                    visible: false,
+                    problem: Some(SignatureFieldProblem::FieldLock),
+                },
+            ],
+        },
         WorkerResponse::Layers {
             request,
             layers: LayersResult {
@@ -443,6 +463,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ],
                 truncated: true,
             },
+        },
+        WorkerResponse::EmptySignatureFields {
+            request,
+            fields: vec![
+                EmptySignatureField {
+                    field: 12,
+                    name: "Section1.Approval".to_owned(),
+                    page_index: 0,
+                    visible: true,
+                    problem: None,
+                },
+                EmptySignatureField {
+                    field: 15,
+                    name: "LockedSig".to_owned(),
+                    page_index: 1,
+                    visible: false,
+                    problem: Some(SignatureFieldProblem::FieldLock),
+                },
+            ],
         },
         WorkerResponse::PageFields {
             request,
@@ -1445,6 +1484,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             page_index: 0,
         },
         WorkerRequest::VerifySignatures { request, doc },
+        WorkerRequest::ListEmptySignatureFields { request, doc },
         WorkerRequest::FindPersonalData {
             request,
             doc,
@@ -1937,7 +1977,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     second: 0,
                     utc_offset_minutes: 480,
                 },
-                visible: Some(VisibleSignature {
+                target: SignatureTarget::Corner(VisibleSignature {
                     page_index: 0,
                     corner: PageCorner::BottomRight,
                     lines: vec![
@@ -1964,9 +2004,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     second: 0,
                     utc_offset_minutes: 480,
                 },
-                visible: Some(VisibleSignature {
+                target: SignatureTarget::Corner(VisibleSignature {
                     page_index: 0,
                     corner: PageCorner::TopLeft,
+                    lines: vec!["數位簽署：王小明 Test Signer".to_owned()],
+                    picture: Some(stamp_png()),
+                }),
+            },
+        },
+        WorkerRequest::PrepareSignature {
+            request,
+            doc,
+            file: FileHandle(0x2be),
+            signature: NewSignature {
+                signer: "王小明 Test Signer".to_owned(),
+                reason: Some("簽在既有欄位".to_owned()),
+                time: SigningTime {
+                    year: 2026,
+                    month: 12,
+                    day: 22,
+                    hour: 12,
+                    minute: 0,
+                    second: 0,
+                    utc_offset_minutes: 480,
+                },
+                target: SignatureTarget::ExistingField(ExistingFieldSignature {
+                    field: 12,
                     lines: vec!["數位簽署：王小明 Test Signer".to_owned()],
                     picture: Some(stamp_png()),
                 }),
