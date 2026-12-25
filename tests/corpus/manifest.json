@@ -1075,7 +1075,7 @@
       "path": "benign/docx-vertical-zh.pdf",
       "category": "benign",
       "purpose": "One page with a horizontal Chinese title and two columns of vertical Chinese writing, right to left (ADR 0041, #879).",
-      "expected": "Word export with keepLayout=true writes three whole paragraphs: the title, the right column, then the left one.",
+      "expected": "Word export with keepLayout=true writes three whole paragraphs: the title, then the right column and the left one in a cell of vertical text.",
       "pages": 1,
       "findings": [],
       "text": [
@@ -1083,6 +1083,20 @@
       ],
       "bytes": 2200,
       "sha256": "34fe041a2f049e1a4a44e2ab26e1a44090d31fa71a30e7c47ec227210729e73b"
+    },
+    {
+      "path": "benign/docx-vertical-pages-zh.pdf",
+      "category": "benign",
+      "purpose": "Four pages of vertical Chinese writing with page numbers: a letter over two pages with first-line indents and a signature at the foot, two rows of lines above one another, and lines beside a picture (#949).",
+      "expected": "Word export with keepLayout=true writes the first two pages as sections of vertical writing (w:textDirection in w:sectPr) and the rows on the others as cells of vertical text; keepLayout=false writes horizontal paragraphs.",
+      "pages": 4,
+      "findings": [],
+      "text": [
+        "上下兩排的直書",
+        "圖片旁邊的直書"
+      ],
+      "bytes": 12083,
+      "sha256": "2d2002f6bb736008b552164bdc928fddb5142574c23a61ae776cd815b5f992ce"
     },
     {
       "path": "malicious/js-document-level.pdf",

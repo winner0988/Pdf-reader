@@ -9,6 +9,8 @@
 //! or cannot be analyzed safely, this module returns `Ok(None)` so the caller falls back to the
 //! plain paragraph-and-picture path without failing, panicking, or dropping text.
 
+mod vertical;
+
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -305,6 +307,10 @@ struct ParaDoc {
     clear_after: bool,
     /// The list it is an item of. `spans` still has the bullet or number.
     list: Option<ListItem>,
+    /// From one line to the next, exactly; Word's own for the letters without it.
+    line_twips: Option<i64>,
+    /// Its lines on the page if they are vertical, until it is decided whether they are in Word.
+    standing: Option<vertical::Standing>,
     spans: Vec<StyledSpan>,
 }
 
@@ -323,7 +329,18 @@ impl ParaDoc {
             col_break_after: false,
             clear_after: false,
             list: None,
+            line_twips: None,
+            standing: None,
             spans: Vec::new(),
+        }
+    }
+
+    /// An empty paragraph as low as Word lets one be, below `before_twips` of room.
+    fn spacer(before_twips: i64) -> Self {
+        Self {
+            before_twips,
+            line_twips: Some(20),
+            ..Self::empty()
         }
     }
 }
@@ -338,6 +355,8 @@ struct TableCell {
     bottom: BorderEdge,
     left: BorderEdge,
     right: BorderEdge,
+    /// How high the row must be for the text, which is vertical, in points.
+    standing_height: Option<f32>,
     paras: Vec<ParaDoc>,
 }
 
@@ -352,6 +371,8 @@ enum PageItem {
     Para(ParaDoc),
     Table(TableDoc),
     Image(ImgItem),
+    /// Vertical lines.
+    Standing(vertical::StandingBlock),
     /// A picture with this paragraph, and the ones after it, beside it.
     Floating(ImgItem, FloatingPlace, ParaDoc),
 }
@@ -1205,6 +1226,7 @@ fn detect_bordered_tables(page: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLim
                     bottom,
                     left,
                     right,
+                    standing_height: None,
                     paras,
                 });
                 c += span;
@@ -1459,6 +1481,7 @@ fn try_detect_borderless_table(
                     bottom: BorderEdge::NONE,
                     left: BorderEdge::NONE,
                     right: BorderEdge::NONE,
+                    standing_height: None,
                     paras,
                 }
             })
@@ -1761,6 +1784,8 @@ fn build_flow_paragraphs(
             col_break_after: false,
             clear_after: false,
             list,
+            line_twips: None,
+            standing: vertical::Standing::of(g, &spans),
             spans,
         });
     }
@@ -2127,6 +2152,28 @@ fn order_vertical_lines(mut segs: Vec<TextSeg>) -> Vec<TextSeg> {
     ordered
 }
 
+/// At which height each of `segs` is read: in its middle, and vertical lines beside one another
+/// together, in the middle of their row.
+fn reading_heights(segs: &[TextSeg]) -> Vec<f32> {
+    let mut heights: Vec<f32> = segs.iter().map(TextSeg::center_y).collect();
+    let mut vertical: Vec<usize> = (0..segs.len()).filter(|&at| segs[at].vertical).collect();
+    vertical.sort_by(|&a, &b| segs[a].y0.total_cmp(&segs[b].y0));
+    let mut rest = vertical.as_slice();
+    while let Some(&first) = rest.first() {
+        let (top, mut bottom) = (segs[first].y0, segs[first].y1);
+        let mut in_row = 1;
+        while let Some(&next) = rest.get(in_row).filter(|&&next| segs[next].y0 < bottom) {
+            bottom = bottom.max(segs[next].y1);
+            in_row += 1;
+        }
+        for &at in &rest[..in_row] {
+            heights[at] = 0.5 * (top + bottom);
+        }
+        rest = &rest[in_row..];
+    }
+    heights
+}
+
 /// Where the columns beside each vertical line begin and end, itself among them.
 fn vertical_ends(lines: &[TextSeg]) -> Vec<(f32, f32)> {
     lines
@@ -2255,6 +2302,7 @@ struct SectPrSpec<'a> {
     hdr_rid: Option<&'a str>,
     ftr_rid: Option<&'a str>,
     pg_num_start: Option<u32>,
+    vertical: bool,
 }
 
 fn render_sect_pr(spec: SectPrSpec<'_>) -> String {
@@ -2267,6 +2315,7 @@ fn render_sect_pr(spec: SectPrSpec<'_>) -> String {
         hdr_rid,
         ftr_rid,
         pg_num_start,
+        vertical,
     } = spec;
     let (w, h) = (twips(width), twips(height));
     let (ml, mr, mt, mb) = (
@@ -2290,7 +2339,8 @@ fn render_sect_pr(spec: SectPrSpec<'_>) -> String {
     } else {
         ""
     };
-    // OOXML CT_SectPr child order: headerReference, footerReference, type, pgSz, pgMar, pgNumType, cols.
+    // OOXML CT_SectPr child order: headerReference, footerReference, type, pgSz, pgMar, pgNumType, cols,
+    // textDirection.
     let mut out = String::from("<w:sectPr>");
     if let Some(rid) = hdr_rid {
         let _ = write!(
@@ -2343,6 +2393,9 @@ fn render_sect_pr(spec: SectPrSpec<'_>) -> String {
         }
         out.push_str("</w:cols>");
     }
+    if vertical {
+        out.push_str(vertical::SECTION_DIRECTION);
+    }
     out.push_str("</w:sectPr>");
     out
 }
@@ -2366,13 +2419,14 @@ fn write_para(
         || para.border_bottom.is_some()
         || para.before_twips > 0
         || para.after_twips != 120
+        || para.line_twips.is_some()
         || para.left_ind_twips > 0
         || para.first_line_twips > 0
         || para.align.is_some();
 
     if has_ppr {
         out.push_str("<w:pPr>");
-        // OOXML CT_PPr child order: numPr, pBdr, spacing, ind, jc, sectPr.
+        // OOXML CT_PPr child order: numPr, pBdr, autoSpaceDE, autoSpaceDN, spacing, ind, jc, sectPr.
         if let Some((item, num_id)) = list {
             let _ = write!(
                 out,
@@ -2398,12 +2452,19 @@ fn write_para(
             }
             out.push_str("</w:pBdr>");
         }
-        if para.before_twips > 0 || para.after_twips != 120 {
+        if para.line_twips.is_some() {
+            out.push_str(vertical::NO_AUTOMATIC_SPACE);
+        }
+        if para.before_twips > 0 || para.after_twips != 120 || para.line_twips.is_some() {
             let _ = write!(
                 out,
-                "<w:spacing w:before=\"{}\" w:after=\"{}\"/>",
+                "<w:spacing w:before=\"{}\" w:after=\"{}\"",
                 para.before_twips, para.after_twips
             );
+            if let Some(line) = para.line_twips {
+                let _ = write!(out, " w:line=\"{line}\" w:lineRule=\"exact\"");
+            }
+            out.push_str("/>");
         }
         // The indents of a list are in `word/numbering.xml`.
         if list.is_none() && (para.left_ind_twips > 0 || para.first_line_twips > 0) {
@@ -2488,6 +2549,10 @@ fn write_table(tbl: &TableDoc, numbering: &mut Numbering, out: &mut String) {
 
     for row in &tbl.rows {
         out.push_str("<w:tr>");
+        let standing_height = row.iter().filter_map(|cell| cell.standing_height);
+        if let Some(height) = standing_height.max_by(f32::total_cmp) {
+            vertical::write_row_height(height, out);
+        }
         for cell in row {
             out.push_str("<w:tc><w:tcPr>");
             let _ = write!(
@@ -2518,6 +2583,9 @@ fn write_table(tbl: &TableDoc, numbering: &mut Numbering, out: &mut String) {
                     out,
                     "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill:06X}\"/>"
                 );
+            }
+            if cell.standing_height.is_some() {
+                out.push_str(vertical::CELL_DIRECTION);
             }
             out.push_str("</w:tcPr>");
             if cell.paras.is_empty() {
@@ -3342,8 +3410,8 @@ pub(super) fn render_page(
     anchors.sort_by(|a, b| a.y0().total_cmp(&b.y0()));
 
     let mut seg_bands: Vec<Vec<TextSeg>> = vec![Vec::new(); anchors.len() + 1];
-    for seg in raw.segs.drain(..) {
-        let cy = 0.5 * (seg.y0 + seg.y1);
+    let heights = reading_heights(&raw.segs);
+    for (seg, cy) in raw.segs.drain(..).zip(heights) {
         let mut target_band = anchors.len();
         for (idx, anchor) in anchors.iter().enumerate() {
             if cy < anchor.y0() {
@@ -3428,6 +3496,17 @@ pub(super) fn render_page(
         sections.push(PageSection::Flow(vec![PageItem::Para(ParaDoc::empty())]));
     }
 
+    let room = vertical::Room {
+        width: width_pt,
+        height: height_pt,
+        x0: col_x0,
+        x1: col_x1,
+        top: margins.2,
+        bottom: margins.3,
+    };
+    let standing_margins = vertical::stand_up(&mut sections, &room);
+    let margins = standing_margins.unwrap_or(margins);
+
     let mut page_xml = String::new();
     let sect_count = sections.len();
     for (s_idx, section) in sections.into_iter().enumerate() {
@@ -3447,8 +3526,14 @@ pub(super) fn render_page(
             PageSection::Flow(mut items) => {
                 // Word requires a paragraph after a trailing table (and for an empty section) so
                 // the section break or body sectPr has a valid anchor.
-                if items.is_empty() || matches!(items.last(), Some(PageItem::Table(_))) {
-                    items.push(PageItem::Para(ParaDoc::empty()));
+                match items.last() {
+                    None | Some(PageItem::Table(_)) => {
+                        items.push(PageItem::Para(ParaDoc::empty()));
+                    }
+                    Some(PageItem::Standing(_)) => {
+                        items.push(PageItem::Para(ParaDoc::spacer(0)));
+                    }
+                    _ => {}
                 }
                 let sect_xml = render_sect_pr(SectPrSpec {
                     width: width_pt,
@@ -3459,6 +3544,7 @@ pub(super) fn render_page(
                     hdr_rid: meta.hdr_rid,
                     ftr_rid: meta.ftr_rid,
                     pg_num_start,
+                    vertical: standing_margins.is_some(),
                 });
                 let last_idx = items.len() - 1;
                 for (idx, item) in items.into_iter().enumerate() {
@@ -3468,6 +3554,7 @@ pub(super) fn render_page(
                             write_para(&p, None, attach, numbering, &mut page_xml);
                         }
                         PageItem::Table(t) => write_table(&t, numbering, &mut page_xml),
+                        PageItem::Standing(block) => block.write(numbering, &mut page_xml),
                         PageItem::Floating(im, place, p) => {
                             let run =
                                 floating_picture_run(im, place, pictures, meta.image_rid_base);
@@ -3506,6 +3593,7 @@ pub(super) fn render_page(
                     hdr_rid: meta.hdr_rid,
                     ftr_rid: meta.ftr_rid,
                     pg_num_start,
+                    vertical: false,
                 });
                 let col_count = columns.len();
                 for (c_idx, col_paras) in columns.iter_mut().enumerate() {

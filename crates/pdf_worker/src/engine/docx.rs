@@ -3262,8 +3262,13 @@ BT /F1 9 Tf 72 42 Td (Page 8) Tj ET\n",
             )
         }
 
-        /// A page with Chinese text: F2 writes it horizontally, F3 vertically; F1 is Helvetica.
+        /// A page of 612 by 792 points with Chinese text, as in `chinese_pages`.
         fn chinese_page(content: &str) -> Vec<u8> {
+            chinese_pages(&[(612, 792, content)])
+        }
+
+        /// Pages with Chinese text: F2 writes it horizontally, F3 vertically; F1 is Helvetica.
+        fn chinese_pages(pages: &[(u32, u32, &str)]) -> Vec<u8> {
             let latin = |name: &str| format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name} >>");
             let chinese = |way: char| {
                 format!(
@@ -3281,7 +3286,7 @@ BT /F1 9 Tf 72 42 Td (Page 8) Tj ET\n",
                     chinese('V'),
                     latin("Courier"),
                 ],
-                &[(612, 792, content)],
+                pages,
             )
         }
 
@@ -4118,9 +4123,10 @@ two-column layout band / borderless table row instead of sequential inline block
         #[test]
         fn the_vertical_sample_is_three_whole_paragraphs() {
             let docx = export(&corpus("benign/docx-vertical-zh.pdf"));
+            // Word needs a paragraph after a table.
             assert_eq!(
                 texts(&docx),
-                ["中文直書一頁", "直書中文排版測試", "從右到左直行閱讀"]
+                ["中文直書一頁", "直書中文排版測試", "從右到左直行閱讀", ""]
             );
         }
 
@@ -4324,6 +4330,7 @@ two-column layout band / borderless table row instead of sequential inline block
                 "docx-header-footer-zh.pdf",
                 "docx-header-footer.pdf",
                 "docx-mixed-orientation.pdf",
+                "docx-vertical-pages-zh.pdf",
                 // Text over other text again.
                 "recognised-text-layer.pdf",
             ];
@@ -4353,6 +4360,705 @@ two-column layout band / borderless table row instead of sequential inline block
             }
             assert!(exported >= 60, "{exported} of {}", names.len());
             assert_eq!(reordered, REORDERED);
+        }
+
+        mod vertical_writing {
+            //! Vertical writing that is vertical in Word, too (#949).
+
+            use super::*;
+
+            /// `text` of `size` points written vertically, its first letter centred at `x` and with its top at
+            /// `y` from the bottom of the page, the letters `closer` points together than they are high.
+            fn standing(size: u32, x: u32, y: u32, closer: u32, text: &str) -> String {
+                let codes: String = text
+                    .encode_utf16()
+                    .map(|code| format!("{code:04X}"))
+                    .collect();
+                format!("BT /F3 {size} Tf {closer} Tc {x} {y} Td <{codes}> Tj ET\n")
+            }
+
+            /// Lines of `per_line` letters from `x` to the left, `pitch` points from one another, the first one
+            /// `indent` letters lower. Where the next line would be.
+            fn lines(
+                (size, pitch): (u32, u32),
+                (mut x, y): (u32, u32),
+                (per_line, indent): (usize, usize),
+                text: &str,
+                out: &mut String,
+            ) -> u32 {
+                let letters: Vec<char> = text.chars().collect();
+                let (mut from, mut lower) = (0, indent);
+                while from < letters.len() {
+                    let to = (from + per_line - lower).min(letters.len());
+                    let line: String = letters[from..to].iter().collect();
+                    out.push_str(&standing(size, x, y - lower as u32 * size, 0, &line));
+                    x -= pitch;
+                    (from, lower) = (to, 0);
+                }
+                x
+            }
+
+            /// `count` Chinese letters without a mark.
+            fn letters(count: usize) -> String {
+                "天地玄黃宇宙洪荒日月盈昃辰宿列張寒來暑往秋收冬藏閏餘成歲律呂調陽雲騰致雨露結為霜"
+                    .chars()
+                    .cycle()
+                    .take(count)
+                    .collect()
+            }
+
+            /// The number in the first `name="…"` of `xml`; 0 without one.
+            fn number(xml: &str, name: &str) -> f64 {
+                xml.split(&format!("{name}=\""))
+                    .nth(1)
+                    .and_then(|rest| rest.split('"').next())
+                    .map_or(0.0, |value| value.parse().expect("a number"))
+            }
+
+            /// The rows of `document.xml` that have a cell of vertical text.
+            fn vertical_rows(xml: &str) -> Vec<&str> {
+                xml.split("<w:tr>")
+                    .skip(1)
+                    .map(|row| row.split("</w:tr>").next().unwrap())
+                    .filter(|row| row.contains("<w:textDirection w:val=\"tbRlV\"/>"))
+                    .collect()
+            }
+
+            fn vertical_cells(row: &str) -> impl Iterator<Item = &str> {
+                row.split("<w:tc>")
+                    .skip(1)
+                    .filter(|cell| cell.contains("<w:textDirection w:val=\"tbRlV\"/>"))
+            }
+
+            /// How many lines Word sets `text` in: letters of `size` points in lines of `room` points, the first
+            /// one `first` points shorter, with a quarter of a letter between Chinese and Latin letters if
+            /// `spaced`. As Arial Bold is wide, words are whole unless they are longer than a
+            /// line, no mark that closes begins a line and none that opens ends one. Written without a look at
+            /// how the exporter estimates it.
+            fn word_lines(text: &str, size: f64, room: f64, first: f64, spaced: bool) -> usize {
+                let width = |c: char| {
+                    size * match c {
+                        'W' => 0.944,
+                        'M' | 'm' | '%' => 0.889,
+                        '@' => 1.015,
+                        'A'..='Z' | 'w' => 0.778,
+                        ' ' => 0.278,
+                        '<'..='>' | '+' => 0.675,
+                        '!'..='~' => 0.611,
+                        _ => 1.0,
+                    }
+                };
+                let closes = |c: char| "，。、；：？！」』）…—".contains(c);
+                let opens = |c: char| "「『（".contains(c);
+                // What stays together.
+                let mut pieces: Vec<String> = Vec::new();
+                for c in text.chars() {
+                    let glued = pieces.last().is_some_and(|piece| {
+                        let last = piece.chars().last().unwrap();
+                        closes(c)
+                            || opens(last)
+                            || (c.is_ascii_graphic() && last.is_ascii_graphic())
+                    });
+                    if glued {
+                        pieces.last_mut().unwrap().push(c);
+                    } else {
+                        pieces.push(c.to_string());
+                    }
+                }
+                // The room Word adds at the `n`th letter of the text.
+                let letters: Vec<char> = text.chars().collect();
+                let latin = |c: char| c.is_ascii_alphanumeric();
+                let chinese = |c: char| c.is_alphabetic() && !c.is_ascii();
+                let added = |n: usize| match letters[..=n] {
+                    [.., a, b]
+                        if spaced && ((latin(a) && chinese(b)) || (chinese(a) && latin(b))) =>
+                    {
+                        size / 4.0
+                    }
+                    _ => 0.0,
+                };
+                let mut n = 0;
+                let (mut count, mut at) = (1, first);
+                for piece in pieces {
+                    let long = piece
+                        .chars()
+                        .map(|c| {
+                            n += 1;
+                            width(c) + added(n - 1)
+                        })
+                        .sum::<f64>();
+                    if at + long > room + 0.01 && at > 0.0 && piece != " " {
+                        count += 1;
+                        at = 0.0;
+                    }
+                    if long <= room {
+                        at += long;
+                        continue;
+                    }
+                    for c in piece.chars() {
+                        if at + width(c) > room + 0.01 {
+                            count += 1;
+                            at = 0.0;
+                        }
+                        at += width(c);
+                    }
+                }
+                count
+            }
+
+            /// Checks that Word shows every letter of the vertical text in cells: it hides the lines a cell has
+            /// no room for. The number of such cells.
+            fn assert_all_in_sight(xml: &str) -> usize {
+                let mut cells = 0;
+                for row in vertical_rows(xml) {
+                    let height = number(row, "w:trHeight w:val") / 20.0;
+                    assert!(height > 0.0, "a row with vertical text has a height: {row}");
+                    for cell in vertical_cells(row) {
+                        cells += 1;
+                        // The cells of a table with borders have margins.
+                        let margins =
+                            if xml.contains("<w:insideV") || cell.contains("<w:left w:val") {
+                                (10.0, 6.0)
+                            } else {
+                                (0.0, 0.0)
+                            };
+                        let width = number(cell, "w:tcW w:w") / 20.0 - margins.0;
+                        let height = height - margins.1;
+                        let needed: f64 = cell
+                            .split("<w:p>")
+                            .skip(1)
+                            .zip(paragraphs(cell))
+                            .map(|(paragraph, text)| {
+                                assert!(paragraph.contains("w:lineRule=\"exact\""), "{paragraph}");
+                                let size = paragraph
+                                    .split("<w:sz w:val=\"")
+                                    .skip(1)
+                                    .map(|rest| {
+                                        rest.split('"').next().unwrap().parse::<f64>().unwrap()
+                                            / 2.0
+                                    })
+                                    .fold(0.0, f64::max);
+                                let left = number(paragraph, "w:left") / 20.0;
+                                let first = number(paragraph, "w:firstLine") / 20.0;
+                                let spaced = !(paragraph.contains("<w:autoSpaceDE w:val=\"0\"/>")
+                                    && paragraph.contains("<w:autoSpaceDN w:val=\"0\"/>"));
+                                let text = xml_unescape(&text);
+                                let lines = word_lines(&text, size, height - left, first, spaced);
+                                let pitch = number(paragraph, "w:line") / 20.0;
+                                assert!(pitch >= size * 1.14, "the letters are cut: {paragraph}");
+                                lines as f64 * pitch + number(paragraph, "w:before") / 20.0
+                            })
+                            .sum();
+                        assert!(needed <= width, "{needed} points in {width}: {cell}");
+                    }
+                }
+                cells
+            }
+
+            /// Checks that Word needs no second page: `document.xml` is one page of paragraphs and tables
+            /// of vertical text.
+            fn assert_on_one_page(xml: &str) {
+                let [.., top, bottom] = margins(xml);
+                let height = number(xml.split("<w:pgSz").nth(1).unwrap(), "w:h") / 20.0;
+                let mut needed: f64 = vertical_rows(xml)
+                    .iter()
+                    .map(|row| number(row, "w:trHeight w:val") / 20.0)
+                    .sum();
+                let outside = xml.split("<w:tbl>").enumerate().map(|(n, part)| match n {
+                    0 => part,
+                    _ => part.split("</w:tbl>").nth(1).unwrap(),
+                });
+                for paragraph in outside.flat_map(|part| part.split("<w:p>").skip(1)) {
+                    needed += (number(paragraph, "w:before") + number(paragraph, "w:after")) / 20.0;
+                    needed += match number(paragraph, "w:line") {
+                        // Microsoft JhengHei has the highest lines of the Chinese fonts of Windows.
+                        0.0 => number(paragraph, "w:sz w:val").max(20.0) / 2.0 * 1.33,
+                        exactly => exactly / 20.0,
+                    };
+                }
+                assert!(needed <= height - top - bottom, "{needed}: {xml}");
+            }
+
+            /// The margins of the first section: left, right, above and below, in points.
+            fn margins(xml: &str) -> [f64; 4] {
+                let margins = xml.split("<w:pgMar").nth(1).expect("margins");
+                ["w:left", "w:right", "w:top", "w:bottom"].map(|side| number(margins, side) / 20.0)
+            }
+
+            #[test]
+            fn vertical_lines_under_a_title_stand_in_a_cell_where_they_are_on_the_page() {
+                let docx = export(&corpus("benign/docx-vertical-zh.pdf"));
+                let xml = part(&docx, "word/document.xml");
+                assert_eq!(assert_all_in_sight(&xml), 1);
+                // The title is before the table and the page itself is horizontal.
+                let (before, table) = xml.split_once("<w:tbl>").expect("a table");
+                assert!(before.contains("中文直書一頁"), "{before}");
+                let section = xml.split("<w:sectPr>").nth(1).unwrap();
+                assert!(!section.contains("textDirection"), "{section}");
+                // `tbRl` would lay the letters of a cell on their side.
+                assert!(!xml.contains("\"tbRl\""), "{xml}");
+                assert!(!table.contains("w:val=\"single\""), "no borders: {table}");
+
+                // The lines are at 480 and 430 points, both written from the middle of their letters.
+                let [left, ..] = margins(&xml);
+                let edge = left
+                    + number(table, "w:tblInd w:w") / 20.0
+                    + number(table, "w:tblW w:w") / 20.0;
+                let mut at = edge;
+                let centers: Vec<f64> = table
+                    .split("<w:p>")
+                    .skip(1)
+                    .take(2)
+                    .map(|paragraph| {
+                        let pitch = number(paragraph, "w:line") / 20.0;
+                        at -= number(paragraph, "w:before") / 20.0 + pitch;
+                        at + pitch / 2.0
+                    })
+                    .collect();
+                for (center, on_page) in centers.iter().zip([480.0, 430.0]) {
+                    assert!((center - on_page).abs() < 1.0, "{centers:?}");
+                }
+            }
+
+            #[test]
+            fn a_page_of_nothing_but_vertical_lines_is_a_section_of_vertical_writing() {
+                let page = |number: usize| {
+                    let mut content = String::new();
+                    let x = lines((14, 24), (520, 720), (42, 2), &letters(100), &mut content);
+                    // This paragraph begins after a line without text.
+                    lines((14, 24), (x - 24, 720), (42, 2), &letters(60), &mut content);
+                    content + &text(1, 10, 300, 30, &format!("- {number} -"))
+                };
+                let pages = [page(1), page(2), page(3)];
+                let pages: Vec<_> = pages.iter().map(|page| (612, 792, page.as_str())).collect();
+                let pdf = chinese_pages(&pages);
+                let docx = docx_with_layout(&pdf, &[0, 1, 2], true);
+                assert_package_invariants(&docx);
+                assert_readback_accounting(&pdf, &[0, 1, 2], &docx);
+
+                let xml = part(&docx, "word/document.xml");
+                assert!(!xml.contains("<w:tbl>"), "{xml}");
+                let sections: Vec<&str> = xml.split("<w:sectPr>").skip(1).collect();
+                assert_eq!(sections.len(), 3);
+                for section in sections {
+                    assert!(
+                        section.contains("<w:textDirection w:val=\"tbRl\"/></w:sectPr>"),
+                        "{section}"
+                    );
+                    assert!(section.contains("<w:footerReference"), "{section}");
+                }
+                // The lines are as long as on the page and begin where they do there.
+                let [left, right, top, bottom] = margins(&xml);
+                assert!((top - 72.0).abs() < 1.0, "{top}");
+                assert!((612.0 - right - 12.0 - 520.0).abs() < 1.0, "{right}");
+                let length = 792.0 - top - bottom;
+                assert!((42.2 * 14.0..43.0 * 14.0).contains(&length), "{length}");
+                assert!(left >= 14.0, "{left}");
+                let first = xml.split("<w:p>").nth(1).unwrap();
+                assert!(
+                    first.contains("w:line=\"480\" w:lineRule=\"exact\""),
+                    "{first}"
+                );
+                assert!(first.contains("w:firstLine=\"560\""), "{first}");
+                let second = xml.split("<w:p>").nth(2).unwrap();
+                assert_eq!(number(second, "w:before"), 480.0, "{second}");
+            }
+
+            #[test]
+            fn the_signature_at_the_foot_of_a_vertical_letter_stays_there() {
+                let mut content = String::new();
+                let x = lines((16, 28), (520, 700), (38, 2), &letters(80), &mut content);
+                content.push_str(&standing(16, x - 28, 350, 0, "敬上"));
+                let xml = part(&export(&chinese_page(&content)), "word/document.xml");
+                let signature = xml.split("<w:p>").last().unwrap();
+                assert!(signature.contains("敬上"), "{signature}");
+                assert_eq!(number(signature, "w:left"), 7000.0, "{signature}");
+                assert_eq!(number(signature, "w:firstLine"), 0.0, "{signature}");
+            }
+
+            #[test]
+            fn rows_of_vertical_lines_above_one_another_are_tables_apart() {
+                let mut content = String::new();
+                lines((12, 20), (530, 690), (22, 2), &letters(70), &mut content);
+                lines((12, 20), (530, 390), (22, 2), &letters(80), &mut content);
+                let xml = part(&export(&chinese_page(&content)), "word/document.xml");
+                assert_eq!(assert_all_in_sight(&xml), 2);
+                let between = xml.split("</w:tbl>").nth(1).unwrap();
+                let between = between.split("<w:tbl>").next().unwrap();
+                assert!(between.contains("<w:p>"), "two tables would be one: {xml}");
+                // 36 points, less than a line of text.
+                assert!(number(between, "w:before") >= 400.0, "{between}");
+            }
+
+            #[test]
+            fn a_row_of_vertical_lines_beside_a_picture_is_not_torn_apart() {
+                let mut content = picture(72, 420, 200, 150);
+                // The last line is short: its middle is above the picture, that of the others is not.
+                let text = letters(40 * 3 + 5);
+                lines((12, 20), (530, 690), (40, 0), &text, &mut content);
+                let docx = export(&chinese_page(&content));
+                let xml = part(&docx, "word/document.xml");
+                assert_eq!(assert_all_in_sight(&xml), 1);
+                assert!(texts(&docx).contains(&text), "{:?}", texts(&docx));
+            }
+
+            #[test]
+            fn vertical_text_in_a_cell_of_a_table_is_vertical_there() {
+                // The first column is `width` points wide.
+                let table = |width: u32| {
+                    let mut content = String::from("1 w\n");
+                    for y in [700, 500, 300] {
+                        content.push_str(&format!("72 {y} m 540 {y} l S\n"));
+                    }
+                    for x in [72, 72 + width, 540] {
+                        content.push_str(&format!("{x} 700 m {x} 300 l S\n"));
+                    }
+                    let middle = 72 + width / 2;
+                    content.push_str(&standing(14, middle, 660, 0, "申請人基本資料"));
+                    content.push_str(&standing(14, middle, 460, 0, "審查意見"));
+                    content.push_str(&chinese(2, 140, 660, "姓名"));
+                    content.push_str(&chinese(2, 140, 460, "同意"));
+                    let xml = part(&export(&chinese_page(&content)), "word/document.xml");
+                    assert_eq!(xml.matches("<w:tbl>").count(), 1, "{xml}");
+                    xml
+                };
+                // The narrow one has just enough room if the line is no higher than it must be.
+                for width in [58, 28] {
+                    let xml = table(width);
+                    assert_eq!(assert_all_in_sight(&xml), 2);
+                    for row in vertical_rows(&xml) {
+                        assert_eq!(row.matches("<w:tc>").count(), 2, "{row}");
+                        assert_eq!(vertical_cells(row).count(), 1, "{row}");
+                    }
+                }
+                assert!(!table(24).contains("textDirection"));
+            }
+
+            /// `rows` above one another with lines at `columns`, and `inside` of them.
+            fn grid(rows: &[u32], columns: &[u32], inside: &str) -> String {
+                let (x0, x1) = (columns[0], columns[columns.len() - 1]);
+                let (y1, y0) = (rows[0], rows[rows.len() - 1]);
+                let mut content = String::from("1 w\n");
+                for y in rows {
+                    content.push_str(&format!("{x0} {y} m {x1} {y} l S\n"));
+                }
+                for x in columns {
+                    content.push_str(&format!("{x} {y1} m {x} {y0} l S\n"));
+                }
+                content + inside
+            }
+
+            #[test]
+            fn a_label_with_numbers_is_whole_in_its_narrow_column() {
+                // The letters are closer on the page: Word has no room there for more than them.
+                let label = standing(14, 86, 680, 2, "申請日期1月5日至2月3日");
+                let inside = label + &chinese(2, 120, 670, "姓名") + &chinese(2, 120, 470, "同意");
+                let content = grid(&[700, 500, 300], &[72, 100, 540], &inside);
+                let xml = part(&export(&chinese_page(&content)), "word/document.xml");
+                assert_eq!(assert_all_in_sight(&xml), 1);
+            }
+
+            #[test]
+            fn tables_with_vertical_text_above_one_another_stay_apart() {
+                let table = |rows: &[u32], standing: &str| {
+                    let name = chinese(2, 140, rows[0] - 40, "姓名");
+                    let next = chinese(2, 140, rows[1] - 40, "同意");
+                    grid(
+                        rows,
+                        &[72, 130, 540],
+                        &(standing.to_owned() + &name + &next),
+                    )
+                };
+                let xml = |upper: &str| {
+                    let lower = table(&[480, 390, 300], "");
+                    let content = table(&[700, 600, 500], upper) + &lower;
+                    part(&export(&chinese_page(&content)), "word/document.xml")
+                };
+                // Word would make one table of the two and its columns narrower.
+                let vertical = xml(&standing(14, 101, 690, 0, "基本資料"));
+                assert_eq!(assert_all_in_sight(&vertical), 1);
+                assert_eq!(vertical.matches("<w:tbl>").count(), 2);
+                assert!(!vertical.contains("</w:tbl><w:tbl>"), "{vertical}");
+                // Two others are as they were.
+                assert!(xml("").contains("</w:tbl><w:tbl>"));
+
+                // The room between the two is not there for the lines below them.
+                let table = |rows: [u32; 3]| {
+                    let labels = [rows[0], rows[1]].map(|y| standing(14, 101, y - 8, 0, "資料"));
+                    grid(&rows, &[72, 130, 540], &labels.concat())
+                };
+                let tables = table([770, 730, 690]) + &table([630, 590, 550]);
+                let mut standing_pages = 0;
+                for count in 12..=30 {
+                    let mut content = tables.clone();
+                    for line in 0..count {
+                        content.push_str(&standing(14, 530 - 15 * line, 530, 6, &letters(40)));
+                    }
+                    let xml = part(&export(&chinese_page(&content)), "word/document.xml");
+                    if assert_all_in_sight(&xml) > 4 {
+                        assert_on_one_page(&xml);
+                        standing_pages += 1;
+                    }
+                }
+                assert!((3..19).contains(&standing_pages), "{standing_pages}");
+            }
+
+            #[test]
+            fn vertical_text_in_a_cell_over_more_than_one_row_stays_horizontal() {
+                let mut content = String::from("1 w\n72 700 m 540 700 l S\n72 500 m 540 500 l S\n");
+                content.push_str("120 600 m 540 600 l S\n");
+                for x in [72, 120, 540] {
+                    content.push_str(&format!("{x} 700 m {x} 500 l S\n"));
+                }
+                content.push_str(&standing(14, 96, 680, 0, "申請人基本資料"));
+                content.push_str(&(chinese(2, 140, 660, "姓名") + &chinese(2, 140, 560, "地址")));
+                let xml = part(&export(&chinese_page(&content)), "word/document.xml");
+                assert!(xml.contains("w:vMerge"), "{xml}");
+                assert!(!xml.contains("textDirection"), "{xml}");
+            }
+
+            #[test]
+            fn vertical_text_in_a_cell_higher_than_the_page_stays_horizontal() {
+                let xml = |letters_down: usize| {
+                    let inside = standing(14, 101, 768, 0, &letters(letters_down))
+                        + &chinese(2, 140, 740, "姓名")
+                        + &chinese(2, 140, 17, "同意");
+                    let content = grid(&[775, 30, 12], &[72, 130, 540], &inside);
+                    part(&export(&chinese_page(&content)), "word/document.xml")
+                };
+                assert_eq!(assert_all_in_sight(&xml(40)), 1);
+                assert!(!xml(52).contains("textDirection"), "{}", xml(52));
+            }
+
+            #[test]
+            fn two_paragraphs_in_a_narrow_cell_are_closer_together_there() {
+                let inside = standing(14, 128, 690, 0, "申請人")
+                    + &standing(14, 88, 690, 0, "基本資料")
+                    + &chinese(2, 180, 670, "姓名")
+                    + &chinese(2, 180, 470, "同意");
+                let content = grid(&[700, 500, 300], &[72, 140, 540], &inside);
+                let xml = part(&export(&chinese_page(&content)), "word/document.xml");
+                assert_eq!(assert_all_in_sight(&xml), 1);
+            }
+
+            #[test]
+            fn marks_that_word_keeps_together_do_not_hide_the_last_lines() {
+                // Lines as they are on the page, from the right edge to the left one: a line of `per_line`
+                // letters holds fewer where three or four of them may not be parted.
+                let mut standing_pages = 0;
+                for (text, per_line) in [
+                    ("「好。」「走。」「來。」「去。」", 14),
+                    (
+                        "「來了！」「誰？」「我。」他說：「走吧。」我又問：「去哪裡？」",
+                        20,
+                    ),
+                    ("（甲）、（乙）、（丙）、（丁）、", 18),
+                    ("好吧……真的？！——", 11),
+                    ("一……二……三……四……五……", 5),
+                    ("咚——咚——答——", 5),
+                    ("依第3條第1項及第5條第2項規定，於2月1日至3月1日申請。", 24),
+                ] {
+                    for count in 18..=26 {
+                        let all: String = text.chars().cycle().take(per_line * count - 2).collect();
+                        let mut content = chinese(2, 72, 750, "標題");
+                        let x = 40 + 20 * (count as u32 - 1);
+                        lines((12, 20), (x, 690), (per_line, 0), &all, &mut content);
+                        let xml = part(&export(&chinese_page(&content)), "word/document.xml");
+                        standing_pages += assert_all_in_sight(&xml);
+                        assert!(xml.matches("<w:tbl>").count() <= 1);
+                        if xml.contains("<w:tbl>") {
+                            assert_on_one_page(&xml);
+                        }
+                    }
+                }
+                assert!(standing_pages >= 40, "{standing_pages}");
+            }
+
+            #[test]
+            fn a_row_that_needs_the_rest_of_the_page_does_not_go_to_the_next_one() {
+                // Letters half as high as in Word, so that the lines there go on below the ones on the
+                // page. The title is as far above them as it may be.
+                let title = chinese(2, 72, 750, "大事記");
+                let mut standing_pages = 0;
+                for above in [title.as_str(), "1 w 72 700 m 540 700 l S\n"] {
+                    for count in 26..=44 {
+                        let mut content = above.to_owned();
+                        for line in 0..count {
+                            content.push_str(&standing(14, 590 - 13 * line, 690, 6, &letters(40)));
+                        }
+                        let xml = part(&export(&chinese_page(&content)), "word/document.xml");
+                        let cells = assert_all_in_sight(&xml);
+                        if cells > 0 {
+                            assert_on_one_page(&xml);
+                        }
+                        standing_pages += cells;
+                    }
+                }
+                // Of 38; the others do not fit.
+                assert!((20..38).contains(&standing_pages), "{standing_pages}");
+            }
+
+            #[test]
+            fn the_margins_of_a_vertical_page_leave_room_for_its_lines() {
+                let page = |x: u32, y: u32, per_line: usize, count: usize| {
+                    let mut content = String::new();
+                    let text = letters(per_line * count);
+                    lines((14, 24), (x, y), (per_line, 0), &text, &mut content);
+                    let xml = part(&export(&chinese_page(&content)), "word/document.xml");
+                    assert!(xml.contains("<w:textDirection w:val=\"tbRl\"/>"), "{xml}");
+                    let [left, right, top, bottom] = margins(&xml);
+                    for margin in [left, right, top, bottom] {
+                        assert!(margin >= 14.0, "{xml}");
+                    }
+                    // Of what is on the page.
+                    let height = (per_line as f64 * 14.0).min(792.0 - 28.0);
+                    assert!(792.0 - top - bottom >= height, "{top} {bottom}");
+                    let width = 24.0 * (count as f64 + 1.0);
+                    assert!(612.0 - left - right >= width, "{left} {right}");
+                    [left, right, top, bottom]
+                };
+                // The first lines are above the page; one letter at its edge; the lower half; the left.
+                page(500, 1200, 40, 3);
+                page(500, 791, 2, 3);
+                let [_, _, top, _] = page(500, 260, 12, 4);
+                assert!((top - 532.0).abs() < 1.0, "{top}");
+                let [_, right, ..] = page(200, 700, 40, 4);
+                assert!((612.0 - right - 212.0).abs() < 1.0, "{right}");
+            }
+
+            #[test]
+            fn letters_a_little_larger_in_word_than_on_the_page_fill_lines_as_long() {
+                // 10.3 points, which are 10.5 in Word.
+                let mut content = String::new();
+                for (n, line) in [letters(40), letters(40), letters(9)].iter().enumerate() {
+                    let line = standing(10, 500 - 18 * n as u32, 700, 0, line);
+                    content.push_str(&line.replace("/F3 10 Tf", "/F3 10.3 Tf"));
+                }
+                let xml = part(&export(&chinese_page(&content)), "word/document.xml");
+                assert!(xml.contains("<w:sz w:val=\"21\"/>"), "{xml}");
+                let [.., top, bottom] = margins(&xml);
+                let length = 792.0 - top - bottom;
+                assert!((40.0 * 10.5..41.0 * 10.5).contains(&length), "{length}");
+            }
+
+            #[test]
+            fn vertical_lines_without_enough_room_stay_horizontal() {
+                let page = |x: u32, count: usize| {
+                    let mut content = text(1, 11, 20, 775, "A title");
+                    lines(
+                        (12, 15),
+                        (x, 755),
+                        (60, 0),
+                        &letters(60 * count - 1),
+                        &mut content,
+                    );
+                    part(&export(&chinese_page(&content)), "word/document.xml")
+                };
+                // Lines over the whole page, from edge to edge.
+                let full = page(600, 39);
+                assert_eq!(vertical_rows(&full).len(), 0, "{full}");
+                assert!(!full.contains("textDirection"), "{full}");
+                // Half as many are no problem.
+                assert_eq!(assert_all_in_sight(&page(600, 20)), 1);
+            }
+
+            #[test]
+            fn a_page_larger_than_any_in_word_stays_horizontal() {
+                let export = |width: u32| {
+                    let mut content = String::new();
+                    lines((14, 24), (520, 720), (42, 2), &letters(100), &mut content);
+                    let pdf = chinese_pages(&[(width, 792, &content)]);
+                    part(&docx_with_layout(&pdf, &[0], true), "word/document.xml")
+                };
+                assert!(export(1584).contains("textDirection"));
+                assert!(!export(1600).contains("textDirection"));
+            }
+
+            #[test]
+            fn text_only_has_no_vertical_writing() {
+                let pdf = corpus("benign/docx-vertical-zh.pdf");
+                let xml = part(&docx_with_layout(&pdf, &[0], false), "word/document.xml");
+                assert!(!xml.contains("textDirection"), "{xml}");
+                assert!(!xml.contains("<w:tbl>"), "{xml}");
+            }
+
+            #[test]
+            fn word_has_room_for_every_letter_of_a_vertical_row() {
+                // A fixed row of numbers: every run checks the same pages.
+                let mut state = 0x9E37_79B9_u32;
+                let mut random = move |from: u32, to: u32| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    from + state % (to - from)
+                };
+                let words = [
+                    "WWWWMMMM",
+                    "MAXIMUM",
+                    "word",
+                    "2026",
+                    "Microsoft",
+                    "@@",
+                    "a",
+                ];
+                let (mut vertical, mut horizontal) = (0, 0);
+                for page in 0..120 {
+                    let mut content = text(1, 11, 72, 750, "A title");
+                    // Every other page is full of text from edge to edge, every third one has only long words.
+                    let (dense, long_words) = (page % 2 == 0, page % 3 == 0);
+                    let size = random(8, 28);
+                    let pitch = size * random(110, if dense { 130 } else { 210 }) / 100 + 1;
+                    let highest = 640 / size;
+                    let per_line = random(if dense { highest - 2 } else { 4 }, highest) as usize;
+                    let mut x = if dense { 590 } else { random(300, 590) };
+                    for _ in 0..if dense { 40 } else { random(1, 6) } {
+                        let mut text = String::new();
+                        let count = random(3, 5 * per_line as u32) as usize;
+                        while text.chars().count() < count {
+                            match random(0, 16) {
+                                _ if long_words => {
+                                    let letter = ['W', 'M', 'e'][random(0, 3) as usize];
+                                    text.extend((0..random(5, 16)).map(|_| letter));
+                                    text.push(' ');
+                                }
+                                0 => text.push_str(words[random(0, words.len() as u32) as usize]),
+                                1 => text.push('，'),
+                                2 => text.push_str("「宇宙」"),
+                                3 => text.push_str("——"),
+                                4 => text.push_str("「好。」「誰？！」"),
+                                5 => text.push_str(&format!(
+                                    "{}月{}日",
+                                    random(1, 13),
+                                    random(1, 31)
+                                )),
+                                6 => text.push_str("（甲）、"),
+                                _ => text.push_str(&letters(random(1, 9) as usize)),
+                            }
+                        }
+                        // Fonts are narrower on the page than in Word: letters closer than Word sets them.
+                        let closer = if long_words { size / 2 } else { 0 };
+                        let letters: Vec<char> = text.chars().collect();
+                        let per_line = if long_words { 2 * per_line } else { per_line };
+                        for line in letters.chunks(per_line) {
+                            if x <= size {
+                                break;
+                            }
+                            let line: String = line.iter().collect();
+                            content.push_str(&standing(size, x, 700, closer, &line));
+                            x = x.saturating_sub(pitch);
+                        }
+                        x = x.saturating_sub(random(0, 2) * pitch);
+                    }
+                    let xml = part(&export(&chinese_page(&content)), "word/document.xml");
+                    match std::panic::catch_unwind(|| assert_all_in_sight(&xml)) {
+                        Ok(0) => horizontal += 1,
+                        Ok(_) => vertical += 1,
+                        Err(_) => panic!("page {page}: {content}"),
+                    }
+                }
+                // Both ways out were taken.
+                assert!(vertical >= 60 && horizontal >= 3, "{vertical} {horizontal}");
+            }
         }
     }
 }
