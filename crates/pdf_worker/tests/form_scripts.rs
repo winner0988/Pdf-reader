@@ -713,7 +713,8 @@ fn what_scripts_write_is_cleaned_and_cut() {
                     "/AA << {} {} >>",
                     action(
                         "V",
-                        "getField('long').value = new Array(20001).join('\\u6f22');\
+                        "var long = '\\u6f22'; while (long.length < 20000) long += long;\
+                         getField('long').value = long;\
                          getField('marks').value = 'a\\u202eb\\nc\\u0007d';"
                     ),
                     action(
@@ -927,6 +928,105 @@ fn scripts_over_the_limits_are_never_enabled() {
         1,
     );
     refused(objects.as_bytes());
+}
+
+/// A script stream of `len` spaces, about a thousandth of that in the file: one Flate block with
+/// a space and then "the same again, 258 times" as often as it takes.
+fn packed_script(len: usize) -> String {
+    assert_eq!(len % 258, 1);
+    let mut bits: Vec<bool> = Vec::new();
+    // Codes of RFC 1951, 3.2.6, highest bit first: the space, length 258, distance 1.
+    let mut put = |code: u32, count: u32| {
+        bits.extend((0..count).rev().map(|bit| code >> bit & 1 == 1));
+    };
+    // The last block, with the fixed codes.
+    put(0b110, 3);
+    put(0x30 + u32::from(b' '), 8);
+    for _ in 0..len / 258 {
+        put(0b1100_0101, 8);
+        put(0, 5);
+    }
+    put(0, 7);
+    let mut packed = vec![0x78, 0x01];
+    packed.extend(bits.chunks(8).map(|bits| {
+        bits.iter()
+            .enumerate()
+            .fold(0u8, |byte, (at, &bit)| byte | u8::from(bit) << at)
+    }));
+    let sum = u32::try_from(1 + 32 * len % 65_521).unwrap();
+    let sums = (0..len).fold(0, |sums, at| (sums + 1 + 32 * (at + 1)) % 65_521);
+    packed.extend((u32::try_from(sums).unwrap() << 16 | sum).to_be_bytes());
+    let packed: String = packed.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "<< /Filter [/ASCIIHexDecode /FlateDecode] /Length {} >>\nstream\n{packed}>\nendstream",
+        packed.len() + 1
+    )
+}
+
+/// Fields that each have a script stream of their own, `len` bytes long once decoded.
+fn form_with_streams(count: u32, len: usize) -> Vec<u8> {
+    let fields: Vec<String> = (0..count)
+        .map(|index| {
+            let stream = FIRST + count + index;
+            text(
+                &format!("f{index}"),
+                &format!("/AA << /V << /S /JavaScript /JS {stream} 0 R >> >>"),
+            )
+        })
+        .collect();
+    let mut objects = form_objects(&fields, &[], "", "");
+    objects.extend((0..count).map(|_| packed_script(len)));
+    build_pdf(&objects)
+}
+
+/// The limit counts what the scripts are once decoded, one alone or many together.
+#[test]
+fn packed_script_streams_count_as_what_they_decode_to() {
+    let limit = MAX_FORM_SCRIPT_BYTES as usize;
+    // The longest script under the limit that can be packed like this.
+    let longest = (limit - 1) / 258 * 258 + 1;
+    let quarter = (limit / 4 - 1) / 258 * 258 + 1;
+    // What the scan is about: they do decode to that.
+    let doc = mupdf::pdf::PdfDocument::from_bytes(&form_with_streams(1, longest)).unwrap();
+    let stream = doc.new_indirect(6, 0).unwrap();
+    assert_eq!(stream.read_stream().unwrap(), vec![b' '; longest]);
+    let too_large = |bytes: &[u8]| {
+        assert!(bytes.len() < limit / 4, "small in the file");
+        let doc = open(bytes);
+        let found = doc.form_scripts().unwrap();
+        assert_eq!(found.fields.is_empty(), found.too_large);
+        assert_eq!(
+            matches!(doc.prepare_form_scripts(), Err(EngineError::TooComplex)),
+            found.too_large
+        );
+        found.too_large
+    };
+    // One stream under the limit, just over it, and far over it.
+    assert!(!too_large(&form_with_streams(1, longest)));
+    assert!(too_large(&form_with_streams(1, longest + 258)));
+    assert!(too_large(&form_with_streams(
+        1,
+        16 * 258 * (limit / 258) + 1
+    )));
+    // Each well under it, together under it and over it.
+    assert!(!too_large(&form_with_streams(4, quarter)));
+    assert!(too_large(&form_with_streams(5, quarter)));
+}
+
+/// Scripts for typing and showing, none that is calculated: the page asks only for that field
+/// (ADR 0045), not for every field of the form.
+#[test]
+fn a_form_with_only_keystroke_and_format_scripts_does_not_calculate() {
+    let doc = open_corpus("malicious/field-aa.pdf");
+    let id = doc.page_fields(0).unwrap()[0].id;
+    assert_eq!(
+        doc.form_scripts().unwrap(),
+        FoundFormScripts {
+            fields: vec![id],
+            calculates: false,
+            too_large: false,
+        }
+    );
 }
 
 #[test]

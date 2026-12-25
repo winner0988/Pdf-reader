@@ -53,12 +53,10 @@ const MAX_PAGE_ANNOTATIONS: usize = 1_000_000;
 /// of them.
 pub const MAX_SCRIPT_COPY_BYTES: u64 = 128 * 1024 * 1024;
 
-const KEYSTROKE: usize = 0;
-const FORMAT: usize = 1;
-const VALIDATE: usize = 2;
-const CALCULATE: usize = 3;
-/// The events of a field that may run, in the order of the constants above.
+/// The events of a field that may run: keystroke, format, validate and calculate.
 const EVENTS: [&str; 4] = ["K", "F", "V", "C"];
+/// Where calculate is in [`EVENTS`].
+const CALCULATE: usize = 3;
 
 /// Which of [`EVENTS`] a field has a script for.
 type Scripts = [bool; 4];
@@ -91,14 +89,7 @@ impl ScriptBytes {
             return Ok(true);
         }
         let len = if script.is_stream()? {
-            // MuPDF refuses a stream that grows out of proportion; one that is over the limit
-            // before it is even decompressed need not be.
-            let raw = script.read_raw_stream()?.len();
-            if raw > limit {
-                raw
-            } else {
-                script.read_stream()?.len()
-            }
+            decoded_len(script, limit - self.total)?
         } else if script.is_string()? {
             script.as_bytes()?.len()
         } else {
@@ -107,6 +98,19 @@ impl ScriptBytes {
         self.total = self.total.saturating_add(len);
         Ok(self.total <= limit)
     }
+}
+
+/// How long `stream` is once decoded; any number over `most` if it is longer than that.
+///
+/// The binding only decodes a stream whole: MuPDF gives up on one that grows out of proportion,
+/// and what is over `most` before it is decoded is not. This is the one place to change when the
+/// binding can stop at `most` bytes, which has to be before this is merged (#238).
+fn decoded_len(stream: &PdfObject, most: usize) -> Result<usize, EngineError> {
+    let raw = stream.read_raw_stream()?.len();
+    if raw > most {
+        return Ok(raw);
+    }
+    Ok(stream.read_stream()?.len())
 }
 
 /// Looks through the form of `doc`, from `/AcroForm /Fields` down, and up from each field as
@@ -824,8 +828,8 @@ impl FormScriptSession {
     }
 
     /// Runs each calculate script once, in the form's calculation order.
-    fn calculate(&self) -> Result<(), EngineError> {
-        for &number in &self.order {
+    fn calculate(&mut self) -> Result<(), EngineError> {
+        for number in self.order.clone() {
             let field = self.node(number)?;
             self.copy.field_event_calculate(&field)?;
         }

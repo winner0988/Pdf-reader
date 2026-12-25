@@ -54,7 +54,7 @@ flowchart LR
 | `get_outline` | `{ doc: DocumentId }` | `OutlineResult` | 否 | MVP-09 |
 | `get_page_links` | `{ doc: DocumentId, pageIndex: number }` | `PageLink[]` | 否 | MVP-12 |
 | `get_page_fields` | `{ doc: DocumentId, pageIndex: number }` | `FormField[]`：`id`、`group`、`kind`（`text`／`checkbox`／`radio`／`combo`／`list`）、`rect`、`label`、`value`、`shown`（表單腳本要它顯示的文字，沒有時是 `null`）、`onValue`、`options`、旗標（`readOnly`、`required`、`multiline`、`password`、`editable`、`multiSelect`）、`maxLen`、`hasScript`；不含隱藏的欄位、按鈕與簽章欄位，最多 `LIMITS.maxFieldsPerPage`（見 [forms.md](forms.md)） | 否 | B2-09 |
-| `get_form_scripts` | `{ doc: DocumentId }` | `FormScripts`：`state`（`none`／`off`／`tooLarge`／`notAllowed`／`on`）、`fields`（有腳本的欄位）、`calculates`。不執行任何東西（見 [forms.md](forms.md#表單腳本b3-07238)） | 否 | B3-07 |
+| `get_form_scripts` | `{ doc: DocumentId }` | `FormScripts`：`state`（`none`／`off`／`tooLarge`／`notAllowed`／`on`／`stopped`）、`fields`（有腳本的欄位）、`calculates`。不執行任何東西（見 [forms.md](forms.md#表單腳本b3-07238)） | 否 | B3-07 |
 | `enable_form_scripts` | `{ args: EnableFormScriptsArgs }`：`doc` | `[FormScriptOutcome, OpenEvent \| null]`：文件有改變時才有 `OpenEvent`。只在使用者同意後呼叫 | 否 | B3-07 |
 | `run_field_event` | `{ args: FieldEventArgs }`：`doc`、`page`、`field`、`event`（`keystroke { value, change, selStart, selEnd }`、`commit { value }`；選取範圍以 UTF-16 單位計） | 同上。`FormScriptOutcome`：`done { accepted, keystroke, changedFields, blockedActions }`、`stopped { reason }`、`tooManyChanges { blockedActions }`、`notEnabled` | 否 | B3-07 |
 | `get_redaction_summary` | `{ doc: DocumentId }` | `RedactionSummary`（`marks`、`pages`、`annotations`、`fields`）：套用遮蔽標記時，除了範圍內的內容，還會一併刪除幾個註解與表單欄位；由文件的 worker 依目前的文件計算，見 [redaction.md](redaction.md) | 否 | B2-19 |

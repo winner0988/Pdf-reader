@@ -23,7 +23,8 @@ use crate::validate::{Validate, ValidationError, check_count, check_field_id, ch
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum FormScriptsState {
-    /// No field has a script the app would run: there is nothing to ask the user.
+    /// No field has a script the app would run, even if the document has scripts of its own:
+    /// there is nothing to ask the user, and enabling is refused.
     None,
     /// There are scripts, and none has run. They can be enabled once the user agrees.
     Off,
@@ -34,8 +35,12 @@ pub enum FormScriptsState {
     /// The document's author does not allow filling in the form: enabling is refused.
     NotAllowed,
     /// The user agreed, and they run on what the user does in a field. They are off again when the
-    /// tab is closed, or its worker had to be stopped.
+    /// tab is closed, or its worker died.
     On,
+    /// They took too long or broke the worker (`FormScriptOutcome.stopped`): enabling them is
+    /// refused in this tab until it is closed, also after its document was opened again. Do not
+    /// ask, say that they were stopped.
+    Stopped,
 }
 
 /// What `get_form_scripts` says of a document. Only the keystroke, format, validate and calculate
@@ -102,7 +107,7 @@ pub struct KeystrokeResult {
 
 /// The value a field got: what the user typed, or what a script gave it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChangedField {
     pub page: u32,
     pub field: FieldId,
@@ -159,7 +164,8 @@ pub enum FormScriptOutcome {
         blocked_actions: Vec<BlockedScriptAction>,
     },
     /// The scripts took too long or broke the worker. The document is opened again with the edits
-    /// it had, without what this event was to change, and its scripts are off.
+    /// it had, without what this event was to change, and its scripts cannot be enabled again in
+    /// this tab ([`FormScriptsState::Stopped`]).
     Stopped { reason: FormScriptsStop },
     /// The scripts changed more than `LIMITS.maxChangedFields` fields, or more text than fits:
     /// nothing was changed. The scripts stay on.
@@ -167,7 +173,9 @@ pub enum FormScriptOutcome {
     TooManyChanges {
         blocked_actions: Vec<BlockedScriptAction>,
     },
-    /// The scripts are not on (never enabled, or the worker was started again since): nothing ran.
+    /// Nothing ran. For an event: the scripts are not on (never enabled, or the worker was started
+    /// again since). For `enable_form_scripts`: they may not be enabled, as the state is `none` or
+    /// `stopped`.
     NotEnabled,
 }
 

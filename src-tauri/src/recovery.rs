@@ -848,7 +848,7 @@ mod tests {
             journal(
                 &format!(
                     r#"[{{"kind":"setFieldValues","changes":[{}]}}]"#,
-                    (0..=MAX_CHANGED_FIELDS)
+                    (0..=ipc_contract::limits::MAX_CHANGED_FIELDS)
                         .map(|index| format!(
                             r#"{{"page":0,"field":{},"value":"a","shown":null}}"#,
                             index + 1

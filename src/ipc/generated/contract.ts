@@ -2420,7 +2420,7 @@ export type FormDataExportOutcome = { "kind": "empty" } | { "kind": "cancelled" 
 /**
  * Whether the scripts of a document's form can be run (ADR 0021).
  */
-export type FormScriptsState = "none" | "off" | "tooLarge" | "notAllowed" | "on";
+export type FormScriptsState = "none" | "off" | "tooLarge" | "notAllowed" | "on" | "stopped";
 
 /**
  * What `get_form_scripts` says of a document. Only the keystroke, format, validate and calculate

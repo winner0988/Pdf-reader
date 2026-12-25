@@ -46,8 +46,8 @@
 
 | 命令 | 做什麼 |
 |---|---|
-| `get_form_scripts` | 只看、不執行。`state`：`none`（沒有可以執行的腳本）、`off`（可以啟用）、`tooLarge`（超過上限，不能啟用）、`notAllowed`（作者禁止填寫表單）、`on`。`fields`：有腳本的欄位；`calculates`：表單有計算順序 |
-| `enable_form_scripts` | 使用者同意之後呼叫。只對這一份文件、到關閉為止 |
+| `get_form_scripts` | 只看、不執行。`state`：`none`（沒有欄位腳本；只有文件層級的腳本也是 `none`，不能啟用）、`off`（可以啟用）、`tooLarge`（超過上限，不能啟用）、`notAllowed`（作者禁止填寫表單）、`on`、`stopped`（在這個分頁停止過，不能再啟用）。`fields`：有腳本的欄位；`calculates`：表單有計算順序 |
+| `enable_form_scripts` | 使用者同意之後呼叫。只對這一份文件、到關閉為止。狀態是 `none` 或 `stopped` 時主行程拒絕，回傳 `notEnabled`，不只靠畫面不提供 |
 | `run_field_event` | 使用者在欄位裡做的一件事：`keystroke`（打了一段字，還沒送出）或 `commit`（送出一個值） |
 
 `calculates` 與 `fields` 分開，因為使用者輸入的欄位常常自己沒有腳本，只有總計有（語料 `form-calculation-total-only.pdf`）。`calculates` 為真時送出值也要走 `run_field_event`，總計才會更新。
@@ -75,13 +75,17 @@
 
 | 情況 | 結果 |
 |---|---|
-| 腳本（欄位的四種加上文件層級的）解開後合計超過 1 MB，或欄位太多、太深走不完 | `state` 是 `tooLarge`；啟用回傳 `limitExceeded` |
-| 一個請求超過 2 秒（`LIMITS.formScriptTimeoutMillis`） | `stopped`、`reason: timeout`。主行程結束 worker，重新開啟文件並套用已有的編輯，腳本關閉；這次事件什麼都不改。以密碼開啟、而且沒有記住密碼的文件，分頁會再問一次密碼 |
+| 腳本（欄位的四種加上文件層級的）解開後合計超過 1 MB，或欄位太多、太深走不完 | `state` 是 `tooLarge`；啟用回傳 `limitExceeded`。一超過就不再看下一段；但單一串流目前仍是整段解開才知道長度（解開前就超過的不解），因為 MuPDF 的 Rust 綁定沒有「最多讀這麼多」的介面。ADR 0045 要求邊解邊算，**合併 #238 前要補上**（`decoded_len`） |
+| 一個請求超過 2 秒（`LIMITS.formScriptTimeoutMillis`） | `stopped`、`reason: timeout`。主行程結束 worker，重新開啟文件並套用已有的編輯，狀態變成 `stopped`；這次事件什麼都不改。以密碼開啟的文件：app 記住了密碼（ADR 0017）就自己重新開啟；沒有記住就由分頁再問一次密碼，因為主行程不保留輸入過的密碼 |
 | worker 當掉 | `stopped`、`reason: workerFailed`，其餘同上 |
 | 改變的欄位超過 1,000 個或文字超過 1 MiB | `tooManyChanges`，什麼都不改 |
 | 還沒啟用，或因上面的原因關閉了 | `notEnabled`，什麼都不執行 |
 | 腳本丟出例外，或超過 MuPDF 的步數上限（1,000 萬） | MuPDF 結束那一段腳本，不告訴呼叫端，事件照常往下走（和「沒有拒絕」一樣）。結果仍然是一個可以整個復原的編輯 |
 | 腳本要求對話框、列印、開網址、寄信、送出表單、選單命令 | 不做；`blockedActions` 列出種類（每種一次），不含腳本給的文字或網址 |
+
+**已停止**記在主行程的分頁狀態（`Tab::scripts_stopped`），不在 worker 或文件裡：worker 重啟、文件重新開啟、再輸入密碼之後都還在，直到分頁關閉。跑不完的腳本因此不會被反覆啟用。
+
+已知限制：腳本逾時到文件重新開啟之間，如果 app 當掉，可能遺失當筆輸入（ADR 0045）。
 
 ### 復原、重做與崩潰復原
 

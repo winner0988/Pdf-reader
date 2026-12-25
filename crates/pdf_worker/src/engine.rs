@@ -3299,7 +3299,7 @@ mod tests {
              /AA << /C << /S /JavaScript /JS (event.value = 'ran';) >> \
              /F << /S /JavaScript /JS (event.value = 'ran';) >> >> >>",
         ]);
-        let mut doc = open(&pdf);
+        let mut doc = PdfDocument::from_bytes(&pdf).unwrap();
         let off = |doc: &PdfDocument| assert!(!doc.doc.is_js_supported().unwrap());
         off(&doc);
         doc.render(0, 1.0, 0).unwrap();

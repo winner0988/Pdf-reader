@@ -9,14 +9,14 @@
 //! should the app end first (B2-13, src/recovery.rs).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 use ipc_contract::attachments::{attachment_extension, clean_attachment_name};
 use ipc_contract::form_data::FormDataFormat;
 use ipc_contract::form_scripts::{
     EnableFormScriptsArgs, FieldEvent, FieldEventArgs, FormScriptOutcome, FormScriptResult,
-    FormScripts, FormScriptsState, FormScriptsStop,
+    FormScripts, FormScriptsState, FormScriptsStop, FoundFormScripts,
 };
 use ipc_contract::limits::{
     MAX_CREATE_SOURCES, MAX_DISPLAY_NAME_BYTES, MAX_FORM_IMPORT_BYTES, MAX_PAGE_COUNT,
@@ -119,6 +119,9 @@ struct Tab {
     /// What is known of the file's password: its key, and whether the app remembers one (B2-25).
     /// Only ever locked on its own.
     password: Mutex<PasswordFacts>,
+    /// The form scripts of this tab took too long or broke the worker (#238, ADR 0045): they are
+    /// not enabled again, whatever becomes of the worker and `document` until the tab is closed.
+    scripts_stopped: Arc<AtomicBool>,
 }
 
 /// What the main process knows of the password of an encrypted file (B2-25, ADR 0017).
@@ -211,6 +214,8 @@ struct OpenDocument {
     identifier: Option<[u8; 16]>,
     /// Whether the user had the form's scripts enabled (#238, ADR 0021).
     scripts: ScriptRun,
+    /// The tab's (`Tab::scripts_stopped`).
+    scripts_stopped: Arc<AtomicBool>,
 }
 
 /// Whether a document's form scripts run (#238, ADR 0021). Off for every document that opens, and
@@ -349,6 +354,7 @@ impl Documents {
                     document: Mutex::new(None),
                     released: Mutex::new(None),
                     password: Mutex::new(PasswordFacts::default()),
+                    scripts_stopped: Arc::default(),
                 }));
                 opening.push((id, event));
             }
@@ -490,6 +496,7 @@ impl Documents {
                 signed: facts_of_file.signed,
                 identifier: facts_of_file.identifier,
                 scripts: ScriptRun::Off,
+                scripts_stopped: tab.scripts_stopped.clone(),
             };
             self.recover_on_open(&tab, &mut document);
             Ok(document)
@@ -2485,16 +2492,12 @@ impl Documents {
     /// What form scripts `doc` has and whether they are on (#238, ADR 0021). Runs nothing.
     pub fn form_scripts(&self, doc: DocumentId) -> Result<FormScripts, IpcError> {
         self.with_document(doc, |document| {
-            let response = request(document, |request, doc| WorkerRequest::GetFormScripts {
-                request,
-                doc,
-            })?;
-            let WorkerResponse::FormScripts { found, .. } = response else {
-                return Err(unexpected_on(document, "GetFormScripts"));
-            };
-            let state = if found.too_large {
+            let found = find_scripts(document)?;
+            let state = if document.scripts_stopped.load(Ordering::Relaxed) {
+                FormScriptsState::Stopped
+            } else if found.too_large {
                 FormScriptsState::TooLarge
-            } else if found.fields.is_empty() && !found.calculates {
+            } else if !has_field_scripts(&found) {
                 FormScriptsState::None
             } else if !document.info.permissions.fill_forms {
                 FormScriptsState::NotAllowed
@@ -2516,6 +2519,9 @@ impl Documents {
     /// gives the fields is one edit like that of an event. All of it has the time limit of one
     /// event. If it cannot be done, scripts stay off. Called again, it does all of it again: the
     /// page may have gone without scripts for a while.
+    ///
+    /// Refused here, whatever the page asks: a form none of whose fields has a script to run
+    /// (scripts of the document alone are not enabled), and scripts that were stopped in this tab.
     pub fn enable_form_scripts(
         &self,
         args: EnableFormScriptsArgs,
@@ -2527,6 +2533,13 @@ impl Documents {
                     return Err(not_allowed());
                 }
                 document.scripts = ScriptRun::Off;
+                if document.scripts_stopped.load(Ordering::Relaxed) {
+                    return Ok(Err(FormScriptOutcome::NotEnabled));
+                }
+                let found = find_scripts(document)?;
+                if !found.too_large && !has_field_scripts(&found) {
+                    return Ok(Err(FormScriptOutcome::NotEnabled));
+                }
                 start_scripts(document)
             },
             true,
@@ -4291,7 +4304,7 @@ fn request_long(
 
 /// As [`request`], for what runs form scripts (#238, ADR 0021): `Err` inside `Ok` when they took
 /// too long or broke the worker. Their document is opened again, without them, at the next
-/// request.
+/// request, and its tab does not enable them again.
 fn request_scripts(
     document: &mut OpenDocument,
     make: impl FnOnce(ipc_contract::types::RequestId, DocumentId) -> WorkerRequest,
@@ -4312,7 +4325,25 @@ fn request_scripts(
     };
     document.lost = true;
     document.scripts = ScriptRun::Off;
+    document.scripts_stopped.store(true, Ordering::Relaxed);
     Ok(Err(FormScriptOutcome::Stopped { reason }))
+}
+
+/// The scripts of the form of `document`, which the worker looks for and does not run.
+fn find_scripts(document: &mut OpenDocument) -> Result<FoundFormScripts, IpcError> {
+    let response = request(document, |request, doc| WorkerRequest::GetFormScripts {
+        request,
+        doc,
+    })?;
+    let WorkerResponse::FormScripts { found, .. } = response else {
+        return Err(unexpected_on(document, "GetFormScripts"));
+    };
+    Ok(found)
+}
+
+/// Whether some field has a script the app would run.
+fn has_field_scripts(found: &FoundFormScripts) -> bool {
+    !found.fields.is_empty() || found.calculates
 }
 
 /// Has the worker make the copy that the form scripts of `document` run in, and enables them
@@ -12464,6 +12495,25 @@ mod with_worker {
         std::fs::remove_file(path).ok();
     }
 
+    /// Scripts that were stopped cannot be enabled again in `doc`'s tab, and asking changes
+    /// nothing.
+    fn assert_stopped(documents: &Documents, doc: DocumentId) {
+        let before = listing(documents, doc);
+        assert_eq!(script_state(documents, doc), FormScriptsState::Stopped);
+        let worker = documents.worker_id(doc);
+        let (outcome, event) = documents
+            .enable_form_scripts(EnableFormScriptsArgs { doc })
+            .unwrap();
+        assert_eq!(outcome, FormScriptOutcome::NotEnabled);
+        assert!(event.is_none());
+        assert_eq!(
+            commit(documents, doc, 5, "b").0,
+            FormScriptOutcome::NotEnabled
+        );
+        assert_eq!(documents.worker_id(doc), worker, "nothing ran");
+        assert_eq!(listing(documents, doc), before);
+    }
+
     #[test]
     fn a_form_script_that_does_not_end_leaves_the_document_as_it_was_with_scripts_off() {
         let (documents, info, path) = open_bytes("b307-endless", &counting_form());
@@ -12480,15 +12530,20 @@ mod with_worker {
             }
         );
         assert!(event.is_none());
-        // The same document, its edits made again, and scripts off.
+        // The same document in a new worker, its edits made again, and scripts stopped.
         assert_eq!(listing(&documents, doc), before);
-        assert_eq!(script_state(&documents, doc), FormScriptsState::Off);
-        assert_eq!(
-            commit(&documents, doc, 5, "b").0,
-            FormScriptOutcome::NotEnabled
-        );
-        enable_scripts(&documents, &mut doc);
-        assert_eq!(field(&documents, doc, "runs").value, "3");
+        assert_stopped(&documents, doc);
+        // Still, when that worker dies too, and after edits and undo.
+        kill_worker(&documents, doc);
+        assert_stopped(&documents, doc);
+        fill(&documents, &mut doc, "typed", "plain");
+        stepped(&documents, &mut doc, true);
+        assert_eq!(listing(&documents, doc), before);
+        assert_stopped(&documents, doc);
+        // Only this tab: the file opened anew asks again.
+        let other = Documents::new(worker());
+        let again = open_in(&other, &path);
+        assert_eq!(script_state(&other, again.doc), FormScriptsState::Off);
         std::fs::remove_file(path).ok();
     }
 
@@ -12510,8 +12565,65 @@ mod with_worker {
         );
         assert!(event.is_none());
         assert_eq!(listing(&documents, doc), before);
-        assert_eq!(script_state(&documents, doc), FormScriptsState::Off);
+        assert_stopped(&documents, doc);
         std::fs::remove_file(path).ok();
+    }
+
+    /// Scripts of the document alone are not enabled, whatever the page asks (ADR 0045).
+    #[test]
+    fn scripts_of_the_document_alone_are_never_enabled() {
+        let source = corpus_path("malicious/js-document-level.pdf");
+        let (documents, info, path) =
+            open_bytes("b307-document-only", &std::fs::read(source).unwrap());
+        let found = documents.form_scripts(info.doc).unwrap();
+        assert_eq!(found.state, FormScriptsState::None);
+        assert!(found.fields.is_empty() && !found.calculates);
+        let (outcome, event) = documents
+            .enable_form_scripts(EnableFormScriptsArgs { doc: info.doc })
+            .unwrap();
+        assert_eq!(outcome, FormScriptOutcome::NotEnabled);
+        assert!(event.is_none());
+        assert_eq!(script_state(&documents, info.doc), FormScriptsState::None);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// The app remembers the password: the file opens again by itself, and its scripts are still
+    /// stopped.
+    #[test]
+    fn a_form_script_that_does_not_end_in_a_document_with_a_remembered_password() {
+        let store = Store::new("form-scripts");
+        let documents = remembering(&store);
+        let plain = write_pdf("b307-remembered-plain", &counting_form());
+        let opened = open_in(&documents, &plain);
+        let path = encrypted_beside(&documents, opened.doc, &plain, Restrictions::default());
+        let (tab, _) = load_tab(&documents, &path);
+        let (_, event) = type_password(&documents, tab, "user", true);
+        let mut doc = opened_info(event).doc;
+        let reported = Arc::new(Mutex::new(Vec::new()));
+        let sink = reported.clone();
+        documents.set_reporter(move |event| sink.lock().unwrap().push(event));
+        enable_scripts(&documents, &mut doc);
+        let (outcome, _) = commit(&documents, doc, 8, "x");
+        assert_eq!(
+            outcome,
+            FormScriptOutcome::Stopped {
+                reason: FormScriptsStop::Timeout
+            }
+        );
+        // Nobody was asked for a password.
+        let again = match reported.lock().unwrap().as_slice() {
+            [
+                OpenEvent::Opened {
+                    tab: reopened,
+                    info,
+                },
+            ] if *reopened == tab => info.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert!(again.password_recalled);
+        assert_stopped(&documents, again.doc);
+        std::fs::remove_file(path).ok();
+        std::fs::remove_file(plain).ok();
     }
 
     /// Its password was not kept: the page is told that the scripts were stopped, and the tab asks
@@ -12548,10 +12660,7 @@ mod with_worker {
             .unwrap();
         let reopened = opened_info(reopened.into_inner().unwrap());
         assert_eq!(listing(&documents, reopened.doc), before);
-        assert_eq!(
-            script_state(&documents, reopened.doc),
-            FormScriptsState::Off
-        );
+        assert_stopped(&documents, reopened.doc);
         std::fs::remove_file(path).ok();
         std::fs::remove_file(plain).ok();
     }

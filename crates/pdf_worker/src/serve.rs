@@ -580,25 +580,25 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     WorkerErrorCode::UnknownDocument,
                     "unknown document",
                 ),
-                Some(document) => match {
+                Some(document) => {
                     if !only_field_values(&edit) {
                         scripts.remove(&doc);
                     }
-                    apply(document, &edit)
-                } {
-                    Ok(()) => match page_sizes(document) {
-                        Ok(pages) => {
-                            let page_labels = document.page_labels().unwrap_or(None);
-                            WorkerResponse::Edited {
-                                request,
-                                pages,
-                                page_labels,
+                    match apply(document, &edit) {
+                        Ok(()) => match page_sizes(document) {
+                            Ok(pages) => {
+                                let page_labels = document.page_labels().unwrap_or(None);
+                                WorkerResponse::Edited {
+                                    request,
+                                    pages,
+                                    page_labels,
+                                }
                             }
-                        }
-                        Err(err) => err.into_response(request, WorkerErrorCode::Internal),
-                    },
-                    Err(engine) => engine_error(request, &engine, WorkerErrorCode::Internal),
-                },
+                            Err(err) => err.into_response(request, WorkerErrorCode::Internal),
+                        },
+                        Err(engine) => engine_error(request, &engine, WorkerErrorCode::Internal),
+                    }
+                }
             }),
             WorkerRequest::Revert {
                 request,
