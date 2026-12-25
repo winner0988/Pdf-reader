@@ -485,11 +485,10 @@ impl Run {
 /// distance.
 pub(super) fn follows(prev: &TextSeg, line: &TextSeg) -> bool {
     let down = line.baseline_y - prev.baseline_y;
-    let bold = |seg: &TextSeg| seg.spans.iter().all(|span| span.style.bold);
     down > 0.0
         && down <= line.size_pt * 1.65
         && (line.size_pt - prev.size_pt).abs() <= 0.9
-        && bold(prev) == bold(line)
+        && prev.is_bold() == line.is_bold()
 }
 
 /// What each of `lines`, in reading order and in a column from `col_x0` to `col_x1`, is to a list.

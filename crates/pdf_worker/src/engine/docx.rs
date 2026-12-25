@@ -355,9 +355,14 @@ fn picture_paragraph(
     ))
 }
 
+/// The longest side a picture may have (`ST_PositiveCoordinate`).
+const MAX_SIDE_EMU: f64 = 27_273_042_316_900.0;
+
 /// English Metric Units: what Word measures a picture in; 12,700 to the point.
 fn emu(points: f32) -> i64 {
-    (f64::from(points) * 12_700.0).round().max(1.0) as i64
+    (f64::from(points) * 12_700.0)
+        .round()
+        .clamp(1.0, MAX_SIDE_EMU) as i64
 }
 
 /// Twentieths of a point: what Word measures a page in.
@@ -3355,11 +3360,108 @@ uphold privacy guarantees."
             assert_eq!(numbering.matches("<w:lvl ").count(), 18);
         }
 
+        /// A line of 11 points from the left to the right margin of the page.
+        const WIDE: &str =
+            "This line goes all the way to the right margin of the page, or nearly so, and the";
+
+        /// Lines of 11 points from `(x, y)` down, as close as those of one paragraph.
+        fn block(x: u32, y: u32, lines: &[&str]) -> String {
+            lines
+                .iter()
+                .zip(0..)
+                .map(|(line, at)| text(1, 11, x, y - 14 * at, line))
+                .collect()
+        }
+
+        #[test]
+        fn paragraphs_without_space_between_them_end_where_a_line_is_short() {
+            let wrapped = format!("{WIDE} next one does not.");
+            let wrapped = wrapped.as_str();
+            for (lines, expected) in [
+                (
+                    &[WIDE, "next one does not.", WIDE, "next one does not."][..],
+                    &[wrapped, wrapped][..],
+                ),
+                (
+                    &["Table 1: prices", WIDE, "next one does not."],
+                    &["Table 1: prices", wrapped],
+                ),
+                (
+                    &["Dear Sir,", WIDE, "next one does not.", "Yours,", "John"],
+                    &["Dear Sir,", wrapped, "Yours,", "John"],
+                ),
+                (
+                    &[
+                        "Present: A. Smith",
+                        "Chair: A. Smith",
+                        WIDE,
+                        "next one does not.",
+                    ],
+                    &["Present: A. Smith", "Chair: A. Smith", wrapped],
+                ),
+            ] {
+                assert_eq!(texts(&export(&page(&block(72, 700, lines)))), expected);
+            }
+            // A header wider than the text does not make all lines of it short.
+            let narrow = [
+                "The lines of this text are not as",
+                "wide as the page is. Every one of",
+                "It and They begins where the word",
+                "Before did not leave it any room.",
+            ];
+            let content = text(1, 11, 72, 740, WIDE) + &block(72, 700, &narrow);
+            assert_eq!(
+                texts(&export(&page(&content))),
+                [WIDE.to_owned(), narrow.join(" ")]
+            );
+        }
+
+        #[test]
+        fn the_lines_in_a_cell_of_a_table_stay_one_paragraph() {
+            let mut table = String::from("0.5 w 0 0 0 RG\n");
+            for y in [700, 640, 600] {
+                let _ = writeln!(table, "72 {y} m 472 {y} l S");
+            }
+            for x in [72, 272, 472] {
+                let _ = writeln!(table, "{x} 700 m {x} 600 l S");
+            }
+            table.push_str(&block(
+                80,
+                684,
+                &["A cell with long lines in it", "Short", "End"],
+            ));
+            table.push_str(&text(1, 11, 280, 684, "Another cell"));
+            table.push_str(&text(1, 11, 80, 620, "Below"));
+            table.push_str(&text(1, 11, 280, 620, "The last"));
+            let docx = export(&page(&table));
+            assert!(part(&docx, "word/document.xml").contains("<w:tbl>"));
+            assert_eq!(texts(&docx)[0], "A cell with long lines in it Short End");
+        }
+
+        #[test]
+        fn a_bold_heading_right_under_a_paragraph_is_one_of_its_own() {
+            let body = [WIDE, "next one does not."];
+            let wrapped = body.join(" ");
+            // Under a short last line, and under one that is full.
+            for last in ["next one does not.", WIDE] {
+                let content = block(72, 700, &[WIDE, last])
+                    + &text(2, 11, 72, 672, "Methods")
+                    + &block(72, 658, &body);
+                assert_eq!(
+                    texts(&export(&page(&content))),
+                    [
+                        format!("{WIDE} {last}"),
+                        "Methods".to_owned(),
+                        wrapped.clone()
+                    ]
+                );
+            }
+        }
+
         #[test]
         fn a_paragraph_and_an_item_keep_their_narrow_last_line() {
             // Wider than seventy hundredths of the text, and then not.
-            let wide =
-                "This line goes all the way to the right margin of the page, or nearly so, and the";
+            let wide = WIDE;
             let content = [
                 text(1, 11, 72, 700, wide),
                 text(1, 11, 72, 686, "next one does not."),
@@ -3763,6 +3865,74 @@ two-column layout band / borderless table row instead of sequential inline block
         }
 
         #[test]
+        fn a_paragraph_that_ends_beside_the_picture_is_not_joined_with_the_one_below_it() {
+            let beside = [
+                "The first lines of this paragraph are beside the picture",
+                "and it is so long that it does not end where the picture",
+                "does. But it all ends in the last line beside it.",
+            ];
+            let content = picture(72, 678, 140, 42)
+                + &block(224, 708, &beside)
+                + &block(72, 666, &[WIDE, "next one does not."]);
+            let docx = export(&page(&content));
+            assert_eq!(anchors(&docx).len(), 1);
+            assert_eq!(
+                texts(&docx),
+                [beside.join(" "), format!("{WIDE} next one does not.")]
+            );
+            // Word starts the other one below the picture.
+            let document = part(&docx, "word/document.xml");
+            let clear = document
+                .find("w:clear=\"all\"")
+                .expect("a break below the picture");
+            assert!(
+                clear < document.find("This line goes").unwrap(),
+                "{document}"
+            );
+        }
+
+        #[test]
+        fn a_paragraph_around_a_picture_with_a_wide_gap_is_not_cut() {
+            // The picture is on the right, 60 points from the text.
+            let full = format!("{WIDE} words end here");
+            let beside = [
+                "The first lines of this paragraph are beside a picture,",
+                "I may say, and it is so long that it goes on below it: all",
+                "I know is that the lines are as wide as the room there is",
+            ];
+            let content = picture(400, 678, 140, 42)
+                + &block(72, 708, &beside)
+                + &block(72, 666, &[&full, "next one does not."]);
+            let docx = export(&page(&content));
+            assert_eq!(anchors(&docx).len(), 1);
+            assert_eq!(
+                texts(&docx),
+                [format!("{} {full} next one does not.", beside.join(" "))]
+            );
+        }
+
+        #[test]
+        fn a_picture_on_a_page_of_any_size_is_at_a_place_word_can_read() {
+            // Word reads the place as a 32-bit number, 12,700 to the point.
+            let content = picture(400_000, 500_000, 100_000, 100_000)
+                + &text(1, 5_000, 520_000, 550_000, "Beside the huge picture")
+                + &text(1, 5_000, 100, 900_000, "Text left");
+            let docx = export(&pdf_of(&[(1_000_000, 1_000_000, &content)]));
+            let anchors = anchors(&docx);
+            assert_eq!(anchors.len(), 1);
+            let places: Vec<&str> = anchors[0]
+                .split("<wp:posOffset>")
+                .skip(1)
+                .map(|place| place.split('<').next().unwrap())
+                .collect();
+            assert_eq!(places.len(), 2);
+            for place in places {
+                assert!(place.parse::<i32>().is_ok(), "{place}");
+            }
+            assert_eq!([emu(f32::MAX), emu(0.0)], [27_273_042_316_900, 1]);
+        }
+
+        #[test]
         fn a_picture_whose_text_is_not_sure_stays_in_a_paragraph_of_its_own() {
             let beside = |x: u32, y: u32| text(1, 11, x, y, "Some text on the page");
             for (what, content) in [
@@ -3969,6 +4139,87 @@ two-column layout band / borderless table row instead of sequential inline block
             assert_eq!(
                 sequence(&docx),
                 "甲Thetextofrow0乙Thetextofrow1丙Thetextofrow2丁Thetextofrow3"
+            );
+        }
+
+        #[test]
+        fn a_column_of_single_letters_in_a_table_is_no_vertical_line() {
+            // The rows are as close as the letters of vertical writing.
+            let table = |columns: &[u32], rows: &[&[&str]]| -> String {
+                let mut content = String::new();
+                for (row, y) in rows.iter().zip((0..).map(|at| 700 - 22 * at)) {
+                    for (cell, &x) in row.iter().zip(columns) {
+                        content.push_str(&if cell.is_ascii() {
+                            text(1, 18, x, y, cell)
+                        } else {
+                            chinese(2, x, y, cell)
+                        });
+                    }
+                }
+                content
+            };
+            for (columns, rows) in [
+                (
+                    &[72, 180, 290][..],
+                    &[
+                        &["姓名", "性別", "成績"][..],
+                        &["李明", "男", "95"],
+                        &["王芳", "女", "88"],
+                        &["張偉", "男", "76"],
+                        &["陳靜", "女", "91"],
+                    ][..],
+                ),
+                (
+                    &[72, 180, 290],
+                    &[
+                        &["王", "男", "30"],
+                        &["李", "女", "25"],
+                        &["張", "男", "41"],
+                        &["陳", "女", "52"],
+                    ],
+                ),
+                (
+                    &[72, 140, 230, 300],
+                    &[
+                        &["1", "甲", "6", "丁"],
+                        &["2", "乙", "7", "丙"],
+                        &["3", "丙", "8", "乙"],
+                        &["4", "丁", "9", "甲"],
+                    ],
+                ),
+                // Two of them beside each other, as close as vertical lines may be.
+                (
+                    &[72, 140, 210],
+                    &[
+                        &["男", "甲", "第一組"],
+                        &["女", "乙", "第二組"],
+                        &["男", "丙", "第三組"],
+                        &["女", "丁", "第四組"],
+                    ],
+                ),
+            ] {
+                let docx = export(&chinese_page(&table(columns, rows)));
+                assert!(
+                    part(&docx, "word/document.xml").contains("<w:tbl>"),
+                    "{rows:?}"
+                );
+                let mut cells = texts(&docx);
+                cells.retain(|cell| !cell.is_empty());
+                assert_eq!(cells, rows.concat());
+            }
+
+            // Nothing but such letters, each column far from the next one.
+            let grid = table(
+                &[72, 172, 272],
+                &[
+                    &["是", "甲", "一"],
+                    &["否", "乙", "二"],
+                    &["是", "丙", "三"],
+                ],
+            );
+            assert_eq!(
+                sequence(&export(&chinese_page(&grid))),
+                "是甲一否乙二是丙三"
             );
         }
 

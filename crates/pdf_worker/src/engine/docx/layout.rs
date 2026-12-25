@@ -10,6 +10,7 @@
 //! plain paragraph-and-picture path without failing, panicking, or dropping text.
 
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use mupdf::drawing::{DrawingItem, DrawingType};
 use mupdf::text_page::TextBlockType;
@@ -53,6 +54,16 @@ const WORD_LINE_HEIGHT: f32 = 1.24;
 /// How far below the top of a letter of vertical writing MuPDF's box for it begins, in sizes of the
 /// letter: at the origin for horizontal writing, which a PDF puts there unless it says otherwise.
 const VERTICAL_ORIGIN: f32 = 0.88;
+/// The room behind a line that shows its paragraph is over, beyond the first word of the next line,
+/// in sizes of the letters: a space, and what else may have kept the word off the line (a mark that
+/// must not begin or end one, a number that belongs to the word before it).
+const SPARE_ROOM: f32 = 2.0;
+/// The furthest that vertical lines stand from one another, in sizes of their letters. Letters
+/// further apart are in the columns of a table.
+const MAX_VERTICAL_PITCH: f32 = 4.0;
+/// The furthest a picture may stand from what it is anchored to, in EMU: `wp:posOffset` is an
+/// `xsd:int`.
+const MAX_DISTANCE_EMU: f64 = i32::MAX as f64;
 
 /// Returned internally when a page exceeds a layout complexity bound and should fall back to
 /// plain paragraphs.
@@ -106,6 +117,41 @@ impl TextSeg {
         self.x1 = self.x1.max(next.x1);
         self.y0 = self.y0.min(next.y0);
         self.y1 = self.y1.max(next.y1);
+    }
+
+    pub(super) fn is_bold(&self) -> bool {
+        self.spans.iter().all(|span| span.style.bold)
+    }
+
+    /// How wide the first word is: in Chinese, a letter.
+    fn first_word_width(&self) -> f32 {
+        let word = self
+            .plain
+            .chars()
+            .take_while(|&c| !c.is_whitespace() && !is_wide(c))
+            .count();
+        let letters = |of: &str| {
+            of.chars()
+                .map(|c| if is_wide(c) { 2 } else { 1 })
+                .sum::<u32>()
+        };
+        match (self.plain.chars().nth(word), self.first_gap) {
+            _ if word == 0 => self.size_pt,
+            (Some(c), Some((end, _))) if c.is_whitespace() => end - self.x0,
+            // Chinese follows without a space: by the number of letters.
+            _ => (self.x1 - self.x0) * word as f32 / letters(&self.plain).max(1) as f32,
+        }
+    }
+
+    /// Whether the first word of `next` would have fitted behind this line, where full lines end at
+    /// `edge`: it is on a line of its own because it begins another paragraph. Not if it begins with
+    /// a small letter, for a sentence goes on there: some programs even out the lines of a paragraph.
+    fn has_room_for(&self, next: &TextSeg, edge: f32) -> bool {
+        !self.vertical
+            && !next.vertical
+            && !self.plain.ends_with(['-', '\u{AD}', '\u{2010}'])
+            && !next.plain.starts_with(char::is_lowercase)
+            && self.x1 + next.first_word_width() + next.size_pt * SPARE_ROOM <= edge
     }
 
     /// Moves the ends of the line; the room for it is another one than on the page.
@@ -1525,81 +1571,31 @@ fn build_flow_paragraphs(
         return vec![ParaDoc::empty()];
     }
     let roles = line_roles(&lines, col_x0, col_x1);
-    let vertical_ends = vertical_ends(&lines);
 
     let col_mid = 0.5 * (col_x0 + col_x1);
     let col_w = (col_x1 - col_x0).max(40.0);
 
-    // Group visual lines into logical paragraphs, carefully recognizing first-line indentation so
-    // an indented first line stays joined with its following body lines.
-    let mut groups: Vec<(Option<ListItem>, Vec<TextSeg>)> = Vec::new();
-    for ((line, role), ends) in lines.into_iter().zip(roles).zip(vertical_ends) {
-        let item = match role {
-            LineRole::Plain => None,
-            LineRole::Item(item) => Some(item),
-            LineRole::Wrapped => {
-                if let Some((_, group)) = groups.last_mut() {
-                    group.push(line);
-                }
-                continue;
-            }
-        };
-        let starts_new_para = if item.is_some() || matches!(groups.last(), Some((Some(_), _))) {
-            true
-        } else if let Some((_, prev_group)) = groups.last() {
-            let prev_last = prev_group.last().expect("non-empty group");
-            let dy = line.baseline_y - prev_last.baseline_y;
-            let size_diff = (line.size_pt - prev_last.size_pt).abs() > 0.9;
-            let prev_bold = prev_last.spans.iter().all(|s| s.style.bold);
-            let cur_bold = line.spans.iter().all(|s| s.style.bold);
-            let style_break = prev_bold != cur_bold && prev_group.len() == 1;
-
-            // Body left edge of the current paragraph: if the paragraph already has >= 2 lines,
-            // line 2 sets the body edge; if only 1 line, allow a first-line indent when line 1
-            // started slightly to the right of line 2 and filled most of the column width.
-            let indent_break = if prev_group.len() == 1 {
-                let first = &prev_group[0];
-                let delta_left = first.x0 - line.x0;
-                let is_first_line_indent = !in_table
-                    && delta_left > 4.0
-                    && delta_left <= line.size_pt * 4.5
-                    && first.x1 >= col_x0 + col_w * 0.65;
-                if is_first_line_indent {
-                    false
-                } else {
-                    (line.x0 - first.x0).abs() > line.size_pt * 0.9
-                }
-            } else {
-                let body_x0 = prev_group[1].x0;
-                (line.x0 - body_x0).abs() > line.size_pt * 0.9
-            };
-
-            if line.vertical && prev_last.vertical {
-                !goes_on_vertically(prev_last, &line, ends) || size_diff || style_break
-            } else {
-                line.vertical
-                    || prev_last.vertical
-                    || dy > line.size_pt * 1.65
-                    || dy < -2.0
-                    || size_diff
-                    || style_break
-                    || indent_break
-            }
-        } else {
-            true
-        };
-        if starts_new_para {
-            groups.push((item, vec![line]));
-        } else if let Some((_, last_g)) = groups.last_mut() {
-            last_g.push(line);
+    // First the lines that stand together, then the paragraphs among them: only a block of lines
+    // shows where a full one ends.
+    let mut ended = vec![false; lines.len()];
+    let mut groups = group_lines(&lines, &roles, (col_x0, col_w), in_table, &ended);
+    if !in_table {
+        for block in groups {
+            mark_ended(&lines[block.clone()], &mut ended[block]);
         }
+        groups = group_lines(&lines, &roles, (col_x0, col_w), in_table, &ended);
     }
 
     let printable_right = page_w - 72.0;
     let mut paras = Vec::with_capacity(groups.len());
     let mut prev_bottom_y: Option<f32> = None;
 
-    for (list, g) in groups {
+    for group in groups {
+        let list = match &roles[group.start] {
+            LineRole::Item(item) => Some(item.clone()),
+            _ => None,
+        };
+        let g = &lines[group];
         let first = &g[0];
         let last_seg = g.last().expect("non-empty");
         let min_x0 = g.iter().map(|s| s.x0).fold(f32::INFINITY, f32::min);
@@ -1736,11 +1732,120 @@ fn build_flow_paragraphs(
     paras
 }
 
+/// The lines of each paragraph: an item of a list with what is wrapped, or lines that go on from one
+/// another. `ended` are the ones known to be the last of theirs.
+fn group_lines(
+    lines: &[TextSeg],
+    roles: &[LineRole],
+    (col_x0, col_w): (f32, f32),
+    in_table: bool,
+    ended: &[bool],
+) -> Vec<Range<usize>> {
+    let vertical_ends = vertical_ends(lines);
+    let mut groups: Vec<Range<usize>> = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        let goes_on = groups.last().is_some_and(|group| match &roles[at] {
+            LineRole::Item(_) => false,
+            LineRole::Wrapped => true,
+            LineRole::Plain => {
+                !matches!(roles[group.start], LineRole::Item(_))
+                    && !ended[at - 1]
+                    && goes_on_in_paragraph(
+                        &lines[group.clone()],
+                        line,
+                        vertical_ends[at],
+                        (col_x0, col_w),
+                        in_table,
+                    )
+            }
+        });
+        match groups.last_mut() {
+            Some(group) if goes_on => group.end = at + 1,
+            _ => groups.push(at..at + 1),
+        }
+    }
+    groups
+}
+
+/// Whether `line` goes on with the paragraph of the lines `group` above it, by its place, size and
+/// weight. First-line indentation is carefully recognized, so an indented first line stays joined
+/// with its following body lines.
+fn goes_on_in_paragraph(
+    group: &[TextSeg],
+    line: &TextSeg,
+    ends: (f32, f32),
+    (col_x0, col_w): (f32, f32),
+    in_table: bool,
+) -> bool {
+    let prev_last = group.last().expect("non-empty group");
+    let dy = line.baseline_y - prev_last.baseline_y;
+    let size_diff = (line.size_pt - prev_last.size_pt).abs() > 0.9;
+    let style_break = prev_last.is_bold() != line.is_bold() && group.len() == 1;
+
+    // Body left edge of the current paragraph: if the paragraph already has >= 2 lines, line 2 sets
+    // the body edge; if only 1 line, allow a first-line indent when line 1 started slightly to the
+    // right of line 2 and filled most of the column width.
+    let indent_break = if group.len() == 1 {
+        let first = &group[0];
+        let delta_left = first.x0 - line.x0;
+        let is_first_line_indent = !in_table
+            && delta_left > 4.0
+            && delta_left <= line.size_pt * 4.5
+            && first.x1 >= col_x0 + col_w * 0.65;
+        !is_first_line_indent && (line.x0 - first.x0).abs() > line.size_pt * 0.9
+    } else {
+        (line.x0 - group[1].x0).abs() > line.size_pt * 0.9
+    };
+
+    if line.vertical && prev_last.vertical {
+        goes_on_vertically(prev_last, line, ends) && !size_diff && !style_break
+    } else {
+        !(line.vertical
+            || prev_last.vertical
+            || dy > line.size_pt * 1.65
+            || dy < -2.0
+            || size_diff
+            || style_break
+            || indent_break)
+    }
+}
+
+/// Marks the lines of a `block` that end a paragraph though nothing but their length shows it: the
+/// first word of the next line would have fitted behind them.
+///
+/// The edge is the one of the block itself, for the column may be wider than its text. A paragraph
+/// whose last line is nearly full is still not told from the next one.
+fn mark_ended(block: &[TextSeg], ended: &mut [bool]) {
+    let edge = right_edge(block);
+    for at in 1..block.len() {
+        ended[at - 1] = block[at - 1].has_room_for(&block[at], edge);
+    }
+    // A bold line that ends there is a heading, also under a line that is full.
+    for at in 1..block.len() {
+        if ended[at] && block[at].is_bold() && !block[at - 1].is_bold() {
+            ended[at - 1] = true;
+        }
+    }
+}
+
+/// Where the full lines of a block end: where a third of them do, so that the few that stick out of
+/// justified text do not count; otherwise the furthest any does.
+fn right_edge(block: &[TextSeg]) -> f32 {
+    let mut ends: Vec<f32> = block.iter().map(|line| line.x1).collect();
+    ends.sort_by(|a, b| b.total_cmp(a));
+    let least = (ends.len() / 3).max(3);
+    ends.windows(least)
+        .take(ends.len() / 4 + 1)
+        .find(|same| same[0] - same[least - 1] <= 1.5)
+        .map_or(ends[0], |same| same[0])
+}
+
 /// Puts Chinese letters of a font for horizontal text that are drawn one under another together to a
 /// vertical line.
 ///
-/// At least three letters of one size, right under each other: the rows of a table are further
-/// apart than that, and have other text beside such a letter.
+/// At least three letters of one size, right under each other, and most of them without anything at
+/// their height but the letters of the next vertical line: the rows of a table have other text
+/// there, or letters that are further away.
 fn stack_vertical_letters(segs: &mut [TextSeg]) {
     let is_letter = |seg: &TextSeg| {
         let mut letters = seg.plain.chars();
@@ -1750,16 +1855,30 @@ fn stack_vertical_letters(segs: &mut [TextSeg]) {
     if letters.len() < 3 {
         return;
     }
-    let mut texts: Vec<f32> = segs
+    // The height and place of everything horizontal, and whether it is such a letter.
+    let mut row_mates: Vec<(f32, f32, bool)> = segs
         .iter()
-        .filter(|seg| !seg.vertical && seg.plain.chars().count() >= 3)
-        .map(|seg| seg.baseline_y)
+        .filter(|seg| !seg.vertical)
+        .map(|seg| (seg.baseline_y, seg.center_x(), is_letter(seg)))
         .collect();
-    texts.sort_by(f32::total_cmp);
-    let has_text_beside = |seg: &TextSeg| {
+    row_mates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let is_in_row = |seg: &TextSeg| {
         let near = seg.size_pt * 0.3;
-        let from = texts.partition_point(|&y| y < seg.baseline_y - near);
-        texts.get(from).is_some_and(|&y| y <= seg.baseline_y + near)
+        let from = row_mates.partition_point(|&(y, ..)| y < seg.baseline_y - near);
+        let mut nearest = f32::INFINITY;
+        for &(_, x, letter) in row_mates[from..]
+            .iter()
+            .take_while(|&&(y, ..)| y <= seg.baseline_y + near)
+        {
+            if !letter {
+                return true;
+            }
+            let apart = (x - seg.center_x()).abs();
+            if apart > seg.size_pt * 0.5 {
+                nearest = nearest.min(apart);
+            }
+        }
+        nearest.is_finite() && nearest > seg.size_pt * MAX_VERTICAL_PITCH
     };
 
     let mut stacked: Vec<usize> = Vec::new();
@@ -1770,8 +1889,8 @@ fn stack_vertical_letters(segs: &mut [TextSeg]) {
             (above.size_pt - letter.size_pt).abs() <= 0.9
                 && (letter.size_pt * 0.7..=letter.size_pt * 1.35).contains(&down)
         }) {
-            let beside = stack.iter().filter(|&&at| has_text_beside(&segs[at]));
-            if stack.len() >= 3 && beside.count() * 2 < stack.len() {
+            let in_rows = stack.iter().filter(|&&at| is_in_row(&segs[at])).count();
+            if stack.len() >= 3 && in_rows * 2 < stack.len() {
                 stacked.extend_from_slice(stack);
             }
         }
@@ -2381,7 +2500,11 @@ fn floating_picture_run(
     image_rid_base: usize,
 ) -> String {
     // Unlike `emu`, which measures a side and is never 0.
-    let distance = |points: f32| (f64::from(points.max(0.0)) * 12_700.0).round() as i64;
+    let distance = |points: f32| {
+        (f64::from(points) * 12_700.0)
+            .round()
+            .clamp(0.0, MAX_DISTANCE_EMU) as i64
+    };
     let (cx, cy) = (emu(img.x1 - img.x0), emu(img.y1 - img.y0));
     let number = add_picture(img.png_bytes, pictures);
     let (x, y, gap) = (distance(place.x), distance(place.y), distance(place.gap));
@@ -2954,22 +3077,28 @@ fn float_picture(
 
     // Lines below the picture that belong to the paragraph beside it: the text flows around it.
     let beside_count = text.len();
-    let mut rest = merge_same_line(&below).into_iter().peekable();
+    let below = merge_same_line(&below);
+    let below_x1 = below
+        .iter()
+        .map(|line| line.x1)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let mut rest = below.into_iter().peekable();
     let mut around = Vec::new();
     while let Some(line) = rest.peek() {
         let prev = around
             .last()
             .or(text.last())
             .expect("text beside the picture");
-        let (from, to) = if around.is_empty() {
-            (room_x0, room_x1)
+        let (from, to, edge) = if around.is_empty() {
+            (room_x0, room_x1, text_x1)
         } else {
-            (col_x0, col_x1)
+            (col_x0, col_x1, below_x1)
         };
         let near = line.size_pt * 0.9;
         let goes_on = follows(prev, line)
             && !is_item(line)
             && prev.x1 >= from + (to - from) * 0.65
+            && !prev.has_room_for(line, edge)
             && ((line.x0 - col_x0).abs() <= near || (line.x0 - text_x0).abs() <= near);
         if !goes_on {
             break;
@@ -2990,7 +3119,11 @@ fn float_picture(
                 } else {
                     0.0
                 },
-                col_x1 - room_x1,
+                if beside.on_left {
+                    0.0
+                } else {
+                    col_x1 - text_x1
+                },
             );
         }
         for line in &mut around {
@@ -3311,4 +3444,109 @@ pub(super) fn render_page(
     }
 
     Ok(Some(page_xml))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A line of 10 points that ends at `x1`, its letters 5 points wide, Chinese ones 10.
+    fn line(x1: f32, text: &str, bold: bool) -> TextSeg {
+        let width = |text: &str| -> f32 {
+            text.chars()
+                .map(|c| if is_wide(c) { 10.0 } else { 5.0 })
+                .sum()
+        };
+        let x0 = x1 - width(text);
+        let style = Style {
+            family: super::super::Family::Sans,
+            bold,
+            italic: false,
+            underline: false,
+            strike: false,
+            color: 0,
+            half_points: 20,
+        };
+        TextSeg {
+            x0,
+            y0: 0.0,
+            x1,
+            y1: 10.0,
+            baseline_y: 8.0,
+            size_pt: 10.0,
+            vertical: false,
+            spans: vec![StyledSpan {
+                style,
+                text: text.to_owned(),
+            }],
+            plain: text.to_owned(),
+            first_gap: text.split_once(' ').map(|(word, _)| {
+                let end = x0 + width(word);
+                (end, end + 5.0)
+            }),
+        }
+    }
+
+    /// Which lines of the block end a paragraph.
+    fn ended(block: &[(f32, &str)]) -> Vec<bool> {
+        let lines: Vec<TextSeg> = block
+            .iter()
+            .map(|&(x1, text)| line(x1, text, false))
+            .collect();
+        let mut ended = vec![false; lines.len()];
+        mark_ended(&lines, &mut ended);
+        ended
+    }
+
+    #[test]
+    fn a_line_ends_its_paragraph_if_the_next_word_would_have_fitted_with_room_to_spare() {
+        // The edge is at 500; the word and two sizes of the letters are the room it takes.
+        for (next, last) in [("Next one", 460.0), ("次の段落", 470.0), ("PDF檔案", 465.0)] {
+            let block = |x1| ended(&[(500.0, "A full line"), (x1, "The last one."), (500.0, next)]);
+            assert_eq!(block(last), [false, true, false], "{next}");
+            assert_eq!(block(last + 1.0), [false, false, false], "{next}");
+        }
+        for (line, next) in [
+            // A word broken in two, and a sentence that goes on.
+            ("in Schleswig-", "Holstein"),
+            ("in Schleswig\u{2010}", "Holstein"),
+            ("in Schleswig\u{AD}", "Holstein"),
+            ("at its end and", "it still goes on"),
+        ] {
+            let block = [(500.0, "A full line"), (300.0, line), (500.0, next)];
+            assert_eq!(ended(&block), [false; 3], "{line}");
+        }
+    }
+
+    #[test]
+    fn the_edge_is_where_the_lines_of_the_block_end() {
+        // One line that sticks out of justified text does not make the others short.
+        let full = (500.0, "A full line");
+        let out = (580.0, "A line that sticks out");
+        assert_eq!(
+            ended(&[full, out, full, full, (300.0, "The end.")]),
+            [false; 5]
+        );
+        // Three short lines that end alike are not the edge of a block of ragged lines.
+        let ragged = [500.0, 480.0, 470.0, 400.0, 400.0, 400.0, 390.0, 500.0];
+        let ragged: Vec<(f32, &str)> = ragged.into_iter().map(|x1| (x1, "A line")).collect();
+        assert!(ended(&ragged)[3]);
+    }
+
+    #[test]
+    fn a_bold_line_that_ends_there_is_a_heading_also_under_a_full_line() {
+        let block = |heading: f32| {
+            let lines = [
+                line(500.0, "A full line", false),
+                line(heading, "Methods", true),
+                line(500.0, "A full line", false),
+            ];
+            let mut ended = vec![false; 3];
+            mark_ended(&lines, &mut ended);
+            ended
+        };
+        assert_eq!(block(200.0), [true, true, false]);
+        // A sentence with a whole line of bold letters goes on.
+        assert_eq!(block(490.0), [false, false, false]);
+    }
 }
