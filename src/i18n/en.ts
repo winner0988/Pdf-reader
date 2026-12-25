@@ -367,17 +367,37 @@ export const strings: Strings = {
   forms: {
     scriptNotRun: "This field contains scripts (auto-calculation, formatting, or validation) which will not be executed.",
     scripts: {
-      title: "Run this form's scripts?",
-      question:
-        "This form has scripts that calculate automatically. Run them in the sandbox? They can only read and write the fields of this form.",
-      run: "Run",
-      decline: "Don't run",
-      bannerLabel: "Form scripts notice",
+      barLabel: "Form scripts notice",
+      offer: {
+        calculates:
+          "This form has fields that are calculated automatically, such as totals; they are not running now. Once turned on, results update as you make changes. Turning them on runs this form's calculation, format, validation, keystroke and document-level scripts. Scripts run in the sandbox and can only read and write the fields of this form; actions outside it, such as going online, opening links, printing or sending email, are always blocked.",
+        formats:
+          "This form has scripts that check or format what is in its fields; they are not running now. Turning them on runs this form's calculation, format, validation, keystroke and document-level scripts. Scripts run in the sandbox and can only read and write the fields of this form; actions outside it, such as going online, opening links, printing or sending email, are always blocked.",
+      },
+      turnOn: "Turn on",
+      keepOff: "Keep off",
+      turnOff: "Turn off",
       dismiss: "Dismiss form scripts notice",
+      entry: {
+        off: "Form scripts: off",
+        enabling: "Form scripts: turning on…",
+        on: "Form scripts: on",
+        stopped: "Form scripts: cannot be turned on",
+      },
+      entryTurnOn: "Turn on form scripts",
+      entryTurnOff: "Turn off form scripts",
       notices: {
-        tooLarge: "This form's scripts are over 1 MB in total and will not run. You can still fill in the fields.",
-        timedOut: "The form's scripts took too long and were stopped",
-        failed: "The form's scripts stopped or could not be run. You can still fill in the fields.",
+        tooLarge:
+          "This form's scripts are over 1 MB in total and cannot be turned on. You can still fill in the fields.",
+        timedOut:
+          "The form's scripts took too long and were stopped. They cannot be turned on again in this tab. You can still fill in the fields.",
+        crashed:
+          "The form's scripts ran into a problem and were stopped. They cannot be turned on again in this tab. You can still fill in the fields.",
+        stopped:
+          "The form's scripts were stopped earlier. They cannot be turned on again in this tab. You can still fill in the fields.",
+        enableFailed:
+          "The form's scripts could not be turned on. You can still fill in the fields, and try again from the status bar.",
+        lost: "The document was opened again, so the form's scripts are off. You can still fill in the fields, and turn them on again from the status bar.",
       },
       refused: "The form does not accept this value; the field keeps what it had.",
       tooManyChanges: "The form's scripts tried to change too many fields; only the value you entered was filled in.",
@@ -1959,8 +1979,8 @@ export const strings: Strings = {
     summary: (total: number, kinds: string[], more: boolean) =>
       `Blocked ${total === 1 ? "1 item" : `${total} items`} in this document: ${kinds.join(", ")}${more ? ", etc." : ""}. These items will not execute.`,
     summaryScriptsRunning: (total: number, kinds: string[], more: boolean) =>
-      `Blocked ${total === 1 ? "1 item" : `${total} items`} in this document: ${kinds.join(", ")}${more ? ", etc." : ""}. Apart from the form scripts you allowed to run in the sandbox, these items will not execute.`,
-    formScriptsNotRun: "This form has scripts that calculate automatically; they have not been run.",
+      `Blocked ${total === 1 ? "1 item" : `${total} items`} in this document: ${kinds.join(", ")}${more ? ", etc." : ""}. Apart from the form scripts you turned on, which run in the sandbox, these items will not execute.`,
+    formScriptsNotRun: "This form has scripts that calculate, format or check its fields; they are not running now.",
     formActionsBlocked: (actions: string[]) => `Blocked what the form's scripts tried to do: ${actions.join(", ")}.`,
     formActions: {
       alert: "show a message",
@@ -1975,7 +1995,7 @@ export const strings: Strings = {
     detailsTitle: "Blocked Content",
     detailsNote: "These items will never execute in this program; there is no \"Allow\" option.",
     detailsNoteFormScripts:
-      "Scripts of form fields run in the sandbox only after you agree, and can only read and write the fields of this form. The other items will never execute in this program; there is no \"Allow\" option.",
+      "The form's calculation, format, validation, keystroke and document-level scripts run in the sandbox only after you turn them on, and can only read and write the fields of this form. The other items will never execute in this program; there is no \"Allow\" option.",
     detailsCount: (count: number) => (count === 1 ? "1 item" : `${count.toLocaleString("en-US")} items`),
     detailsClose: "Close blocked content details",
     scanIncomplete: "Document too large; scan incomplete; unlisted items may exist.",

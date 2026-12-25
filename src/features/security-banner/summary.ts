@@ -39,7 +39,7 @@ export function orderedFindings(findings: readonly SecurityFinding[]): SecurityF
 }
 
 /** What the banner needs to know of the form's scripts (#908). */
-export type BannerFormScripts = Pick<FormScriptsView, "availability" | "consent" | "blocked">;
+export type BannerFormScripts = Pick<FormScriptsView, "kind" | "status" | "blocked">;
 
 /** Whether the banner is shown: something was blocked, or the scan could not finish. */
 export function hasBannerContent(
@@ -70,14 +70,14 @@ export function bannerSummary(
 
 /** Whether the form's scripts are on, or being turned on (which runs the document's own). */
 export function scriptsRunning(scripts: BannerFormScripts | undefined): boolean {
-  return scripts?.consent === "running" || scripts?.consent === "enabling";
+  return scripts?.status === "on" || scripts?.status === "enabling";
 }
 
-/** What the banner adds about the form's scripts: that they wait, and what they were kept from doing. */
+/** What the banner adds about the form's scripts: that they are off, and what they were kept from doing. */
 export function formScriptsSummary(scripts: BannerFormScripts | undefined): string[] {
   if (!scripts) return [];
   const said: string[] = [];
-  if (scripts.availability === "available" && (scripts.consent === "unasked" || scripts.consent === "asking")) {
+  if (scripts.kind !== null && scripts.status === "off") {
     said.push(strings.banner.formScriptsNotRun);
   }
   if (scripts.blocked.length > 0) {

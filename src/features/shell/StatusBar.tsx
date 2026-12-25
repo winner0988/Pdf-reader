@@ -1,9 +1,12 @@
 import { Check, LockKeyhole, MonitorOff, ScanText, ShieldCheck, TriangleAlert } from "lucide-react";
 
+import type { FormScriptsStatus } from "@/features/forms/formScripts";
 import { formatZoom } from "@/features/shell/format";
 import type { Zoom } from "@/features/shell/model";
 import { strings } from "@/i18n";
 import type { CaptureProtection } from "@/ipc/generated/contract";
+
+const t = strings.forms.scripts;
 
 type StatusBarProps = {
   document: { displayName: string; currentPage: number; pageCount: number; zoom: Zoom } | null;
@@ -26,6 +29,11 @@ type StatusBarProps = {
    * sensitive document, so this tab's too, sensitive or not.
    */
   capture?: CaptureProtection;
+  /**
+   * The form has scripts, which the user can turn on and off (#908, ADR 0045). Here rather than in
+   * the banner of blocked content, which can be closed: this entry stays.
+   */
+  formScripts?: { status: FormScriptsStatus; onToggle: () => void } | null;
 };
 
 export function StatusBar({
@@ -38,6 +46,7 @@ export function StatusBar({
   ocrNote,
   sensitive,
   capture = "off",
+  formScripts,
 }: StatusBarProps) {
   return (
     <footer className="flex h-7 shrink-0 items-center gap-4 border-t bg-muted/60 px-3 text-xs text-muted-foreground">
@@ -85,6 +94,23 @@ export function StatusBar({
             <span data-testid="ocr-note" className="flex shrink-0 items-center gap-1">
               <ScanText aria-hidden className="size-3" />
               {ocrNote}
+            </span>
+          )}
+          {formScripts && (
+            <span data-testid="form-scripts-entry" className="flex shrink-0 items-center gap-2">
+              <span>{t.entry[formScripts.status]}</span>
+              {formScripts.status !== "stopped" && (
+                // Not `disabled` while they are being turned on: that would drop the focus.
+                <button
+                  type="button"
+                  aria-label={formScripts.status === "on" ? t.entryTurnOff : t.entryTurnOn}
+                  aria-disabled={formScripts.status === "enabling" || undefined}
+                  className="underline underline-offset-2 hover:text-foreground aria-disabled:no-underline aria-disabled:opacity-50"
+                  onClick={formScripts.onToggle}
+                >
+                  {formScripts.status === "on" ? t.turnOff : t.turnOn}
+                </button>
+              )}
             </span>
           )}
           {hoverTarget ? (

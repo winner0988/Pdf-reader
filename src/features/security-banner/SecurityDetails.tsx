@@ -14,7 +14,7 @@ type SecurityDetailsProps = {
   id: string;
   findings: SecurityFinding[];
   scanComplete: boolean;
-  /** The form has scripts that run if the user agrees (#908, ADR 0021). */
+  /** The form has scripts that run if the user turns them on (#908, ADR 0045). */
   hasFormScripts?: boolean;
   /** Web addresses of remote references (B3-08, ADR 0022), as the PDF has them. */
   addresses?: readonly string[];

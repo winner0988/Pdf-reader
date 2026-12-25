@@ -1,6 +1,7 @@
-// Whether the scripts of a form's fields may run in this tab (#908, ADR 0021): nothing runs when
-// a document opens; the user is asked once, the first time they type in or leave a field that has
-// scripts, and the answer lasts as long as the tab. Nothing is remembered.
+// Whether the scripts of a form's fields run in this tab (#908, ADR 0021, ADR 0045): nothing runs
+// when a document opens. A bar offers to turn them on at the first change of a field that they
+// may act on; the user can do so, and turn them off again, as long as the tab is open. Nothing is
+// remembered.
 
 import { until } from "@/features/forms/edits";
 import { ipcErrorCode } from "@/ipc/errors";
@@ -32,32 +33,9 @@ export type AllBlockedActionsListed = Assert<
 export type FormScriptsApi = {
   /** What scripts the form has; runs nothing. */
   get(doc: DocumentId): Promise<FormScripts>;
-  /** Turns scripts on; only called once the user agreed. */
+  /** Turns scripts on; only called when the user asked for it. */
   enable(doc: DocumentId): Promise<FormScriptOutcome>;
   runFieldEvent(args: FieldEventArgs): Promise<FormScriptOutcome>;
-};
-
-/** `tooLarge`: the document's scripts are over 1 MB together, so they are neither offered nor run. */
-export type FormScriptAvailability = "none" | "available" | "tooLarge";
-
-export type FormScriptConsent =
-  | "unasked"
-  | "asking"
-  /** The user agreed; the worker is turning scripts on. */
-  | "enabling"
-  | "running"
-  | "declined"
-  /** Off for good in this tab: they ran too long, are too large, or could not (go on to) run. */
-  | "stopped";
-
-export type FormScriptNotice = "tooLarge" | "timedOut" | "failed";
-
-export type FormScriptsView = {
-  availability: FormScriptAvailability;
-  consent: FormScriptConsent;
-  notice: FormScriptNotice | null;
-  /** Each kind once, in the order of `BLOCKED_SCRIPT_ACTIONS`. */
-  blocked: readonly BlockedScriptAction[];
 };
 
 /** How long to wait for the id that replaces one the main process no longer knows. */
@@ -96,39 +74,71 @@ export async function withScripts(
   return answer;
 }
 
-type AskingField = Pick<FormField, "id" | "password">;
+/**
+ * What the form's scripts are for, which decides when they are offered and how: `calculates`
+ * when some field is calculated from others, `formats` when they only check or format fields.
+ */
+export type FormScriptsKind = "calculates" | "formats";
+
+/** `stopped`: they cannot be turned on (again) in this tab. */
+export type FormScriptsStatus = "off" | "enabling" | "on" | "stopped";
+
+export type FormScriptNotice =
+  /** Over 1 MB together. */
+  | "tooLarge"
+  | "timedOut"
+  /** The worker ended while they ran. */
+  | "crashed"
+  /** Stopped earlier in this tab, for a reason the page was not told. */
+  | "stopped"
+  /** They could not be turned on; the user may try again. */
+  | "enableFailed"
+  /** They went off with the worker, which ended for another reason; the user may turn them on again. */
+  | "lost";
+
+export type FormScriptsView = {
+  /** Null when there is nothing to turn on. */
+  kind: FormScriptsKind | null;
+  status: FormScriptsStatus;
+  /** The bar that offers to turn them on is shown. */
+  offered: boolean;
+  notice: FormScriptNotice | null;
+  /** Each kind once, in the order of `BLOCKED_SCRIPT_ACTIONS`. */
+  blocked: readonly BlockedScriptAction[];
+};
+
+type ChangedByUser = Pick<FormField, "id" | "password">;
+
+/** Fields changed in the moment before the main process says which have scripts. */
+const MAX_EARLY_FIELDS = 100;
 
 /**
- * Whether typing in or leaving `field` is a reason to ask. ADR 0021: only a field that has
- * scripts itself. `scripts.calculates` says that other fields can start a calculation too.
- * A password never reaches the document.
+ * Whether the first change of `field` is when the scripts are offered (ADR 0045): any field of a
+ * form that calculates, and otherwise only a field with scripts of its own. The value of a
+ * password field never reaches the document, nor the scripts.
  */
-export function fieldAsksForScripts(field: AskingField, scripts: Pick<FormScripts, "fields" | "calculates">): boolean {
-  return !field.password && scripts.fields.includes(field.id);
+export function changeOffersScripts(
+  field: ChangedByUser,
+  scripts: Pick<FormScripts, "fields" | "calculates">,
+): boolean {
+  return !field.password && (scripts.calculates || scripts.fields.includes(field.id));
 }
 
-/**
- * The consent of one tab, which shows one file: it outlives the document's ids, and the file
- * being opened again when its password was needed.
- */
+/** The form scripts of one tab, which shows one file: they outlive the document's ids. */
 export class TabFormScripts {
-  private view: FormScriptsView = { availability: "none", consent: "unasked", notice: null, blocked: [] };
+  private view: FormScriptsView = { kind: null, status: "off", offered: false, notice: null, blocked: [] };
   private readonly listeners = new Set<() => void>();
-  /** Those waiting for the user's answer, and for scripts to be on. */
-  private waiting: ((running: boolean) => void)[] = [];
-  private latestDoc: LatestDoc = () => undefined;
   private found: FormScripts | null = null;
   private loading: Promise<void> | null = null;
-  /** Counts the documents opened in the tab, so that an answer about an earlier one is dropped. */
-  private opened = 0;
-  private closed = false;
+  /** The user has chosen: the offer does not come back by itself. */
+  private answered = false;
+  private readonly early: ChangedByUser[] = [];
+  /** Counts the times the file was closed in the tab, so that an answer about an earlier one is dropped. */
+  private closed = 0;
   private readonly api: Pick<FormScriptsApi, "get" | "enable">;
-  private readonly whenQuiet: () => Promise<void>;
 
-  /** `whenQuiet` resolves once the user is not in the middle of typing. */
-  constructor(api: Pick<FormScriptsApi, "get" | "enable">, whenQuiet: () => Promise<void> = () => Promise.resolve()) {
+  constructor(api: Pick<FormScriptsApi, "get" | "enable">) {
     this.api = api;
-    this.whenQuiet = whenQuiet;
   }
 
   readonly getView = (): FormScriptsView => this.view;
@@ -140,160 +150,127 @@ export class TabFormScripts {
     };
   };
 
-  /** The tab is there; the returned function says that it is not any more, and frees who waits. */
-  attach(): () => void {
-    this.closed = false;
-    return () => {
-      this.closed = true;
-      this.withdraw();
-    };
-  }
-
   private update(change: Partial<FormScriptsView>) {
     this.view = { ...this.view, ...change };
     for (const listener of this.listeners) listener();
   }
 
-  /** The tab's file was opened (again): what was found in it before no longer counts. */
-  fileOpened() {
-    this.opened += 1;
+  /** The tab's file is closed, maybe to be opened again: its worker, and what ran in it, is gone. */
+  fileClosed() {
+    this.closed += 1;
     this.found = null;
     this.loading = null;
-    this.withdraw();
-    // A file opened again has its scripts off.
-    if (this.view.consent === "running") this.stop("failed");
-    this.update({ availability: "none" });
+    this.early.length = 0;
+    const { status } = this.view;
+    const wereOn = status === "on" || status === "enabling";
+    this.update({ kind: null, offered: false, ...(wereOn && { status: "off", notice: "lost" }) });
   }
 
-  /** Asks which scripts the document has: once, and again only if that failed. */
+  /** Asks which scripts the document has: once, and again only if that failed. Runs none. */
   load(doc: DocumentId): Promise<void> {
     if (this.loading) return this.loading;
-    const opened = this.opened;
-    const loading = this.api.get(doc).then(
+    const closed = this.closed;
+    this.loading = this.api.get(doc).then(
       (found) => {
-        if (opened !== this.opened) return;
-        this.found = found;
-        if (found.state === "tooLarge") {
-          this.update({ availability: "tooLarge" });
-          this.stop("tooLarge");
-        } else if (found.state === "off" || found.state === "on") {
-          this.update({ availability: "available" });
-          // The page was loaded again after the user had agreed.
-          if (found.state === "on" && this.view.consent === "unasked") this.update({ consent: "running" });
-        }
+        if (closed === this.closed) this.learn(found);
       },
       () => {
-        if (opened === this.opened) this.loading = null;
+        if (closed === this.closed) this.loading = null;
       },
     );
-    this.loading = loading;
-    return loading;
+    return this.loading;
   }
 
-  /** Whether the user could be asked because of `field`, as far as is known now. */
-  mayAsk(field: AskingField): boolean {
-    if (this.closed || this.view.consent !== "unasked") return false;
-    if (this.found === null) return this.loading !== null;
-    return this.view.availability === "available" && fieldAsksForScripts(field, this.found);
+  private learn(found: FormScripts) {
+    this.found = found;
+    if (found.state === "off" || found.state === "on") {
+      // Even if the main process has them on: in this page the user has not turned them on.
+      this.update({ kind: found.calculates ? "calculates" : found.fields.length > 0 ? "formats" : null });
+    } else if (this.view.status !== "stopped") {
+      if (found.state === "stopped") this.stop("stopped");
+      // Said at the first change, when they would have been offered.
+      else if (found.state === "tooLarge") this.stop(null);
+    }
+    for (const field of this.early.splice(0)) this.changed(field);
   }
 
-  /** Whether `field` has scripts that run, or that the user will be asked about. */
-  handles(field: AskingField): boolean {
-    if (this.found === null || !fieldAsksForScripts(field, this.found)) return false;
-    return this.view.consent === "running" || this.mayAsk(field);
+  /** The user changed `field` (going into it, or leaving it, is no change). */
+  changed(field: ChangedByUser) {
+    if (this.answered || this.view.offered) return;
+    if (this.found === null) {
+      if (this.early.length < MAX_EARLY_FIELDS) this.early.push(field);
+      return;
+    }
+    if (this.found.state === "tooLarge") {
+      if (field.password) return;
+      this.answered = true;
+      this.update({ notice: "tooLarge" });
+    } else if (this.view.status === "off" && this.view.kind !== null && changeOffersScripts(field, this.found)) {
+      this.update({ offered: true });
+    }
+  }
+
+  /** Whether the scripts of `field` run, or would if the user turned them on. */
+  handles(field: ChangedByUser): boolean {
+    return (
+      this.view.status !== "stopped" && this.view.kind !== null && this.found?.fields.includes(field.id) === true
+    );
+  }
+
+  /** The user leaves the scripts off, or turns them off: later values do not go to them. */
+  turnOff() {
+    this.answered = true;
+    this.update({ offered: false, ...(this.view.status === "on" && { status: "off" }) });
   }
 
   /**
-   * Resolves to whether scripts run, asking the user first if `field` is a reason to and they
-   * were never asked. `latestDoc` is asked again when the user answers: an undo may have given
-   * the document another id by then.
+   * The user turns the scripts on. `queue` runs its work after the values that are on their way,
+   * so that the scripts calculate with them, and before those that come later, which go to the
+   * scripts: none is lost or put in twice.
    */
-  async ready(field: AskingField, latestDoc: LatestDoc): Promise<boolean> {
-    const doc = latestDoc();
-    if (doc === undefined || this.closed) return false;
-    await this.load(doc);
-    if (this.view.consent === "unasked") {
-      if (!this.mayAsk(field)) return false;
-      const opened = this.opened;
-      await this.whenQuiet();
-      if (this.closed || opened !== this.opened) return false;
-    }
-    // Asked anew: the answer may have come while this waited.
-    const { consent } = this.view;
-    if (consent === "running") return true;
-    if (consent === "declined" || consent === "stopped") return false;
-    const answered = new Promise<boolean>((resolve) => this.waiting.push(resolve));
-    if (consent === "unasked") {
-      this.latestDoc = latestDoc;
-      this.update({ consent: "asking" });
-    }
-    return answered;
-  }
-
-  /** The user's answer. Only the first one counts. */
-  answer(run: boolean) {
-    if (this.view.consent !== "asking") return;
-    if (!run) {
-      this.update({ consent: "declined" });
-      this.release(false);
-      return;
-    }
-    if (this.latestDoc() === undefined) {
-      this.withdraw();
-      return;
-    }
-    this.update({ consent: "enabling" });
-    withScripts(this.latestDoc, (doc) => this.api.enable(doc)).then(
-      (outcome) => {
-        // The document was closed or opened again in the meantime.
-        if (this.view.consent !== "enabling") return;
+  turnOn(latestDoc: LatestDoc, queue: (work: () => Promise<void>) => Promise<void>): Promise<void> {
+    if (this.view.status !== "off" || this.view.kind === null) return Promise.resolve();
+    this.answered = true;
+    this.update({ status: "enabling", offered: false, notice: null });
+    const closed = this.closed;
+    const current = () => closed === this.closed && this.view.status === "enabling";
+    return queue(async () => {
+      if (!current()) return;
+      try {
+        const outcome = await withScripts(latestDoc, (doc) => this.api.enable(doc));
+        if (outcome.kind === "notEnabled") throw new Error("the scripts were not turned on");
+        if (current()) this.update({ status: "on" });
+        // Even if the file is closed: a worker stopped with its scripts may need the password again.
         this.record(outcome);
-        if (this.view.consent !== "enabling") return;
-        this.update({ consent: "running" });
-        this.release(true);
-      },
-      () => {
-        if (this.view.consent === "enabling") this.stop("failed");
-      },
-    );
+      } catch {
+        if (current()) this.update({ status: "off", notice: "enableFailed" });
+      }
+    });
   }
 
   /** Takes in how scripts ended: what they were kept from doing, and whether they are off now. */
   record(outcome: FormScriptOutcome) {
-    if (outcome.kind === "stopped") {
-      this.stop(outcome.reason === "timeout" ? "timedOut" : "failed");
-      return;
+    switch (outcome.kind) {
+      case "stopped":
+        this.stop(outcome.reason === "timeout" ? "timedOut" : "crashed");
+        return;
+      case "notEnabled":
+        if (this.view.status === "on") this.update({ status: "off", notice: "lost" });
+        return;
+      default: {
+        const blocked = BLOCKED_SCRIPT_ACTIONS.filter(
+          (action) => this.view.blocked.includes(action) || outcome.blockedActions.includes(action),
+        );
+        if (blocked.length !== this.view.blocked.length) this.update({ blocked });
+      }
     }
-    if (outcome.kind === "notEnabled") {
-      // The worker ended for another reason, and its scripts with it.
-      this.stop("failed");
-      return;
-    }
-    const blocked = BLOCKED_SCRIPT_ACTIONS.filter(
-      (action) => this.view.blocked.includes(action) || outcome.blockedActions.includes(action),
-    );
-    if (blocked.length !== this.view.blocked.length) this.update({ blocked });
   }
 
   dismissNotice() {
     this.update({ notice: null });
   }
 
-  /** Takes back a question nobody answered, and stops scripts that were just being turned on. */
-  private withdraw() {
-    if (this.view.consent === "asking") this.update({ consent: "unasked" });
-    if (this.view.consent === "enabling") this.stop("failed");
-    this.release(false);
-  }
-
-  private stop(notice: FormScriptNotice) {
-    this.update({ consent: "stopped", notice });
-    this.release(false);
-  }
-
-  private release(running: boolean) {
-    const waiting = this.waiting;
-    this.waiting = [];
-    for (const resolve of waiting) resolve(running);
+  private stop(notice: FormScriptNotice | null) {
+    this.update({ status: "stopped", offered: false, notice });
   }
 }

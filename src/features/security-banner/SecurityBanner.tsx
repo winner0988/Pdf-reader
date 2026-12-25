@@ -16,7 +16,7 @@ const t = strings.banner;
 type SecurityBannerProps = {
   findings: SecurityFinding[];
   scanComplete: boolean;
-  /** The form's scripts (#908): whether they wait for the user, run, or tried something else. */
+  /** The form's scripts (#908): whether they run, and what they tried to do. */
   formScripts?: BannerFormScripts;
   detailsOpen: boolean;
   /** The details panel's id: every tab has its own (MVP-14). */
@@ -29,8 +29,8 @@ type SecurityBannerProps = {
 
 /**
  * Shown when a document contains blocked content (or could not be scanned completely). There is
- * deliberately no way to allow or run anything here (ADR 0001, 0002); a form's scripts are asked
- * about when the user fills in a field that has some (ADR 0021).
+ * deliberately no way to allow or run anything here (ADR 0001, 0002); a form's scripts
+ * have a bar and an entry in the status bar of their own (ADR 0045).
  */
 export function SecurityBanner({
   findings,
@@ -55,7 +55,7 @@ export function SecurityBanner({
       <div className="min-w-0 flex-1">
         {summary !== "" && <p>{summary}</p>}
         {/* Says what a script tried while the user fills in the form, so it is announced. */}
-        {formScripts && (
+        {formScripts && (formScripts.kind !== null || scripts.length > 0) && (
           <div role="status">
             {scripts.map((sentence) => (
               <p key={sentence}>{sentence}</p>

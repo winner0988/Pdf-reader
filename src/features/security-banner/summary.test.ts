@@ -41,24 +41,24 @@ describe("bannerSummary", () => {
 
   it("does not claim that nothing runs once the form's scripts do (#908)", () => {
     expect(bannerSummary([{ kind: "javaScript", count: 1 }], true, true)).toBe(
-      "已封鎖此文件中的 1 項內容：JavaScript 腳本。除了你同意在沙盒中執行的表單腳本，這些內容不會執行。",
+      "已封鎖此文件中的 1 項內容：JavaScript 腳本。除了你啟用、在沙盒中執行的表單腳本，這些內容不會執行。",
     );
   });
 });
 
 describe("formScriptsSummary", () => {
-  it("says that scripts wait only while the user can still be asked", () => {
-    const waits = [strings.banner.formScriptsNotRun];
+  it("says that scripts are off only while the user can turn them on", () => {
+    const off = [strings.banner.formScriptsNotRun];
     expect(formScriptsSummary(undefined)).toEqual([]);
-    expect(formScriptsSummary({ availability: "none", consent: "unasked", blocked: [] })).toEqual([]);
-    expect(formScriptsSummary({ availability: "available", consent: "unasked", blocked: [] })).toEqual(waits);
-    expect(formScriptsSummary({ availability: "available", consent: "declined", blocked: [] })).toEqual([]);
-    expect(formScriptsSummary({ availability: "tooLarge", consent: "stopped", blocked: [] })).toEqual([]);
+    expect(formScriptsSummary({ kind: null, status: "off", blocked: [] })).toEqual([]);
+    expect(formScriptsSummary({ kind: "calculates", status: "off", blocked: [] })).toEqual(off);
+    expect(formScriptsSummary({ kind: "formats", status: "off", blocked: [] })).toEqual(off);
+    expect(formScriptsSummary({ kind: "calculates", status: "stopped", blocked: [] })).toEqual([]);
   });
 
   it("names every kind of action a script was kept from", () => {
     expect(
-      formScriptsSummary({ availability: "available", consent: "running", blocked: BLOCKED_SCRIPT_ACTIONS }),
+      formScriptsSummary({ kind: "calculates", status: "on", blocked: BLOCKED_SCRIPT_ACTIONS }),
     ).toEqual(["表單的腳本想要顯示訊息、列印、開啟網址、寄出文件、傳送表單、執行選單指令，已封鎖。"]);
   });
 });

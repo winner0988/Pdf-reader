@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { TabFormScripts, fieldAsksForScripts, withLatest, type FormScriptsApi } from "@/features/forms/formScripts";
+import { TabFormScripts, withLatest, type FormScriptsApi } from "@/features/forms/formScripts";
 import type { DocumentId, FormScriptOutcome, FormScripts, FormScriptsState } from "@/ipc/generated/contract";
 
 const done = (extra: Partial<Extract<FormScriptOutcome, { kind: "done" }>> = {}): FormScriptOutcome => ({
@@ -16,186 +16,233 @@ const unknownDocument = { code: "unknownDocument", message: "no such open docume
 /** The field with scripts, one without, and a password. */
 const AMOUNT = { id: 4, password: false };
 const NAME = { id: 5, password: false };
+const PASSWORD = { id: 4, password: true };
 const doc = (id: DocumentId) => () => id;
+const atOnce = (work: () => Promise<void>) => work();
 
 async function setup({
   state = "off" as FormScriptsState,
+  calculates = true,
+  fields = [AMOUNT.id],
   enable = (): Promise<FormScriptOutcome> => Promise.resolve(done()),
-  whenQuiet = undefined as (() => Promise<void>) | undefined,
 } = {}) {
-  const found: FormScripts = { state, fields: [AMOUNT.id], calculates: true };
-  const api = { get: vi.fn(() => Promise.resolve(found)), enable: vi.fn<FormScriptsApi["enable"]>(() => enable()) };
-  const scripts = new TabFormScripts(api, whenQuiet);
+  const found: FormScripts = { state, fields, calculates };
+  const api = {
+    get: vi.fn<FormScriptsApi["get"]>(() => Promise.resolve(found)),
+    enable: vi.fn<FormScriptsApi["enable"]>(() => enable()),
+  };
+  const scripts = new TabFormScripts(api);
   await scripts.load(1);
-  /** Waits until the question is shown. */
-  const asking = () => vi.waitFor(() => expect(scripts.getView().consent).toBe("asking"));
-  return { api, scripts, asking };
+  return { api, scripts };
 }
 
 describe("TabFormScripts", () => {
-  it("turns nothing on when a document opens", async () => {
+  it("offers nothing and turns nothing on when a document opens", async () => {
     const { api, scripts } = await setup();
-    expect(scripts.getView()).toMatchObject({ availability: "available", consent: "unasked" });
+    expect(scripts.getView()).toMatchObject({ kind: "calculates", status: "off", offered: false, notice: null });
     expect(api.enable).not.toHaveBeenCalled();
   });
 
-  it.each(["none", "notAllowed", "tooLarge"] as const)("does not ask when the scripts are %s", async (state) => {
-    const { api, scripts } = await setup({ state });
-    await expect(scripts.ready(AMOUNT, doc(1))).resolves.toBe(false);
-    expect(scripts.getView().notice).toBe(state === "tooLarge" ? "tooLarge" : null);
+  it("offers them at the first change of any field when the form calculates", async () => {
+    const { scripts } = await setup();
+    scripts.changed(PASSWORD);
+    expect(scripts.getView().offered).toBe(false);
+    scripts.changed(NAME);
+    expect(scripts.getView()).toMatchObject({ offered: true, kind: "calculates", status: "off" });
+  });
+
+  it("offers them only for a field with scripts when they only check and format", async () => {
+    const { scripts } = await setup({ calculates: false });
+    scripts.changed(NAME);
+    expect(scripts.getView()).toMatchObject({ offered: false, kind: "formats" });
+    scripts.changed(AMOUNT);
+    expect(scripts.getView().offered).toBe(true);
+  });
+
+  it.each(["none", "notAllowed"] as const)("has nothing to offer when the scripts are %s", async (state) => {
+    const { api, scripts } = await setup({ state, calculates: false, fields: [] });
+    scripts.changed(AMOUNT);
+    await scripts.turnOn(doc(1), atOnce);
+    expect(scripts.getView()).toMatchObject({ kind: null, offered: false, notice: null, status: "off" });
     expect(api.enable).not.toHaveBeenCalled();
   });
 
-  it("knows that scripts still run after the page was loaded again", async () => {
-    const { api, scripts } = await setup({ state: "on" });
-    await expect(scripts.ready(NAME, doc(1))).resolves.toBe(true);
-    expect(api.enable).not.toHaveBeenCalled();
-  });
-
-  it("asks once, only for a field with scripts, and turns them on only after the user agrees", async () => {
-    const { api, scripts, asking } = await setup();
-    await expect(scripts.ready(NAME, doc(1))).resolves.toBe(false);
-    expect(scripts.getView().consent).toBe("unasked");
-    const waiting = [scripts.ready(AMOUNT, doc(1)), scripts.ready(AMOUNT, doc(1))];
-    await asking();
-    expect(api.enable).not.toHaveBeenCalled();
-    scripts.answer(true);
-    await expect(Promise.all(waiting)).resolves.toEqual([true, true]);
-    // From now on every field's value goes to the scripts: a total may depend on it.
-    await expect(scripts.ready(NAME, doc(2))).resolves.toBe(true);
-    expect(api.enable).toHaveBeenCalledExactlyOnceWith(1);
-  });
-
-  it("does not ask again, and never turns scripts on, once the user declined", async () => {
-    const { api, scripts, asking } = await setup();
-    const asked = scripts.ready(AMOUNT, doc(1));
-    await asking();
-    scripts.answer(false);
-    await expect(asked).resolves.toBe(false);
-    // A click that was already on its way changes nothing.
-    scripts.answer(true);
-    await expect(scripts.ready(AMOUNT, doc(1))).resolves.toBe(false);
-    expect(scripts.getView().consent).toBe("declined");
-    expect(api.enable).not.toHaveBeenCalled();
-  });
-
-  it("asks only when the user is not in the middle of typing", async () => {
-    let quiet!: () => void;
-    const { scripts, asking } = await setup({ whenQuiet: () => new Promise((resolve) => (quiet = resolve)) });
-    void scripts.ready(AMOUNT, doc(1));
-    await vi.waitFor(() => expect(quiet).toBeDefined());
-    expect(scripts.getView().consent).toBe("unasked");
-    quiet();
-    await asking();
-  });
-
-  it("uses the id the document has when the user answers", async () => {
-    const { api, scripts, asking } = await setup();
-    let id = 1;
-    const asked = scripts.ready(AMOUNT, () => id);
-    await asking();
-    // An undo that was on its way gave the document another id.
-    id = 2;
-    scripts.answer(true);
-    await expect(asked).resolves.toBe(true);
-    expect(api.enable).toHaveBeenCalledExactlyOnceWith(2);
-  });
-
-  it("waits for the document that the document's own scripts changed", async () => {
-    let id = 1;
-    const { scripts, asking } = await setup({
-      enable: () => Promise.resolve(done({ changedFields: [{ page: 0, field: 5, value: "x", shown: null }] })),
-    });
-    const asked = scripts.ready(AMOUNT, () => id);
-    await asking();
-    scripts.answer(true);
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(scripts.getView().consent).toBe("enabling");
-    id = 2;
-    await expect(asked).resolves.toBe(true);
-  });
-
-  it.each([
-    ["run too long", () => Promise.resolve<FormScriptOutcome>({ kind: "stopped", reason: "timeout" }), "timedOut"],
-    ["end the worker", () => Promise.resolve<FormScriptOutcome>({ kind: "stopped", reason: "workerFailed" }), "failed"],
-    ["cannot be turned on", () => Promise.reject(new Error("no worker")), "failed"],
-  ])("does not go on with scripts that %s when they are turned on", async (_why, enable, notice) => {
-    const { api, scripts, asking } = await setup({ enable });
-    const asked = scripts.ready(AMOUNT, doc(1));
-    await asking();
-    scripts.answer(true);
-    await expect(asked).resolves.toBe(false);
-    expect(scripts.getView()).toMatchObject({ consent: "stopped", notice });
+  it("says that they are too large at the first change, once, and cannot turn them on", async () => {
+    const { api, scripts } = await setup({ state: "tooLarge", calculates: false, fields: [] });
+    expect(scripts.getView()).toMatchObject({ status: "stopped", notice: null });
+    scripts.changed(NAME);
+    expect(scripts.getView().notice).toBe("tooLarge");
     scripts.dismissNotice();
-    await expect(scripts.ready(AMOUNT, doc(1))).resolves.toBe(false);
-    expect(scripts.getView().notice).toBeNull();
+    scripts.changed(NAME);
+    expect(scripts.getView()).toMatchObject({ notice: null, offered: false });
+    await scripts.turnOn(doc(1), atOnce);
+    expect(api.enable).not.toHaveBeenCalled();
+  });
+
+  it("says that they were stopped earlier in the tab, and cannot turn them on", async () => {
+    const { api, scripts } = await setup({ state: "stopped" });
+    expect(scripts.getView()).toMatchObject({ status: "stopped", notice: "stopped" });
+    scripts.changed(AMOUNT);
+    await scripts.turnOn(doc(1), atOnce);
+    expect(scripts.getView().offered).toBe(false);
+    expect(api.enable).not.toHaveBeenCalled();
+  });
+
+  it("does not take scripts for on that the user has not turned on in this page", async () => {
+    const { scripts } = await setup({ state: "on" });
+    expect(scripts.getView().status).toBe("off");
+    scripts.changed(NAME);
+    expect(scripts.getView().offered).toBe(true);
+  });
+
+  it("remembers a change made before it was known which scripts there are", async () => {
+    let answer!: (found: FormScripts) => void;
+    const scripts = new TabFormScripts({ get: () => new Promise((resolve) => (answer = resolve)), enable: vi.fn() });
+    const loaded = scripts.load(1);
+    scripts.changed(AMOUNT);
+    expect(scripts.getView().offered).toBe(false);
+    answer({ state: "off", fields: [AMOUNT.id], calculates: false });
+    await loaded;
+    expect(scripts.getView().offered).toBe(true);
+  });
+
+  it("does not offer them again once kept off, but can still turn them on, and off again", async () => {
+    const { api, scripts } = await setup();
+    scripts.changed(NAME);
+    scripts.turnOff();
+    scripts.changed(AMOUNT);
+    expect(scripts.getView()).toMatchObject({ offered: false, status: "off" });
+    expect(api.enable).not.toHaveBeenCalled();
+    await scripts.turnOn(doc(1), atOnce);
+    expect(scripts.getView().status).toBe("on");
+    scripts.turnOff();
+    scripts.changed(AMOUNT);
+    expect(scripts.getView()).toMatchObject({ offered: false, status: "off" });
+    await scripts.turnOn(doc(2), atOnce);
+    expect(scripts.getView().status).toBe("on");
+    expect(api.enable.mock.calls).toEqual([[1], [2]]);
+  });
+
+  it("turns them on once, however often it is asked to", async () => {
+    const { api, scripts } = await setup();
+    await Promise.all([scripts.turnOn(doc(1), atOnce), scripts.turnOn(doc(1), atOnce)]);
     expect(api.enable).toHaveBeenCalledTimes(1);
   });
 
+  it("uses the id the document has when its turn comes", async () => {
+    const { api, scripts } = await setup();
+    let id = 1;
+    await scripts.turnOn(
+      () => id,
+      (work) => {
+        id = 2;
+        return work();
+      },
+    );
+    expect(api.enable).toHaveBeenCalledExactlyOnceWith(2);
+  });
+
+  it("waits for the document that the recalculation made", async () => {
+    let id = 1;
+    const { scripts } = await setup({
+      enable: () => Promise.resolve(done({ changedFields: [{ page: 0, field: 5, value: "x", shown: null }] })),
+    });
+    const on = scripts.turnOn(() => id, atOnce);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(scripts.getView().status).toBe("enabling");
+    id = 2;
+    await on;
+    expect(scripts.getView().status).toBe("on");
+  });
+
+  it.each([
+    ["timeout", "timedOut"],
+    ["workerFailed", "crashed"],
+  ] as const)("cannot turn them on again after %s", async (reason, notice) => {
+    const { api, scripts } = await setup({ enable: () => Promise.resolve({ kind: "stopped", reason }) });
+    await scripts.turnOn(doc(1), atOnce);
+    expect(scripts.getView()).toMatchObject({ status: "stopped", notice });
+    await scripts.turnOn(doc(1), atOnce);
+    expect(api.enable).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["the call fails", () => Promise.reject(new Error("no worker"))],
+    ["they are refused", () => Promise.resolve<FormScriptOutcome>({ kind: "notEnabled" })],
+  ])("can be asked again when %s", async (_why, enable) => {
+    const { api, scripts } = await setup({ enable });
+    await scripts.turnOn(doc(1), atOnce);
+    expect(scripts.getView()).toMatchObject({ status: "off", notice: "enableFailed" });
+    api.enable.mockResolvedValue(done());
+    await scripts.turnOn(doc(1), atOnce);
+    expect(scripts.getView()).toMatchObject({ status: "on", notice: null });
+  });
+
   it("collects what scripts tried to do: each kind once, in one order", async () => {
-    const { scripts } = await setup({ state: "on" });
+    const { scripts } = await setup();
+    await scripts.turnOn(doc(1), atOnce);
     scripts.record(done({ blockedActions: ["print"] }));
     scripts.record({ kind: "tooManyChanges", blockedActions: ["submitForm", "alert", "print"] });
-    expect(scripts.getView()).toMatchObject({ blocked: ["alert", "print", "submitForm"], consent: "running" });
+    expect(scripts.getView()).toMatchObject({ blocked: ["alert", "print", "submitForm"], status: "on" });
     const changed = vi.fn();
     scripts.subscribe(changed);
     scripts.record(done({ blockedActions: ["alert"] }));
     expect(changed).not.toHaveBeenCalled();
   });
 
-  it("lets nobody wait once the tab is closed, not even who asks later", async () => {
-    const { scripts, asking } = await setup();
-    const detach = scripts.attach();
-    const asked = scripts.ready(AMOUNT, doc(1));
-    await asking();
-    detach();
-    await expect(asked).resolves.toBe(false);
-    await expect(scripts.ready(AMOUNT, doc(1))).resolves.toBe(false);
-  });
-
-  it("takes the question back when the file is opened again, and asks anew", async () => {
-    const { api, scripts, asking } = await setup();
-    const asked = scripts.ready(AMOUNT, doc(1));
-    await asking();
-    scripts.fileOpened();
-    await expect(asked).resolves.toBe(false);
-    expect(scripts.getView()).toMatchObject({ consent: "unasked", availability: "none" });
-    void scripts.ready(AMOUNT, doc(9));
-    await asking();
+  it("is off, and says so, when the file was opened again with scripts on", async () => {
+    const { api, scripts } = await setup();
+    await scripts.turnOn(doc(1), atOnce);
+    scripts.fileClosed();
+    await scripts.load(9);
+    expect(scripts.getView()).toMatchObject({ status: "off", notice: "lost", kind: "calculates" });
     expect(api.get).toHaveBeenLastCalledWith(9);
+    expect(api.enable).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the user's no when the file is opened again, and does not turn scripts on by itself", async () => {
-    const declined = await setup();
-    void declined.scripts.ready(AMOUNT, doc(1));
-    await declined.asking();
-    declined.scripts.answer(false);
-    declined.scripts.fileOpened();
-    await expect(declined.scripts.ready(AMOUNT, doc(9))).resolves.toBe(false);
+  it("keeps why they were stopped when the file is opened again, whichever comes first", async () => {
+    const { api, scripts } = await setup();
+    await scripts.turnOn(doc(1), atOnce);
+    api.get.mockResolvedValue({ state: "stopped", fields: [AMOUNT.id], calculates: true });
+    scripts.fileClosed();
+    await scripts.load(9);
+    scripts.record({ kind: "stopped", reason: "timeout" });
+    expect(scripts.getView()).toMatchObject({ status: "stopped", notice: "timedOut" });
+    scripts.fileClosed();
+    await scripts.load(10);
+    expect(scripts.getView()).toMatchObject({ status: "stopped", notice: "timedOut" });
+  });
 
-    const running = await setup({ state: "on" });
-    running.scripts.fileOpened();
-    expect(running.scripts.getView()).toMatchObject({ consent: "stopped", notice: "failed" });
-    await expect(running.scripts.ready(AMOUNT, doc(9))).resolves.toBe(false);
-    expect(running.api.enable).not.toHaveBeenCalled();
+  it("offers them anew when the file is opened again before the user chose, and not after", async () => {
+    const { scripts } = await setup();
+    scripts.changed(NAME);
+    scripts.fileClosed();
+    expect(scripts.getView().offered).toBe(false);
+    await scripts.load(9);
+    scripts.changed(NAME);
+    expect(scripts.getView().offered).toBe(true);
+    scripts.turnOff();
+    scripts.fileClosed();
+    await scripts.load(10);
+    scripts.changed(NAME);
+    expect(scripts.getView().offered).toBe(false);
   });
 
   it("drops an answer about the document that was there before", async () => {
     let answer!: (found: FormScripts) => void;
     const scripts = new TabFormScripts({ get: () => new Promise((resolve) => (answer = resolve)), enable: vi.fn() });
     const loaded = scripts.load(1);
-    scripts.fileOpened();
+    scripts.fileClosed();
     answer({ state: "off", fields: [AMOUNT.id], calculates: false });
     await loaded;
-    expect(scripts.getView().availability).toBe("none");
+    expect(scripts.getView().kind).toBeNull();
   });
 
   it("asks the main process again when it could not say which scripts there are", async () => {
-    const get = vi.fn<(doc: DocumentId) => Promise<FormScripts>>(() => Promise.reject(new Error("unsupported")));
+    const get = vi.fn<FormScriptsApi["get"]>(() => Promise.reject(new Error("unsupported")));
     const scripts = new TabFormScripts({ get, enable: vi.fn() });
     await scripts.load(1);
-    expect(scripts.mayAsk(AMOUNT)).toBe(false);
-    await expect(scripts.ready(AMOUNT, doc(1))).resolves.toBe(false);
+    await scripts.load(1);
     expect(get).toHaveBeenCalledTimes(2);
   });
 });
@@ -214,14 +261,5 @@ describe("withLatest", () => {
     const failing = vi.fn(() => Promise.reject({ code: "internal", message: "" }));
     await expect(withLatest(() => id, failing)).rejects.toMatchObject({ code: "internal" });
     expect(failing).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("fieldAsksForScripts", () => {
-  it("is for the fields with scripts of their own (ADR 0021), but not passwords", () => {
-    const scripts = { fields: [4], calculates: true };
-    expect(fieldAsksForScripts({ id: 4, password: false }, scripts)).toBe(true);
-    expect(fieldAsksForScripts({ id: 5, password: false }, scripts)).toBe(false);
-    expect(fieldAsksForScripts({ id: 4, password: true }, scripts)).toBe(false);
   });
 });

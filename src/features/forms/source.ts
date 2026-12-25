@@ -10,7 +10,7 @@ import type { DocumentId, FormField, FormScriptOutcome, FormScripts, PageFieldPr
 export type FormsApi = {
   getPageFields(doc: DocumentId, pageIndex: number): Promise<FormField[]>;
   getPageFieldProperties?: (doc: DocumentId, pageIndex: number) => Promise<PageFieldProperties>;
-  /** The form's scripts (#908, ADR 0021); without it none run and the user is not asked. */
+  /** The form's scripts (#908, ADR 0045); without it none run and none are offered. */
   scripts?: FormScriptsApi;
 };
 

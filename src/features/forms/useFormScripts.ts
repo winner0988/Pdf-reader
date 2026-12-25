@@ -1,33 +1,23 @@
-// Fills in form fields with their scripts (#908, ADR 0021): asks the user when it is time to, and
-// gives a value to the scripts instead of to the document once they run. Everything goes through
-// the queue of field edits, so a value typed later, saving and closing wait for it.
+// Fills in form fields with their scripts (#908, ADR 0021, ADR 0045): a value goes to the scripts
+// instead of to the document while the user has them on. Everything goes through the queue of field
+// edits, so that later values, saving and closing wait for it.
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
-import { until, type FieldEdits } from "@/features/forms/edits";
+import type { FieldEdits } from "@/features/forms/edits";
 import { TabFormScripts, withLatest, withScripts, type FormScriptsApi } from "@/features/forms/formScripts";
 import { strings } from "@/i18n";
 import { ipcErrorCode } from "@/ipc/errors";
 import type { DocumentId, Edit, FormField } from "@/ipc/generated/contract";
 
-/** How long no key or mouse button is pressed before the question is shown: it takes the focus from the text box. */
-export const QUIET_MS = 500;
-
 type FieldValueEdit = Extract<Edit, { kind: "setFieldValue" }>;
 
-/** What a page's fields tell their scripts. */
+/** What a page's fields tell, and ask, about their scripts. */
 export type FieldScripts = {
-  /** The field's scripts run, or the user will be asked about them. */
+  /** The field's scripts run, or would if the user turned them on. */
   handles(field: FormField): boolean;
-  /** The user typed in the field. */
-  typed(field: FormField): void;
-  /** The user left the field without changing it. */
-  left(field: FormField): void;
-  /**
-   * Whether `box` lost the focus only to the question about scripts. What is typed in it stays,
-   * and it gets the focus back with the answer.
-   */
-  holds(box: HTMLElement, focused: EventTarget | null): boolean;
+  /** The user changed what is in the field, or what is chosen. */
+  changed(field: FormField): void;
 };
 
 type Options = {
@@ -50,34 +40,6 @@ type Options = {
 /** A script refused the value; the user has been told. */
 class RefusedError extends Error {}
 
-/** The keyboard and mouse, to tell when the user is not in the middle of typing. */
-class UserInput {
-  private last = 0;
-  private composing = false;
-
-  readonly whenQuiet = (): Promise<void> =>
-    until(() => !this.composing && Date.now() - this.last >= QUIET_MS, Number.POSITIVE_INFINITY);
-
-  listen(): () => void {
-    const stop = new AbortController();
-    const used = () => {
-      this.last = Date.now();
-    };
-    const composes = (composing: boolean) => () => {
-      used();
-      this.composing = composing;
-    };
-    const how = { capture: true, signal: stop.signal };
-    for (const kind of ["keydown", "pointerdown", "pointerup"]) window.addEventListener(kind, used, how);
-    window.addEventListener("compositionstart", composes(true), how);
-    window.addEventListener("compositionend", composes(false), how);
-    return () => {
-      stop.abort();
-      this.composing = false;
-    };
-  }
-}
-
 const NO_SCRIPTS: Pick<FormScriptsApi, "get" | "enable"> = {
   get: () => Promise.resolve({ state: "none", fields: [], calculates: false }),
   enable: () => Promise.resolve({ kind: "notEnabled" }),
@@ -90,25 +52,21 @@ export function useFormScripts(options: Options) {
   useEffect(() => {
     now.current = options;
   });
+  const latestDoc = useCallback(() => now.current.latestDoc(), []);
 
-  const [input] = useState(() => new UserInput());
-  useEffect(() => input.listen(), [input]);
-  const tab = useMemo(() => new TabFormScripts(api ?? NO_SCRIPTS, input.whenQuiet), [api, input]);
+  const tab = useMemo(() => new TabFormScripts(api ?? NO_SCRIPTS), [api]);
   const view = useSyncExternalStore(tab.subscribe, tab.getView);
-  useEffect(() => tab.attach(), [tab]);
 
   // Which scripts the form has is asked when the file is opened, not after every edit.
   const opened = doc !== undefined;
   useEffect(() => {
     if (!opened) return;
-    return () => tab.fileOpened();
+    return () => tab.fileClosed();
   }, [tab, opened, session]);
   useEffect(() => {
-    const id = now.current.latestDoc();
+    const id = latestDoc();
     if (opened && hasForm && id !== undefined) void tab.load(id);
-  }, [tab, opened, session, hasForm]);
-
-  const latestDoc = useCallback(() => (now.current.hasForm ? now.current.latestDoc() : undefined), []);
+  }, [tab, opened, session, hasForm, latestDoc]);
 
   /**
    * Values typed when scripts were stopped in a file that needs its password again: they are put
@@ -119,12 +77,8 @@ export function useFormScripts(options: Options) {
   const [carriedCount, setCarriedCount] = useState(0);
 
   const apply = useCallback(
-    (edit: Edit) =>
-      withLatest(
-        () => now.current.latestDoc(),
-        () => now.current.apply(edit),
-      ),
-    [],
+    (edit: Edit) => withLatest(latestDoc, () => now.current.apply(edit)),
+    [latestDoc],
   );
 
   const failed = useCallback(
@@ -139,10 +93,13 @@ export function useFormScripts(options: Options) {
 
   /** Resolves to whether the document has another value for the field than before. */
   const fill = useCallback(
-    (edit: FieldValueEdit): Promise<boolean> =>
-      edits
+    (edit: FieldValueEdit): Promise<boolean> => {
+      // As it is when the user leaves the field: turning the scripts on or off is for later values.
+      const { status } = tab.getView();
+      const useScripts = status === "on" || status === "enabling";
+      return edits
         .run(async () => {
-          if (!api || !(await tab.ready({ id: edit.field, password: false }, latestDoc))) {
+          if (!api || !useScripts || tab.getView().status === "stopped") {
             await now.current.apply(edit);
             return true;
           }
@@ -168,14 +125,15 @@ export function useFormScripts(options: Options) {
             await apply(edit);
           } catch (error) {
             const code = ipcErrorCode(error);
-            const gone = now.current.latestDoc() === undefined || code === "unknownDocument" || code === "encrypted";
+            const gone = latestDoc() === undefined || code === "unknownDocument" || code === "encrypted";
             if (answer.kind === "tooManyChanges" || !gone) throw error;
             carried.current.push({ edit, gone: now.current.doc });
             setCarriedCount((count) => count + 1);
           }
           return true;
         })
-        .catch(failed),
+        .catch(failed);
+    },
     [api, edits, tab, latestDoc, apply, failed, showHint],
   );
 
@@ -183,48 +141,33 @@ export function useFormScripts(options: Options) {
     if (doc === undefined || recoveryPending) return;
     const values = carried.current.filter(({ gone }) => gone !== doc);
     carried.current = carried.current.filter(({ gone }) => gone === doc);
-    for (const { edit } of values) edits.run(() => apply(edit)).catch(failed).catch(() => {});
+    for (const { edit } of values) {
+      edits
+        .run(() => apply(edit))
+        .catch(failed)
+        .catch(() => {});
+    }
   }, [carriedCount, doc, recoveryPending, edits, apply, failed]);
 
-  const queued = useRef(false);
-  const heldBox = useRef<HTMLElement | null>(null);
-  const fieldScripts = useMemo<FieldScripts>(() => {
-    const ask = (field: FormField) => {
-      if (queued.current || !tab.mayAsk(field)) return;
-      queued.current = true;
-      void edits
-        .run(() => tab.ready(field, latestDoc))
-        .finally(() => {
-          queued.current = false;
-        });
-    };
-    return {
+  const fieldScripts = useMemo<FieldScripts>(
+    () => ({
       handles: (field) => tab.handles(field),
-      typed: ask,
-      left: ask,
-      holds: (box, focused) => {
-        if (tab.getView().consent !== "asking") return false;
-        // The user went on to another box just before the question took the focus.
-        if (focused instanceof Element && !focused.closest('[data-slot="dialog-content"]')) return false;
-        heldBox.current = box;
-        return true;
+      changed: (field) => {
+        // Asks again if the main process could not say before.
+        const id = latestDoc();
+        if (id !== undefined) void tab.load(id);
+        tab.changed(field);
       },
-    };
-  }, [tab, edits, latestDoc]);
-
-  /** Where the focus goes with the answer: `true` leaves it to the dialog. */
-  const focusAfter = useCallback(() => {
-    const box = heldBox.current;
-    heldBox.current = null;
-    return box?.isConnected ? box : true;
-  }, []);
+    }),
+    [tab, latestDoc],
+  );
 
   return {
     view,
     fieldScripts,
     fill,
-    answer: useCallback((run: boolean) => tab.answer(run), [tab]),
+    turnOn: useCallback(() => void tab.turnOn(latestDoc, (work) => edits.run(work)), [tab, latestDoc, edits]),
+    turnOff: useCallback(() => tab.turnOff(), [tab]),
     dismissNotice: useCallback(() => tab.dismissNotice(), [tab]),
-    focusAfter,
   };
 }
