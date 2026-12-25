@@ -596,6 +596,62 @@ fn the_worker_keeps_columns_headers_footers_and_mixed_orientations_when_keep_lay
 }
 
 #[test]
+fn the_worker_writes_lists_floating_pictures_and_vertical_text_when_keep_layout_is_true() {
+    let mut host = host();
+    let mut export = |sample: &str, keep_layout: bool| {
+        let doc = open(&mut host, &corpus(sample));
+        let (path, file) = new_file("card-c");
+        host.export_docx(doc, &[0], keep_layout, &file)
+            .expect("exported");
+        drop(file);
+        let bytes = std::fs::read(&path).expect("read");
+        let _ = std::fs::remove_file(path);
+        read_and_check_docx_zip(&bytes)
+    };
+    let names = |entries: &[(String, Vec<u8>)]| {
+        entries
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+    };
+    let numbering = "word/numbering.xml".to_owned();
+
+    // 1. Lists: the bullets and numbers are Word's, not text, and text again without the layout.
+    let list = export("benign/docx-list.pdf", true);
+    assert!(names(&list).contains(&numbering));
+    let xml = document_xml(&list);
+    assert_eq!(xml.matches("<w:numPr>").count(), 6);
+    assert!(!xml.contains('•') && !xml.contains(">1."), "{xml}");
+    let plain = export("benign/docx-list.pdf", false);
+    assert!(!names(&plain).contains(&numbering));
+    let xml = document_xml(&plain);
+    assert!(xml.contains('•') && !xml.contains("<w:numPr>"), "{xml}");
+
+    // 2. What only looks like a list is none.
+    let none = export("benign/docx-not-a-list.pdf", true);
+    assert!(!names(&none).contains(&numbering));
+    assert!(document_xml(&none).contains("2026. The year"));
+
+    // 3. A picture beside its text, and in a paragraph of its own without the layout.
+    let picture = export("benign/docx-picture-beside-text.pdf", true);
+    assert!(names(&picture).contains(&"word/media/image1.png".to_owned()));
+    let xml = document_xml(&picture);
+    assert_eq!(xml.matches("<wp:anchor ").count(), 1);
+    assert!(xml.contains("<wp:wrapSquare wrapText=\"right\"/>") && !xml.contains("<wp:inline "));
+    let xml = document_xml(&export("benign/docx-picture-beside-text.pdf", false));
+    assert!(xml.contains("<wp:inline ") && !xml.contains("<wp:anchor "));
+
+    // 4. Vertical writing: the title, then the columns from right to left.
+    let xml = document_xml(&export("benign/docx-vertical-zh.pdf", true));
+    let places = ["中文直書一頁", "直書中文排版測試", "從右到左直行閱讀"].map(|text| {
+        xml.find(text)
+            .unwrap_or_else(|| panic!("no {text} in {xml}"))
+    });
+    assert!(places.is_sorted(), "{places:?}");
+    assert_eq!(xml.matches("<w:p>").count(), 3);
+}
+
+#[test]
 fn what_is_not_a_request_for_pages_is_refused_and_the_worker_goes_on() {
     let mut host = host();
     let doc = open(&mut host, &corpus("benign/multi-page-10.pdf"));
