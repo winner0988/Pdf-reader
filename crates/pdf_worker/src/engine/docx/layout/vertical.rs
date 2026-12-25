@@ -51,7 +51,8 @@ const ROUNDING_PT: f32 = 0.5;
 const CELL_MARGINS_PT: (f32, f32) = (10.0, 6.0);
 /// The paragraph Word needs after a table, in points.
 const PARAGRAPH_AFTER_PT: f32 = 16.0;
-/// How high Word makes a horizontal line at most, in sizes of its letters.
+/// How high a horizontal line is in Word, in sizes of its letters. Those of Microsoft JhengHei can be a
+/// little higher; `PARAGRAPH_AFTER_PT` has room for that.
 const LINE_HEIGHT: f32 = 1.4;
 /// The room below the paragraph of a picture, in points.
 const PICTURE_AFTER_PT: f32 = 10.0;
@@ -995,6 +996,8 @@ mod tests {
             ("一……二……三……四……五……六……七……", 64.8, 7.0),
             ("一……二……三……", 71.9, 3.0),
             ("34396830-89369580-74020381", 52.6, 6.0),
+            // The last line of a long word has no room left that is sure.
+            ("MMWWW黃玄黃玄", 53.8, 3.0),
         ] {
             let estimate = text_of(text, 12.0).lines_in(room, 0.0, 0.0);
             assert!(estimate >= lines, "{text}: {estimate}");
