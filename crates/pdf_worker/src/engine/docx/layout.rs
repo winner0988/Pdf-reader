@@ -1,7 +1,8 @@
-//! Layout reconstruction for Word export (ADR 0041, #877, Card A):
-//! paragraphs (alignment, indents, spacing, horizontal divider rules) and tables (bordered tables
+//! Layout reconstruction for Word export (ADR 0041, #877 Card A & #878 Card B):
+//! paragraphs (alignment, indents, spacing, horizontal divider rules), tables (bordered tables
 //! from `Page::drawings()` with borders, shading, `gridSpan` and `vMerge`, plus conservative
-//! borderless tables from aligned text columns).
+//! borderless tables from aligned text columns), multi-column sections (`w:cols` with continuous
+//! section breaks), and mixed page sizes/orientations.
 //!
 //! Best-effort by design: if a page exceeds any complexity limit, contains non-finite geometry,
 //! or cannot be analyzed safely, this module returns `Ok(None)` so the caller falls back to the
@@ -33,28 +34,33 @@ pub(super) const MAX_TABLE_COLS: usize = 32;
 pub(super) const MAX_TABLE_CELLS: usize = 2_000;
 /// Maximum tables (bordered + borderless) reconstructed on a single page.
 pub(super) const MAX_TABLES_PER_PAGE: usize = 16;
+/// Maximum text columns reconstructed in a single multi-column section (`w:cols`).
+/// Bands with more detected columns fall back to single-column paragraphs.
+pub(super) const MAX_COLUMNS: usize = 4;
+/// Minimum horizontal whitespace gutter (in points) required between adjacent text columns.
+const MIN_COLUMN_GUTTER_PT: f32 = 16.0;
 
 /// Returned internally when a page exceeds a layout complexity bound and should fall back to
 /// plain paragraphs.
 struct LayoutLimitExceeded;
 
-#[derive(Clone)]
-struct StyledSpan {
-    style: Style,
-    text: String,
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct StyledSpan {
+    pub(super) style: Style,
+    pub(super) text: String,
 }
 
 #[derive(Clone)]
-struct TextSeg {
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    baseline_y: f32,
-    size_pt: f32,
-    vertical: bool,
-    spans: Vec<StyledSpan>,
-    plain: String,
+pub(super) struct TextSeg {
+    pub(super) x0: f32,
+    pub(super) y0: f32,
+    pub(super) x1: f32,
+    pub(super) y1: f32,
+    pub(super) baseline_y: f32,
+    pub(super) size_pt: f32,
+    pub(super) vertical: bool,
+    pub(super) spans: Vec<StyledSpan>,
+    pub(super) plain: String,
 }
 
 impl TextSeg {
@@ -77,16 +83,16 @@ struct ImgItem {
 }
 
 #[derive(Clone, Copy)]
-struct HSeg {
-    y: f32,
-    x0: f32,
-    x1: f32,
-    width_pt: f32,
-    color: u32,
+pub(super) struct HSeg {
+    pub(super) y: f32,
+    pub(super) x0: f32,
+    pub(super) x1: f32,
+    pub(super) width_pt: f32,
+    pub(super) color: u32,
 }
 
 #[derive(Clone, Copy)]
-struct VSeg {
+pub(super) struct VSeg {
     x: f32,
     y0: f32,
     y1: f32,
@@ -159,6 +165,7 @@ struct ParaDoc {
     after_twips: i64,
     border_top: Option<BorderEdge>,
     border_bottom: Option<BorderEdge>,
+    col_break_after: bool,
     spans: Vec<StyledSpan>,
 }
 
@@ -174,6 +181,7 @@ impl ParaDoc {
             after_twips: 0,
             border_top: None,
             border_bottom: None,
+            col_break_after: false,
             spans: Vec::new(),
         }
     }
@@ -205,14 +213,35 @@ enum PageItem {
     Image(ImgItem),
 }
 
-fn rgb_from_floats(rgb: [f32; 3]) -> u32 {
+enum PageSection {
+    Flow(Vec<PageItem>),
+    Columns {
+        col_widths_pt: Vec<f32>,
+        gutters_pt: Vec<f32>,
+        columns: Vec<Vec<ParaDoc>>,
+    },
+}
+
+pub(super) struct PageSectionMeta<'a> {
+    pub(super) hdr_rid: Option<&'a str>,
+    pub(super) ftr_rid: Option<&'a str>,
+    pub(super) pg_num_start: Option<u32>,
+    pub(super) is_first_page: bool,
+    pub(super) is_last_page: bool,
+    pub(super) image_rid_base: usize,
+    pub(super) strip_segs: &'a [super::hf::StripSegTarget],
+    pub(super) strip_top_rule_y: Option<f32>,
+    pub(super) strip_bot_rule_y: Option<f32>,
+}
+
+pub(super) fn rgb_from_floats(rgb: [f32; 3]) -> u32 {
     let r = (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u32;
     let g = (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u32;
     let b = (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u32;
     (r << 16) | (g << 8) | b
 }
 
-fn finite_quad_bounds(q: &Quad, ox: f32, oy: f32) -> Option<(f32, f32, f32, f32)> {
+pub(super) fn finite_quad_bounds(q: &Quad, ox: f32, oy: f32) -> Option<(f32, f32, f32, f32)> {
     let xs = [q.ul.x - ox, q.ur.x - ox, q.ll.x - ox, q.lr.x - ox];
     let ys = [q.ul.y - oy, q.ur.y - oy, q.ll.y - oy, q.lr.y - oy];
     if !xs.iter().all(|v| v.is_finite()) || !ys.iter().all(|v| v.is_finite()) {
@@ -225,7 +254,7 @@ fn finite_quad_bounds(q: &Quad, ox: f32, oy: f32) -> Option<(f32, f32, f32, f32)
     Some((x0, y0, x1, y1))
 }
 
-fn push_axis_segment(
+pub(super) fn push_axis_segment(
     pts: (Point, Point),
     origin: (f32, f32),
     stroke: (f32, u32),
@@ -259,20 +288,20 @@ fn push_axis_segment(
     }
 }
 
-struct SegAccum {
-    spans: Vec<StyledSpan>,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    baseline_y: f32,
-    size_sum: f32,
-    glyph_count: usize,
+pub(super) struct SegAccum {
+    pub(super) spans: Vec<StyledSpan>,
+    pub(super) x0: f32,
+    pub(super) y0: f32,
+    pub(super) x1: f32,
+    pub(super) y1: f32,
+    pub(super) baseline_y: f32,
+    pub(super) size_sum: f32,
+    pub(super) glyph_count: usize,
     vertical: bool,
 }
 
 impl SegAccum {
-    fn new(vertical: bool) -> Self {
+    pub(super) fn new(vertical: bool) -> Self {
         Self {
             spans: Vec::new(),
             x0: f32::INFINITY,
@@ -286,7 +315,7 @@ impl SegAccum {
         }
     }
 
-    fn reset_bounds(&mut self) {
+    pub(super) fn reset_bounds(&mut self) {
         self.x0 = f32::INFINITY;
         self.y0 = f32::INFINITY;
         self.x1 = f32::NEG_INFINITY;
@@ -295,7 +324,7 @@ impl SegAccum {
         self.glyph_count = 0;
     }
 
-    fn flush(&mut self, out: &mut Vec<TextSeg>) {
+    pub(super) fn flush(&mut self, out: &mut Vec<TextSeg>) {
         while let Some(last) = self.spans.last_mut() {
             let trimmed_len = last.text.trim_end_matches(' ').len();
             last.text.truncate(trimmed_len);
@@ -1137,6 +1166,38 @@ fn try_detect_borderless_table(
                 return Ok(None);
             }
         }
+    } else if cols_n >= 3 {
+        // Conservative 3+ column prose guard: only reject as borderless table if every column
+        // clearly carries long flowing prose lines (never triggered by compact tabular fields).
+        let avg_chars = segs.iter().map(|s| s.plain.chars().count()).sum::<usize>() / segs.len();
+        if avg_chars > 24 {
+            let mut col_buckets: Vec<Vec<&TextSeg>> = vec![Vec::new(); cols_n];
+            for seg in segs {
+                if let Some(ci) = nearest_idx(&col_starts, seg.x0, 28.0) {
+                    col_buckets[ci].push(seg);
+                }
+            }
+            let all_prose = col_buckets.iter().all(|col| {
+                if col.is_empty() {
+                    return false;
+                }
+                let avg_w = col.iter().map(|s| s.x1 - s.x0).sum::<f32>() / col.len() as f32;
+                let avg_words = col
+                    .iter()
+                    .map(|s| s.plain.split_whitespace().count())
+                    .sum::<usize>()
+                    / col.len();
+                let avg_cjk = col
+                    .iter()
+                    .map(|s| s.plain.chars().filter(|&c| is_wide(c)).count())
+                    .sum::<usize>()
+                    / col.len();
+                avg_w > page_w * 0.18 && (avg_words >= 4 || avg_cjk >= 10)
+            });
+            if all_prose {
+                return Ok(None);
+            }
+        }
     }
 
     // Verify clean column assignment and non-overlapping column bands.
@@ -1557,6 +1618,7 @@ fn build_flow_paragraphs(
             after_twips: if in_table { 40 } else { 80 },
             border_top: None,
             border_bottom: None,
+            col_break_after: false,
             spans,
         });
     }
@@ -1657,7 +1719,28 @@ fn attach_divider_rules(
     }
 }
 
-fn section_with_margins(width: f32, height: f32, margins: (f32, f32, f32, f32)) -> String {
+struct SectPrSpec<'a> {
+    width: f32,
+    height: f32,
+    margins: (f32, f32, f32, f32),
+    sect_type: Option<&'static str>,
+    cols: Option<(&'a [f32], &'a [f32])>,
+    hdr_rid: Option<&'a str>,
+    ftr_rid: Option<&'a str>,
+    pg_num_start: Option<u32>,
+}
+
+fn render_sect_pr(spec: SectPrSpec<'_>) -> String {
+    let SectPrSpec {
+        width,
+        height,
+        margins,
+        sect_type,
+        cols,
+        hdr_rid,
+        ftr_rid,
+        pg_num_start,
+    } = spec;
     let (w, h) = (twips(width), twips(height));
     let (ml, mr, mt, mb) = (
         twips(margins.0),
@@ -1665,15 +1748,76 @@ fn section_with_margins(width: f32, height: f32, margins: (f32, f32, f32, f32)) 
         twips(margins.2),
         twips(margins.3),
     );
+    let hdr_dist = if hdr_rid.is_some() {
+        twips((margins.2 * 0.5).clamp(18.0, 36.0))
+    } else {
+        mt
+    };
+    let ftr_dist = if ftr_rid.is_some() {
+        twips((margins.3 * 0.5).clamp(18.0, 36.0))
+    } else {
+        mb
+    };
     let orientation = if width > height {
         " w:orient=\"landscape\""
     } else {
         ""
     };
-    format!(
-        "<w:sectPr><w:pgSz w:w=\"{w}\" w:h=\"{h}\"{orientation}/>\
-<w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\" w:header=\"{mt}\" w:footer=\"{mb}\" w:gutter=\"0\"/></w:sectPr>"
-    )
+    // OOXML CT_SectPr child order: headerReference, footerReference, type, pgSz, pgMar, pgNumType, cols.
+    let mut out = String::from("<w:sectPr>");
+    if let Some(rid) = hdr_rid {
+        let _ = write!(
+            out,
+            "<w:headerReference w:type=\"default\" r:id=\"{rid}\"/>"
+        );
+    }
+    if let Some(rid) = ftr_rid {
+        let _ = write!(
+            out,
+            "<w:footerReference w:type=\"default\" r:id=\"{rid}\"/>"
+        );
+    }
+    if let Some(kind) = sect_type {
+        let _ = write!(out, "<w:type w:val=\"{kind}\"/>");
+    }
+    let _ = write!(
+        out,
+        "<w:pgSz w:w=\"{w}\" w:h=\"{h}\"{orientation}/>\
+<w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\" w:header=\"{hdr_dist}\" w:footer=\"{ftr_dist}\" w:gutter=\"0\"/>"
+    );
+    // Continuous section breaks must never restart page numbering.
+    if sect_type != Some("continuous")
+        && let Some(start) = pg_num_start
+    {
+        let _ = write!(out, "<w:pgNumType w:start=\"{start}\"/>");
+    }
+    if let Some((col_widths_pt, gutters_pt)) = cols
+        && col_widths_pt.len() >= 2
+        && gutters_pt.len() + 1 == col_widths_pt.len()
+    {
+        let avg_g_pt = gutters_pt.iter().sum::<f32>() / gutters_pt.len() as f32;
+        let _ = write!(
+            out,
+            "<w:cols w:num=\"{}\" w:space=\"{}\" w:equalWidth=\"0\">",
+            col_widths_pt.len(),
+            twips(avg_g_pt)
+        );
+        for (idx, &cw) in col_widths_pt.iter().enumerate() {
+            if let Some(&g) = gutters_pt.get(idx) {
+                let _ = write!(
+                    out,
+                    "<w:col w:w=\"{}\" w:space=\"{}\"/>",
+                    twips(cw),
+                    twips(g)
+                );
+            } else {
+                let _ = write!(out, "<w:col w:w=\"{}\"/>", twips(cw));
+            }
+        }
+        out.push_str("</w:cols>");
+    }
+    out.push_str("</w:sectPr>");
+    out
 }
 
 fn write_para(para: &ParaDoc, sect_pr: Option<&str>, out: &mut String) {
@@ -1738,6 +1882,9 @@ fn write_para(para: &ParaDoc, sect_pr: Option<&str>, out: &mut String) {
         if !span.text.is_empty() {
             write_run_xml(span.style, &span.text, out);
         }
+    }
+    if para.col_break_after {
+        out.push_str("<w:r><w:br w:type=\"column\"/></w:r>");
     }
     out.push_str("</w:p>");
 }
@@ -1834,6 +1981,7 @@ fn write_inline_picture(
     img: ImgItem,
     limit: f32,
     pictures: &mut Pictures,
+    image_rid_base: usize,
     sect_pr: Option<&str>,
     out: &mut String,
 ) {
@@ -1846,7 +1994,7 @@ fn write_inline_picture(
     pictures.files.push(img.png_bytes);
     let number = pictures.files.len();
     let (cx, cy) = (emu(width), emu(height));
-    let id = number + 1;
+    let id = image_rid_base + number;
     out.push_str("<w:p>");
     if let Some(sp) = sect_pr {
         let _ = write!(out, "<w:pPr>{sp}</w:pPr>");
@@ -1864,20 +2012,488 @@ fn write_inline_picture(
     );
 }
 
-/// Attempts to render one page with layout reconstruction (paragraphs + tables).
-/// Returns `Ok(None)` when the page exceeds complexity limits or cannot be reconstructed cleanly,
-/// signalling the caller to fall back to the plain paragraph path.
+struct VisualChunk {
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+    size_pt: f32,
+    segs: Vec<TextSeg>,
+}
+
+struct VisualRow {
+    y0: f32,
+    y1: f32,
+    size_pt: f32,
+    chunks: Vec<VisualChunk>,
+}
+
+fn build_visual_rows(segs: Vec<TextSeg>) -> Vec<VisualRow> {
+    let mut sorted = segs;
+    sorted.sort_by(|a, b| {
+        a.baseline_y
+            .total_cmp(&b.baseline_y)
+            .then(a.x0.total_cmp(&b.x0))
+    });
+
+    let mut raw_rows: Vec<Vec<TextSeg>> = Vec::new();
+    for seg in sorted {
+        if let Some(last_row) = raw_rows.last_mut()
+            && (last_row[0].baseline_y - seg.baseline_y).abs() <= seg.size_pt * 0.55
+        {
+            last_row.push(seg);
+        } else {
+            raw_rows.push(vec![seg]);
+        }
+    }
+
+    let mut rows = Vec::with_capacity(raw_rows.len());
+    for mut r in raw_rows {
+        r.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        let mut chunks: Vec<VisualChunk> = Vec::new();
+        for seg in r {
+            if let Some(prev) = chunks.last_mut()
+                && seg.x0 >= prev.x1 - 2.0
+                && (seg.x0 - prev.x1) < MIN_COLUMN_GUTTER_PT
+            {
+                prev.x1 = prev.x1.max(seg.x1);
+                prev.y0 = prev.y0.min(seg.y0);
+                prev.y1 = prev.y1.max(seg.y1);
+                prev.size_pt = prev.size_pt.max(seg.size_pt);
+                prev.segs.push(seg);
+            } else {
+                chunks.push(VisualChunk {
+                    x0: seg.x0,
+                    x1: seg.x1,
+                    y0: seg.y0,
+                    y1: seg.y1,
+                    size_pt: seg.size_pt,
+                    segs: vec![seg],
+                });
+            }
+        }
+        let y0 = chunks.iter().map(|c| c.y0).fold(f32::INFINITY, f32::min);
+        let y1 = chunks
+            .iter()
+            .map(|c| c.y1)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let size_pt = chunks
+            .iter()
+            .map(|c| c.size_pt)
+            .fold(0.0_f32, f32::max)
+            .max(4.0);
+        rows.push(VisualRow {
+            y0,
+            y1,
+            size_pt,
+            chunks,
+        });
+    }
+    rows
+}
+
+fn find_column_bands(rows: &[VisualRow], page_w: f32) -> Option<Vec<(f32, f32)>> {
+    let multi_rows: Vec<&VisualRow> = rows.iter().filter(|r| r.chunks.len() >= 2).collect();
+    if multi_rows.len() < 2 {
+        return None;
+    }
+    let mut intervals: Vec<(f32, f32)> = multi_rows
+        .iter()
+        .flat_map(|r| r.chunks.iter().map(|c| (c.x0, c.x1)))
+        .collect();
+    intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut merged: Vec<(f32, f32)> = Vec::new();
+    for (x0, x1) in intervals {
+        if let Some(last) = merged.last_mut()
+            && x0 <= last.1 + 2.0
+        {
+            last.1 = last.1.max(x1);
+        } else {
+            merged.push((x0, x1));
+        }
+    }
+
+    if merged.len() < 2 || merged.len() > MAX_COLUMNS {
+        return None;
+    }
+    let total_span = merged.last().expect("non-empty").1 - merged[0].0;
+    if total_span < page_w * 0.40 {
+        return None;
+    }
+    for pair in merged.windows(2) {
+        if pair[1].0 - pair[0].1 < MIN_COLUMN_GUTTER_PT {
+            return None;
+        }
+    }
+    if merged.iter().any(|&(x0, x1)| (x1 - x0) < 24.0) {
+        return None;
+    }
+    Some(merged)
+}
+
+fn assign_chunk_to_column(chunk: &VisualChunk, col_bands: &[(f32, f32)]) -> Option<usize> {
+    let mid = 0.5 * (chunk.x0 + chunk.x1);
+    let mut chosen: Option<usize> = None;
+    for (ci, &(cx0, cx1)) in col_bands.iter().enumerate() {
+        let left_ok = if ci == 0 {
+            true
+        } else {
+            chunk.x0 >= cx0 - 6.0 && chunk.x0 > col_bands[ci - 1].1 + 4.0
+        };
+        let right_ok = if ci + 1 == col_bands.len() {
+            true
+        } else {
+            chunk.x1 <= cx1 + 6.0 && chunk.x1 < col_bands[ci + 1].0 - 4.0
+        };
+        if left_ok && right_ok && mid >= cx0 - 6.0 && mid <= cx1 + 6.0 {
+            if chosen.is_some() {
+                return None;
+            }
+            chosen = Some(ci);
+        }
+    }
+    chosen
+}
+
+struct BandLayoutCtx<'a> {
+    col_x0: f32,
+    col_x1: f32,
+    page_w: f32,
+    hlines: &'a [HSeg],
+    used_hlines: &'a mut [bool],
+    min_rule_width: f32,
+}
+
+fn push_flow_paras(sections: &mut Vec<PageSection>, segs: &[TextSeg], ctx: &mut BandLayoutCtx<'_>) {
+    if segs.is_empty() {
+        return;
+    }
+    let mut paras = build_flow_paragraphs(segs, ctx.col_x0, ctx.col_x1, ctx.page_w, false);
+    attach_divider_rules(&mut paras, ctx.hlines, ctx.used_hlines, ctx.min_rule_width);
+    let items = paras.into_iter().map(PageItem::Para);
+    if let Some(PageSection::Flow(existing)) = sections.last_mut() {
+        existing.extend(items);
+    } else {
+        sections.push(PageSection::Flow(items.collect()));
+    }
+}
+
+fn try_emit_column_run(
+    rows: &[VisualRow],
+    col_bands: &[(f32, f32)],
+    ctx: &mut BandLayoutCtx<'_>,
+    sections: &mut Vec<PageSection>,
+) {
+    if rows.is_empty() {
+        return;
+    }
+    let k = col_bands.len();
+    let row_cols: Vec<Vec<(usize, &VisualChunk)>> = rows
+        .iter()
+        .map(|r| {
+            r.chunks
+                .iter()
+                .filter_map(|ch| assign_chunk_to_column(ch, col_bands).map(|ci| (ci, ch)))
+                .collect()
+        })
+        .collect();
+
+    // Trim leading single-column rows that sit above the multi-column start with a clear gap or
+    // larger heading size (e.g., a short left-aligned title above two columns).
+    let mut start = 0usize;
+    while start < rows.len() {
+        let cols_in_row = &row_cols[start];
+        let is_single_col = cols_in_row.len() == 1;
+        let next_multi = rows[start + 1..]
+            .iter()
+            .zip(&row_cols[start + 1..])
+            .find(|(_, rc)| rc.len() >= 2);
+        if is_single_col
+            && let Some((nm_row, _)) = next_multi
+            && rows[start].y1 < nm_row.y0
+        {
+            let gap = nm_row.y0 - rows[start].y1;
+            let bigger = rows[start].size_pt > nm_row.size_pt + 1.5;
+            if gap > rows[start].size_pt * 1.8 || bigger {
+                start += 1;
+                continue;
+            }
+        }
+        break;
+    }
+
+    // Trim trailing single-column rows separated by a large vertical gap below all columns.
+    let mut end = rows.len();
+    while end > start {
+        let last_idx = end - 1;
+        if row_cols[last_idx].len() == 1 && last_idx > start {
+            let gap = rows[last_idx].y0 - rows[last_idx - 1].y1;
+            if gap > 32.0 {
+                end -= 1;
+                continue;
+            }
+        }
+        break;
+    }
+
+    let emit_rows_as_flow =
+        |slice: &[VisualRow], ctx: &mut BandLayoutCtx<'_>, sections: &mut Vec<PageSection>| {
+            let flat: Vec<TextSeg> = slice
+                .iter()
+                .flat_map(|r| r.chunks.iter().flat_map(|c| c.segs.iter().cloned()))
+                .collect();
+            push_flow_paras(sections, &flat, ctx);
+        };
+
+    if start > 0 {
+        emit_rows_as_flow(&rows[..start], ctx, sections);
+    }
+
+    let core = &rows[start..end];
+    let core_cols = &row_cols[start..end];
+    let mut col_line_counts = vec![0usize; k];
+    let mut col_min_y = vec![f32::INFINITY; k];
+    let mut col_max_y = vec![f32::NEG_INFINITY; k];
+    let mut col_segs: Vec<Vec<TextSeg>> = vec![Vec::new(); k];
+
+    for (r, rc) in core.iter().zip(core_cols) {
+        let mut seen_in_row = vec![false; k];
+        for &(ci, ch) in rc {
+            seen_in_row[ci] = true;
+            col_min_y[ci] = col_min_y[ci].min(r.y0);
+            col_max_y[ci] = col_max_y[ci].max(r.y1);
+            col_segs[ci].extend(ch.segs.iter().cloned());
+        }
+        for ci in 0..k {
+            if seen_in_row[ci] {
+                col_line_counts[ci] += 1;
+            }
+        }
+    }
+
+    let min_lines = col_line_counts.iter().copied().min().unwrap_or(0);
+    let max_lines = col_line_counts.iter().copied().max().unwrap_or(0);
+    let total_chars: usize = col_segs
+        .iter()
+        .flat_map(|cs| cs.iter())
+        .map(|s| s.plain.chars().count())
+        .sum();
+    let total_segs: usize = col_segs.iter().map(Vec::len).sum();
+    let avg_chars = total_chars.checked_div(total_segs).unwrap_or(0);
+    let vertical_overlap_ok = (0..k - 1).all(|c| {
+        col_min_y[c].is_finite()
+            && col_min_y[c + 1].is_finite()
+            && col_min_y[c] < col_max_y[c + 1]
+            && col_min_y[c + 1] < col_max_y[c]
+    });
+
+    let valid_multi_col = min_lines >= 2
+        && (max_lines >= 3 || avg_chars >= 20)
+        && vertical_overlap_ok
+        && col_segs.iter().all(|cs| !cs.is_empty());
+
+    if valid_multi_col {
+        let body_w = (ctx.col_x1 - ctx.col_x0).max(120.0);
+        let raw_gutters: Vec<f32> = col_bands
+            .windows(2)
+            .map(|w| (w[1].0 - w[0].1).clamp(12.0, body_w * 0.25))
+            .collect();
+        let total_gutters: f32 = raw_gutters.iter().sum();
+        let avail_for_cols = (body_w - total_gutters).max(36.0 * (k as f32));
+        let raw_widths: Vec<f32> = col_bands
+            .iter()
+            .map(|&(x0, x1)| (x1 - x0).max(36.0))
+            .collect();
+        let raw_w_sum: f32 = raw_widths.iter().sum();
+        let col_widths_pt: Vec<f32> = raw_widths
+            .iter()
+            .map(|&w| (w / raw_w_sum * avail_for_cols).max(36.0))
+            .collect();
+
+        let columns: Vec<Vec<ParaDoc>> = col_segs
+            .into_iter()
+            .enumerate()
+            .map(|(ci, segs)| {
+                let (cx0, cx1) = col_bands[ci];
+                build_flow_paragraphs(&segs, cx0, cx1.max(cx0 + 40.0), ctx.page_w, false)
+            })
+            .collect();
+
+        sections.push(PageSection::Columns {
+            col_widths_pt,
+            gutters_pt: raw_gutters,
+            columns,
+        });
+    } else {
+        emit_rows_as_flow(core, ctx, sections);
+    }
+
+    if end < rows.len() {
+        emit_rows_as_flow(&rows[end..], ctx, sections);
+    }
+}
+
+fn segment_text_band(
+    segs: Vec<TextSeg>,
+    ctx: &mut BandLayoutCtx<'_>,
+    sections: &mut Vec<PageSection>,
+) {
+    if segs.is_empty() {
+        return;
+    }
+    if segs.iter().any(|s| s.vertical) {
+        push_flow_paras(sections, &segs, ctx);
+        return;
+    }
+
+    let content_w = (ctx.col_x1 - ctx.col_x0).max(40.0);
+    let rows = build_visual_rows(segs);
+
+    // Split rows into sub-slices at full-width horizontal divider rules or clearly full-width
+    // single-chunk lines (> 70% of content width) so distinct regions (e.g., 2-col and 3-col,
+    // or full-width title/conclusion) are analyzed independently.
+    let mut rule_ys: Vec<f32> = ctx
+        .hlines
+        .iter()
+        .filter(|h| (h.x1 - h.x0) >= content_w * 0.45)
+        .map(|h| h.y)
+        .collect();
+    rule_ys.sort_by(f32::total_cmp);
+
+    let mut slices: Vec<(bool, Vec<VisualRow>)> = Vec::new(); // (is_forced_full_width, rows)
+    let mut cur: Vec<VisualRow> = Vec::new();
+    for row in rows {
+        let is_wide_single =
+            row.chunks.len() == 1 && (row.chunks[0].x1 - row.chunks[0].x0) > content_w * 0.70;
+        let separated_by_rule = cur.last().is_some_and(|prev| {
+            rule_ys
+                .iter()
+                .any(|&ry| ry >= prev.y1 - 2.0 && ry <= row.y0 + 2.0)
+        });
+        if is_wide_single {
+            if !cur.is_empty() {
+                slices.push((false, std::mem::take(&mut cur)));
+            }
+            if let Some((true, prev_full)) = slices.last_mut()
+                && !separated_by_rule
+            {
+                prev_full.push(row);
+            } else {
+                slices.push((true, vec![row]));
+            }
+        } else {
+            if separated_by_rule && !cur.is_empty() {
+                slices.push((false, std::mem::take(&mut cur)));
+            }
+            cur.push(row);
+        }
+    }
+    if !cur.is_empty() {
+        slices.push((false, cur));
+    }
+
+    for (forced_full, slice) in slices {
+        if forced_full {
+            let flat: Vec<TextSeg> = slice
+                .into_iter()
+                .flat_map(|r| r.chunks.into_iter().flat_map(|c| c.segs))
+                .collect();
+            push_flow_paras(sections, &flat, ctx);
+            continue;
+        }
+
+        let Some(col_bands) = find_column_bands(&slice, ctx.page_w) else {
+            let flat: Vec<TextSeg> = slice
+                .into_iter()
+                .flat_map(|r| r.chunks.into_iter().flat_map(|c| c.segs))
+                .collect();
+            push_flow_paras(sections, &flat, ctx);
+            continue;
+        };
+
+        // Partition the slice into alternating full-width rows (rows with any chunk straddling a
+        // gutter) and column-compatible runs.
+        let mut full_acc: Vec<VisualRow> = Vec::new();
+        let mut col_acc: Vec<VisualRow> = Vec::new();
+
+        for row in slice {
+            let fits_cols = row
+                .chunks
+                .iter()
+                .all(|ch| assign_chunk_to_column(ch, &col_bands).is_some());
+            if fits_cols {
+                if !full_acc.is_empty() {
+                    let flat: Vec<TextSeg> = full_acc
+                        .drain(..)
+                        .flat_map(|r| r.chunks.into_iter().flat_map(|c| c.segs))
+                        .collect();
+                    push_flow_paras(sections, &flat, ctx);
+                }
+                col_acc.push(row);
+            } else {
+                if !col_acc.is_empty() {
+                    try_emit_column_run(&col_acc, &col_bands, ctx, sections);
+                    col_acc.clear();
+                }
+                full_acc.push(row);
+            }
+        }
+        if !full_acc.is_empty() {
+            let flat: Vec<TextSeg> = full_acc
+                .into_iter()
+                .flat_map(|r| r.chunks.into_iter().flat_map(|c| c.segs))
+                .collect();
+            push_flow_paras(sections, &flat, ctx);
+        }
+        if !col_acc.is_empty() {
+            try_emit_column_run(&col_acc, &col_bands, ctx, sections);
+        }
+    }
+}
+
+/// Attempts to render one page with layout reconstruction (paragraphs, tables, and multi-column
+/// sections). Returns `Ok(None)` when the page exceeds complexity limits or cannot be reconstructed
+/// cleanly, signalling the caller to fall back to the plain paragraph path.
 pub(super) fn render_page(
     page: &Page,
     width_pt: f32,
     height_pt: f32,
     pictures: &mut Pictures,
     body_bytes_so_far: usize,
-    last_page: bool,
+    meta: &PageSectionMeta<'_>,
 ) -> Result<Option<String>, EngineError> {
     let Some(mut raw) = extract_page_raw(page, width_pt, height_pt, pictures)? else {
         return Ok(None);
     };
+
+    // Strip exact segments and divider rules promoted to `header*.xml` / `footer*.xml` in Pass 1.
+    if !meta.strip_segs.is_empty() {
+        let mut target_used = vec![false; meta.strip_segs.len()];
+        raw.segs.retain(|seg| {
+            for (ti, target) in meta.strip_segs.iter().enumerate() {
+                if !target_used[ti]
+                    && seg.plain == target.plain
+                    && (seg.x0 - target.x0).abs() <= 1.5
+                    && (seg.y0 - target.y0).abs() <= 1.5
+                {
+                    target_used[ti] = true;
+                    return false;
+                }
+            }
+            true
+        });
+    }
+    if let Some(ry) = meta.strip_top_rule_y {
+        let min_w = width_pt * 0.40;
+        raw.hlines
+            .retain(|h| !((h.y - ry).abs() <= 3.0 && (h.x1 - h.x0) >= min_w));
+    }
+    if let Some(ry) = meta.strip_bot_rule_y {
+        let min_w = width_pt * 0.40;
+        raw.hlines
+            .retain(|h| !((h.y - ry).abs() <= 3.0 && (h.x1 - h.x0) >= min_w));
+    }
 
     let bordered = match detect_bordered_tables(&mut raw) {
         Ok(t) => t,
@@ -1897,8 +2513,8 @@ pub(super) fn render_page(
     let content_w = (col_x1 - col_x0).max(36.0);
 
     // Order tables and inline images top-to-bottom as fixed vertical anchors, then group the
-    // remaining text segments into vertical bands around them so paragraphs never merge across a
-    // table or picture.
+    // remaining text segments into vertical bands around them so paragraphs and columns never
+    // merge across a table or picture.
     enum Anchor {
         Table(TableDoc),
         Image(ImgItem),
@@ -1937,8 +2553,6 @@ pub(super) fn render_page(
                 break;
             }
             if cy <= anchor.y1() {
-                // Segment sits beside or near the anchor vertically: place it just after the
-                // anchor so nothing is dropped.
                 target_band = idx + 1;
                 break;
             }
@@ -1947,55 +2561,142 @@ pub(super) fn render_page(
     }
 
     let mut used_hlines = vec![false; raw.hlines.len()];
-    let min_rule_width = content_w * 0.4;
-    let mut items: Vec<PageItem> = Vec::new();
+    let mut band_ctx = BandLayoutCtx {
+        col_x0,
+        col_x1,
+        page_w: width_pt,
+        hlines: &raw.hlines,
+        used_hlines: &mut used_hlines,
+        min_rule_width: content_w * 0.4,
+    };
+    let mut sections: Vec<PageSection> = Vec::new();
     let mut band_iter = seg_bands.into_iter();
 
     if let Some(first_band) = band_iter.next()
         && !first_band.is_empty()
     {
-        let mut paras = build_flow_paragraphs(&first_band, col_x0, col_x1, width_pt, false);
-        attach_divider_rules(&mut paras, &raw.hlines, &mut used_hlines, min_rule_width);
-        items.extend(paras.into_iter().map(PageItem::Para));
+        segment_text_band(first_band, &mut band_ctx, &mut sections);
     }
 
     for (anchor, band) in anchors.into_iter().zip(band_iter) {
-        match anchor {
-            Anchor::Table(t) => items.push(PageItem::Table(t)),
-            Anchor::Image(im) => items.push(PageItem::Image(im)),
+        let item = match anchor {
+            Anchor::Table(t) => PageItem::Table(t),
+            Anchor::Image(im) => PageItem::Image(im),
+        };
+        if let Some(PageSection::Flow(existing)) = sections.last_mut() {
+            existing.push(item);
+        } else {
+            sections.push(PageSection::Flow(vec![item]));
         }
         if !band.is_empty() {
-            let mut paras = build_flow_paragraphs(&band, col_x0, col_x1, width_pt, false);
-            attach_divider_rules(&mut paras, &raw.hlines, &mut used_hlines, min_rule_width);
-            items.extend(paras.into_iter().map(PageItem::Para));
+            segment_text_band(band, &mut band_ctx, &mut sections);
         }
     }
 
-    // Word requires a paragraph after a trailing table (and for an empty page) so the section
-    // break or body sectPr has a valid anchor.
-    if items.is_empty() || matches!(items.last(), Some(PageItem::Table(_))) {
-        items.push(PageItem::Para(ParaDoc::empty()));
+    if sections.is_empty() {
+        sections.push(PageSection::Flow(vec![PageItem::Para(ParaDoc::empty())]));
     }
 
-    let sect_xml = section_with_margins(width_pt, height_pt, margins);
     let mut page_xml = String::new();
-    let last_idx = items.len() - 1;
-    for (idx, item) in items.into_iter().enumerate() {
-        let is_last_item = idx == last_idx;
-        let ends = (is_last_item && !last_page).then_some(sect_xml.as_str());
-        match item {
-            PageItem::Para(p) => write_para(&p, ends, &mut page_xml),
-            PageItem::Table(t) => write_table(&t, &mut page_xml),
-            PageItem::Image(im) => {
-                write_inline_picture(im, content_w, pictures, ends, &mut page_xml);
+    let sect_count = sections.len();
+    for (s_idx, section) in sections.into_iter().enumerate() {
+        let is_last_sect_on_page = s_idx + 1 == sect_count;
+        let ends_doc = meta.is_last_page && is_last_sect_on_page;
+        let sect_type = if s_idx > 0 {
+            Some("continuous")
+        } else if !meta.is_first_page {
+            Some("nextPage")
+        } else {
+            None
+        };
+        // Only the first section of a page may carry `w:pgNumType w:start`.
+        let pg_num_start = (s_idx == 0).then_some(meta.pg_num_start).flatten();
+
+        match section {
+            PageSection::Flow(mut items) => {
+                // Word requires a paragraph after a trailing table (and for an empty section) so
+                // the section break or body sectPr has a valid anchor.
+                if items.is_empty() || matches!(items.last(), Some(PageItem::Table(_))) {
+                    items.push(PageItem::Para(ParaDoc::empty()));
+                }
+                let sect_xml = render_sect_pr(SectPrSpec {
+                    width: width_pt,
+                    height: height_pt,
+                    margins,
+                    sect_type,
+                    cols: None,
+                    hdr_rid: meta.hdr_rid,
+                    ftr_rid: meta.ftr_rid,
+                    pg_num_start,
+                });
+                let last_idx = items.len() - 1;
+                for (idx, item) in items.into_iter().enumerate() {
+                    let attach = (!ends_doc && idx == last_idx).then_some(sect_xml.as_str());
+                    match item {
+                        PageItem::Para(p) => write_para(&p, attach, &mut page_xml),
+                        PageItem::Table(t) => write_table(&t, &mut page_xml),
+                        PageItem::Image(im) => {
+                            write_inline_picture(
+                                im,
+                                content_w,
+                                pictures,
+                                meta.image_rid_base,
+                                attach,
+                                &mut page_xml,
+                            );
+                        }
+                    }
+                    if body_bytes_so_far.saturating_add(page_xml.len()) > MAX_DOCX_BYTES {
+                        return Err(EngineError::OutputTooLarge);
+                    }
+                }
+                if ends_doc {
+                    page_xml.push_str(&sect_xml);
+                }
+            }
+            PageSection::Columns {
+                col_widths_pt,
+                gutters_pt,
+                mut columns,
+            } => {
+                let sect_xml = render_sect_pr(SectPrSpec {
+                    width: width_pt,
+                    height: height_pt,
+                    margins,
+                    sect_type,
+                    cols: Some((&col_widths_pt, &gutters_pt)),
+                    hdr_rid: meta.hdr_rid,
+                    ftr_rid: meta.ftr_rid,
+                    pg_num_start,
+                });
+                let col_count = columns.len();
+                for (c_idx, col_paras) in columns.iter_mut().enumerate() {
+                    if col_paras.is_empty() {
+                        col_paras.push(ParaDoc::empty());
+                    }
+                    if c_idx + 1 < col_count
+                        && let Some(last_p) = col_paras.last_mut()
+                    {
+                        last_p.col_break_after = true;
+                    }
+                }
+                for (c_idx, col_paras) in columns.into_iter().enumerate() {
+                    let is_last_col = c_idx + 1 == col_count;
+                    let last_p_idx = col_paras.len() - 1;
+                    for (p_idx, p) in col_paras.into_iter().enumerate() {
+                        let attach = (is_last_col && !ends_doc && p_idx == last_p_idx)
+                            .then_some(sect_xml.as_str());
+                        write_para(&p, attach, &mut page_xml);
+                        if body_bytes_so_far.saturating_add(page_xml.len()) > MAX_DOCX_BYTES {
+                            return Err(EngineError::OutputTooLarge);
+                        }
+                    }
+                }
+                if ends_doc {
+                    page_xml.push_str(&sect_xml);
+                }
             }
         }
-        if body_bytes_so_far.saturating_add(page_xml.len()) > MAX_DOCX_BYTES {
-            return Err(EngineError::OutputTooLarge);
-        }
-    }
-    if last_page {
-        page_xml.push_str(&sect_xml);
     }
 
     Ok(Some(page_xml))

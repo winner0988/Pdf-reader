@@ -12,6 +12,7 @@
 //! is made here, from the structured text and drawings MuPDF extracts, and nothing of it comes
 //! from outside: no template, no metadata, no author and no date.
 
+mod hf;
 mod layout;
 
 use std::fmt::Write as _;
@@ -206,8 +207,8 @@ fn escape(text: &str, into: &mut String) {
     }
 }
 
-fn write_run_xml(style: Style, text: &str, xml: &mut String) {
-    xml.push_str("<w:r><w:rPr>");
+fn write_run_rpr(style: Style, xml: &mut String) {
+    xml.push_str("<w:rPr>");
     // In the order the schema asks for: fonts, weight, slant, strike, colour, size, underline.
     let family = style.family.name();
     let _ = write!(
@@ -234,7 +235,13 @@ fn write_run_xml(style: Style, text: &str, xml: &mut String) {
     if style.underline {
         xml.push_str("<w:u w:val=\"single\"/>");
     }
-    xml.push_str("</w:rPr><w:t xml:space=\"preserve\">");
+    xml.push_str("</w:rPr>");
+}
+
+fn write_run_xml(style: Style, text: &str, xml: &mut String) {
+    xml.push_str("<w:r>");
+    write_run_rpr(style, xml);
+    xml.push_str("<w:t xml:space=\"preserve\">");
     escape(text, xml);
     xml.push_str("</w:t></w:r>");
 }
@@ -292,7 +299,12 @@ struct Pictures {
 
 /// A paragraph of one picture, `width` by `height` points at most as wide as `limit`: its XML, or
 /// nothing if it is left out (too small, too large, too many, or not a picture MuPDF gives pixels).
-fn picture_paragraph(block: &TextBlock, limit: f32, pictures: &mut Pictures) -> Option<String> {
+fn picture_paragraph(
+    block: &TextBlock,
+    limit: f32,
+    pictures: &mut Pictures,
+    image_rid_base: usize,
+) -> Option<String> {
     let bounds = block.bounds();
     let (mut width, mut height) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
     if !(width.is_finite() && height.is_finite()) || width < 2.0 || height < 2.0 {
@@ -333,7 +345,7 @@ fn picture_paragraph(block: &TextBlock, limit: f32, pictures: &mut Pictures) -> 
 <pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
 <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>\
 </a:graphicData></a:graphic></wp:inline></w:drawing></w:r>",
-        id = number + 1
+        id = image_rid_base + number
     ))
 }
 
@@ -348,17 +360,44 @@ fn twips(points: f32) -> i64 {
 }
 
 /// The properties of the section a page is, in the size the page has.
-fn section(width: f32, height: f32) -> String {
+fn section(
+    width: f32,
+    height: f32,
+    hdr_rid: Option<&str>,
+    ftr_rid: Option<&str>,
+    pg_num_start: Option<u32>,
+) -> String {
     let (w, h, m) = (twips(width), twips(height), twips(margin(width, height)));
     let orientation = if width > height {
         " w:orient=\"landscape\""
     } else {
         ""
     };
-    format!(
-        "<w:sectPr><w:pgSz w:w=\"{w}\" w:h=\"{h}\"{orientation}/>\
-<w:pgMar w:top=\"{m}\" w:right=\"{m}\" w:bottom=\"{m}\" w:left=\"{m}\" w:header=\"{m}\" w:footer=\"{m}\" w:gutter=\"0\"/></w:sectPr>"
-    )
+    // OOXML CT_SectPr child order (matching `layout::render_sect_pr`):
+    // headerReference, footerReference, pgSz, pgMar, pgNumType.
+    let mut out = String::from("<w:sectPr>");
+    if let Some(rid) = hdr_rid {
+        let _ = write!(
+            out,
+            "<w:headerReference w:type=\"default\" r:id=\"{rid}\"/>"
+        );
+    }
+    if let Some(rid) = ftr_rid {
+        let _ = write!(
+            out,
+            "<w:footerReference w:type=\"default\" r:id=\"{rid}\"/>"
+        );
+    }
+    let _ = write!(
+        out,
+        "<w:pgSz w:w=\"{w}\" w:h=\"{h}\"{orientation}/>\
+<w:pgMar w:top=\"{m}\" w:right=\"{m}\" w:bottom=\"{m}\" w:left=\"{m}\" w:header=\"{m}\" w:footer=\"{m}\" w:gutter=\"0\"/>"
+    );
+    if let Some(start) = pg_num_start {
+        let _ = write!(out, "<w:pgNumType w:start=\"{start}\"/>");
+    }
+    out.push_str("</w:sectPr>");
+    out
 }
 
 /// A paragraph with `content`, which ends the section `section` if it is given.
@@ -369,11 +408,16 @@ fn paragraph(content: &str, section: Option<&str>) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_page_plain(
     page: &Page,
     width: f32,
     height: f32,
     pictures: &mut Pictures,
+    image_rid_base: usize,
+    hdr_rid: Option<&str>,
+    ftr_rid: Option<&str>,
+    pg_num_start: Option<u32>,
     last_page: bool,
     body: &mut String,
 ) -> Result<(), EngineError> {
@@ -384,7 +428,7 @@ fn render_page_plain(
     for block in text.blocks() {
         let found = match block.r#type() {
             TextBlockType::Text => text_paragraph(&block),
-            TextBlockType::Image => picture_paragraph(&block, limit, pictures),
+            TextBlockType::Image => picture_paragraph(&block, limit, pictures, image_rid_base),
             _ => None,
         };
         if let Some(found) = found {
@@ -397,7 +441,7 @@ fn render_page_plain(
     }
     // The last paragraph of a page ends its section, so that the next page starts on a new
     // page and may be another size; the last page's section is the body's own.
-    let ends = (!last_page).then(|| section(width, height));
+    let ends = (!last_page).then(|| section(width, height, hdr_rid, ftr_rid, pg_num_start));
     match contents.pop() {
         Some(last) => {
             for content in &contents {
@@ -409,7 +453,7 @@ fn render_page_plain(
         None => body.push_str(&paragraph("", ends.as_deref())),
     }
     if last_page {
-        body.push_str(&section(width, height));
+        body.push_str(&section(width, height, hdr_rid, ftr_rid, pg_num_start));
     }
     Ok(())
 }
@@ -417,8 +461,9 @@ fn render_page_plain(
 impl PdfDocument {
     /// Writes to `out` a Word document of `pages` (0-based, no repeats), in the order given: each
     /// page is a section of its own, the size the page has. When `keep_layout` is true, paragraphs
-    /// (alignment, indents, spacing, horizontal divider rules) and tables are reconstructed on a
-    /// best-effort basis; when false, plain paragraphs and inline pictures are emitted as before.
+    /// (alignment, indents, spacing, horizontal divider rules), tables, multi-column sections, and
+    /// repeating headers/footers with page numbers are reconstructed on a best-effort basis; when
+    /// false, plain paragraphs and inline pictures are emitted as before.
     /// Returns the bytes written. The worker never writes a file but the one it is handed.
     pub fn docx(
         &self,
@@ -440,6 +485,19 @@ impl PdfDocument {
             }
         }
 
+        let hf_plan = if keep_layout {
+            hf::analyze_headers_footers(self, pages, count)?
+        } else {
+            hf::HfPlan::empty(pages.len())
+        };
+
+        const BLANK_HDR_RID: &str = "rIdBlankHdr";
+        const BLANK_FTR_RID: &str = "rIdBlankFtr";
+        let mut seen_header = false;
+        let mut seen_footer = false;
+        let mut used_blank_hdr = false;
+        let mut used_blank_ftr = false;
+
         let mut body = String::new();
         let mut pictures = Pictures::default();
         for (position, &index) in pages.iter().enumerate() {
@@ -453,16 +511,87 @@ impl PdfDocument {
                     (612.0, 792.0)
                 };
             let last_page = position + 1 == pages.len();
+            let dir = &hf_plan.pages[position];
+
+            // Word inherits headers/footers from the previous section whenever `<w:headerReference>`
+            // or `<w:footerReference>` is omitted. Attach a blank part whenever a section has no
+            // header/footer after an earlier section had one.
+            let mut need_blank_hdr = false;
+            let hdr_rid = if let Some(idx) = dir.hdr_part {
+                Some(hf_plan.parts[idx].rid.as_str())
+            } else if seen_header {
+                need_blank_hdr = true;
+                Some(BLANK_HDR_RID)
+            } else {
+                None
+            };
+            let mut need_blank_ftr = false;
+            let ftr_rid = if let Some(idx) = dir.ftr_part {
+                Some(hf_plan.parts[idx].rid.as_str())
+            } else if seen_footer {
+                need_blank_ftr = true;
+                Some(BLANK_FTR_RID)
+            } else {
+                None
+            };
+
+            let meta = layout::PageSectionMeta {
+                hdr_rid,
+                ftr_rid,
+                pg_num_start: dir.pg_num_start,
+                is_first_page: position == 0,
+                is_last_page: last_page,
+                image_rid_base: hf_plan.image_rid_base,
+                strip_segs: &dir.strip_segs,
+                strip_top_rule_y: dir.strip_top_rule_y,
+                strip_bot_rule_y: dir.strip_bot_rule_y,
+            };
             if keep_layout
                 && let Some(page_xml) =
-                    layout::render_page(&page, width, height, &mut pictures, body.len(), last_page)?
+                    layout::render_page(&page, width, height, &mut pictures, body.len(), &meta)?
             {
+                if dir.hdr_part.is_some() {
+                    seen_header = true;
+                } else if need_blank_hdr {
+                    used_blank_hdr = true;
+                }
+                if dir.ftr_part.is_some() {
+                    seen_footer = true;
+                } else if need_blank_ftr {
+                    used_blank_ftr = true;
+                }
                 body.push_str(&page_xml);
                 if body.len() > MAX_DOCX_BYTES {
                     return Err(EngineError::OutputTooLarge);
                 }
             } else {
-                render_page_plain(&page, width, height, &mut pictures, last_page, &mut body)?;
+                // Falling back to plain paragraphs keeps all text in body, so unlink any prior
+                // header/footer to avoid duplicating it on this page.
+                let plain_hdr = if seen_header {
+                    used_blank_hdr = true;
+                    Some(BLANK_HDR_RID)
+                } else {
+                    None
+                };
+                let plain_ftr = if seen_footer {
+                    used_blank_ftr = true;
+                    Some(BLANK_FTR_RID)
+                } else {
+                    None
+                };
+                let plain_pg_start = keep_layout.then_some(dir.pg_num_start).flatten();
+                render_page_plain(
+                    &page,
+                    width,
+                    height,
+                    &mut pictures,
+                    hf_plan.image_rid_base,
+                    plain_hdr,
+                    plain_ftr,
+                    plain_pg_start,
+                    last_page,
+                    &mut body,
+                )?;
             }
         }
 
@@ -473,24 +602,114 @@ impl PdfDocument {
         document.push_str("</w:body></w:document>");
         drop(body);
 
+        let hdr_count = hf_plan
+            .parts
+            .iter()
+            .filter(|p| p.kind == hf::HfKind::Header)
+            .count();
+        let ftr_count = hf_plan
+            .parts
+            .iter()
+            .filter(|p| p.kind == hf::HfKind::Footer)
+            .count();
+        let blank_hdr_target = format!("header{}.xml", hdr_count + 1);
+        let blank_ftr_target = format!("footer{}.xml", ftr_count + 1);
+
+        let content_types_owned: Option<String> = if hf_plan.parts.is_empty()
+            && !used_blank_hdr
+            && !used_blank_ftr
+        {
+            None
+        } else {
+            let mut ct = String::from(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
+<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+<Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+<Default Extension=\"png\" ContentType=\"image/png\"/>\
+<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
+<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>",
+            );
+            for part in &hf_plan.parts {
+                let mime = match part.kind {
+                    hf::HfKind::Header => {
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"
+                    }
+                    hf::HfKind::Footer => {
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"
+                    }
+                };
+                let _ = write!(
+                    ct,
+                    "<Override PartName=\"/word/{}\" ContentType=\"{mime}\"/>",
+                    part.target
+                );
+            }
+            if used_blank_hdr {
+                let _ = write!(
+                    ct,
+                    "<Override PartName=\"/word/{blank_hdr_target}\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>"
+                );
+            }
+            if used_blank_ftr {
+                let _ = write!(
+                    ct,
+                    "<Override PartName=\"/word/{blank_ftr_target}\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>"
+                );
+            }
+            ct.push_str("</Types>");
+            Some(ct)
+        };
+
         let mut relationships = String::from(XML_HEADER);
         relationships.push_str(
             "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
 <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>",
         );
+        for part in &hf_plan.parts {
+            let rel_type = match part.kind {
+                hf::HfKind::Header => {
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"
+                }
+                hf::HfKind::Footer => {
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer"
+                }
+            };
+            let _ = write!(
+                relationships,
+                "<Relationship Id=\"{}\" Type=\"{rel_type}\" Target=\"{}\"/>",
+                part.rid, part.target
+            );
+        }
+        if used_blank_hdr {
+            let _ = write!(
+                relationships,
+                "<Relationship Id=\"{BLANK_HDR_RID}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"{blank_hdr_target}\"/>"
+            );
+        }
+        if used_blank_ftr {
+            let _ = write!(
+                relationships,
+                "<Relationship Id=\"{BLANK_FTR_RID}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"{blank_ftr_target}\"/>"
+            );
+        }
         for number in 1..=pictures.files.len() {
             let _ = write!(
                 relationships,
                 "<Relationship Id=\"rId{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/image{number}.png\"/>",
-                number + 1
+                hf_plan.image_rid_base + number
             );
         }
         relationships.push_str("</Relationships>");
 
         let mut archive = Archive::new(MAX_DOCX_BYTES);
         let too_large = |_| EngineError::OutputTooLarge;
+        let ct_bytes = content_types_owned
+            .as_deref()
+            .unwrap_or(CONTENT_TYPES)
+            .as_bytes();
         archive
-            .add("[Content_Types].xml", CONTENT_TYPES.as_bytes())
+            .add("[Content_Types].xml", ct_bytes)
             .map_err(too_large)?;
         archive
             .add("_rels/.rels", ROOT_RELATIONSHIPS.as_bytes())
@@ -505,6 +724,23 @@ impl PdfDocument {
         archive
             .add("word/_rels/document.xml.rels", relationships.as_bytes())
             .map_err(too_large)?;
+        for part in &hf_plan.parts {
+            archive
+                .add(&format!("word/{}", part.target), part.xml.as_bytes())
+                .map_err(too_large)?;
+        }
+        if used_blank_hdr {
+            let xml = hf::HfPlan::blank_header_xml();
+            archive
+                .add(&format!("word/{blank_hdr_target}"), xml.as_bytes())
+                .map_err(too_large)?;
+        }
+        if used_blank_ftr {
+            let xml = hf::HfPlan::blank_footer_xml();
+            archive
+                .add(&format!("word/{blank_ftr_target}"), xml.as_bytes())
+                .map_err(too_large)?;
+        }
         for (index, png) in pictures.files.iter().enumerate() {
             archive
                 .add(&format!("word/media/image{}.png", index + 1), png)
@@ -1318,7 +1554,14 @@ BT /F1 12 Tf 72 540 Td (hyphen-) Tj 0 -14 Td (ated word) Tj ET";
             !xml.contains("<w:tbl>"),
             "two-column prose must not become a table: {xml}"
         );
-        let back = mupdf_docx_text(&docx);
+        assert!(
+            xml.contains("<w:cols w:num=\"2\""),
+            "two-column prose must be reconstructed as a 2-column section: {xml}"
+        );
+        let back: String = mupdf_docx_text(&docx)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         for phrase in [
             "Two-Column Layout Evaluation Report",
             "PDF files store glyphs",
@@ -1428,5 +1671,1347 @@ BT /F1 12 Tf 72 540 Td (hyphen-) Tj 0 -14 Td (ated word) Tj ET";
         for word in ["FirstTableA", "FirstTableB", "SecondTableA", "SecondTableB"] {
             assert!(back.contains(word), "missing {word:?} in {back:?}");
         }
+    }
+
+    #[test]
+    fn layout_mode_reconstructs_two_column_article_with_continuous_sections_and_left_before_right()
+    {
+        let mut content = String::new();
+        content.push_str(
+            "BT /F2 18 Tf 156 740 Td (Two-Column Layout Evaluation Report) Tj ET\n\
+BT /F3 11 Tf 72 712 Td (Abstract: This synthetic article places a full-width header above two columns.) Tj ET\n\
+0.5 w 0.4 0.4 0.4 RG 72 698 m 540 698 l S 0 0 0 RG\n\
+BT /F2 13 Tf 72 672 Td (1. Left Column Introduction) Tj ET\n",
+        );
+        for (i, line) in [
+            "PDF files store glyphs at explicit page",
+            "coordinates without semantic columns.",
+            "When exported linearly, left and right",
+            "columns often interleave line by line",
+            "unless horizontal gaps are segmented.",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 650 - (i as i32) * 14;
+            let _ = writeln!(content, "BT /F1 10.5 Tf 72 {y} Td ({line}) Tj ET");
+        }
+        content.push_str("BT /F2 11 Tf 72 560 Td (1.1 Reading Order) Tj ET\n");
+        for (i, line) in [
+            "Each paragraph inside the left column",
+            "must finish completely before the first",
+            "line of the right column starts in Word.",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 540 - (i as i32) * 14;
+            let _ = writeln!(content, "BT /F1 10.5 Tf 72 {y} Td ({line}) Tj ET");
+        }
+        content.push_str("BT /F2 13 Tf 324 672 Td (2. Right Column Analysis) Tj ET\n");
+        for (i, line) in [
+            "Word represents multi-column layouts via",
+            "sectPr cols elements so editors can type",
+            "naturally and reflow across the gutter.",
+            "Gutter spacing should mirror the PDF",
+            "column separation of thirty-six points.",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 650 - (i as i32) * 14;
+            let _ = writeln!(content, "BT /F1 10.5 Tf 324 {y} Td ({line}) Tj ET");
+        }
+        content.push_str(
+            "0.5 w 0.4 0.4 0.4 RG 72 468 m 540 468 l S 0 0 0 RG\n\
+BT /F1 10.5 Tf 72 446 Td (Conclusion: This closing paragraph spans the full page width beneath both columns.) Tj ET\n",
+        );
+
+        let pdf = pdf_of(&[(612, 792, &content)]);
+        let docx = docx_with_layout(&pdf, &[0], true);
+        assert_package_invariants(&docx);
+        let xml = part(&docx, "word/document.xml");
+        assert!(xml.contains("<w:cols w:num=\"2\""), "{xml}");
+        assert_eq!(
+            xml.matches("<w:type w:val=\"continuous\"/>").count(),
+            2,
+            "{xml}"
+        );
+        assert!(xml.contains("<w:br w:type=\"column\"/>"), "{xml}");
+        assert!(!xml.contains("<w:tbl>"), "{xml}");
+
+        let pos = |needle: &str| {
+            xml.find(needle)
+                .unwrap_or_else(|| panic!("missing {needle}"))
+        };
+        assert!(pos("Two-Column Layout Evaluation Report") < pos("1. Left Column Introduction"));
+        assert!(pos("1. Left Column Introduction") < pos("1.1 Reading Order"));
+        assert!(pos("1.1 Reading Order") < pos("2. Right Column Analysis"));
+        assert!(pos("2. Right Column Analysis") < pos("Conclusion:"));
+
+        let back = mupdf_docx_text(&docx);
+        for phrase in [
+            "Two-Column Layout Evaluation Report",
+            "1. Left Column Introduction",
+            "1.1 Reading Order",
+            "2. Right Column Analysis",
+            "Conclusion:",
+        ] {
+            assert!(back.contains(phrase), "missing {phrase:?} in {back:?}");
+        }
+    }
+
+    #[test]
+    fn layout_mode_supports_three_columns_and_falls_back_above_max_columns() {
+        // 3 columns on A3 landscape (1191 x 842) -> reconstructed as w:cols w:num="3".
+        let mut three_col = String::new();
+        for (c, x) in [72, 420, 768].into_iter().enumerate() {
+            for r in 0..4 {
+                let y = 760 - r * 18;
+                let _ = writeln!(
+                    three_col,
+                    "BT /F1 11 Tf {x} {y} Td (Column {c} prose sentence line number {r} in article.) Tj ET"
+                );
+            }
+        }
+        // 5 columns (> MAX_COLUMNS = 4) -> falls back to single-column paragraphs (no w:cols).
+        let mut five_col = String::new();
+        for (c, x) in [40, 260, 480, 700, 920].into_iter().enumerate() {
+            for r in 0..4 {
+                let y = 760 - r * 18;
+                let _ = writeln!(
+                    five_col,
+                    "BT /F1 10 Tf {x} {y} Td (Col{c} long prose text line {r} here.) Tj ET"
+                );
+            }
+        }
+
+        let pdf3 = pdf_of(&[(1191, 842, &three_col)]);
+        let docx3 = docx_with_layout(&pdf3, &[0], true);
+        assert_package_invariants(&docx3);
+        let xml3 = part(&docx3, "word/document.xml");
+        assert!(xml3.contains("<w:cols w:num=\"3\""), "{xml3}");
+        assert_eq!(
+            xml3.matches("<w:br w:type=\"column\"/>").count(),
+            2,
+            "{xml3}"
+        );
+        assert!(!xml3.contains("<w:tbl>"), "{xml3}");
+
+        let pdf5 = pdf_of(&[(1191, 842, &five_col)]);
+        let docx5 = docx_with_layout(&pdf5, &[0], true);
+        assert_package_invariants(&docx5);
+        let xml5 = part(&docx5, "word/document.xml");
+        assert!(
+            !xml5.contains("<w:cols "),
+            "over MAX_COLUMNS must fall back: {xml5}"
+        );
+        let back5 = mupdf_docx_text(&docx5);
+        assert!(back5.contains("Col0 long prose") && back5.contains("Col4 long prose"));
+    }
+
+    #[test]
+    fn tables_are_never_misclassified_as_multi_column_sections() {
+        for sample in [
+            "benign/docx-bordered-table.pdf",
+            "benign/docx-borderless-table.pdf",
+        ] {
+            let pdf = corpus(sample);
+            let doc = PdfDocument::from_bytes(&pdf).unwrap();
+            let pages: Vec<u32> = (0..doc.page_count().unwrap()).collect();
+            let docx = docx_with_layout(&pdf, &pages, true);
+            assert_package_invariants(&docx);
+            let xml = part(&docx, "word/document.xml");
+            assert!(xml.contains("<w:tbl>"), "{sample} must stay a table");
+            assert!(
+                !xml.contains("<w:cols "),
+                "{sample} must not become columns"
+            );
+        }
+    }
+
+    fn xml_unescape(s: &str) -> String {
+        s.replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&gt;", ">")
+            .replace("&lt;", "<")
+            .replace("&amp;", "&")
+    }
+
+    fn count_non_ws_chars(text: &str, into: &mut std::collections::BTreeMap<char, usize>) {
+        for c in text.chars() {
+            if is_kept(c) && !c.is_whitespace() {
+                *into.entry(c).or_insert(0) += 1;
+            }
+        }
+    }
+
+    fn parse_rel_targets(rels_xml: &str) -> std::collections::BTreeMap<String, String> {
+        let mut out = std::collections::BTreeMap::new();
+        for chunk in rels_xml.split("<Relationship ").skip(1) {
+            let tag = chunk.split("/>").next().unwrap_or("");
+            let id = tag.split("Id=\"").nth(1).and_then(|s| s.split('"').next());
+            let target = tag
+                .split("Target=\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next());
+            if let (Some(id), Some(target)) = (id, target) {
+                out.insert(id.to_owned(), target.to_owned());
+            }
+        }
+        out
+    }
+
+    /// Parses a `header*.xml` or `footer*.xml` part into its static text runs (outside
+    /// `<w:fldSimple>`) and the list of field instructions (`"PAGE"` or `"NUMPAGES"`).
+    fn parse_hf_part_tokens(xml: &str) -> (String, Vec<&'static str>) {
+        let mut static_text = String::new();
+        let mut fields = Vec::new();
+        let mut rest = xml;
+        while !rest.is_empty() {
+            if let Some(fld_at) = rest.find("<w:fldSimple ") {
+                let before = &rest[..fld_at];
+                for chunk in before.split("<w:t").skip(1) {
+                    if let Some(gt) = chunk.find('>')
+                        && let Some(end) = chunk[gt + 1..].find("</w:t>")
+                    {
+                        static_text.push_str(&xml_unescape(&chunk[gt + 1..gt + 1 + end]));
+                    }
+                }
+                let after_open = &rest[fld_at..];
+                let end_fld = after_open
+                    .find("</w:fldSimple>")
+                    .expect("closing fldSimple");
+                let fld_block = &after_open[..end_fld];
+                if fld_block.contains("w:instr=\" PAGE \"") {
+                    fields.push("PAGE");
+                } else if fld_block.contains("w:instr=\" NUMPAGES \"") {
+                    fields.push("NUMPAGES");
+                }
+                rest = &after_open[end_fld + "</w:fldSimple>".len()..];
+            } else {
+                for chunk in rest.split("<w:t").skip(1) {
+                    if let Some(gt) = chunk.find('>')
+                        && let Some(end) = chunk[gt + 1..].find("</w:t>")
+                    {
+                        static_text.push_str(&xml_unescape(&chunk[gt + 1..gt + 1 + end]));
+                    }
+                }
+                break;
+            }
+        }
+        (static_text, fields)
+    }
+
+    /// Read-back accounting check (ADR 0041 / #878):
+    /// `body text (via MuPDF second reader) + sum(header/footer static text * replaced pages) +
+    /// listed PAGE/NUMPAGES substituted values == original PDF text across `pages``.
+    /// Returns the listed `(exported_page_idx, field_kind, effective_value)` entries.
+    fn assert_readback_accounting(
+        pdf: &[u8],
+        pages: &[u32],
+        docx: &[u8],
+    ) -> Vec<(usize, &'static str, u32)> {
+        // 1. Original PDF text across exported pages.
+        let src_doc = PdfDocument::from_bytes(pdf).expect("open source pdf");
+        let mut expected = std::collections::BTreeMap::new();
+        for &p in pages {
+            let page = src_doc.load_page(p).expect("load source page");
+            let tp = page
+                .to_text_page(TextPageFlags::PRESERVE_IMAGES | TextPageFlags::COLLECT_STYLES)
+                .expect("stext");
+            for block in tp.blocks() {
+                if block.r#type() == TextBlockType::Text {
+                    for line in block.lines() {
+                        for ch in line.chars() {
+                            if let Some(c) = ch.char().filter(|c| is_kept(*c) && !c.is_whitespace())
+                            {
+                                *expected.entry(c).or_insert(0) += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Body text from MuPDF's second reader on the exported `.docx`.
+        let mut actual = std::collections::BTreeMap::new();
+        let body_text = mupdf_docx_text(docx);
+        count_non_ws_chars(&body_text, &mut actual);
+
+        // 3. Parse sections in `word/document.xml`, tracking Word's page counter, `w:pgNumType
+        //    w:start`, and active `headerReference`/`footerReference` (including Word's default
+        //    inheritance when a reference is omitted).
+        let doc_xml = part(docx, "word/document.xml");
+        let rels = parse_rel_targets(&part(docx, "word/_rels/document.xml.rels"));
+
+        let mut page_slots: Vec<(u32, Option<String>, Option<String>)> = Vec::new();
+        let mut cur_hdr: Option<String> = None;
+        let mut cur_ftr: Option<String> = None;
+        let mut cur_page_num: u32 = 0;
+
+        for (s_idx, sect_chunk) in doc_xml.split("<w:sectPr>").skip(1).enumerate() {
+            let sect = sect_chunk.split("</w:sectPr>").next().unwrap_or("");
+            let is_continuous = sect.contains("<w:type w:val=\"continuous\"/>");
+            let hdr_ref = sect
+                .split("<w:headerReference ")
+                .nth(1)
+                .and_then(|s| s.split("r:id=\"").nth(1))
+                .and_then(|s| s.split('"').next())
+                .map(str::to_owned);
+            let ftr_ref = sect
+                .split("<w:footerReference ")
+                .nth(1)
+                .and_then(|s| s.split("r:id=\"").nth(1))
+                .and_then(|s| s.split('"').next())
+                .map(str::to_owned);
+            let pg_start = sect
+                .split("<w:pgNumType ")
+                .nth(1)
+                .and_then(|s| s.split("w:start=\"").nth(1))
+                .and_then(|s| s.split('"').next())
+                .and_then(|s| s.parse::<u32>().ok());
+
+            if is_continuous {
+                assert!(
+                    pg_start.is_none(),
+                    "continuous section must never restart page numbering: {sect}"
+                );
+            }
+            if let Some(r) = hdr_ref {
+                cur_hdr = Some(r);
+            }
+            if let Some(r) = ftr_ref {
+                cur_ftr = Some(r);
+            }
+
+            if s_idx == 0 || !is_continuous {
+                cur_page_num = pg_start.unwrap_or(cur_page_num + 1);
+                page_slots.push((cur_page_num, cur_hdr.clone(), cur_ftr.clone()));
+            }
+        }
+        assert_eq!(
+            page_slots.len(),
+            pages.len(),
+            "exported page section count must equal requested pages"
+        );
+
+        let export_total = pages.len() as u32;
+        let mut substituted_fields = Vec::new();
+        for (pos, (eff_page_num, hdr_rid, ftr_rid)) in page_slots.iter().enumerate() {
+            for rid in [hdr_rid.as_deref(), ftr_rid.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                let target = rels
+                    .get(rid)
+                    .unwrap_or_else(|| panic!("missing relationship for {rid}"));
+                let hf_xml = part(docx, &format!("word/{target}"));
+                let (static_text, fields) = parse_hf_part_tokens(&hf_xml);
+                count_non_ws_chars(&static_text, &mut actual);
+                for field in fields {
+                    let val = match field {
+                        "PAGE" => *eff_page_num,
+                        "NUMPAGES" => export_total,
+                        _ => unreachable!(),
+                    };
+                    substituted_fields.push((pos, field, val));
+                    count_non_ws_chars(&val.to_string(), &mut actual);
+                }
+            }
+        }
+
+        assert_eq!(
+            actual, expected,
+            "read-back accounting mismatch (body + hf*pages + fields != original PDF)\nbody={body_text:?}\nfields={substituted_fields:?}"
+        );
+        substituted_fields
+    }
+
+    fn header_footer_pdf(total_pages: usize) -> Vec<u8> {
+        let mut specs: Vec<(u32, u32, String)> = Vec::new();
+        for i in 0..total_pages {
+            let n = i + 1;
+            let content = format!(
+                "BT /F1 9 Tf 72 758 Td (Technical Specification Draft) Tj ET\n\
+BT /F1 9 Tf 460 758 Td (Doc ID: SPEC-2026) Tj ET\n\
+0.5 w 0.6 0.6 0.6 RG 72 748 m 540 748 l S 0 0 0 RG\n\
+BT /F2 15 Tf 72 700 Td (Section {n}: Overview) Tj ET\n\
+BT /F1 11 Tf 72 668 Td (Unique body paragraph marker for page {n}.) Tj ET\n\
+0.5 w 0.6 0.6 0.6 RG 72 56 m 540 56 l S 0 0 0 RG\n\
+BT /F1 9 Tf 72 42 Td (Privacy-first PDF Reader) Tj ET\n\
+BT /F1 9 Tf 488 42 Td (Page {n} of {total_pages}) Tj ET\n"
+            );
+            specs.push((612, 792, content));
+        }
+        let refs: Vec<(u32, u32, &str)> =
+            specs.iter().map(|(w, h, s)| (*w, *h, s.as_str())).collect();
+        pdf_of(&refs)
+    }
+
+    #[test]
+    fn repeating_headers_footers_and_page_numbers_are_promoted_and_pass_readback_accounting() {
+        let pdf = header_footer_pdf(3);
+        let docx = docx_with_layout(&pdf, &[0, 1, 2], true);
+        assert_package_invariants(&docx);
+
+        let doc_xml = part(&docx, "word/document.xml");
+        let ct = part(&docx, "[Content_Types].xml");
+        let rels = part(&docx, "word/_rels/document.xml.rels");
+        let hdr = part(&docx, "word/header1.xml");
+        let ftr = part(&docx, "word/footer1.xml");
+
+        assert!(ct.contains("/word/header1.xml"), "{ct}");
+        assert!(ct.contains("/word/footer1.xml"), "{ct}");
+        assert!(rels.contains("Target=\"header1.xml\""), "{rels}");
+        assert!(rels.contains("Target=\"footer1.xml\""), "{rels}");
+        assert!(doc_xml.contains("<w:headerReference "), "{doc_xml}");
+        assert!(doc_xml.contains("<w:footerReference "), "{doc_xml}");
+        assert!(
+            !doc_xml.contains("Technical Specification Draft"),
+            "{doc_xml}"
+        );
+        assert!(!doc_xml.contains("Privacy-first PDF Reader"), "{doc_xml}");
+        assert!(hdr.contains("Technical Specification Draft"), "{hdr}");
+        assert!(hdr.contains("Doc ID: SPEC-2026"), "{hdr}");
+        assert!(hdr.contains("<w:pBdr><w:bottom "), "{hdr}");
+        assert!(ftr.contains("Privacy-first PDF Reader"), "{ftr}");
+        assert!(ftr.contains("w:instr=\" PAGE \""), "{ftr}");
+        assert!(ftr.contains("w:instr=\" NUMPAGES \""), "{ftr}");
+        assert!(ftr.contains("<w:pBdr><w:top "), "{ftr}");
+
+        let fields = assert_readback_accounting(&pdf, &[0, 1, 2], &docx);
+        assert_eq!(
+            fields,
+            vec![
+                (0, "PAGE", 1),
+                (0, "NUMPAGES", 3),
+                (1, "PAGE", 2),
+                (1, "NUMPAGES", 3),
+                (2, "PAGE", 3),
+                (2, "NUMPAGES", 3),
+            ]
+        );
+    }
+
+    #[test]
+    fn varying_non_page_numbers_in_top_or_bottom_zone_are_never_merged_into_headers() {
+        let p1 = "BT /F1 9 Tf 72 758 Td (Invoice 1001) Tj ET\n\
+BT /F1 9 Tf 440 758 Td (Date: 2026-12-01) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Line items for customer A.) Tj ET\n\
+BT /F1 9 Tf 72 42 Td (Chapter 1) Tj ET\n";
+        let p2 = "BT /F1 9 Tf 72 758 Td (Invoice 1002) Tj ET\n\
+BT /F1 9 Tf 440 758 Td (Date: 2026-12-02) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Line items for customer B.) Tj ET\n\
+BT /F1 9 Tf 72 42 Td (Chapter 2) Tj ET\n";
+        let p3 = "BT /F1 9 Tf 72 758 Td (Invoice 1003) Tj ET\n\
+BT /F1 9 Tf 440 758 Td (Date: 2026-12-03) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Line items for customer C.) Tj ET\n\
+BT /F1 9 Tf 72 42 Td (Chapter 3) Tj ET\n";
+        let pdf = pdf_of(&[(612, 792, p1), (612, 792, p2), (612, 792, p3)]);
+        let docx = docx_with_layout(&pdf, &[0, 1, 2], true);
+        assert_package_invariants(&docx);
+
+        let files = zip::read(&docx);
+        assert!(
+            !files
+                .iter()
+                .any(|(n, _)| n.contains("header") || n.contains("footer")),
+            "varying non-page numbers must not create header/footer parts"
+        );
+        let xml = part(&docx, "word/document.xml");
+        for expected in [
+            "Invoice 1001",
+            "Invoice 1002",
+            "Invoice 1003",
+            "2026-12-01",
+            "2026-12-02",
+            "2026-12-03",
+            "Chapter 1",
+            "Chapter 2",
+            "Chapter 3",
+        ] {
+            assert!(xml.contains(expected), "missing {expected:?} in body");
+        }
+        let fields = assert_readback_accounting(&pdf, &[0, 1, 2], &docx);
+        assert!(fields.is_empty());
+    }
+
+    #[test]
+    fn distinct_headers_and_footers_across_pages_are_not_promoted() {
+        let pdf = pdf_of(&[
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 72 758 Td (Alpha Header) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Alpha body text.) Tj ET\n\
+BT /F1 9 Tf 72 42 Td (Alpha Footer) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 72 758 Td (Beta Header) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Beta body text.) Tj ET\n\
+BT /F1 9 Tf 72 42 Td (Beta Footer) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 72 758 Td (Gamma Header) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Gamma body text.) Tj ET\n\
+BT /F1 9 Tf 72 42 Td (Gamma Footer) Tj ET\n",
+            ),
+        ]);
+        let docx = docx_with_layout(&pdf, &[0, 1, 2], true);
+        assert_package_invariants(&docx);
+        let files = zip::read(&docx);
+        assert!(
+            !files
+                .iter()
+                .any(|(n, _)| n.contains("header") || n.contains("footer")),
+            "non-repeating headers/footers must remain in body"
+        );
+        let fields = assert_readback_accounting(&pdf, &[0, 1, 2], &docx);
+        assert!(fields.is_empty());
+    }
+
+    #[test]
+    fn chinese_and_decorated_page_numbers_are_recognized_and_wrong_totals_are_rejected() {
+        let dash_pdf = pdf_of(&[
+            (
+                612,
+                792,
+                "BT /F1 11 Tf 72 680 Td (Dash page one body.) Tj ET\n\
+BT /F1 9 Tf 294 42 Td (- 1 -) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 11 Tf 72 680 Td (Dash page two body.) Tj ET\n\
+BT /F1 9 Tf 294 42 Td (- 2 -) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 11 Tf 72 680 Td (Dash page three body.) Tj ET\n\
+BT /F1 9 Tf 294 42 Td (- 3 -) Tj ET\n",
+            ),
+        ]);
+        let dash_docx = docx_with_layout(&dash_pdf, &[0, 1, 2], true);
+        assert_package_invariants(&dash_docx);
+        let dash_ftr = part(&dash_docx, "word/footer1.xml");
+        assert!(dash_ftr.contains("w:instr=\" PAGE \""), "{dash_ftr}");
+        assert!(dash_ftr.contains("<w:jc w:val=\"center\"/>"), "{dash_ftr}");
+        let dash_fields = assert_readback_accounting(&dash_pdf, &[0, 1, 2], &dash_docx);
+        assert_eq!(
+            dash_fields,
+            vec![(0, "PAGE", 1), (1, "PAGE", 2), (2, "PAGE", 3)]
+        );
+
+        let cjk_lines = [
+            ("第一頁正文內容", "第 1 頁，共 3 頁"),
+            ("第二頁正文內容", "第 2 頁，共 3 頁"),
+            ("第三頁正文內容", "第 3 頁，共 3 頁"),
+        ];
+        let mut chars: Vec<u16> = cjk_lines
+            .iter()
+            .flat_map(|(a, b)| a.chars().chain(b.chars()))
+            .map(|c| c as u16)
+            .collect();
+        chars.sort_unstable();
+        chars.dedup();
+        let bfchars: String = chars
+            .iter()
+            .map(|c| format!("<{c:04X}> <{c:04X}>\n"))
+            .collect();
+        let to_unicode = format!(
+            "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n\
+1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n\
+{} beginbfchar\n{bfchars}endbfchar\n\
+endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n",
+            chars.len()
+        );
+        let hex16 = |s: &str| -> String {
+            let mut h = String::new();
+            for u in s.encode_utf16() {
+                let _ = write!(h, "{u:04X}");
+            }
+            h
+        };
+        let mut objects: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [7 0 R 9 0 R 11 0 R] /Count 3 >>".to_owned(),
+            format!("<< /Length {} >>\nstream\n{to_unicode}\nendstream", to_unicode.len()),
+            "<< /Type /FontDescriptor /FontName /MingLiU /Flags 6 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >>".to_owned(),
+            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /MingLiU /CIDSystemInfo << /Registry (Adobe) /Ordering (CNS1) /Supplement 0 >> /FontDescriptor 4 0 R >>".to_owned(),
+            "<< /Type /Font /Subtype /Type0 /BaseFont /MingLiU /Encoding /UniCNS-UCS2-H /DescendantFonts [5 0 R] /ToUnicode 3 0 R >>".to_owned(),
+        ];
+        for (i, (body_s, ftr_s)) in cjk_lines.iter().enumerate() {
+            let content_obj_num = 8 + 2 * i;
+            let content = format!(
+                "BT /F2 12 Tf 72 680 Td <{}> Tj ET\nBT /F2 9 Tf 260 42 Td <{}> Tj ET\n",
+                hex16(body_s),
+                hex16(ftr_s)
+            );
+            objects.push(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F2 6 0 R >> >> /Contents {content_obj_num} 0 R >>"
+            ));
+            objects.push(format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ));
+        }
+        let mut cjk_pdf = b"%PDF-1.7\n".to_vec();
+        let mut offs = Vec::new();
+        for (idx, obj) in objects.iter().enumerate() {
+            offs.push(cjk_pdf.len());
+            cjk_pdf.extend_from_slice(format!("{} 0 obj\n{obj}\nendobj\n", idx + 1).as_bytes());
+        }
+        let xref = cjk_pdf.len();
+        cjk_pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for off in offs {
+            cjk_pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        cjk_pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        let cjk_docx = docx_with_layout(&cjk_pdf, &[0, 1, 2], true);
+        assert_package_invariants(&cjk_docx);
+        let cjk_ftr = part(&cjk_docx, "word/footer1.xml");
+        assert!(cjk_ftr.contains("w:instr=\" PAGE \""), "{cjk_ftr}");
+        assert!(cjk_ftr.contains("w:instr=\" NUMPAGES \""), "{cjk_ftr}");
+        assert!(
+            cjk_ftr.contains('第') && cjk_ftr.contains('共'),
+            "{cjk_ftr}"
+        );
+        let cjk_fields = assert_readback_accounting(&cjk_pdf, &[0, 1, 2], &cjk_docx);
+        assert_eq!(
+            cjk_fields,
+            vec![
+                (0, "PAGE", 1),
+                (0, "NUMPAGES", 3),
+                (1, "PAGE", 2),
+                (1, "NUMPAGES", 3),
+                (2, "PAGE", 3),
+                (2, "NUMPAGES", 3),
+            ]
+        );
+
+        let wrong_tot_pdf = pdf_of(&[
+            (
+                612,
+                792,
+                "BT /F1 11 Tf 72 680 Td (Body A.) Tj ET\nBT /F1 9 Tf 480 42 Td (Page 1 of 99) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 11 Tf 72 680 Td (Body B.) Tj ET\nBT /F1 9 Tf 480 42 Td (Page 2 of 99) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 11 Tf 72 680 Td (Body C.) Tj ET\nBT /F1 9 Tf 480 42 Td (Page 3 of 99) Tj ET\n",
+            ),
+        ]);
+        let wrong_tot_docx = docx_with_layout(&wrong_tot_pdf, &[0, 1, 2], true);
+        assert_package_invariants(&wrong_tot_docx);
+        let wrong_files = zip::read(&wrong_tot_docx);
+        assert!(
+            !wrong_files.iter().any(|(n, _)| n.contains("footer")),
+            "wrong total page count must stay in body"
+        );
+        assert!(assert_readback_accounting(&wrong_tot_pdf, &[0, 1, 2], &wrong_tot_docx).is_empty());
+    }
+
+    #[test]
+    fn partial_export_uses_pg_num_start_and_keeps_literal_total_while_reversed_stays_literal() {
+        let pdf10 = header_footer_pdf(10);
+        let partial_docx = docx_with_layout(&pdf10, &[2, 3, 4], true);
+        assert_package_invariants(&partial_docx);
+        let partial_doc = part(&partial_docx, "word/document.xml");
+        let partial_ftr = part(&partial_docx, "word/footer1.xml");
+        assert!(
+            partial_doc.contains("<w:pgNumType w:start=\"3\"/>"),
+            "{partial_doc}"
+        );
+        assert!(partial_ftr.contains("w:instr=\" PAGE \""), "{partial_ftr}");
+        assert!(
+            !partial_ftr.contains("w:instr=\" NUMPAGES \""),
+            "NUMPAGES would display 3 instead of 10: {partial_ftr}"
+        );
+        assert!(partial_ftr.contains("10"), "{partial_ftr}");
+        let partial_fields = assert_readback_accounting(&pdf10, &[2, 3, 4], &partial_docx);
+        assert_eq!(
+            partial_fields,
+            vec![(0, "PAGE", 3), (1, "PAGE", 4), (2, "PAGE", 5)]
+        );
+
+        let rev_docx = docx_with_layout(&pdf10, &[4, 3, 2], true);
+        assert_package_invariants(&rev_docx);
+        let rev_doc = part(&rev_docx, "word/document.xml");
+        assert!(rev_doc.contains("Page 5 of 10"), "{rev_doc}");
+        assert!(rev_doc.contains("Page 4 of 10"), "{rev_doc}");
+        assert!(rev_doc.contains("Page 3 of 10"), "{rev_doc}");
+        assert!(!rev_doc.contains("<w:pgNumType"), "{rev_doc}");
+        let rev_fields = assert_readback_accounting(&pdf10, &[4, 3, 2], &rev_docx);
+        assert!(rev_fields.is_empty());
+
+        let gap_docx = docx_with_layout(&pdf10, &[0, 2, 4], true);
+        assert_package_invariants(&gap_docx);
+        let gap_doc = part(&gap_docx, "word/document.xml");
+        assert!(gap_doc.contains("Page 1 of 10"), "{gap_doc}");
+        assert!(gap_doc.contains("Page 3 of 10"), "{gap_doc}");
+        assert!(gap_doc.contains("Page 5 of 10"), "{gap_doc}");
+        assert!(assert_readback_accounting(&pdf10, &[0, 2, 4], &gap_docx).is_empty());
+    }
+
+    #[test]
+    fn cover_page_offset_and_continuous_section_breaks_do_not_restart_page_numbers() {
+        let cover = "BT /F2 22 Tf 180 500 Td (Annual Security Report Cover) Tj ET\n";
+        let mut two_col_p1 = String::from(
+            "BT /F1 9 Tf 72 758 Td (Security Report Header) Tj ET\n\
+BT /F2 16 Tf 160 720 Td (Two-Column Numbered Page One) Tj ET\n",
+        );
+        for i in 0..4 {
+            let y = 660 - i * 16;
+            let _ = writeln!(
+                two_col_p1,
+                "BT /F1 10.5 Tf 72 {y} Td (Left column prose paragraph line number {i} here.) Tj ET"
+            );
+            let _ = writeln!(
+                two_col_p1,
+                "BT /F1 10.5 Tf 324 {y} Td (Right column prose paragraph line number {i} here.) Tj ET"
+            );
+        }
+        two_col_p1.push_str(
+            "BT /F1 10.5 Tf 72 560 Td (Full-width closing summary beneath both columns on page one.) Tj ET\n\
+BT /F1 9 Tf 488 42 Td (Page 1 of 3) Tj ET\n",
+        );
+        let p2 = "BT /F1 9 Tf 72 758 Td (Security Report Header) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Second numbered body page content.) Tj ET\n\
+BT /F1 9 Tf 488 42 Td (Page 2 of 3) Tj ET\n";
+        let landscape_no_hf =
+            "BT /F2 14 Tf 72 520 Td (Landscape Appendix Without Header Or Footer) Tj ET\n";
+
+        let pdf = pdf_of(&[
+            (612, 792, cover),
+            (612, 792, &two_col_p1),
+            (612, 792, p2),
+            (792, 612, landscape_no_hf),
+        ]);
+        let docx = docx_with_layout(&pdf, &[0, 1, 2, 3], true);
+        assert_package_invariants(&docx);
+
+        let doc_xml = part(&docx, "word/document.xml");
+        assert!(doc_xml.contains("<w:cols w:num=\"2\""), "{doc_xml}");
+        assert!(
+            doc_xml.contains("<w:type w:val=\"continuous\"/>"),
+            "{doc_xml}"
+        );
+        assert!(doc_xml.contains("w:orient=\"landscape\""), "{doc_xml}");
+        assert_eq!(
+            doc_xml.matches("<w:pgNumType w:start=\"1\"/>").count(),
+            1,
+            "{doc_xml}"
+        );
+        assert!(doc_xml.contains("rIdBlankHdr"), "{doc_xml}");
+        assert!(doc_xml.contains("rIdBlankFtr"), "{doc_xml}");
+        let ftr = part(&docx, "word/footer1.xml");
+        assert!(ftr.contains("w:instr=\" PAGE \""), "{ftr}");
+        assert!(
+            !ftr.contains("w:instr=\" NUMPAGES \""),
+            "NUMPAGES would be 4 instead of 3: {ftr}"
+        );
+        let fields = assert_readback_accounting(&pdf, &[0, 1, 2, 3], &docx);
+        assert_eq!(fields, vec![(1, "PAGE", 1), (2, "PAGE", 2)]);
+    }
+
+    #[test]
+    fn header_footer_limits_fall_back_cleanly_to_body_paragraphs() {
+        let four_hdr_lines = "BT /F1 8 Tf 72 775 Td (Header Line 1) Tj ET\n\
+BT /F1 8 Tf 72 762 Td (Header Line 2) Tj ET\n\
+BT /F1 8 Tf 72 749 Td (Header Line 3) Tj ET\n\
+BT /F1 8 Tf 72 736 Td (Header Line 4) Tj ET\n\
+BT /F1 11 Tf 72 600 Td (Main body content.) Tj ET\n";
+        let pdf_lines = pdf_of(&[(612, 792, four_hdr_lines), (612, 792, four_hdr_lines)]);
+        let docx_lines = docx_with_layout(&pdf_lines, &[0, 1], true);
+        assert_package_invariants(&docx_lines);
+        assert!(
+            !zip::read(&docx_lines)
+                .iter()
+                .any(|(n, _)| n.contains("header")),
+            "> MAX_HF_LINES must fall back to body"
+        );
+        assert!(assert_readback_accounting(&pdf_lines, &[0, 1], &docx_lines).is_empty());
+
+        let page_count = hf::MAX_HF_ANALYSIS_PAGES + 1;
+        let many_pages: Vec<(u32, u32, String)> = (0..page_count)
+            .map(|i| {
+                (
+                    612,
+                    792,
+                    format!(
+                        "BT /F1 9 Tf 72 758 Td (Repeating Header) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Page body {i}.) Tj ET\n"
+                    ),
+                )
+            })
+            .collect();
+        let many_refs: Vec<(u32, u32, &str)> = many_pages
+            .iter()
+            .map(|(w, h, s)| (*w, *h, s.as_str()))
+            .collect();
+        let pdf_many = pdf_of(&many_refs);
+        let page_indices: Vec<u32> = (0..page_count as u32).collect();
+        let docx_many = docx_with_layout(&pdf_many, &page_indices, true);
+        assert_package_invariants(&docx_many);
+        assert!(
+            !zip::read(&docx_many)
+                .iter()
+                .any(|(n, _)| n.contains("header") || n.contains("footer")),
+            "> MAX_HF_ANALYSIS_PAGES must fall back to Card A"
+        );
+        assert!(part(&docx_many, "word/document.xml").contains("Repeating Header"));
+
+        let mut many_hf_specs: Vec<(u32, u32, String)> = Vec::new();
+        for g in 0..=hf::MAX_HF_PARTS {
+            for copy in 0..2 {
+                many_hf_specs.push((
+                    612,
+                    792,
+                    format!(
+                        "BT /F1 9 Tf 72 758 Td (Distinct Header Group {g}) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Body for group {g} copy {copy}.) Tj ET\n"
+                    ),
+                ));
+            }
+        }
+        let many_hf_refs: Vec<(u32, u32, &str)> = many_hf_specs
+            .iter()
+            .map(|(w, h, s)| (*w, *h, s.as_str()))
+            .collect();
+        let pdf_parts = pdf_of(&many_hf_refs);
+        let part_indices: Vec<u32> = (0..many_hf_specs.len() as u32).collect();
+        let docx_parts = docx_with_layout(&pdf_parts, &part_indices, true);
+        assert_package_invariants(&docx_parts);
+        assert!(
+            !zip::read(&docx_parts)
+                .iter()
+                .any(|(n, _)| n.contains("header") || n.contains("footer")),
+            "> MAX_HF_PARTS must fall back to Card A"
+        );
+        assert!(part(&docx_parts, "word/document.xml").contains("Distinct Header Group 0"));
+    }
+
+    #[test]
+    fn non_one_starting_page_number_uses_pg_num_start_and_fallback_page_unlinks_header() {
+        // 1. Original PDF starts numbering at 5 ("Page 5", "Page 6", "Page 7").
+        let start5_pdf = pdf_of(&[
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 72 758 Td (Chapter Excerpt) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Excerpt body one.) Tj ET\n\
+BT /F1 9 Tf 488 42 Td (Page 5) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 72 758 Td (Chapter Excerpt) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Excerpt body two.) Tj ET\n\
+BT /F1 9 Tf 488 42 Td (Page 6) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 72 758 Td (Chapter Excerpt) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Excerpt body three.) Tj ET\n\
+BT /F1 9 Tf 488 42 Td (Page 7) Tj ET\n",
+            ),
+        ]);
+        let start5_docx = docx_with_layout(&start5_pdf, &[0, 1, 2], true);
+        assert_package_invariants(&start5_docx);
+        let start5_doc = part(&start5_docx, "word/document.xml");
+        assert!(
+            start5_doc.contains("<w:pgNumType w:start=\"5\"/>"),
+            "{start5_doc}"
+        );
+        let start5_fields = assert_readback_accounting(&start5_pdf, &[0, 1, 2], &start5_docx);
+        assert_eq!(
+            start5_fields,
+            vec![(0, "PAGE", 5), (1, "PAGE", 6), (2, "PAGE", 7)]
+        );
+
+        // 2. Page 1 exceeds MAX_TABLE_COLS after headed page 0 -> falls back to plain paragraphs
+        //    and unlinks header with blank part so the header is not duplicated on page 1.
+        let headed_0 = "BT /F1 9 Tf 72 758 Td (Shared Doc Header) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Normal body page one.) Tj ET\n";
+        let headed_2 = "BT /F1 9 Tf 72 758 Td (Shared Doc Header) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Normal body page three.) Tj ET\n";
+        let mut fallback_page =
+            String::from("BT /F1 9 Tf 72 758 Td (Shared Doc Header) Tj ET\n0.5 w 0 0 0 RG\n");
+        let cols = layout::MAX_TABLE_COLS + 1;
+        for row_y in [700, 680, 660] {
+            let _ = writeln!(fallback_page, "40 {row_y} m {} {row_y} l S", 40 + cols * 16);
+        }
+        for c in 0..=cols {
+            let x = 40 + c * 16;
+            let _ = writeln!(fallback_page, "{x} 700 m {x} 660 l S");
+        }
+        fallback_page.push_str("BT /F1 8 Tf 44 686 Td (Fallback page text) Tj ET\n");
+
+        let mix_pdf = pdf_of(&[
+            (612, 792, headed_0),
+            (612, 792, &fallback_page),
+            (612, 792, headed_2),
+        ]);
+        let mix_docx = docx_with_layout(&mix_pdf, &[0, 1, 2], true);
+        assert_package_invariants(&mix_docx);
+        let mix_doc = part(&mix_docx, "word/document.xml");
+        assert!(mix_doc.contains("rIdBlankHdr"), "{mix_doc}");
+        assert!(assert_readback_accounting(&mix_pdf, &[0, 1, 2], &mix_docx).is_empty());
+    }
+
+    #[test]
+    fn card_b_corpus_samples_and_anti_examples_pass_structure_and_readback_accounting() {
+        // 1. Two-column article corpus sample.
+        let two_col_pdf = corpus("benign/docx-two-column.pdf");
+        let two_col_docx = docx_with_layout(&two_col_pdf, &[0], true);
+        assert_package_invariants(&two_col_docx);
+        let two_col_xml = part(&two_col_docx, "word/document.xml");
+        assert!(two_col_xml.contains("<w:cols w:num=\"2\""), "{two_col_xml}");
+        assert_eq!(
+            two_col_xml
+                .matches("<w:type w:val=\"continuous\"/>")
+                .count(),
+            2
+        );
+        assert!(two_col_xml.contains("<w:br w:type=\"column\"/>"));
+        assert!(!two_col_xml.contains("<w:tbl>"));
+        let at = |s: &str| two_col_xml.find(s).unwrap_or_else(|| panic!("missing {s}"));
+        assert!(at("Two-Column Layout Evaluation Report") < at("1. Left Column Introduction"));
+        assert!(at("1. Left Column Introduction") < at("1.1 Reading Order"));
+        assert!(at("1.1 Reading Order") < at("2. Right Column Analysis"));
+        assert!(at("2. Right Column Analysis") < at("2.1 Mixed Width Sections"));
+        assert!(at("2.1 Mixed Width Sections") < at("Conclusion:"));
+        assert!(assert_readback_accounting(&two_col_pdf, &[0], &two_col_docx).is_empty());
+
+        // 2. English repeating header/footer with Page N of 3.
+        let hf_pdf = corpus("benign/docx-header-footer.pdf");
+        let hf_docx = docx_with_layout(&hf_pdf, &[0, 1, 2], true);
+        assert_package_invariants(&hf_docx);
+        let hf_doc = part(&hf_docx, "word/document.xml");
+        assert!(!hf_doc.contains("Technical Specification Draft"));
+        assert!(!hf_doc.contains("Privacy-first PDF Reader"));
+        let hf_hdr = part(&hf_docx, "word/header1.xml");
+        let hf_ftr = part(&hf_docx, "word/footer1.xml");
+        assert!(hf_hdr.contains("Technical Specification Draft"));
+        assert!(hf_hdr.contains("Doc ID: SPEC-2026"));
+        assert!(hf_ftr.contains("Privacy-first PDF Reader"));
+        assert!(hf_ftr.contains("w:instr=\" PAGE \""));
+        assert!(hf_ftr.contains("w:instr=\" NUMPAGES \""));
+        let hf_fields = assert_readback_accounting(&hf_pdf, &[0, 1, 2], &hf_docx);
+        assert_eq!(
+            hf_fields,
+            vec![
+                (0, "PAGE", 1),
+                (0, "NUMPAGES", 3),
+                (1, "PAGE", 2),
+                (1, "NUMPAGES", 3),
+                (2, "PAGE", 3),
+                (2, "NUMPAGES", 3),
+            ]
+        );
+
+        // 3. Chinese repeating header/footer: full, partial middle [1, 2, 3], and reversed [3, 2, 1].
+        let zh_pdf = corpus("benign/docx-header-footer-zh.pdf");
+        let zh_full = docx_with_layout(&zh_pdf, &[0, 1, 2, 3, 4], true);
+        assert_package_invariants(&zh_full);
+        let zh_full_ftr = part(&zh_full, "word/footer1.xml");
+        assert!(zh_full_ftr.contains("w:instr=\" PAGE \""));
+        assert!(zh_full_ftr.contains("w:instr=\" NUMPAGES \""));
+        let zh_full_fields = assert_readback_accounting(&zh_pdf, &[0, 1, 2, 3, 4], &zh_full);
+        assert_eq!(zh_full_fields.len(), 10);
+
+        let zh_part = docx_with_layout(&zh_pdf, &[1, 2, 3], true);
+        assert_package_invariants(&zh_part);
+        let zh_part_doc = part(&zh_part, "word/document.xml");
+        let zh_part_ftr = part(&zh_part, "word/footer1.xml");
+        assert!(zh_part_doc.contains("<w:pgNumType w:start=\"2\"/>"));
+        assert!(zh_part_ftr.contains("w:instr=\" PAGE \""));
+        assert!(!zh_part_ftr.contains("w:instr=\" NUMPAGES \""));
+        assert!(zh_part_ftr.contains('5'));
+        let zh_part_fields = assert_readback_accounting(&zh_pdf, &[1, 2, 3], &zh_part);
+        assert_eq!(
+            zh_part_fields,
+            vec![(0, "PAGE", 2), (1, "PAGE", 3), (2, "PAGE", 4)]
+        );
+
+        let zh_rev = docx_with_layout(&zh_pdf, &[3, 2, 1], true);
+        assert_package_invariants(&zh_rev);
+        let zh_rev_doc = part(&zh_rev, "word/document.xml");
+        assert!(!zh_rev_doc.contains("<w:pgNumType"));
+        assert!(zh_rev_doc.contains("第 4 頁，共 5 頁"));
+        assert!(zh_rev_doc.contains("第 3 頁，共 5 頁"));
+        assert!(zh_rev_doc.contains("第 2 頁，共 5 頁"));
+        assert!(assert_readback_accounting(&zh_pdf, &[3, 2, 1], &zh_rev).is_empty());
+
+        // 4. Mixed paper sizes + landscape + unlinked blank header/footer on landscape pages.
+        let mixed_pdf = corpus("benign/docx-mixed-orientation.pdf");
+        let mixed_docx = docx_with_layout(&mixed_pdf, &[0, 1, 2, 3], true);
+        assert_package_invariants(&mixed_docx);
+        let mixed_doc = part(&mixed_docx, "word/document.xml");
+        assert_eq!(mixed_doc.matches("w:orient=\"landscape\"").count(), 2);
+        assert!(mixed_doc.contains("rIdBlankHdr"));
+        assert!(mixed_doc.contains("rIdBlankFtr"));
+        let mixed_fields = assert_readback_accounting(&mixed_pdf, &[0, 1, 2, 3], &mixed_docx);
+        assert_eq!(mixed_fields, vec![(0, "PAGE", 1), (1, "PAGE", 2)]);
+
+        // 5. Anti-example: varying invoice/date/chapter numbers must stay in body.
+        let var_pdf = corpus("benign/docx-varying-header-numbers.pdf");
+        let var_docx = docx_with_layout(&var_pdf, &[0, 1, 2], true);
+        assert_package_invariants(&var_docx);
+        assert!(
+            !zip::read(&var_docx)
+                .iter()
+                .any(|(n, _)| n.contains("header") || n.contains("footer"))
+        );
+        assert!(assert_readback_accounting(&var_pdf, &[0, 1, 2], &var_docx).is_empty());
+
+        // 6. Anti-example: distinct headers/footers per page must stay in body.
+        let dist_pdf = corpus("benign/docx-distinct-headers.pdf");
+        let dist_docx = docx_with_layout(&dist_pdf, &[0, 1, 2], true);
+        assert_package_invariants(&dist_docx);
+        assert!(
+            !zip::read(&dist_docx)
+                .iter()
+                .any(|(n, _)| n.contains("header") || n.contains("footer"))
+        );
+        assert!(assert_readback_accounting(&dist_pdf, &[0, 1, 2], &dist_docx).is_empty());
+    }
+
+    #[test]
+    fn header_and_footer_page_numbers_with_mid_doc_restart_keep_longer_group() {
+        // Case A: header numbers every page "Page 1 of 6" .. "Page 6 of 6", while footer restarts
+        // at "1", "2", "3" from page 4 onward. Word has only one page counter, so keeping both
+        // would make the header show "Page 1 of 6" on page 4. The longer group (header) stays
+        // promoted and the footer numbers stay literal in the body.
+        let mut specs: Vec<(u32, u32, String)> = Vec::new();
+        for i in 0..6 {
+            let n = i + 1;
+            let mut content = format!(
+                "BT /F1 9 Tf 460 758 Td (Page {n} of 6) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Document body paragraph for page {n}.) Tj ET\n"
+            );
+            if i >= 3 {
+                let sub = i - 2;
+                let _ = writeln!(content, "BT /F1 9 Tf 298 42 Td ({sub}) Tj ET");
+            }
+            specs.push((612, 792, content));
+        }
+        let refs: Vec<(u32, u32, &str)> =
+            specs.iter().map(|(w, h, s)| (*w, *h, s.as_str())).collect();
+        let pdf = pdf_of(&refs);
+        let pages = [0, 1, 2, 3, 4, 5];
+        let docx = docx_with_layout(&pdf, &pages, true);
+        assert_package_invariants(&docx);
+
+        let fields = assert_readback_accounting(&pdf, &pages, &docx);
+        assert_eq!(
+            fields,
+            vec![
+                (0, "PAGE", 1),
+                (0, "NUMPAGES", 6),
+                (1, "PAGE", 2),
+                (1, "NUMPAGES", 6),
+                (2, "PAGE", 3),
+                (2, "NUMPAGES", 6),
+                (3, "PAGE", 4),
+                (3, "NUMPAGES", 6),
+                (4, "PAGE", 5),
+                (4, "NUMPAGES", 6),
+                (5, "PAGE", 6),
+                (5, "NUMPAGES", 6),
+            ]
+        );
+        let files = zip::read(&docx);
+        assert!(
+            files.iter().any(|(n, _)| n == "word/header1.xml"),
+            "longer header group should stay promoted"
+        );
+        assert!(
+            !files.iter().any(|(n, _)| n.contains("footer")),
+            "conflicting shorter footer group must not create a footer part"
+        );
+        let doc_xml = part(&docx, "word/document.xml");
+        assert!(
+            !doc_xml.contains("<w:pgNumType"),
+            "demoted footer must not leave w:pgNumType behind: {doc_xml}"
+        );
+
+        // Reverse coverage: footer covers all 6 pages ("Page 1 of 6" .. "Page 6 of 6") while
+        // header only covers pages 4..6 ("Page 1" .. "Page 3"). Footer covers more pages, so
+        // footer stays promoted and header stays in body.
+        let mut rev_specs: Vec<(u32, u32, String)> = Vec::new();
+        for i in 0..6 {
+            let n = i + 1;
+            let mut content = format!(
+                "BT /F1 11 Tf 72 680 Td (Reverse coverage body for page {n}.) Tj ET\n\
+BT /F1 9 Tf 460 42 Td (Page {n} of 6) Tj ET\n"
+            );
+            if i >= 3 {
+                let sub = i - 2;
+                let _ = writeln!(content, "BT /F1 9 Tf 488 758 Td (Page {sub}) Tj ET");
+            }
+            rev_specs.push((612, 792, content));
+        }
+        let rev_refs: Vec<(u32, u32, &str)> = rev_specs
+            .iter()
+            .map(|(w, h, s)| (*w, *h, s.as_str()))
+            .collect();
+        let rev_pdf = pdf_of(&rev_refs);
+        let rev_docx = docx_with_layout(&rev_pdf, &pages, true);
+        assert_package_invariants(&rev_docx);
+
+        let rev_files = zip::read(&rev_docx);
+        assert!(
+            !rev_files.iter().any(|(n, _)| n.contains("header")),
+            "conflicting shorter header group must not create a header part"
+        );
+        assert!(
+            rev_files.iter().any(|(n, _)| n == "word/footer1.xml"),
+            "longer footer group should stay promoted"
+        );
+        let rev_fields = assert_readback_accounting(&rev_pdf, &pages, &rev_docx);
+        assert_eq!(
+            rev_fields,
+            vec![
+                (0, "PAGE", 1),
+                (0, "NUMPAGES", 6),
+                (1, "PAGE", 2),
+                (1, "NUMPAGES", 6),
+                (2, "PAGE", 3),
+                (2, "NUMPAGES", 6),
+                (3, "PAGE", 4),
+                (3, "NUMPAGES", 6),
+                (4, "PAGE", 5),
+                (4, "NUMPAGES", 6),
+                (5, "PAGE", 6),
+                (5, "NUMPAGES", 6),
+            ]
+        );
+    }
+
+    #[test]
+    fn header_and_footer_page_numbers_with_different_offsets_keep_header_on_tie() {
+        // Case B: header has "Page 101".."Page 103" (needs w:start="101") and footer has
+        // "1".."3" (needs no w:start on its own). Both cover 3 pages, so the tie keeps the
+        // header and demotes the footer back to the body.
+        let pdf = pdf_of(&[
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 480 758 Td (Page 101) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (First offset body.) Tj ET\n\
+BT /F1 9 Tf 298 42 Td (1) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 480 758 Td (Page 102) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Second offset body.) Tj ET\n\
+BT /F1 9 Tf 298 42 Td (2) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 480 758 Td (Page 103) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Third offset body.) Tj ET\n\
+BT /F1 9 Tf 298 42 Td (3) Tj ET\n",
+            ),
+        ]);
+        let docx = docx_with_layout(&pdf, &[0, 1, 2], true);
+        assert_package_invariants(&docx);
+
+        let fields = assert_readback_accounting(&pdf, &[0, 1, 2], &docx);
+        assert_eq!(
+            fields,
+            vec![(0, "PAGE", 101), (1, "PAGE", 102), (2, "PAGE", 103)]
+        );
+        let files = zip::read(&docx);
+        assert!(files.iter().any(|(n, _)| n == "word/header1.xml"));
+        assert!(
+            !files.iter().any(|(n, _)| n.contains("footer")),
+            "conflicting footer on tie must stay in body"
+        );
+        let doc_xml = part(&docx, "word/document.xml");
+        assert!(
+            doc_xml.contains("<w:pgNumType w:start=\"101\"/>"),
+            "{doc_xml}"
+        );
+
+        // Symmetric tie: header has "Page 1".."Page 3" and footer has "Page 101".."Page 103".
+        // Header wins on tie, footer is demoted, and no w:pgNumType is emitted.
+        let sym_pdf = pdf_of(&[
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 480 758 Td (Page 1) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Symmetric first body.) Tj ET\n\
+BT /F1 9 Tf 480 42 Td (Page 101) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 480 758 Td (Page 2) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Symmetric second body.) Tj ET\n\
+BT /F1 9 Tf 480 42 Td (Page 102) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 9 Tf 480 758 Td (Page 3) Tj ET\n\
+BT /F1 11 Tf 72 680 Td (Symmetric third body.) Tj ET\n\
+BT /F1 9 Tf 480 42 Td (Page 103) Tj ET\n",
+            ),
+        ]);
+        let sym_docx = docx_with_layout(&sym_pdf, &[0, 1, 2], true);
+        assert_package_invariants(&sym_docx);
+        let sym_files = zip::read(&sym_docx);
+        assert!(sym_files.iter().any(|(n, _)| n == "word/header1.xml"));
+        assert!(!sym_files.iter().any(|(n, _)| n.contains("footer")));
+        let sym_doc = part(&sym_docx, "word/document.xml");
+        assert!(!sym_doc.contains("<w:pgNumType"), "{sym_doc}");
+        assert!(sym_doc.contains("Page 101"), "{sym_doc}");
+        let sym_fields = assert_readback_accounting(&sym_pdf, &[0, 1, 2], &sym_docx);
+        assert_eq!(
+            sym_fields,
+            vec![(0, "PAGE", 1), (1, "PAGE", 2), (2, "PAGE", 3)]
+        );
+    }
+
+    #[test]
+    fn plain_fallback_page_preserves_pg_num_start_for_following_pages() {
+        // Case C: page 0 exceeds MAX_TABLE_ROWS so layout::render_page returns None and falls
+        // back to render_page_plain, while original page numbers start at 5 ("Page 5".."Page 7").
+        // Page 0's plain section must still emit <w:pgNumType w:start="5"/> so pages 1 and 2
+        // display 6 and 7 instead of 2 and 3.
+        let rows = layout::MAX_TABLE_ROWS + 1;
+        let mut p0 = String::from("0.5 w 0 0 0 RG\n");
+        let y_top = 700;
+        let y_bot = y_top - (rows as i32) * 3;
+        for r in 0..=rows {
+            let y = y_top - (r as i32) * 3;
+            let _ = writeln!(p0, "72 {y} m 272 {y} l S");
+        }
+        for x in [72, 172, 272] {
+            let _ = writeln!(p0, "{x} {y_top} m {x} {y_bot} l S");
+        }
+        p0.push_str(
+            "BT /F1 8 Tf 80 690 Td (Tall table fallback cell) Tj ET\n\
+BT /F1 9 Tf 488 42 Td (Page 5) Tj ET\n",
+        );
+        let p1 = "BT /F1 11 Tf 72 680 Td (Second page normal body.) Tj ET\n\
+BT /F1 9 Tf 488 42 Td (Page 6) Tj ET\n";
+        let p2 = "BT /F1 11 Tf 72 680 Td (Third page normal body.) Tj ET\n\
+BT /F1 9 Tf 488 42 Td (Page 7) Tj ET\n";
+
+        let pdf = pdf_of(&[(612, 792, &p0), (612, 792, p1), (612, 792, p2)]);
+        let docx = docx_with_layout(&pdf, &[0, 1, 2], true);
+        assert_package_invariants(&docx);
+
+        let doc_xml = part(&docx, "word/document.xml");
+        // Confirm page 0 actually fell back to render_page_plain (no table, literal "Page 5" in
+        // body, and no footerReference on page 0's sectPr).
+        assert!(!doc_xml.contains("<w:tbl>"), "{doc_xml}");
+        assert!(doc_xml.contains("Page 5"), "{doc_xml}");
+        let first_sect = doc_xml
+            .split("<w:sectPr>")
+            .nth(1)
+            .and_then(|s| s.split("</w:sectPr>").next())
+            .expect("first sectPr");
+        assert!(
+            !first_sect.contains("<w:footerReference"),
+            "page 0 should have fallen back to render_page_plain without a footerReference: {first_sect}"
+        );
+        let fields = assert_readback_accounting(&pdf, &[0, 1, 2], &docx);
+        assert_eq!(fields, vec![(1, "PAGE", 6), (2, "PAGE", 7)]);
+        assert!(
+            first_sect.contains("<w:pgNumType w:start=\"5\"/>"),
+            "plain fallback page 0 must emit w:pgNumType w:start=\"5\": {first_sect}"
+        );
+        // Verify CT_SectPr child order: pgMar comes before pgNumType.
+        let pg_mar_pos = first_sect.find("<w:pgMar ").expect("pgMar");
+        let pg_num_pos = first_sect.find("<w:pgNumType ").expect("pgNumType");
+        assert!(pg_mar_pos < pg_num_pos, "{first_sect}");
+
+        // Text-only mode (keep_layout = false) must never emit w:pgNumType.
+        let plain_docx = docx_with_layout(&pdf, &[0, 1, 2], false);
+        assert!(!part(&plain_docx, "word/document.xml").contains("<w:pgNumType"));
+    }
+
+    #[test]
+    fn same_offset_alternating_page_number_groups_are_both_promoted() {
+        // Odd exported pages have right-aligned "Page 5", "Page 7"; even exported pages have
+        // left-aligned "Page 6", "Page 8". Both share the exact same offset (+5), so both groups
+        // must be promoted to PAGE fields.
+        let pdf = pdf_of(&[
+            (
+                612,
+                792,
+                "BT /F1 11 Tf 72 680 Td (Odd page one body.) Tj ET\n\
+BT /F1 9 Tf 488 42 Td (Page 5) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 11 Tf 72 680 Td (Even page two body.) Tj ET\n\
+BT /F1 9 Tf 72 42 Td (Page 6) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 11 Tf 72 680 Td (Odd page three body.) Tj ET\n\
+BT /F1 9 Tf 488 42 Td (Page 7) Tj ET\n",
+            ),
+            (
+                612,
+                792,
+                "BT /F1 11 Tf 72 680 Td (Even page four body.) Tj ET\n\
+BT /F1 9 Tf 72 42 Td (Page 8) Tj ET\n",
+            ),
+        ]);
+        let docx = docx_with_layout(&pdf, &[0, 1, 2, 3], true);
+        assert_package_invariants(&docx);
+
+        let files = zip::read(&docx);
+        assert!(files.iter().any(|(n, _)| n == "word/footer1.xml"));
+        assert!(files.iter().any(|(n, _)| n == "word/footer2.xml"));
+        let doc_xml = part(&docx, "word/document.xml");
+        assert_eq!(
+            doc_xml.matches("<w:pgNumType w:start=\"5\"/>").count(),
+            1,
+            "{doc_xml}"
+        );
+        assert_eq!(doc_xml.matches("<w:pgNumType").count(), 1, "{doc_xml}");
+        let fields = assert_readback_accounting(&pdf, &[0, 1, 2, 3], &docx);
+        assert_eq!(
+            fields,
+            vec![
+                (0, "PAGE", 5),
+                (1, "PAGE", 6),
+                (2, "PAGE", 7),
+                (3, "PAGE", 8),
+            ]
+        );
     }
 }

@@ -292,6 +292,10 @@ fn the_worker_keeps_paragraphs_and_tables_when_keep_layout_is_true_and_omits_tab
     ] {
         assert!(bordered_xml.contains(marker), "missing {marker}");
     }
+    assert!(
+        !bordered_xml.contains("<w:cols "),
+        "bordered table must not become columns"
+    );
     let bordered_back = mupdf_read_back_text(&bordered_layout);
     for phrase in ["Total Approved Budget", "$4,850", "APAC", "Taipei", "Tokyo"] {
         assert!(bordered_back.contains(phrase), "missing {phrase}");
@@ -318,6 +322,10 @@ fn the_worker_keeps_paragraphs_and_tables_when_keep_layout_is_true_and_omits_tab
     let borderless_xml = document_xml(&read_and_check_docx_zip(&borderless_layout));
     assert!(borderless_xml.contains("<w:tbl>"));
     assert!(borderless_xml.contains("w:val=\"none\""));
+    assert!(
+        !borderless_xml.contains("<w:cols "),
+        "borderless table must not become columns"
+    );
     assert!(mupdf_read_back_text(&borderless_layout).contains("worker-01"));
 
     let (borderless_plain_path, borderless_plain_file) = new_file("plain-borderless");
@@ -368,7 +376,11 @@ fn the_worker_keeps_paragraphs_and_tables_when_keep_layout_is_true_and_omits_tab
     let two_col_bytes = std::fs::read(&two_col_out).expect("read");
     let two_col_xml = document_xml(&read_and_check_docx_zip(&two_col_bytes));
     assert!(!two_col_xml.contains("<w:tbl>"), "{two_col_xml}");
-    let two_col_back = mupdf_read_back_text(&two_col_bytes);
+    assert!(two_col_xml.contains("<w:cols w:num=\"2\""), "{two_col_xml}");
+    let two_col_back: String = mupdf_read_back_text(&two_col_bytes)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(two_col_back.contains("Two-Column Article Sample"));
     assert!(two_col_back.contains("Right column prose lines"));
     let _ = std::fs::remove_file(two_col_pdf);
@@ -469,6 +481,118 @@ fn layer_tag_and_alternate_text_names_that_are_not_utf8_do_not_stop_the_layout_e
         }
         assert!(host.is_running(), "{name}");
     }
+}
+
+#[test]
+fn the_worker_keeps_columns_headers_footers_and_mixed_orientations_when_keep_layout_is_true() {
+    let mut host = host();
+
+    let find_entry = |entries: &[(String, Vec<u8>)], name: &str| -> Option<String> {
+        entries
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, b)| String::from_utf8(b.clone()).expect("UTF-8"))
+    };
+
+    // 1. Two-column article corpus sample.
+    let col_doc = open(&mut host, &corpus("benign/docx-two-column.pdf"));
+    let (col_path, col_file) = new_file("card-b-two-col");
+    host.export_docx(col_doc, &[0], true, &col_file)
+        .expect("exported");
+    drop(col_file);
+    let col_bytes = std::fs::read(&col_path).expect("read");
+    let col_entries = read_and_check_docx_zip(&col_bytes);
+    let col_xml = document_xml(&col_entries);
+    assert!(col_xml.contains("<w:cols w:num=\"2\""));
+    assert!(col_xml.contains("<w:type w:val=\"continuous\"/>"));
+    assert!(col_xml.contains("<w:br w:type=\"column\"/>"));
+    assert!(!col_xml.contains("<w:tbl>"));
+    assert!(
+        col_xml.find("1.1 Reading Order").unwrap()
+            < col_xml.find("2. Right Column Analysis").unwrap()
+    );
+    let _ = std::fs::remove_file(col_path);
+
+    // 2. Repeating header/footer with PAGE/NUMPAGES and valid OPC Content_Types/rels.
+    let hf_doc = open(&mut host, &corpus("benign/docx-header-footer.pdf"));
+    let (hf_path, hf_file) = new_file("card-b-hf");
+    host.export_docx(hf_doc, &[0, 1, 2], true, &hf_file)
+        .expect("exported");
+    drop(hf_file);
+    let hf_bytes = std::fs::read(&hf_path).expect("read");
+    let hf_entries = read_and_check_docx_zip(&hf_bytes);
+    let hf_xml = document_xml(&hf_entries);
+    let hf_ct = find_entry(&hf_entries, "[Content_Types].xml").expect("content types");
+    let hf_rels = find_entry(&hf_entries, "word/_rels/document.xml.rels").expect("rels");
+    let hf_hdr = find_entry(&hf_entries, "word/header1.xml").expect("header1");
+    let hf_ftr = find_entry(&hf_entries, "word/footer1.xml").expect("footer1");
+    assert!(hf_ct.contains("/word/header1.xml"));
+    assert!(hf_ct.contains("/word/footer1.xml"));
+    assert!(hf_rels.contains("Target=\"header1.xml\""));
+    assert!(hf_rels.contains("Target=\"footer1.xml\""));
+    assert!(!hf_xml.contains("Technical Specification Draft"));
+    assert!(hf_hdr.contains("Technical Specification Draft"));
+    assert!(hf_ftr.contains("w:instr=\" PAGE \""));
+    assert!(hf_ftr.contains("w:instr=\" NUMPAGES \""));
+    let hf_back = mupdf_read_back_text(&hf_bytes);
+    assert!(hf_back.contains("Section 1: Architecture Overview"));
+    assert!(hf_back.contains("Section 3: Verification Summary"));
+    let _ = std::fs::remove_file(hf_path);
+
+    // 3. Mixed paper sizes + landscape + blank unlink on landscape pages without headers/footers.
+    let mix_doc = open(&mut host, &corpus("benign/docx-mixed-orientation.pdf"));
+    let (mix_path, mix_file) = new_file("card-b-mixed");
+    host.export_docx(mix_doc, &[0, 1, 2, 3], true, &mix_file)
+        .expect("exported");
+    drop(mix_file);
+    let mix_bytes = std::fs::read(&mix_path).expect("read");
+    let mix_entries = read_and_check_docx_zip(&mix_bytes);
+    let mix_xml = document_xml(&mix_entries);
+    assert_eq!(mix_xml.matches("w:orient=\"landscape\"").count(), 2);
+    assert!(mix_xml.contains("rIdBlankHdr"));
+    assert!(mix_xml.contains("rIdBlankFtr"));
+    let _ = std::fs::remove_file(mix_path);
+
+    // 4. Anti-examples: varying non-page numbers and distinct headers must never be promoted.
+    for (sample, needle) in [
+        ("benign/docx-varying-header-numbers.pdf", "Invoice 1002"),
+        (
+            "benign/docx-distinct-headers.pdf",
+            "Department B - Engineering",
+        ),
+    ] {
+        let doc = open(&mut host, &corpus(sample));
+        let (path, file) = new_file("card-b-anti");
+        host.export_docx(doc, &[0, 1, 2], true, &file)
+            .expect("exported");
+        drop(file);
+        let bytes = std::fs::read(&path).expect("read");
+        let entries = read_and_check_docx_zip(&bytes);
+        assert!(
+            !entries
+                .iter()
+                .any(|(n, _)| n.contains("header") || n.contains("footer")),
+            "{sample} must not create header/footer parts"
+        );
+        let xml = document_xml(&entries);
+        assert!(xml.contains(needle), "missing {needle} in {sample}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    // 5. Partial contiguous Chinese export uses w:pgNumType w:start and keeps literal total.
+    let zh_doc = open(&mut host, &corpus("benign/docx-header-footer-zh.pdf"));
+    let (zh_path, zh_file) = new_file("card-b-zh-partial");
+    host.export_docx(zh_doc, &[1, 2, 3], true, &zh_file)
+        .expect("exported");
+    drop(zh_file);
+    let zh_bytes = std::fs::read(&zh_path).expect("read");
+    let zh_entries = read_and_check_docx_zip(&zh_bytes);
+    let zh_xml = document_xml(&zh_entries);
+    let zh_ftr = find_entry(&zh_entries, "word/footer1.xml").expect("zh footer1");
+    assert!(zh_xml.contains("<w:pgNumType w:start=\"2\"/>"));
+    assert!(zh_ftr.contains("w:instr=\" PAGE \""));
+    assert!(!zh_ftr.contains("w:instr=\" NUMPAGES \""));
+    let _ = std::fs::remove_file(zh_path);
 }
 
 #[test]
