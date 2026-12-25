@@ -747,9 +747,38 @@ fn ends_with_colon(text: &str) -> bool {
     text.trim_end().ends_with([':', '：', '︰', '﹕'])
 }
 
-/// Words after a label that have a number are what was filled in, not a unit or a hint.
+/// Words after a label are what was filled in if one of them is a number, with or without a sign
+/// or a currency mark. What is in parentheses or after a slash is a hint ("(max. 50 words)",
+/// "/ 100"), and "m²" is a unit.
 fn is_answer(text: &str) -> bool {
-    text.chars().any(char::is_numeric) && !ends_with_colon(text)
+    if ends_with_colon(text) {
+        return false;
+    }
+    let mut open = 0_usize;
+    let mut after_slash = false;
+    for word in text.split_whitespace() {
+        // "NT$1,200", but not a "$" alone.
+        let number = word
+            .rsplit(['$', '＄', '€', '£', '¥', '￥', '₩', '₹'])
+            .find(|part| !part.is_empty())
+            .unwrap_or_default()
+            .trim_start_matches(['+', '-', '−']);
+        if open == 0
+            && !after_slash
+            && number.starts_with(|c: char| matches!(c, '0'..='9' | '０'..='９'))
+        {
+            return true;
+        }
+        for c in word.chars() {
+            match c {
+                '(' | '（' => open += 1,
+                ')' | '）' => open = open.saturating_sub(1),
+                _ => {}
+            }
+        }
+        after_slash = word.ends_with(['/', '／']);
+    }
+    false
 }
 
 #[cfg(test)]
@@ -935,6 +964,57 @@ mod tests {
             .words(300.0, 100.0, "Phone 2:")
             .line(72.0, 540.0, 104.0);
         assert_eq!(numbered.found(), [text("Name:"), text("Phone 2:")]);
+    }
+
+    #[test]
+    fn numbers_in_units_and_hints_are_no_answers() {
+        for hint in [
+            "m²",
+            "m2",
+            "$",
+            "NT$",
+            "/ 100",
+            "/100",
+            "／ 100",
+            "(e.g. 1990/01/31)",
+            "(max. 50 words)",
+            "（最多 50 字）",
+            "( 1 - 5 ) points",
+            "",
+        ] {
+            let shapes = page()
+                .words(72.0, 100.0, "Score:")
+                .words(400.0, 100.0, hint)
+                .line(72.0, 540.0, 104.0);
+            assert!(!is_answer(hint), "{hint}");
+            if !hint.is_empty() {
+                assert_eq!(shapes.found(), [text("Score:")], "{hint}");
+            }
+        }
+        for answer in [
+            "10.00",
+            "-10.00",
+            "+886 2 555",
+            "$10.00",
+            "$ 10.00",
+            "-$10.00",
+            "$-10.00",
+            "NT$1,200",
+            "€ 5",
+            "10.00 €",
+            "1990/01/31",
+            "May 5, 1990",
+            "(net) 10.00",
+            "85 / 100",
+            "１２",
+            "5 m²",
+        ] {
+            let shapes = page()
+                .words(72.0, 100.0, "Score:")
+                .words(400.0, 100.0, answer)
+                .line(72.0, 540.0, 104.0);
+            assert!(shapes.found().is_empty(), "{answer}");
+        }
     }
 
     #[test]
