@@ -17,6 +17,8 @@ const describe = (field: DetectedField) => d.fieldLabel(field.name, t.kinds[fiel
 
 type DetectedFieldsOverlayProps = {
   review: DetectedFieldsReview;
+  /** They are being added: what is ticked stays as it is. */
+  busy: boolean;
   onTick: (places: readonly number[], ticked: boolean) => void;
   page: PageSize;
   rotation: Rotation;
@@ -24,7 +26,7 @@ type DetectedFieldsOverlayProps = {
   left: number;
 };
 
-export function DetectedFieldsOverlay({ review, onTick, page, rotation, box, left }: DetectedFieldsOverlayProps) {
+export function DetectedFieldsOverlay({ review, busy, onTick, page, rotation, box, left }: DetectedFieldsOverlayProps) {
   return (
     // Covers the page: its fields are not moved while the suggestions are looked at.
     <div
@@ -42,6 +44,7 @@ export function DetectedFieldsOverlay({ review, onTick, page, rotation, box, lef
             // The list has the same choice for the keyboard.
             tabIndex={-1}
             data-detected-field={field.name}
+            disabled={busy}
             aria-label={describe(field)}
             aria-pressed={ticked}
             className={`absolute box-border rounded-[2px] border-2 ${

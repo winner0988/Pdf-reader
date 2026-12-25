@@ -92,6 +92,7 @@ export type FormEditSession = {
   /** The suggested fields being looked at (B9-09, #929). */
   detected?: {
     review: DetectedFieldsReview;
+    busy: boolean;
     onTick: (places: readonly number[], ticked: boolean) => void;
   };
 };

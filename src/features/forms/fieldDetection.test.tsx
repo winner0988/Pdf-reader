@@ -54,13 +54,20 @@ describe("the edit made of the suggestions (#929)", () => {
   });
 });
 
-async function setup(answer: () => Promise<FieldDetection>, applyEdit?: EditingApi["applyEdit"]) {
+async function enterMode(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
+  await user.click(await screen.findByRole("menuitem", { name: new RegExp(em.menu) }));
+}
+
+async function setup(answer: () => Promise<FieldDetection>, applyEdit?: EditingApi["applyEdit"], pages = 1) {
   const editing: EditingApi = {
     applyEdit: vi.fn<EditingApi["applyEdit"]>(applyEdit ?? (() => Promise.resolve())),
     undo: vi.fn<EditingApi["undo"]>(() => Promise.resolve()),
     redo: vi.fn<EditingApi["redo"]>(() => Promise.resolve()),
     recover: vi.fn<EditingApi["recover"]>(() => Promise.resolve()),
     discardRecovered: vi.fn<EditingApi["discardRecovered"]>(() => Promise.resolve()),
+    getEditableLines: () => new Promise(() => {}),
+    prepareTextLine: () => new Promise(() => {}),
   };
   const detectFormFields = vi.fn(answer);
   const formsApi: FormsApi = {
@@ -76,7 +83,7 @@ async function setup(answer: () => Promise<FieldDetection>, applyEdit?: EditingA
           ...demoDocument,
           doc,
           session: 1,
-          pages: [{ widthPt: 600, heightPt: 800 }],
+          pages: Array.from({ length: pages }, () => ({ widthPt: 600, heightPt: 800 })),
           permissions: ALL_PERMISSIONS,
           hasForm: false,
         },
@@ -93,8 +100,7 @@ async function setup(answer: () => Promise<FieldDetection>, applyEdit?: EditingA
   Object.defineProperty(canvas, "clientWidth", { configurable: true, value: 1000 });
   Object.defineProperty(canvas, "clientHeight", { configurable: true, value: 800 });
   act(() => canvas.dispatchEvent(new Event("scroll")));
-  await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
-  await user.click(await screen.findByRole("menuitem", { name: new RegExp(em.menu) }));
+  await enterMode(user);
   await user.click(await screen.findByRole("button", { name: d.button }));
   return { editing, detectFormFields, user, changeDocument: (doc: number) => view.rerender(shell(doc)) };
 }
@@ -190,5 +196,78 @@ describe("looking for form fields (#929)", () => {
     await user.click(within(list).getByRole("button", { name: d.accept(1) }));
     expect(await screen.findByText(d.addFailed)).toBeInTheDocument();
     expect(tick("姓名", "text")).not.toBeChecked();
+  });
+
+  it("gives the keyboard back to the button after cancel, Esc and adding", async () => {
+    const { user } = await setup(both);
+    const button = () => screen.getByRole("button", { name: d.button });
+    await user.click(within(await panel()).getByRole("button", { name: d.cancel }));
+    await waitFor(() => expect(button()).toHaveFocus());
+    await user.keyboard("{Enter}");
+    await panel();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(button()).toHaveFocus());
+    await user.keyboard("{Enter}");
+    await user.click(within(await panel()).getByRole("button", { name: d.accept(2) }));
+    await waitFor(() => expect(button()).toHaveFocus());
+  });
+
+  it("does not come back when the mode is left for editing text and entered again", async () => {
+    const { user } = await setup(both);
+    await panel();
+    await user.click(screen.getByRole("button", { name: strings.editText.tool }));
+    expect(document.querySelector("[data-form-edit-band]")).toBeNull();
+    await enterMode(user);
+    expect(await screen.findByRole("button", { name: d.button })).toBeEnabled();
+    expect(document.querySelector("[data-detected-field]")).toBeNull();
+  });
+
+  it("drops an answer from before the mode was left, also when it is entered again", async () => {
+    let answer: (result: FieldDetection) => void = () => {};
+    const { user } = await setup(() => new Promise((resolve) => (answer = resolve)));
+    await user.click(screen.getAllByRole("button", { name: em.exitMode })[0]!);
+    await enterMode(user);
+    expect(await screen.findByRole("button", { name: d.button })).toBeEnabled();
+    await act(async () => answer({ found: [NAME, AGREE] }));
+    expect(document.querySelector("[data-detected-field]")).toBeNull();
+  });
+
+  it("says nothing of a document that has changed since", async () => {
+    let answer: (result: FieldDetection) => void = () => {};
+    const { changeDocument } = await setup(() => new Promise((resolve) => (answer = resolve)));
+    changeDocument(6);
+    await act(async () => answer({ found: [] }));
+    expect(screen.queryByText(d.none)).toBeNull();
+    expect(screen.getByRole("button", { name: d.button })).toBeEnabled();
+  });
+
+  it("adds once and lets nothing be changed meanwhile", async () => {
+    let done: () => void = () => {};
+    const { editing, user } = await setup(both, () => new Promise((resolve) => (done = resolve)));
+    const list = await panel();
+    const accept = within(list).getByRole("button", { name: d.accept(2) });
+    await user.click(accept);
+    expect(accept).toBeDisabled();
+    expect(within(list).getByRole("button", { name: d.cancel })).toBeDisabled();
+    expect(tick("姓名", "text")).toBeDisabled();
+    expect(document.querySelector("[data-detected-field='姓名']")).toBeDisabled();
+    await user.click(accept);
+    expect(editing.applyEdit).toHaveBeenCalledOnce();
+    await act(async () => done());
+    await waitFor(() => expect(list).not.toBeInTheDocument());
+  });
+
+  it("outlines them on their own page only, and offers no other new field meanwhile", async () => {
+    await setup(both, undefined, 2);
+    await panel();
+    expect(document.querySelectorAll("[data-page-editable-fields]")).toHaveLength(2);
+    expect(document.querySelectorAll("[data-detected-fields]")).toHaveLength(1);
+    expect(document.querySelector("[data-form-kind='text']")).toBeDisabled();
+  });
+
+  it("says to save first when there is no room for another step", async () => {
+    const { user } = await setup(both, () => Promise.reject({ code: "limitExceeded", message: "x" }));
+    await user.click(within(await panel()).getByRole("button", { name: d.accept(2) }));
+    expect(await screen.findByText(strings.pages.saveFirst)).toBeInTheDocument();
   });
 });

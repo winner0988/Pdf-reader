@@ -1123,6 +1123,7 @@ export function DocumentView({
             <DetectedFieldsOverlay
               key={`detected-fields-${index}`}
               review={formEdit.detected.review}
+              busy={formEdit.detected.busy}
               onTick={formEdit.detected.onTick}
               page={pages[index]!}
               rotation={rotation}

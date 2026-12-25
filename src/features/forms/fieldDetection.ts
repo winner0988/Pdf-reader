@@ -1,7 +1,7 @@
 // Suggested form fields of one page (B9-09, #929, ADR 0030): what the worker found, which of it the
 // user keeps, and the one edit that adds it. Nothing is written before that edit.
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { defaultNewFieldProperties } from "@/features/forms/formEditModel";
 import type { FormSource } from "@/features/forms/source";
@@ -55,6 +55,11 @@ export function useFieldDetection(source: FormSource | undefined, doc: DocumentI
   const [detecting, setDetecting] = useState(false);
   // Counts up when an answer is no longer wanted.
   const wanted = useRef(0);
+  // The document when an answer comes, which need not be the one that was asked about.
+  const current = useRef(doc);
+  useEffect(() => {
+    current.current = doc;
+  }, [doc]);
 
   const close = useCallback(() => {
     wanted.current += 1;
@@ -70,6 +75,7 @@ export function useFieldDetection(source: FormSource | undefined, doc: DocumentI
     const result = await source.detectFields(doc, page).catch(() => null);
     if (wanted.current !== asked) return "dropped";
     setDetecting(false);
+    if (current.current !== doc) return "dropped";
     if (result === null) return "failed";
     if (result === "tooComplex") return "tooComplex";
     if ("unusable" in result) return { unusable: result.unusable };
@@ -79,14 +85,14 @@ export function useFieldDetection(source: FormSource | undefined, doc: DocumentI
   };
 
   const setTicked = (places: readonly number[], ticked: boolean) =>
-    setReview((current) => {
-      if (!current) return null;
-      const unticked = new Set(current.unticked);
+    setReview((shown) => {
+      if (!shown) return null;
+      const unticked = new Set(shown.unticked);
       for (const at of places) {
         if (ticked) unticked.delete(at);
         else unticked.add(at);
       }
-      return { ...current, unticked };
+      return { ...shown, unticked };
     });
 
   return { review: review?.doc === doc ? review : null, detecting, detect, setTicked, close };

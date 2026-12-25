@@ -2275,11 +2275,34 @@ export function ReaderShell({
 
   const exitFormEditMode = useCallback(() => {
     setFormEditMode(false);
-    closeDetection();
     setFormPlacingKind(null);
     setSelectedFormField(null);
     pendingSelectNewFieldRef.current = null;
-  }, [closeDetection]);
+  }, []);
+
+  // However the mode ends, its suggestions end with it: they must not be there the next time.
+  useEffect(() => {
+    if (!formEditMode) closeDetection();
+  }, [formEditMode, closeDetection]);
+
+  // What had the keyboard while fields were looked for and chosen is gone afterwards: go on from
+  // the button that started it, unless the user is somewhere else by now.
+  const detectButtonRef = useRef<HTMLButtonElement>(null);
+  const detectionEndedRef = useRef(false);
+  const detectionOpen = detection.detecting || reviewingDetected;
+  useEffect(() => {
+    if (detectionOpen) {
+      detectionEndedRef.current = true;
+      return;
+    }
+    // The button cannot take it while the fields are still being added.
+    if (!detectionEndedRef.current || formEditBusy) return;
+    detectionEndedRef.current = false;
+    const focused = document.activeElement;
+    if (formEditMode && active && (focused === null || focused === document.body)) {
+      detectButtonRef.current?.focus();
+    }
+  }, [detectionOpen, formEditBusy, formEditMode, active]);
 
   const handleFormUnusable = useCallback(
     (reason: FormEditUnusable) => {
@@ -2553,7 +2576,9 @@ export function ReaderShell({
           onDeleteField: (field) => {
             void handleDeleteFormField(field).catch(() => {});
           },
-          detected: detection.review ? { review: detection.review, onTick: detection.setTicked } : undefined,
+          detected: detection.review
+            ? { review: detection.review, busy: formEditBusy, onTick: detection.setTicked }
+            : undefined,
         }
       : undefined;
   const activeLinesStatus =
@@ -3261,6 +3286,7 @@ export function ReaderShell({
                       type="button"
                       size="xs"
                       variant="outline"
+                      ref={detectButtonRef}
                       data-form-detect=""
                       disabled={formEditBusy || detection.detecting || detection.review !== null}
                       onClick={handleDetectFields}
