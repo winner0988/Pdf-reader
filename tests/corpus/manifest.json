@@ -450,6 +450,85 @@
       "sha256": "0896d3dff6333ae9d4198c0893fbdb53f8f1759e4fab29cc957f91bb4a854cf3"
     },
     {
+      "path": "benign/signature-field-unsigned.pdf",
+      "category": "benign",
+      "purpose": "One page with one visible empty signature field 'ApplicantSig' (#902).",
+      "expected": "Opens; signing lists 'ApplicantSig' on page 1 as usable and signs into it without adding Signature1.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Empty signature field sample"
+      ],
+      "bytes": 897,
+      "sha256": "4251d34915e28418ad22a9a02929e4924a4d2f89b6b4089ca3dac089c479d3a8"
+    },
+    {
+      "path": "benign/signature-fields-two-pages.pdf",
+      "category": "benign",
+      "purpose": "Two pages with one visible empty signature field on each page ('Page1Sig', 'Page2Sig', #902).",
+      "expected": "Opens; signing lists both fields ordered by page and defaults to 'Page1Sig'.",
+      "pages": 2,
+      "findings": [],
+      "text": [
+        "Two-page signature form - Page 1",
+        "Two-page signature form - Page 2"
+      ],
+      "bytes": 1339,
+      "sha256": "aa5331ee1ed1d804c708c6ad7dbd19fbe128b99ec98049acf1007efe1a864551"
+    },
+    {
+      "path": "benign/signature-field-hidden.pdf",
+      "category": "benign",
+      "purpose": "One page with a hidden empty signature field 'HiddenSig' (/F 2, #902).",
+      "expected": "Opens; signing lists 'HiddenSig' as invisible and signs it without an appearance stream.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Hidden signature field sample"
+      ],
+      "bytes": 895,
+      "sha256": "8c50ad7f45630c62d7f365741e3520d7289145eb1079d11ded8dc5a1488aa3c4"
+    },
+    {
+      "path": "benign/signature-field-locked.pdf",
+      "category": "benign",
+      "purpose": "One page with an empty signature field 'LockedSig' carrying /Lock (FieldMDP, #902).",
+      "expected": "Opens; signing lists 'LockedSig' as disabled with FieldLock and refuses to sign into it.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Locked signature field sample"
+      ],
+      "bytes": 981,
+      "sha256": "dac0e6cc2dc804016d00c02b9e2be756162bbc86f7457a8d5370a86f4badc513"
+    },
+    {
+      "path": "benign/signature-field-seed-value.pdf",
+      "category": "benign",
+      "purpose": "One page with an empty signature field 'SeedValueSig' carrying /SV (seed value, #902).",
+      "expected": "Opens; signing lists 'SeedValueSig' as disabled with SeedValue and refuses to sign into it.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Seed value signature field sample"
+      ],
+      "bytes": 992,
+      "sha256": "96d1b43409fc6858269187df73eb7df15cc916ad423a26c1509ef80e06e20429"
+    },
+    {
+      "path": "benign/signature-fields-one-signed-one-unsigned.pdf",
+      "category": "benign",
+      "purpose": "One page with one already-signed field ('Signature1', test certificate) and one empty field ('Countersignature', #902).",
+      "expected": "Opens; 'Signature1' verifies as valid (untrusted) and signing lists only 'Countersignature'.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "One signed and one empty signature field"
+      ],
+      "bytes": 9581,
+      "sha256": "1a54e3d2073013424eb7986618ca2e7d174225629e06a2e1f252e486095354ce"
+    },
+    {
       "path": "benign/redaction-sample.pdf",
       "category": "benign",
       "purpose": "A page with 'SECRET-ALPHA-123' in visible text, a sticky note, a text field, a link, a bookmark and the document title; an image and a vector rectangle reach into the area (ADR 0016, B2-22).",
@@ -864,6 +943,173 @@
       ],
       "bytes": 1863,
       "sha256": "0497cb7d700c447df6b585819cb7690c54b3fb2e219b4b194053d9cbba4a2912"
+    },
+    {
+      "path": "benign/docx-two-column.pdf",
+      "category": "benign",
+      "purpose": "One page two-column article with full-width title, abstract, divider rules and conclusion (ADR 0041, #878).",
+      "expected": "Word export with keepLayout=true emits continuous sections and w:cols w:num=2 with left column before right; keepLayout=false emits plain paragraphs.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Two-Column Layout Evaluation Report",
+        "1. Left Column Introduction",
+        "2. Right Column Analysis",
+        "Conclusion:"
+      ],
+      "bytes": 2870,
+      "sha256": "b661771d881d703d82787fea214b94f1775229019c8dcc9b9052fada6db97ce3"
+    },
+    {
+      "path": "benign/docx-header-footer.pdf",
+      "category": "benign",
+      "purpose": "Three pages with repeating header, footer, divider rules and 'Page N of 3' page numbers (ADR 0041, #878).",
+      "expected": "Word export with keepLayout=true promotes repeating header/footer to header1.xml/footer1.xml with PAGE/NUMPAGES fields and strips them from body.",
+      "pages": 3,
+      "findings": [],
+      "text": [
+        "Technical Specification Draft",
+        "Section 1: Architecture Overview",
+        "Page 3 of 3"
+      ],
+      "bytes": 3293,
+      "sha256": "19c6e3896d10c170b69bcf9259ea9887bf12d81bf333bd7f092d73c3177824ba"
+    },
+    {
+      "path": "benign/docx-header-footer-zh.pdf",
+      "category": "benign",
+      "purpose": "Five pages with Chinese repeating header and '第 N 頁，共 5 頁' footer for full, partial and reversed export tests (ADR 0041, #878).",
+      "expected": "Word export with keepLayout=true promotes Chinese header/footer with PAGE/NUMPAGES on full export, uses w:pgNumType w:start with literal total on contiguous partial export, and keeps reversed export literal.",
+      "pages": 5,
+      "findings": [],
+      "text": [
+        "隱私優先技術規格草案",
+        "第 1 章節正文內容說明",
+        "第 5 頁，共 5 頁"
+      ],
+      "bytes": 4066,
+      "sha256": "98c9b22772b7e932e3e4c7c452ee71f72aa8eb698e6c6d204121c7e2f4a2782b"
+    },
+    {
+      "path": "benign/docx-mixed-orientation.pdf",
+      "category": "benign",
+      "purpose": "Four pages mixing A4 portrait and Letter portrait (with running header and '- N -' footer), A3 landscape and rotated Letter landscape (without headers/footers) (ADR 0041, #878).",
+      "expected": "Word export with keepLayout=true emits per-page paper sizes and landscape orientation, promotes header/footer on pages 1-2, and unlinks headers/footers on pages 3-4 with blank parts.",
+      "pages": 4,
+      "findings": [],
+      "text": [
+        "Quarterly Architecture Review",
+        "Page 1: A4 Portrait",
+        "Page 3: A3 Landscape Diagram",
+        "Page 4: Rotated Landscape Appendix"
+      ],
+      "bytes": 2351,
+      "sha256": "7b68dc1696f7f85e445e775ac558b98eb3ca0341c735a280a69938879271fc7e"
+    },
+    {
+      "path": "benign/docx-varying-header-numbers.pdf",
+      "category": "benign",
+      "purpose": "Anti-example: three pages whose top/bottom zones carry per-page invoice numbers (1001..1003), dates and chapter numbers (ADR 0041, #878).",
+      "expected": "Word export with keepLayout=true must never merge varying non-page numbers into headers/footers; every distinct number stays in body.",
+      "pages": 3,
+      "findings": [],
+      "text": [
+        "Invoice 1001",
+        "Invoice 1002",
+        "Invoice 1003",
+        "Chapter 3"
+      ],
+      "bytes": 1847,
+      "sha256": "038b09c3e4d195bcdeba2371822f9fe430718fcd2249613f61de678c9e002a43"
+    },
+    {
+      "path": "benign/docx-distinct-headers.pdf",
+      "category": "benign",
+      "purpose": "Anti-example: three pages with completely distinct top and bottom lines on every page (ADR 0041, #878).",
+      "expected": "Word export with keepLayout=true must not promote non-repeating headers or footers; all lines stay in body.",
+      "pages": 3,
+      "findings": [],
+      "text": [
+        "Department A - Operations",
+        "Department B - Engineering",
+        "Department C - Compliance"
+      ],
+      "bytes": 1762,
+      "sha256": "cdfd917312d79c89e57d7c6cfdf4cbf945925d9f1477417e4275065e63e6f45d"
+    },
+    {
+      "path": "benign/docx-list.pdf",
+      "category": "benign",
+      "purpose": "One page with a bulleted list of three items (two of them wrap) and a numbered list of three steps (ADR 0041, #879).",
+      "expected": "Word export with keepLayout=true emits native lists (w:numPr and word/numbering.xml) and no longer writes the bullets and numbers as text; keepLayout=false keeps them as text.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Release Readiness Checklist",
+        "Confirm pdf_worker runs",
+        "Open the target PDF document",
+        "Dated: 2026-12-25"
+      ],
+      "bytes": 2091,
+      "sha256": "cedd4b63581bee255c9b1b366145beb53a856464ee41c97ccad496d98657b844"
+    },
+    {
+      "path": "benign/docx-not-a-list.pdf",
+      "category": "benign",
+      "purpose": "Anti-example: lines that start with a year, a decimal number, a number in running text, one dash, or numbers that do not go on from one another (ADR 0041, #879).",
+      "expected": "Word export with keepLayout=true must not make a list of any of them; every number and dash stays text.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "2026. The year",
+        "3.5 times",
+        "1. The rest of the text",
+        "7. The seventh point"
+      ],
+      "bytes": 1448,
+      "sha256": "a4e9a3aba2ab59a77b86e1dc32b668e03318a7ae6e8d076a710106942ac5ea1b"
+    },
+    {
+      "path": "benign/docx-picture-beside-text.pdf",
+      "category": "benign",
+      "purpose": "One page with a picture on the left, a paragraph on its right and a full-width paragraph below both (ADR 0041, #879).",
+      "expected": "Word export with keepLayout=true floats the picture (wp:anchor with wp:wrapSquare) beside its paragraph and starts the next paragraph below it; keepLayout=false puts it in a paragraph of its own.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Figure Beside Paragraph Layout",
+        "floating anchor",
+        "Below the figure-and-text row"
+      ],
+      "bytes": 2061,
+      "sha256": "5d8a77ebf8e5c09f2dc36d3a92c337346f4842e7d123ebe7b0746b0b8b797abc"
+    },
+    {
+      "path": "benign/docx-vertical-zh.pdf",
+      "category": "benign",
+      "purpose": "One page with a horizontal Chinese title and two columns of vertical Chinese writing, right to left (ADR 0041, #879).",
+      "expected": "Word export with keepLayout=true writes three whole paragraphs: the title, then the right column and the left one in a cell of vertical text.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "中文直書一頁"
+      ],
+      "bytes": 2200,
+      "sha256": "34fe041a2f049e1a4a44e2ab26e1a44090d31fa71a30e7c47ec227210729e73b"
+    },
+    {
+      "path": "benign/docx-vertical-pages-zh.pdf",
+      "category": "benign",
+      "purpose": "Four pages of vertical Chinese writing with page numbers: a letter over two pages with first-line indents and a signature at the foot, two rows of lines above one another, and lines beside a picture (#949).",
+      "expected": "Word export with keepLayout=true writes the first two pages as sections of vertical writing (w:textDirection in w:sectPr) and the rows on the others as cells of vertical text; keepLayout=false writes horizontal paragraphs.",
+      "pages": 4,
+      "findings": [],
+      "text": [
+        "上下兩排的直書",
+        "圖片旁邊的直書"
+      ],
+      "bytes": 12083,
+      "sha256": "2d2002f6bb736008b552164bdc928fddb5142574c23a61ae776cd815b5f992ce"
     },
     {
       "path": "malicious/js-document-level.pdf",
@@ -1762,6 +2008,224 @@
       "expected": "Becomes a page with the title; experimental (B3-03).",
       "bytes": 2516,
       "sha256": "b47c8d7bb3e1d4d75cd58063d579bd4e264b705a55b5b10bcb3a0527623239dc"
+    }
+  ],
+  "formData": [
+    {
+      "path": "form-data/fields.fdf",
+      "category": "form-data",
+      "purpose": "FDF with escaped PDFDocEncoding, UTF-16 hexadecimal strings, a field that is an object of its own, and states written as names.",
+      "expected": "Fills in its fields (#905).",
+      "refused": null,
+      "bytes": 394,
+      "sha256": "ad8064f87d1a08ba5df100984b6a7449ace51dd881697a41b926411915f3eb76"
+    },
+    {
+      "path": "form-data/active-content.fdf",
+      "category": "form-data",
+      "purpose": "FDF that also declares scripts, a launch action, embedded files and pages: none is read, all five are counted.",
+      "expected": "Fills in its fields (#905).",
+      "refused": null,
+      "bytes": 339,
+      "sha256": "67dd86ce93f26973aab417e39128403452596789c85ac02e0e79ed85325d2143"
+    },
+    {
+      "path": "form-data/annotations.xfdf",
+      "category": "form-data",
+      "purpose": "XFDF with annotations and identifiers besides its field: only the field is read.",
+      "expected": "Fills in its fields (#905).",
+      "refused": null,
+      "bytes": 335,
+      "sha256": "1afebe40b00c87218617c466a1d7c85797e34839a34b68238ff6476515432631"
+    },
+    {
+      "path": "form-data/original-names.xml",
+      "category": "form-data",
+      "purpose": "XML as Acrobat's Export Data writes it, with a field name kept in an attribute.",
+      "expected": "Fills in its fields (#905).",
+      "refused": null,
+      "bytes": 238,
+      "sha256": "c434e937bb34c987a49c92557703cd21bd4045c9eef4ed3ba0ca5bc415e921bc"
+    },
+    {
+      "path": "form-data/unix-lines.csv",
+      "category": "form-data",
+      "purpose": "CSV without a byte order mark, with line feeds only and a quoted cell of two lines.",
+      "expected": "Fills in its fields (#905).",
+      "refused": null,
+      "bytes": 54,
+      "sha256": "86711d0a3ede60d0e525de80f6e2bda5bde1d36b0f9f49a19d925e71eedf3bde"
+    },
+    {
+      "path": "form-data/doctype.xfdf",
+      "category": "form-data",
+      "purpose": "XFDF with a document type declaration.",
+      "expected": "Refused as a whole: docTypeForbidden (#905).",
+      "refused": "docTypeForbidden",
+      "bytes": 228,
+      "sha256": "896da365f1c1130e505bc1cecff8f0b0645a0b77b1dde5c6a10126e0d63694ea"
+    },
+    {
+      "path": "form-data/external-entity.xml",
+      "category": "form-data",
+      "purpose": "XML whose value is an external entity on a `.invalid` host.",
+      "expected": "Refused as a whole: docTypeForbidden (#905).",
+      "refused": "docTypeForbidden",
+      "bytes": 209,
+      "sha256": "72f2676290bdeb912919e8cf9a135999a16ef31e9050a6e05329aac436e2779e"
+    },
+    {
+      "path": "form-data/unknown-entity.xfdf",
+      "category": "form-data",
+      "purpose": "XFDF whose value names an entity that is not one of the five of XML.",
+      "expected": "Refused as a whole: entityForbidden (#905).",
+      "refused": "entityForbidden",
+      "bytes": 212,
+      "sha256": "6747b01f65af6775fdbdf212b7cb330a843e89890c88f35cd50fde4eb080082c"
+    },
+    {
+      "path": "form-data/utf-16.xfdf",
+      "category": "form-data",
+      "purpose": "XFDF in UTF-16.",
+      "expected": "Refused as a whole: unsupportedEncoding (#905).",
+      "refused": "unsupportedEncoding",
+      "bytes": 426,
+      "sha256": "de85c9edc8746130ac9cfb6dab027a106742c088bb0c6f3d9337787c58a775a1"
+    },
+    {
+      "path": "form-data/big5.csv",
+      "category": "form-data",
+      "purpose": "CSV in Big5.",
+      "expected": "Refused as a whole: unsupportedEncoding (#905).",
+      "refused": "unsupportedEncoding",
+      "bytes": 14,
+      "sha256": "98171ba978de8bef6a5d899d858d0b5feb7327f49ba6540736199da8f59b86b6"
+    },
+    {
+      "path": "form-data/deep.xfdf",
+      "category": "form-data",
+      "purpose": "XFDF with 33 elements inside one another.",
+      "expected": "Refused as a whole: depthExceeded (#905).",
+      "refused": "depthExceeded",
+      "bytes": 906,
+      "sha256": "dc47f7d217f591377b61ad050218d68179ab8a5bb251a7fb177d7e0010297d87"
+    },
+    {
+      "path": "form-data/deep.fdf",
+      "category": "form-data",
+      "purpose": "FDF with 33 dictionaries and arrays inside one another.",
+      "expected": "Refused as a whole: depthExceeded (#905).",
+      "refused": "depthExceeded",
+      "bytes": 178,
+      "sha256": "1e786749c2ad6b33e023d0a3874be832a10ef68d1daa8a16f6046312c759f7ea"
+    },
+    {
+      "path": "form-data/unclosed.xfdf",
+      "category": "form-data",
+      "purpose": "XFDF that is not well-formed.",
+      "expected": "Refused as a whole: malformed (#905).",
+      "refused": "malformed",
+      "bytes": 204,
+      "sha256": "f80f7694cab8ead7793f910cfebefa6444931e99ef4a46c3fba942b3e6443dd1"
+    },
+    {
+      "path": "form-data/not-form-data.xml",
+      "category": "form-data",
+      "purpose": "XML that is something else.",
+      "expected": "Refused as a whole: notFormData (#905).",
+      "refused": "notFormData",
+      "bytes": 35,
+      "sha256": "75ad4e3da9d7abf198b6c711e47f10bdea4f5bef110658d94ffda4b989a47e28"
+    },
+    {
+      "path": "form-data/not-fdf.fdf",
+      "category": "form-data",
+      "purpose": "A PDF header in an FDF file.",
+      "expected": "Refused as a whole: notFormData (#905).",
+      "refused": "notFormData",
+      "bytes": 147,
+      "sha256": "e7a9b627c7c677307f884560b3f62a1f40726d8095496ab663780b8b44de1590"
+    },
+    {
+      "path": "form-data/stream.fdf",
+      "category": "form-data",
+      "purpose": "FDF with a stream no field uses.",
+      "expected": "Refused as a whole: streamForbidden (#905).",
+      "refused": "streamForbidden",
+      "bytes": 199,
+      "sha256": "a0c93313f948ae13dc25ef6e279a1e1631bce8d6c20ec6ee8bbd135df903ce27"
+    },
+    {
+      "path": "form-data/encrypted.fdf",
+      "category": "form-data",
+      "purpose": "FDF that says it is encrypted.",
+      "expected": "Refused as a whole: encrypted (#905).",
+      "refused": "encrypted",
+      "bytes": 180,
+      "sha256": "7145e2a529fdf347df8597799f98a44be2e20683e6b448e2796c340afaf12398"
+    },
+    {
+      "path": "form-data/kids-cycle.fdf",
+      "category": "form-data",
+      "purpose": "FDF whose field is inside itself.",
+      "expected": "Refused as a whole: brokenReference (#905).",
+      "refused": "brokenReference",
+      "bytes": 167,
+      "sha256": "a6cec38841c9bd7ec30ff836d2f2759bd6953fd92cb4890d9bc4ce28c08ade4f"
+    },
+    {
+      "path": "form-data/reference-cycle.fdf",
+      "category": "form-data",
+      "purpose": "FDF whose value is a reference to a reference to itself.",
+      "expected": "Refused as a whole: brokenReference (#905).",
+      "refused": "brokenReference",
+      "bytes": 184,
+      "sha256": "c5c220bfb91baab5ed7e57db7adf04164323b5ebdac531d3665d532d260af76b"
+    },
+    {
+      "path": "form-data/missing-object.fdf",
+      "category": "form-data",
+      "purpose": "FDF whose value is an object the file does not have.",
+      "expected": "Refused as a whole: brokenReference (#905).",
+      "refused": "brokenReference",
+      "bytes": 142,
+      "sha256": "62c6cfca2b325cc967405dcb31f3c87d73ad0f5ef24163a086a008010d7465d3"
+    },
+    {
+      "path": "form-data/two-rows.csv",
+      "category": "form-data",
+      "purpose": "CSV with two rows of values.",
+      "expected": "Refused as a whole: notOneRow (#905).",
+      "refused": "notOneRow",
+      "bytes": 26,
+      "sha256": "9101ab29f2cbbf48eda8192af3799dfe75d13885d82ab9fe33313c270d09dfbd"
+    },
+    {
+      "path": "form-data/uneven.csv",
+      "category": "form-data",
+      "purpose": "CSV with fewer values than names.",
+      "expected": "Refused as a whole: unevenRows (#905).",
+      "refused": "unevenRows",
+      "bytes": 17,
+      "sha256": "4914fe3a21a783d06a0f2337e2e74285596029d8a73801b542e07875e83de0f4"
+    },
+    {
+      "path": "form-data/twice.csv",
+      "category": "form-data",
+      "purpose": "CSV that names a field twice.",
+      "expected": "Refused as a whole: duplicateField (#905).",
+      "refused": "duplicateField",
+      "bytes": 16,
+      "sha256": "7833ef84fcf67aed8c855378b7a0952da5194f771cb6c6884a0c427ffad0c7fd"
+    },
+    {
+      "path": "form-data/stray-quote.csv",
+      "category": "form-data",
+      "purpose": "CSV with quotes inside a cell that has none around it.",
+      "expected": "Refused as a whole: malformed (#905).",
+      "refused": "malformed",
+      "bytes": 23,
+      "sha256": "3cd537da9ed1134f3979869409bcdccac56e60a8ad688f260522cb5f0f7ae9c2"
     }
   ],
   "certificates": [

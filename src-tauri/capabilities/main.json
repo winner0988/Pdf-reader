@@ -71,6 +71,7 @@
     "allow-export-annotations-xfdf",
     "allow-export-form-data",
     "allow-pick-xfdf-import",
+    "allow-pick-form-data-import",
     "allow-compare-text",
     "allow-export-compare-text",
     "allow-apply-edit",

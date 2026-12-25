@@ -1,0 +1,42 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R /Annots [6 0 R] >>
+endobj
+5 0 obj
+<< /Type /SV /Filter /Adobe.PPKLite /Ff 1 >>
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Sig /T (SeedValueSig) /Rect [72 100 320 172] /F 4 /SV 5 0 R /P 4 0 R >>
+endobj
+7 0 obj
+<<  /Length 65 >>
+stream
+BT /F1 18 Tf 72 720 Td (Seed value signature field sample) Tj ET
+
+endstream
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000096 00000 n 
+0000000153 00000 n 
+0000000250 00000 n 
+0000000392 00000 n 
+0000000452 00000 n 
+0000000577 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R /ID [<D164DB07F1032B33C5C4CD923B874894> <D164DB07F1032B33C5C4CD923B874894>] >>
+startxref
+693
+%%EOF

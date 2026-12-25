@@ -391,7 +391,7 @@ describe("dialogs", () => {
 
   it("signing a document: ready, with its error, and refused (B3-06)", async () => {
     const api = {
-      check: vi.fn(() => Promise.resolve({ kind: "ready" as const, cannotCertify: null })),
+      check: vi.fn(() => Promise.resolve({ kind: "ready" as const, fields: [], cannotCertify: null })),
       chooseFile: vi.fn(() => Promise.resolve({ file: 1, name: "憑證.pfx" })),
       listCertificates: vi.fn(() =>
         Promise.resolve([
@@ -453,12 +453,33 @@ describe("dialogs", () => {
 
     const cannotCertify = {
       ...api,
-      check: vi.fn(() => Promise.resolve({ kind: "ready" as const, cannotCertify: "alreadySigned" as const })),
+      check: vi.fn(() => Promise.resolve({ kind: "ready" as const, fields: [], cannotCertify: "alreadySigned" as const })),
     };
     const signedDoc = render(<SignDialog open onOpenChange={vi.fn()} doc={5} page={1} api={cannotCertify} />);
     await screen.findByText(strings.signing.cannotCertify.alreadySigned);
     await expectAccessible(everything());
     signedDoc.unmount();
+
+    const withFields = {
+      ...api,
+      check: vi.fn(() =>
+        Promise.resolve({
+          kind: "ready" as const,
+          fields: [
+            { field: 10, name: "Approval", pageIndex: 0, visible: true, problem: null },
+            { field: 11, name: "Locked", pageIndex: 1, visible: true, problem: "fieldLock" as const },
+            { field: 12, name: "Hidden", pageIndex: 1, visible: false, problem: null },
+          ],
+          cannotCertify: null,
+        }),
+      ),
+    };
+    const fieldsDialog = render(
+      <SignDialog open onOpenChange={vi.fn()} doc={5} page={1} api={withFields} signaturesApi={signaturesApi} />,
+    );
+    await screen.findByText(strings.signing.whereTitle);
+    await expectAccessible(everything());
+    fieldsDialog.unmount();
 
     const refused = { ...api, check: vi.fn(() => Promise.resolve({ kind: "unsaved" as const })) };
     render(<SignDialog open onOpenChange={vi.fn()} doc={5} page={1} api={refused} />);

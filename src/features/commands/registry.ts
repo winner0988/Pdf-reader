@@ -358,6 +358,22 @@ export function createCommands(opts: CommandOptions): Command[] {
       run: () => opts.onExportFormData?.(),
     },
     {
+      id: "importFormData",
+      name: strings.importFormData.menu,
+      aliases: [...aliases.importFormData],
+      shortcutBadge: opts.importFormDataBlocked,
+      fromMenu: true,
+      menuSection: "actions",
+      menuKind: "item",
+      visibleInMenu: true,
+      menuDisabled: !opts.onImportFormData,
+      enabled: hasDoc && Boolean(opts.onImportFormData && !opts.importFormDataBlocked),
+      disabledReason: !hasDoc
+        ? strings.commands.noDocument
+        : opts.importFormDataBlocked,
+      run: () => opts.onImportFormData?.(),
+    },
+    {
       id: "export",
       name: menu.export,
       aliases: [...aliases.export],

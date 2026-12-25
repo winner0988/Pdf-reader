@@ -15,6 +15,8 @@ import type {
   ExportFormat,
   ExportXfdfArgs,
   FormDataExportOutcome,
+  FormDataImportOutcome,
+  ImportFormDataArgs,
   ImportXfdfArgs,
   RequestId,
   XfdfImportOutcome,
@@ -60,6 +62,11 @@ export type ExportApi = {
    * Without it, the menu item is disabled.
    */
   pickXfdfImport?: (args: ImportXfdfArgs) => Promise<XfdfImportOutcome>;
+  /**
+   * Asks for an FDF, XFDF, XML or CSV file and checks its values against the form (B9-05, #905).
+   * Nothing is filled in until the import comes back in an `importFormData` edit.
+   */
+  pickFormDataImport?: (args: ImportFormDataArgs) => Promise<FormDataImportOutcome>;
 };
 
 /** What the annotation summary dialog needs (B3-18). */
@@ -78,4 +85,5 @@ export const tauriExportApi: ExportApi = {
   exportAnnotationsXfdf: (args) => invoke<XfdfOutcome>("export_annotations_xfdf", { args }),
   exportFormData: (args) => invoke<FormDataExportOutcome>("export_form_data", { args }),
   pickXfdfImport: (args) => invoke<XfdfImportOutcome>("pick_xfdf_import", { args }),
+  pickFormDataImport: (args) => invoke<FormDataImportOutcome>("pick_form_data_import", { args }),
 };

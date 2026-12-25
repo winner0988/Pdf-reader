@@ -101,6 +101,21 @@
     - **XFDF**（ISO 19444-1，UTF-8 無 BOM）：`<xfdf xmlns="http://ns.adobe.com/xfdf/" xml:space="preserve">`，`<f href="檔名"/>`，`<fields>` 依 `.` 階層巢狀輸出 `<field name="..."><value>...</value></field>`，所有屬性與文字皆經 XML 1.0 清理與跳脫。
     - **XML**（Acrobat「匯出資料」，UTF-8 無 BOM）：根元素 `<fields xmlns:xfdf="http://ns.adobe.com/xfdf-transition/" xml:space="preserve">`，依 `.` 階層為每一段產生巢狀元素；**元素名稱改寫規則**：若該段已是合法的 XML 1.0 NCName（不含 `:`）且不以不分大小寫的 `xml` 開頭，直接使用原段作為標籤名稱（支援中文標籤）；否則先將所有非 XML NCName 字元（含空白、`/`、`[`、`]`、`<`、`&`、`:` 等）取代為 `_`，若結果為空、開頭不是合法的 XML NCName 起始字元（例如數字或 `-`），或開頭不分大小寫為 `xml`，則在最前面補一個 `_`，並於該元素加上 `xfdf:original="<原段>"` 屬性保留完整原名。
     - **CSV**（RFC 4180，UTF-8 帶 BOM、CRLF 換行）：第一列為所有欄位的完整名稱，第二列為對應值；每個儲存格（名稱與值）在加雙引號前先經公式防注入處理（ADR 0043）：以 `=`、`+`、`-`、`@`、Tab（U+0009）或 CR（U+000D）開頭，或以一個以上 `'` 接著上述觸發字元開頭者，於最前面加一個 `'`（匯入時對一個以上 `'` 接著觸發字元者去掉第一個 `'`，兩者互為反函數而可逆）；含 `,`、`"`、`\r` 或 `\n` 的欄位以雙引號包覆，內部 `"` 重複為 `""`。
+- **匯入表單資料（B9-05，#905，ADR 0042）**：「⋯」→「匯入表單資料…」在「匯出表單資料…」旁邊（及命令面板）；沒有表單或作者不允許填寫表單時停用並說明。
+  - **流程**：先經 `FieldEdits.whenSettled` 送出正在輸入的欄位，再呼叫 `pick_form_data_import`。
+    1. 主行程檢查權限、開啟檔案選擇（四種副檔名），在開啟的 handle 上檢查是一般檔案且 ≤ `MAX_FORM_DATA_BYTES`（16 MiB），最多讀上限加一個位元組；格式只看副檔名，認不得就拒絕（`UnknownFormat`）。
+    2. 這份文件的 worker 以 `ParseFormData` 解析，把值對應到欄位並逐一以 `setFieldValue` 的規則檢查，**不改文件**，回傳值、widget 的位置、各原因略過的數目與沒有讀取的項目數。
+    3. 主行程驗證回應，比對檔名（只比最後一段，不分大小寫），保管資料並給一個編號（`imports.rs`，和匯入註解共用）。前端只拿到編號、數目與兩個檔名，拿不到路徑與值。
+    4. 對話框（`ImportFormDataDialog`）說明會填入幾個、略過幾個與原因；檔名不同時先問。確認後送出 `importFormData { import }`，worker 一次填完，`Ctrl+Z` 一次拿掉全部。
+  - **解析之後文件有了別的編輯**：`apply_edit` 以 `InvalidArgument` 拒絕，請使用者重新選擇檔案。
+  - **對應**：以完整名稱比對，大小寫要相同；同一個名稱的每個 widget（可能在不同頁）一起改。核取方塊與選項按鈕的值是狀態名稱（`Off` 是取消），選單與清單的值是 `/Opt` 原本的值。以下略過並計數（`FormDataSkipCounts`）：沒有這個名稱、隱藏、唯讀、按鈕、簽章、密碼欄位、值不符合 `setFieldValue` 的檢查。
+  - **讀取器**（`crates/pdf_worker/src/engine/form_data/`，`#![forbid(unsafe_code)]`，不遞迴）：
+    - **FDF**（`fdf.rs`）：開頭必須是 `%FDF-1.`；從 trailer 的 `/Root` 找到 `/FDF`，只讀 `/Fields`（`/T`、`/V`、`/Kids`）與 `/F` 的檔名；`/JavaScript`、`/A`、`/AA`、`/EmbeddedFDFs`、`/Annots`、`/Pages` 等不讀、不執行，只計數（`ignored`）。字串是 UTF-16BE（有 BOM）或 PDFDocEncoding。有串流、`/Encrypt`、找不到或成環的參照、超過 `MAX_FDF_OBJECTS`（200,000）或 `MAX_FDF_DEPTH`（32）時整個檔案拒絕。
+    - **XFDF、XML**（`xml.rs`）：照 [ADR 0033](../adr/0033-xfdf-import.md)「XML 的規則」，並共用 `xfdf_import.rs` 的檢查；XFDF 只讀 `<fields>` 與 `<f href>`，不讀 `<annots>`；XML 以 `xfdf:original` 還原改寫過的名稱。值只讀得到一部分時（`<value>` 裡有別的元素、只有 `<value-richtext>`、XML 的文字夾在裡面的欄位中間）不填入，計入「值不符合規則」。
+    - **CSV**（`csv.rs`）：UTF-8（可以有 BOM）、RFC 4180，剛好兩列；值前面的公式保護照 ADR 0043 還原。
+    - 每一種：欄位最多 `MAX_FORM_DATA_FIELDS`（10,000）個，每個值最多 `MAX_FIELD_VALUE_BYTES`（16 KiB），名稱與值合計最多 `MAX_FORM_DATA_TOTAL_BYTES`（16 MiB），名稱重複就拒絕；FDF 中很多欄位共用的字串與名稱，每讀一次就算一次；超過上限時整個檔案拒絕，不匯入一半。
+  - **一次匯入的大小**：要填的值在復原日誌裡的 JSON ≤ `MAX_FORM_IMPORT_BYTES`（3 MiB），widget 合計 ≤ `MAX_FORM_IMPORT_WIDGETS`（50,000），超過就拒絕（`TooMuchData`）。復原、重做、worker 重啟與當機還原都重播主行程保管或日誌裡的值，不再讀檔案。還原時日誌裡的匯入取代開檔後只讀過、沒有套用的同編號匯入（`Imports::restore`）。
+  - **測試**：worker 的 `form_data/tests.rs`（每一條拒絕規則、剛好在上限與多一個）、`tests/form_data_import.rs`（四種格式匯出後匯入值相同、其他程式的檔案、略過的項目不變）；主行程的 `documents.rs`、`imports.rs`、`recovery.rs`；`Forms.test.tsx`、`ImportFormDataDialog.test.tsx`；E2E `forms.spec.ts`；fuzz `form_data_fdf`、`form_data_xml`、`form_data_csv`。樣本由 `tests/corpus/generate.py` 產生在 `tests/corpus/form-data/`。
 
 ## 建立與修改欄位（B7-05，#687）
 

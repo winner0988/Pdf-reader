@@ -1,0 +1,91 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [9 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<<  /Length 563 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Adobe-Identity-UCS def
+/CMapType 2 def
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+17 beginbfchar
+<4E00> <4E00>
+<4E2D> <4E2D>
+<5230> <5230>
+<53F3> <53F3>
+<5DE6> <5DE6>
+<5F9E> <5F9E>
+<6392> <6392>
+<6587> <6587>
+<66F8> <66F8>
+<6E2C> <6E2C>
+<7248> <7248>
+<76F4> <76F4>
+<884C> <884C>
+<8A66> <8A66>
+<8B80> <8B80>
+<95B1> <95B1>
+<9801> <9801>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+
+endstream
+endobj
+5 0 obj
+<< /Type /FontDescriptor /FontName /MingLiU /Flags 6 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /CIDFontType0 /BaseFont /MingLiU /CIDSystemInfo << /Registry (Adobe) /Ordering (CNS1) /Supplement 0 >> /FontDescriptor 5 0 R /DW2 [880 -1000] >>
+endobj
+7 0 obj
+<< /Type /Font /Subtype /Type0 /BaseFont /MingLiU /Encoding /UniCNS-UCS2-H /DescendantFonts [6 0 R] /ToUnicode 4 0 R >>
+endobj
+8 0 obj
+<< /Type /Font /Subtype /Type0 /BaseFont /MingLiU /Encoding /UniCNS-UCS2-V /DescendantFonts [6 0 R] /ToUnicode 4 0 R >>
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 7 0 R /F3 8 0 R >> >> /Contents 10 0 R >>
+endobj
+10 0 obj
+<<  /Length 186 >>
+stream
+BT /F2 18 Tf 72 730 Td <4E2D658776F466F84E009801> Tj ET
+BT /F3 18 Tf 480 680 Td <76F466F84E2D6587639272486E2C8A66> Tj ET
+BT /F3 18 Tf 430 680 Td <5F9E53F352305DE676F4884C95B18B80> Tj ET
+
+endstream
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000218 00000 n 
+0000000833 00000 n 
+0000000998 00000 n 
+0000001182 00000 n 
+0000001317 00000 n 
+0000001452 00000 n 
+0000001599 00000 n 
+trailer
+<< /Size 11 /Root 1 0 R /ID [<52FB5DFE32A7041F5AB09AC6D6896EF0> <52FB5DFE32A7041F5AB09AC6D6896EF0>] >>
+startxref
+1838
+%%EOF

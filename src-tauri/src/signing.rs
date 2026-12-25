@@ -32,7 +32,9 @@ use ipc_contract::types::{
     CertificateDate, CertificateProblem, Certification, ErrorCode, IpcError, SignatureImageId,
     SignaturePlace,
 };
-use ipc_contract::worker::{NewSignature, SigningTime, VisibleSignature};
+use ipc_contract::worker::{
+    ExistingFieldSignature, NewSignature, SignatureTarget, SigningTime, VisibleSignature,
+};
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{
     ERROR_CANCELLED, FILETIME, GetLastError, NTE_USER_CANCELLED, SCARD_E_CANCELLED,
@@ -1004,7 +1006,7 @@ pub fn load_signature_picture(
 }
 
 /// Builds the [`NewSignature`] sent to the worker, decrypting any chosen signature picture in memory
-/// only when `place` is `Some` and specifies `signature_image` (#744).
+/// only when `place` is `Some` and specifies `signature_image` (#744, #902).
 pub fn build_new_signature(
     place: Option<SignaturePlace>,
     signer: String,
@@ -1014,29 +1016,41 @@ pub fn build_new_signature(
     certify: Option<Certification>,
     signatures: &crate::signature_images::SignatureImages,
 ) -> Result<NewSignature, IpcError> {
-    let visible = match place {
-        Some(place) => {
-            let picture = match place.signature_image {
-                Some(id) => {
-                    let mut png = load_signature_picture(signatures, id)?;
-                    Some(std::mem::take(&mut *png))
-                }
-                None => None,
-            };
-            Some(VisibleSignature {
-                page_index: place.page_index,
-                corner: place.corner,
-                lines,
-                picture,
-            })
+    let load_picture = |image: Option<SignatureImageId>| -> Result<Option<Vec<u8>>, IpcError> {
+        match image {
+            Some(id) => {
+                let mut png = load_signature_picture(signatures, id)?;
+                Ok(Some(std::mem::take(&mut *png)))
+            }
+            None => Ok(None),
         }
-        None => None,
+    };
+    let target = match place {
+        Some(SignaturePlace::Corner {
+            page_index,
+            corner,
+            signature_image,
+        }) => SignatureTarget::Corner(VisibleSignature {
+            page_index,
+            corner,
+            lines,
+            picture: load_picture(signature_image)?,
+        }),
+        Some(SignaturePlace::Field {
+            field,
+            signature_image,
+        }) => SignatureTarget::ExistingField(ExistingFieldSignature {
+            field,
+            lines,
+            picture: load_picture(signature_image)?,
+        }),
+        None => SignatureTarget::Invisible,
     };
     Ok(NewSignature {
         signer,
         reason,
         time,
-        visible,
+        target,
         certify,
     })
 }
@@ -1647,7 +1661,7 @@ mod tests {
         assert_eq!(loaded.as_slice(), png.as_slice());
 
         let time = local_time(1_792_631_107, 480).unwrap();
-        let place = SignaturePlace {
+        let place = SignaturePlace::Corner {
             page_index: 0,
             corner: ipc_contract::types::PageCorner::BottomRight,
             signature_image: Some(id),
@@ -1662,11 +1676,31 @@ mod tests {
             &signatures,
         )
         .unwrap();
-        assert_eq!(
-            built.visible.as_ref().and_then(|v| v.picture.as_deref()),
-            Some(png.as_slice())
-        );
+        assert!(matches!(
+            &built.target,
+            SignatureTarget::Corner(v) if v.picture.as_deref() == Some(png.as_slice())
+        ));
         assert_eq!(built.certify, Some(Certification::FillForms));
+
+        let field_place = SignaturePlace::Field {
+            field: 7,
+            signature_image: Some(id),
+        };
+        let built_field = build_new_signature(
+            Some(field_place),
+            "Signer".to_owned(),
+            None,
+            time,
+            vec!["Signer".to_owned()],
+            Some(Certification::NoChanges),
+            &signatures,
+        )
+        .unwrap();
+        assert!(matches!(
+            &built_field.target,
+            SignatureTarget::ExistingField(e) if e.field == 7 && e.picture.as_deref() == Some(png.as_slice())
+        ));
+        assert_eq!(built_field.certify, Some(Certification::NoChanges));
 
         let invisible = build_new_signature(
             None,
@@ -1678,7 +1712,7 @@ mod tests {
             &signatures,
         )
         .unwrap();
-        assert!(invisible.visible.is_none());
+        assert_eq!(invisible.target, SignatureTarget::Invisible);
         assert_eq!(invisible.certify, None);
 
         signatures.remove(id).unwrap();
