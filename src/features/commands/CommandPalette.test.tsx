@@ -71,6 +71,7 @@ function makeOptions(opts: Partial<CommandOptions> = {}): CommandOptions {
     flatten: { onClick: vi.fn() },
     onResetForm: vi.fn(),
     onExportFormData: vi.fn(),
+    onImportFormData: vi.fn(),
     sensitive: { marked: false, onClick: vi.fn() },
     recording: { recorded: true, onChange: vi.fn() },
     onInsertFrom: vi.fn(),
@@ -103,10 +104,10 @@ describe("CommandPalette", () => {
   });
 
   describe("completeness of menu commands", () => {
-    it("contains all 49 commands from the More menu", () => {
+    it("contains all 50 commands from the More menu", () => {
       const { commands } = setup();
       const menuCommands = commands.filter((c) => c.fromMenu);
-      expect(menuCommands).toHaveLength(49);
+      expect(menuCommands).toHaveLength(50);
 
       // Verify key More menu items are present
       const names = menuCommands.map((c) => c.name);
@@ -125,6 +126,7 @@ describe("CommandPalette", () => {
       expect(names).toContain(strings.menu.compareVisual);
       expect(names).toContain(strings.forms.reset);
       expect(names).toContain(strings.forms.exportData);
+      expect(names).toContain(strings.importFormData.menu);
       expect(names).toContain(strings.menu.documentProperties);
       expect(names).toContain(strings.menu.accessibilityCheck);
       expect(names).toContain(strings.menu.fullscreen);
