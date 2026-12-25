@@ -30,6 +30,9 @@ import { FieldEdits, until } from "@/features/forms/edits";
 import { FieldPropertiesPanel, type FormInspectorTab } from "@/features/forms/FieldPropertiesPanel";
 import { FlattenDialog } from "@/features/forms/FlattenDialog";
 import { FormEditBlockedDialog } from "@/features/forms/FormEditBlockedDialog";
+import { FormScriptsBanner } from "@/features/forms/FormScriptsBanner";
+import { FormScriptsDialog } from "@/features/forms/FormScriptsDialog";
+import { useFormScripts } from "@/features/forms/useFormScripts";
 import {
   defaultFieldRectAt,
   defaultNewFieldProperties,
@@ -1227,23 +1230,38 @@ export function ReaderShell({
   // Filling in the form (B2-09); the author's permission to fill in forms covers it, and flattening (MVP-19).
   const fillForms = permissions.fillForms && doc !== undefined && editingApi !== undefined;
   // One value after another: each edit gives the document a new id, which the next one must use.
+  const applyFieldEdit = async (edit: Edit): Promise<void> => {
+    const before = latestDocument();
+    if (!before || !editingApi) throw new Error("no document");
+    await editingApi.applyEdit(before.doc, edit);
+    // The document the edit made is announced on the open-events channel, which a big
+    // document's announcement reaches a moment after the answer: the next edit and saving
+    // need it.
+    if (latest) await until(() => latest()?.doc !== before.doc);
+  };
   const editField = (edit: Edit): Promise<void> => {
     if (!fillForms) return Promise.reject(new Error("the fields cannot be changed"));
     return edits
-      .run(async () => {
-        const before = latestDocument();
-        if (!before) throw new Error("no document");
-        await editingApi!.applyEdit(before.doc, edit);
-        // The document the edit made is announced on the open-events channel, which a big
-        // document's announcement reaches a moment after the answer: the next edit and saving
-        // need it.
-        if (latest) await until(() => latest()?.doc !== before.doc);
-      })
+      .run(() => applyFieldEdit(edit))
       .catch((error: unknown) => {
         showHint(errorCodeOf(error) === "limitExceeded" ? strings.pages.saveFirst : strings.forms.failed);
         throw error;
       });
   };
+  // A field's value goes to the form's scripts once the user let them run (#908, ADR 0021).
+  const formScripts = useFormScripts({
+    api: formsApi?.scripts,
+    doc,
+    session: document_?.session,
+    hasForm: fillForms && document_?.hasForm === true,
+    recoveryPending: (document_?.recovery ?? "none") !== "none",
+    edits,
+    latestDoc: () => latestDocument()?.doc,
+    apply: applyFieldEdit,
+    showHint,
+  });
+  const fillField = (edit: Edit): Promise<boolean | void> =>
+    edit.kind === "setFieldValue" && fillForms ? formScripts.fill(edit) : editField(edit);
   const setPasswordFieldValue = useCallback((fieldId: number, value: string) => {
     setPasswordFieldValues((prev) => {
       const next = new Map(prev);
@@ -2006,9 +2024,10 @@ export function ReaderShell({
 
   const findings = document_?.findings ?? [];
   const scanComplete = document_?.scanComplete ?? true;
-  const bannerSays = JSON.stringify([findings, scanComplete]);
+  const blockedByForm = formScripts.view.blocked;
+  const bannerSays = JSON.stringify([findings, scanComplete, blockedByForm]);
   const bannerShown =
-    document_ !== null && hasBannerContent(findings, scanComplete) && !bannerDismissed.includes(bannerSays);
+    document_ !== null && hasBannerContent(findings, scanComplete, blockedByForm) && !bannerDismissed.includes(bannerSays);
   const closeDetails = () => {
     setDetailsOpen(false);
     detailsButtonRef.current?.focus();
@@ -3070,6 +3089,7 @@ export function ReaderShell({
               <SecurityBanner
                 findings={findings}
                 scanComplete={scanComplete}
+                formScripts={formScripts.view}
                 detailsOpen={detailsOpen}
                 detailsId={detailsId}
                 detailsButtonRef={detailsButtonRef}
@@ -3080,6 +3100,15 @@ export function ReaderShell({
                 onDismiss={() => {
                   setBannerDismissed((said) => [...said, bannerSays]);
                   setDetailsOpen(false);
+                  canvasRef.current?.focus();
+                }}
+              />
+            )}
+            {document_ && formScripts.view.notice && (
+              <FormScriptsBanner
+                notice={formScripts.view.notice}
+                onDismiss={() => {
+                  formScripts.dismissNotice();
                   canvasRef.current?.focus();
                 }}
               />
@@ -3296,7 +3325,8 @@ export function ReaderShell({
                       onToolDone={() => setTool(null)}
                       formEdit={formEditSession}
                       forms={formSource}
-                      onFieldEdit={fillForms ? editField : undefined}
+                      onFieldEdit={fillForms ? fillField : undefined}
+                      fieldScripts={formScripts.fieldScripts}
                       onFieldScript={() => showHint(strings.forms.scriptNotRun)}
                       passwordFieldValues={passwordFieldValues}
                       passwordFieldsCleared={passwordFieldsCleared}
@@ -3448,6 +3478,7 @@ export function ReaderShell({
               id={detailsId}
               findings={findings}
               scanComplete={scanComplete}
+              hasFormScripts={formScripts.view.availability === "available"}
               addresses={document_?.remoteAddresses}
               onOpenAddress={linksApi && document_?.doc !== undefined ? openRemoteAddress : undefined}
               hiddenLayerCount={document_?.hiddenLayerCount ?? 0}
@@ -3524,6 +3555,11 @@ export function ReaderShell({
         />
       )}
       {flattenOpen && <FlattenDialog onConfirm={flatten} onCancel={() => setFlattenOpen(false)} />}
+      <FormScriptsDialog
+        open={formScripts.view.consent === "asking"}
+        onAnswer={formScripts.answer}
+        finalFocus={formScripts.focusAfter}
+      />
       <FormEditBlockedDialog open={formXfaDialogOpen} onClose={() => setFormXfaDialogOpen(false)} />
       {resetFormTarget !== null && (
         <ResetFormDialog

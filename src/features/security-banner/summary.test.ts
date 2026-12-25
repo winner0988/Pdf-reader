@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { BLOCKED_FORM_ACTIONS } from "@/features/forms/formScripts";
+import { BLOCKED_SCRIPT_ACTIONS } from "@/features/forms/formScripts";
 import { bannerSummary, formScriptsSummary, hasBannerContent, orderedFindings } from "@/features/security-banner/summary";
 import { strings } from "@/i18n";
 
@@ -58,7 +58,7 @@ describe("formScriptsSummary", () => {
 
   it("names every kind of action a script was kept from", () => {
     expect(
-      formScriptsSummary({ availability: "available", consent: "running", blocked: BLOCKED_FORM_ACTIONS }),
+      formScriptsSummary({ availability: "available", consent: "running", blocked: BLOCKED_SCRIPT_ACTIONS }),
     ).toEqual(["表單的腳本想要顯示訊息、列印、開啟網址、寄出文件、傳送表單、執行選單指令，已封鎖。"]);
   });
 });

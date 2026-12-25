@@ -1,9 +1,9 @@
 // What the blocked-content banner and its details panel say (MVP-11, docs/ux/screen-map.md,
 // sections 1 and 5). The findings come from the worker's scan when the document opens.
 
-import type { BlockedFormAction, FormScriptsState } from "@/features/forms/formScripts";
+import type { FormScriptsView } from "@/features/forms/formScripts";
 import { strings } from "@/i18n";
-import type { FindingKind, SecurityFinding } from "@/ipc/generated/contract";
+import type { BlockedScriptAction, FindingKind, SecurityFinding } from "@/ipc/generated/contract";
 
 /** Display order of blocked-content kinds (docs/ux/screen-map.md, section 8). */
 export const FINDING_KINDS = [
@@ -39,13 +39,13 @@ export function orderedFindings(findings: readonly SecurityFinding[]): SecurityF
 }
 
 /** What the banner needs to know of the form's scripts (#908). */
-export type BannerFormScripts = Pick<FormScriptsState, "availability" | "consent" | "blocked">;
+export type BannerFormScripts = Pick<FormScriptsView, "availability" | "consent" | "blocked">;
 
 /** Whether the banner is shown: something was blocked, or the scan could not finish. */
 export function hasBannerContent(
   findings: readonly SecurityFinding[],
   scanComplete: boolean,
-  formActions: readonly BlockedFormAction[] = [],
+  formActions: readonly BlockedScriptAction[] = [],
 ): boolean {
   return orderedFindings(findings).length > 0 || !scanComplete || formActions.length > 0;
 }

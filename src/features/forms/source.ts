@@ -4,17 +4,25 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
-import type { DocumentId, FormField, PageFieldProperties } from "@/ipc/generated/contract";
+import type { FormScriptsApi } from "@/features/forms/formScripts";
+import type { DocumentId, FormField, FormScriptOutcome, FormScripts, PageFieldProperties } from "@/ipc/generated/contract";
 
 export type FormsApi = {
   getPageFields(doc: DocumentId, pageIndex: number): Promise<FormField[]>;
   getPageFieldProperties?: (doc: DocumentId, pageIndex: number) => Promise<PageFieldProperties>;
+  /** The form's scripts (#908, ADR 0021); without it none run and the user is not asked. */
+  scripts?: FormScriptsApi;
 };
 
 export const tauriFormsApi: FormsApi = {
   getPageFields: (doc, pageIndex) => invoke<FormField[]>("get_page_fields", { doc, pageIndex }),
   getPageFieldProperties: (doc, pageIndex) =>
     invoke<PageFieldProperties>("get_page_field_properties", { doc, pageIndex }),
+  scripts: {
+    get: (doc) => invoke<FormScripts>("get_form_scripts", { doc }),
+    enable: (doc) => invoke<FormScriptOutcome>("enable_form_scripts", { args: { doc } }),
+    runFieldEvent: (args) => invoke<FormScriptOutcome>("run_field_event", { args }),
+  },
 };
 
 export type FormSource = {

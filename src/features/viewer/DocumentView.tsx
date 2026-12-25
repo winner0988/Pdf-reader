@@ -52,6 +52,7 @@ import { linkRectAt, pictureRectAt, redactionRectAt, stampRectAt, symbolRectAt, 
 import type { AnnotationsApi, AnnotationSource } from "@/features/annotations/source";
 import { PageEditableFields, type FormEditSession } from "@/features/forms/PageEditableFields";
 import { PageFields } from "@/features/forms/PageFields";
+import type { FieldScripts } from "@/features/forms/useFormScripts";
 import type { FormSource } from "@/features/forms/source";
 import { linkHoverText } from "@/features/links/text";
 import type { LinkSource } from "@/features/links/source";
@@ -171,7 +172,9 @@ type DocumentViewProps = {
   /** Where the pages' form fields come from (B2-09); without it (demo data) pages have none. */
   forms?: FormSource;
   /** Changes the document for a field the user filled in; rejects if it could not. Without it the fields are only shown. */
-  onFieldEdit?: (edit: Edit) => Promise<void>;
+  onFieldEdit?: (edit: Edit) => Promise<boolean | void>;
+  /** The form's scripts (#908, ADR 0021). */
+  fieldScripts?: FieldScripts;
   /** The user entered a field that has scripts: they are not run. */
   onFieldScript?: () => void;
   /** Per-tab values typed into password fields: kept only in the input box, never saved (#864). */
@@ -354,6 +357,7 @@ export function DocumentView({
   formEdit,
   forms,
   onFieldEdit,
+  fieldScripts,
   onFieldScript,
   passwordFieldValues,
   passwordFieldsCleared,
@@ -1132,6 +1136,7 @@ export function DocumentView({
             allowed={onFieldEdit !== undefined}
             onEdit={onFieldEdit ?? (() => Promise.reject(new Error("the fields cannot be changed")))}
             onScript={() => onFieldScript?.()}
+            scripts={onFieldEdit === undefined ? undefined : fieldScripts}
             passwordValues={passwordFieldValues}
             passwordCleared={passwordFieldsCleared}
             onPasswordChange={onPasswordFieldChange}
