@@ -274,7 +274,12 @@ impl PdfDocument {
                 return Err(EngineError::PageOutOfRange(item.page()));
             }
         }
-        for item in items {
+        // Page by page, so that each is only opened once; the order on a page stays.
+        let mut by_page: Vec<&PreparedXfdfAnnotation> = items.iter().collect();
+        by_page.sort_by_key(|item| item.page());
+        let mut open = None;
+        for item in by_page {
+            self.keep_page_open(&mut open, item.page())?;
             match item {
                 PreparedXfdfAnnotation::Highlight {
                     mark_kind,

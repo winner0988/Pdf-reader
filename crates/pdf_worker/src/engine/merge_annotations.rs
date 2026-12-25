@@ -261,6 +261,21 @@ pub(super) enum ExtractedAnnotation {
     },
 }
 
+impl ExtractedAnnotation {
+    /// The page of the source document it is on.
+    fn page(&self) -> u32 {
+        match self {
+            Self::Highlight { page, .. }
+            | Self::Note { page, .. }
+            | Self::Ink { page, .. }
+            | Self::Stamp { page, .. }
+            | Self::Symbol { page, .. }
+            | Self::PictureStamp { page, .. }
+            | Self::Shape { page, .. } => *page,
+        }
+    }
+}
+
 /// Extracts clean recreatable annotations (Highlight, Note, Ink, Stamp) from a source document.
 pub(super) fn extract_source_annotations(
     doc: &PdfDocument,
@@ -729,7 +744,10 @@ pub(super) fn recreate_annotations(
     annotations: &[ExtractedAnnotation],
     text_boxes: &[InsertedTextBox],
 ) -> Result<(), EngineError> {
+    // They were extracted page by page. A page that cannot be opened loses its annotations below.
+    let mut open = None;
     for annot in annotations {
+        let _ = doc.keep_page_open(&mut open, at + annot.page());
         match annot {
             ExtractedAnnotation::Highlight {
                 kind,

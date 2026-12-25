@@ -22,8 +22,8 @@ members = ["."]
 # The same source of mupdf and mupdf-sys as the main workspace (see its Cargo.toml, #563, #572, #577, #580, #626, #748, #799, #442, #445, #803, #858, #907, #928 and #942): a patch only
 # counts in the workspace that declares it.
 [patch.crates-io]
-mupdf = { git = "https://github.com/winner0988/mupdf-rs", rev = "4c21b8a2848e0fea4d75593bb7eb4ba720711785" }
-mupdf-sys = { git = "https://github.com/winner0988/mupdf-rs", rev = "4c21b8a2848e0fea4d75593bb7eb4ba720711785" }
+mupdf = { git = "https://github.com/winner0988/mupdf-rs", rev = "f723ce5d3adab3c2a491277fcf7122285088043d" }
+mupdf-sys = { git = "https://github.com/winner0988/mupdf-rs", rev = "f723ce5d3adab3c2a491277fcf7122285088043d" }
 
 # cargo-fuzz builds with overflow checks on; the shipped release build has them off. The font
 # subsetter adds two u16 values without a check in name.rs (typst/subsetter#30): the sum wraps in

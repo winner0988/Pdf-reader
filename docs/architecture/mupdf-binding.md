@@ -34,7 +34,7 @@
 ### `mupdf-sys` 的來源
 
 - **為什麼用 fork**：crates.io 停在 0.8.0，內附的是 1.27.2。第一次建置時 cargo 要下載 MuPDF 與它所有第三方函式庫的 git 歷史（約 850 MB），之後存在 `~/.cargo/git`。
-- **分支與 commit**：來源是 <https://github.com/winner0988/mupdf-rs> 的分支 `fix/pdf-reader-appearance-page-limit`（接在 `fix/pdf-reader-device-names-appearance-loops` 的 `4ba654f52147af6d70c31d96a397574b60de3f69` 之後，再往前是 `pdf-reader-238-form-scripts` 的 `612fe5514e0627e209a3687dec0d3bacece39064`；`pdf-reader-238-form-scripts` 由 `v0.8.0-mupdf-1.28` 的 `3add151ab69942749e794e46358a02f8d34a2f45` 分出），commit 為 `4c21b8a2848e0fea4d75593bb7eb4ba720711785`。它帶了：
+- **分支與 commit**：來源是 <https://github.com/winner0988/mupdf-rs> 的分支 `fix/pdf-reader-appearance-page-limit`（接在 `fix/pdf-reader-device-names-appearance-loops` 的 `4ba654f52147af6d70c31d96a397574b60de3f69` 之後，再往前是 `pdf-reader-238-form-scripts` 的 `612fe5514e0627e209a3687dec0d3bacece39064`；`pdf-reader-238-form-scripts` 由 `v0.8.0-mupdf-1.28` 的 `3add151ab69942749e794e46358a02f8d34a2f45` 分出），commit 為 `f723ce5d3adab3c2a491277fcf7122285088043d`。它帶了：
   - 子模組指到 MuPDF 1.28.7（`7f219ad862f17bb33eb1f4f716a8c03c1b588d9e`，#799）；
   - `src/page.rs` 補上 `table_hunt_options`（`vertically_collapse_bordered_cells: 0`，行為與 1.27.2 相同）；
   - 根目錄 `Cargo.toml` 的字型 crate 拿掉 `path`，改從 crates.io 取；
@@ -79,15 +79,16 @@
   - 裝置收到的名稱（#928）：`src/device/native.rs` 原本以 `CStr::to_str().unwrap()` 讀 MuPDF 交給裝置的圖層名稱、結構標籤與替代文字，不是 UTF-8 就 panic；panic 發生在 `extern "C"` 的回呼裡，行程會直接結束。`Page::drawings`（匯出 Word 保留版面用它找框線）會呼叫它們，舊的中文檔案常用 Big5 或 GBK 命名圖層與標籤。現在把這些位元組換成 U+FFFD，空指標當成空字串，寫法和上游 mupdf-rs `ffaf28f5` 一樣。測試在 fork 的 `tests/drawings.rs` 與這個 repo 的 `crates/pdf_worker/tests/docx.rs`。
   - 註解外觀的上限（#928、#942），是我們自己寫的 MuPDF 修補（上游的 1.28.x 與 master 到 2026-12-25 都沒有）；和上面的修補一樣，找不到未修正、也找不到修正後的寫法時，建置失敗。`source/pdf/pdf-appearance.c` 替沒有外觀的註解畫外觀時，有三個迴圈的步距或次數直接來自檔案。現在它們共用固定的額度，遠高於一般頁面用得到的；不夠用時那個註解畫得比較簡單，不會拒絕：
     - 單位：波浪線的一個折點、格狀（comb）文字欄位的一格算 1，雲形邊框的一個弧算 4（弧的內容比較長，填滿時還要畫兩次）；
-    - 每一頁 524,288（一頁最多約 13 萬個弧）。每個註解記住自己目前的外觀用了多少，更新時先扣掉自己原來的，所以逐一更新（例如匯入註解）不會重複拿到整頁的額度，重新產生的結果也一樣；
-    - 每份文件 4,194,304（8 頁的額度），只算載入頁面時產生、留在記憶體裡的外觀；開啟文件會載入每一頁，所以要有這個上限。文件改變、MuPDF 丟掉這些外觀時歸零。計數加在 `struct pdf_document` 的最後面（`include/mupdf/pdf/document.h`）；膠水與 bindgen 讀的是沒修補的標頭，但只拿指標用，不建立也不複製這個 struct，原有欄位的位置也不變；
+    - 每一頁 524,288（一頁最多約 13 萬個弧）。每個註解記住自己目前的外觀用了多少，更新時先扣掉自己原來的，所以重新產生的結果一樣。這個數字跟著載入的頁面走，頁面關掉就沒有了；一次加很多註解的地方（匯入 XFDF、合併檔案）因此要讓那一頁一直開著（`keep_page_open`），否則每加一個都會重新拿到整頁的額度；
+    - 每份文件 4,194,304（8 頁的額度），只算載入頁面時產生、留在記憶體裡的外觀；開啟文件會載入每一頁，所以要有這個上限。文件改變、MuPDF 丟掉這些外觀時歸零。表單要求重新產生外觀（`/NeedAppearances`）時也一樣算；已經產生、還留著的不再重做（MuPDF 原本每次載入頁面都重做，舊的那份不會釋放）。計數加在 `struct pdf_document` 的最後面（`include/mupdf/pdf/document.h`）；膠水與 bindgen 讀的是沒修補的標頭，但只拿指標用，不建立也不複製這個 struct，原有欄位的位置也不變；
     - 不夠用時：波浪線的那一段改成直線，雲形邊框的那一邊只留兩端的弧，格狀欄位不畫分隔線。格狀欄位的 `/MaxLen` 超過 4,096 時也不畫。
   - 長文字的外觀（#942），也是我們自己寫的 MuPDF 修補，時間從隨長度的平方增加變成和長度成正比：
     - `source/pdf/pdf-appearance.c`：多行文字的每一行原本都從那裡找到文字結尾（`strlen` 與第一個有文字系統的字元），現在各行共用找過的結果；
-    - `source/html/html-layout.c`（有 `/DS` 或 `/RC` 的 FreeText 走這裡）：畫字時先把字形依字元連起來，不再替每個字元掃過整段的字形；要在字中間換行（`overflow-wrap: break-word`）時，先把超過 1,024 bytes 的字切成小段，不切在組合符號前面。畫出來的結果不變，只有這種很長的字在切開的地方可能少一個連字或相連的字形。
+    - `source/html/html-layout.c`（有 `/DS` 或 `/RC` 的 FreeText 走這裡）：畫字時先把字形依字元連起來，不再替每個字元掃過整段的字形；要在字中間換行（`overflow-wrap: break-word`）時，先把超過 1,024 bytes 的字切成小段，不切在組合符號前面。畫出來的結果不變，只有這種很長的字例外：在切開的地方可能少一個連字或相連的字形，整個相連、原本不會斷開的字（例如很長的阿拉伯文）可能在那裡換行，框（扣掉縮排）連一個字都放不下時也會換行，不再整個字排成超出框的一行；
+    - `source/fitz/text.c`：一段文字的字形陣列原本每次只多留 36 個位置，愈長愈常整段複製，現在每次加倍。畫頁面上的長文字也會用到。
 - **已移除的建置期修補**：OpenJPEG（#539）與 lcms2（#562）的修正已經在 1.28.6 內附的版本裡，建置期修補已經拿掉。
 - **舊分支保留**：`v0.8.0-bundled-fixes`（`1989036c0019c1b7f23ccf075024e3997a66c1bc`）保留不動。
-- 根目錄與 `fuzz/` 的 `Cargo.toml` 以 `[patch.crates-io]` 指向同一個 `rev`（`4c21b8a2848e0fea4d75593bb7eb4ba720711785`），`deny.toml` 的 `allow-git` 允許此 repository。
+- 根目錄與 `fuzz/` 的 `Cargo.toml` 以 `[patch.crates-io]` 指向同一個 `rev`（`f723ce5d3adab3c2a491277fcf7122285088043d`），`deny.toml` 的 `allow-git` 允許此 repository。
 - **什麼時候可以拿掉 fork**：MuPDF 內附的 Tesseract 到 5.5.4 以上時，Tesseract 的修補與上面的檢查都拿掉；MuPDF 內附的 FreeType 到 2.15.0 以上時，FreeType 的修補拿掉；crates.io 上的 `mupdf`、`mupdf-sys` 也帶了這樣的 MuPDF 時，在升級的 PR 裡刪除兩個 `Cargo.toml` 的 `[patch.crates-io]` 與 `deny.toml` 的 `allow-git`，這一節改回 crates.io。
   - fork 也以 `FZ_ENABLE_MD=0` 關掉 Markdown 讀取器（#572）：crates.io 的 `mupdf-sys` 也要能關掉它，才能拿掉 fork，否則 `markdown_reader_is_compiled_out` 會失敗。
   - 文字擷取的修補（#628、#629、#638、#678）也要上游修好才能拿掉，否則 `crates/pdf_worker/tests/text.rs` 的 `text_that_is_drawn_and_clipped_comes_out_once`、`a_text_object_that_clips_and_then_draws_keeps_its_clip`、`a_clipped_glyph_that_stands_for_two_letters_gives_both` 與 `glyph_names_give_the_characters_they_stand_for` 會失敗。
@@ -95,7 +96,7 @@
   - 內容過濾的包裝（#748）也要上游的 `mupdf` crate 有同樣的 API 才能拿掉，否則 `crates/pdf_worker/tests/text_filter.rs` 編譯不過。
   - 圖層與註解的包裝（#442、#445）也一樣，否則 `crates/pdf_worker/tests/layers_and_hidden_annotations.rs` 編譯不過。
   - 標記內容替代文字的修補（#803）也要上游有同樣的選項才能拿掉，否則 worker 編譯不過（`APPLY` 用了 `remove_marked_content_alt_text`），`crates/pdf_worker/tests/redaction_alt_text_poc.rs` 的 A1a、A1b、A1c、A3、A6 也會失敗。
-  - 裝置名稱的修正（#928）要等 crates.io 上的 `mupdf` 帶有上游 `ffaf28f5`；註解外觀的上限（#928、#942）與長文字的排版（#942）要等上游有同樣的保護；拿掉上限時 `crates/pdf_worker/tests/annotation_appearance.rs` 會失敗，排版的部分只影響時間，沒有測試會失敗，要記得自己量。
+  - 裝置名稱的修正（#928）要等 crates.io 上的 `mupdf` 帶有上游 `ffaf28f5`；註解外觀的上限（#928、#942）與長文字的排版（#942）要等上游有同樣的保護；拿掉上限時 `crates/pdf_worker/tests/annotation_appearance.rs` 與 `engine/annotations.rs` 的測試會失敗，排版的部分只影響時間，沒有測試會失敗，要記得自己量。
   - 表單腳本的包裝（#907，給 #238 用）也要上游的 `mupdf` crate 有同樣的欄位與文件事件安全 API 才能拿掉。
 - **之後要升到更新的 1.28.x**：在分支加 commit 改 gitlink；檢查建置輸出（`<run>/output`）沒有 `Unable to patch`；Tesseract 與 FreeType 的差異和這裡寫的相同；照 #561 的規則更新 `bundled-libraries.md`，並由 Claude Code 私下對照已知問題；加上 `needs-security-review`。
 

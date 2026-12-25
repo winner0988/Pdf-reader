@@ -1224,6 +1224,21 @@ impl PdfDocument {
             .doc
             .load_pdf_page(i32::try_from(index).unwrap_or(i32::MAX))?)
     }
+
+    /// Keeps page `index` open in `held` while annotations are added to it one after the other,
+    /// instead of the page held before. MuPDF hands out a page that is open again, so they share
+    /// the page's limit on the detail of their appearances (docs/architecture/mupdf-binding.md);
+    /// a page loaded anew for each of them would give every one the whole limit.
+    pub(super) fn keep_page_open(
+        &self,
+        held: &mut Option<(u32, PdfPage)>,
+        index: u32,
+    ) -> Result<(), EngineError> {
+        if held.as_ref().is_none_or(|(page, _)| *page != index) {
+            *held = Some((index, self.pdf_page(index)?));
+        }
+        Ok(())
+    }
 }
 
 /// Lays the points of the drawing `annotation` out again so that it fills `rect` (page space, a
@@ -2259,10 +2274,13 @@ fn quad_contains(quad: &Quad, point: Point) -> bool {
 #[cfg(test)]
 mod tests {
     use ipc_contract::types::{
-        AnnotationId, AnnotationSummaryItem, AnnotationSummaryKind, PageText, Point, Quad, Rect,
-        TextLine,
+        AnnotationId, AnnotationSummaryItem, AnnotationSummaryKind, HighlightColor, PageText,
+        Point, Quad, Rect, TextLine, TextMarkKind,
     };
+    use ipc_contract::worker::PreparedXfdfAnnotation;
 
+    use super::super::PdfDocument;
+    use super::super::merge_annotations::{ExtractedAnnotation, recreate_annotations};
     use super::{SummaryBuilder, SummaryEntry, covered_text, quad_contains};
 
     fn quad(x0: f32, y0: f32, x1: f32, y1: f32) -> Quad {
@@ -2451,5 +2469,65 @@ mod tests {
         let mut summary = SummaryBuilder::new(5, 10);
         summary.left_out();
         assert!(summary.finish().truncated);
+    }
+
+    fn ten_pages() -> PdfDocument {
+        let bytes = include_bytes!("../../../../tests/corpus/benign/multi-page-10.pdf");
+        PdfDocument::from_bytes(bytes).expect("open")
+    }
+
+    /// How long the content of the appearance of each annotation of page `index` is.
+    fn appearance_lengths(doc: &PdfDocument, index: u32) -> Vec<usize> {
+        let page = doc.pdf_page(index).expect("page");
+        page.annotations()
+            .map(|annotation| {
+                let appearance = annotation.object().get_dict("AP").expect("read");
+                let normal = appearance.expect("AP").get_dict("N").expect("read");
+                normal.expect("N").read_stream().expect("content").len()
+            })
+            .collect()
+    }
+
+    /// An import and a merge make annotations one after the other. MuPDF limits the detail of the
+    /// appearances of a page (docs/architecture/mupdf-binding.md), and these count together: the
+    /// last of ten squiggly marks of a hundred lines each gets straight lines, the first does not.
+    #[test]
+    fn annotations_added_one_after_the_other_share_the_limit_of_their_page() {
+        const MARKS: usize = 10;
+        let quads: Vec<Quad> = (0..100)
+            .map(|line| 20.0 + 7.0 * line as f32)
+            .map(|y| quad(20.0, y, 580.0, y + 4.0))
+            .collect();
+        let (kind, color) = (TextMarkKind::Squiggly, HighlightColor::Yellow);
+
+        // The other page takes turns with the first one: neither starts anew.
+        let mut imported = ten_pages();
+        let items: Vec<PreparedXfdfAnnotation> = (0..2 * MARKS)
+            .map(|index| PreparedXfdfAnnotation::Highlight {
+                mark_kind: kind,
+                page: (index % 2) as u32,
+                quads: quads.clone(),
+                color,
+            })
+            .collect();
+        imported.import_annotations(&items).expect("import");
+
+        let mut merged = ten_pages();
+        let extracted: Vec<ExtractedAnnotation> = (0..MARKS)
+            .map(|_| ExtractedAnnotation::Highlight {
+                kind,
+                page: 0,
+                quads: quads.clone(),
+                color,
+            })
+            .collect();
+        recreate_annotations(&mut merged, 1, &extracted, &[]).expect("merge");
+
+        for (doc, page) in [(&imported, 0), (&imported, 1), (&merged, 1)] {
+            let lengths = appearance_lengths(doc, page);
+            assert_eq!(lengths.len(), MARKS);
+            assert_eq!(lengths[1], lengths[0], "{lengths:?}");
+            assert!(lengths[MARKS - 1] * 10 < lengths[0], "{lengths:?}");
+        }
     }
 }

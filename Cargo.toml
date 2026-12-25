@@ -58,5 +58,5 @@ strip = true
 # of mupdf and mupdf-sys bundle a MuPDF that includes Tesseract 5.5.4 and
 # FreeType 2.15.0 or later.
 [patch.crates-io]
-mupdf = { git = "https://github.com/winner0988/mupdf-rs", rev = "4c21b8a2848e0fea4d75593bb7eb4ba720711785" }
-mupdf-sys = { git = "https://github.com/winner0988/mupdf-rs", rev = "4c21b8a2848e0fea4d75593bb7eb4ba720711785" }
+mupdf = { git = "https://github.com/winner0988/mupdf-rs", rev = "f723ce5d3adab3c2a491277fcf7122285088043d" }
+mupdf-sys = { git = "https://github.com/winner0988/mupdf-rs", rev = "f723ce5d3adab3c2a491277fcf7122285088043d" }
