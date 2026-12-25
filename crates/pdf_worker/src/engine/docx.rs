@@ -2,8 +2,9 @@
 //! docs/architecture/docx-export.md): their text, in the order MuPDF reads it, as paragraphs
 //! whose runs keep the font family, size, weight, slant, colour, underline and strike-through,
 //! and their pictures. When `keep_layout` is true, paragraphs (alignment, indents, spacing,
-//! horizontal divider rules) and tables (bordered and borderless) are reconstructed as native
-//! Word elements on a best-effort basis, falling back to plain paragraphs when uncertain or over
+//! horizontal divider rules), tables (bordered and borderless), columns, headers and footers, lists,
+//! pictures with text beside them and vertical writing are reconstructed as native Word elements on
+//! a best-effort basis, falling back to plain paragraphs when uncertain or over
 //! limits; when `keep_layout` is false, plain paragraphs and inline pictures are emitted as
 //! before.
 //!
@@ -14,6 +15,7 @@
 
 mod hf;
 mod layout;
+mod list;
 
 use std::fmt::Write as _;
 use std::io::Write;
@@ -92,6 +94,9 @@ enum Family {
     Mono,
     /// The private-use letters of a symbol font (a bullet, an arrow) mean what they mean in Symbol.
     Symbol,
+    /// Those that are bullets of Word's own lists and other signs in Symbol: only for the bullet of
+    /// a list, see `list.rs`.
+    Wingdings,
 }
 
 impl Family {
@@ -101,6 +106,7 @@ impl Family {
             Family::Serif => "Times New Roman",
             Family::Mono => "Courier New",
             Family::Symbol => "Symbol",
+            Family::Wingdings => "Wingdings",
         }
     }
 }
@@ -500,6 +506,7 @@ impl PdfDocument {
 
         let mut body = String::new();
         let mut pictures = Pictures::default();
+        let mut numbering = list::Numbering::default();
         for (position, &index) in pages.iter().enumerate() {
             let page = self.load_page(index)?;
             let bounds = page.bounds()?;
@@ -547,8 +554,15 @@ impl PdfDocument {
                 strip_bot_rule_y: dir.strip_bot_rule_y,
             };
             if keep_layout
-                && let Some(page_xml) =
-                    layout::render_page(&page, width, height, &mut pictures, body.len(), &meta)?
+                && let Some(page_xml) = layout::render_page(
+                    &page,
+                    width,
+                    height,
+                    &mut pictures,
+                    &mut numbering,
+                    body.len(),
+                    &meta,
+                )?
             {
                 if dir.hdr_part.is_some() {
                     seen_header = true;
@@ -618,6 +632,7 @@ impl PdfDocument {
         let content_types_owned: Option<String> = if hf_plan.parts.is_empty()
             && !used_blank_hdr
             && !used_blank_ftr
+            && numbering.is_empty()
         {
             None
         } else {
@@ -657,6 +672,11 @@ impl PdfDocument {
                     "<Override PartName=\"/word/{blank_ftr_target}\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>"
                 );
             }
+            if !numbering.is_empty() {
+                ct.push_str(
+                    "<Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>",
+                );
+            }
             ct.push_str("</Types>");
             Some(ct)
         };
@@ -693,6 +713,11 @@ impl PdfDocument {
                 "<Relationship Id=\"{BLANK_FTR_RID}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"{blank_ftr_target}\"/>"
             );
         }
+        if !numbering.is_empty() {
+            relationships.push_str(
+                "<Relationship Id=\"rIdNumbering\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" Target=\"numbering.xml\"/>",
+            );
+        }
         for number in 1..=pictures.files.len() {
             let _ = write!(
                 relationships,
@@ -724,6 +749,11 @@ impl PdfDocument {
         archive
             .add("word/_rels/document.xml.rels", relationships.as_bytes())
             .map_err(too_large)?;
+        if !numbering.is_empty() {
+            archive
+                .add("word/numbering.xml", numbering.xml().as_bytes())
+                .map_err(too_large)?;
+        }
         for part in &hf_plan.parts {
             archive
                 .add(&format!("word/{}", part.target), part.xml.as_bytes())
@@ -771,6 +801,18 @@ pub(super) mod tests {
     /// A PDF whose pages are `(width, height, content stream)`, with the four fonts F1 (Helvetica),
     /// F2 (Helvetica-Bold), F3 (Helvetica-Oblique) and F4 (Courier) to use in them.
     pub(in crate::engine) fn pdf_of(pages: &[(u32, u32, &str)]) -> Vec<u8> {
+        let fonts = [
+            "Helvetica",
+            "Helvetica-Bold",
+            "Helvetica-Oblique",
+            "Courier",
+        ]
+        .map(|font| format!("<< /Type /Font /Subtype /Type1 /BaseFont /{font} >>"));
+        pdf_with_fonts(&fonts, pages)
+    }
+
+    /// The same with the four fonts `fonts`, objects 3 to 6 of the file.
+    fn pdf_with_fonts(fonts: &[String; 4], pages: &[(u32, u32, &str)]) -> Vec<u8> {
         let kids: Vec<String> = (0..pages.len())
             .map(|k| format!("{} 0 R", 7 + 2 * k))
             .collect();
@@ -782,16 +824,7 @@ pub(super) mod tests {
                 pages.len()
             ),
         ];
-        for font in [
-            "Helvetica",
-            "Helvetica-Bold",
-            "Helvetica-Oblique",
-            "Courier",
-        ] {
-            objects.push(format!(
-                "<< /Type /Font /Subtype /Type1 /BaseFont /{font} >>"
-            ));
-        }
+        objects.extend_from_slice(fonts);
         for (k, (width, height, content)) in pages.iter().enumerate() {
             objects.push(format!(
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Contents {} 0 R \
@@ -1903,9 +1936,10 @@ BT /F1 10.5 Tf 72 446 Td (Conclusion: This closing paragraph spans the full page
         (static_text, fields)
     }
 
-    /// Read-back accounting check (ADR 0041 / #878):
-    /// `body text (via MuPDF second reader) + sum(header/footer static text * replaced pages) +
-    /// listed PAGE/NUMPAGES substituted values == original PDF text across `pages``.
+    /// Read-back accounting check (ADR 0041 / #878 / #879):
+    /// `body text (via MuPDF second reader) + listed bullets and numbers of lists +
+    /// sum(header/footer static text * replaced pages) + listed PAGE/NUMPAGES substituted values ==
+    /// original PDF text across `pages``.
     /// Returns the listed `(exported_page_idx, field_kind, effective_value)` entries.
     fn assert_readback_accounting(
         pdf: &[u8],
@@ -1938,6 +1972,11 @@ BT /F1 10.5 Tf 72 446 Td (Conclusion: This closing paragraph spans the full page
         let mut actual = std::collections::BTreeMap::new();
         let body_text = mupdf_docx_text(docx);
         count_non_ws_chars(&body_text, &mut actual);
+        // What Word writes itself in front of the items of lists; MuPDF does not.
+        let markers = card_c::list_markers(docx);
+        for marker in &markers {
+            count_non_ws_chars(marker, &mut actual);
+        }
 
         // 3. Parse sections in `word/document.xml`, tracking Word's page counter, `w:pgNumType
         //    w:start`, and active `headerReference`/`footerReference` (including Word's default
@@ -2023,7 +2062,7 @@ BT /F1 10.5 Tf 72 446 Td (Conclusion: This closing paragraph spans the full page
 
         assert_eq!(
             actual, expected,
-            "read-back accounting mismatch (body + hf*pages + fields != original PDF)\nbody={body_text:?}\nfields={substituted_fields:?}"
+            "read-back accounting mismatch (body + markers + hf*pages + fields != original PDF)\nbody={body_text:?}\nmarkers={markers:?}\nfields={substituted_fields:?}"
         );
         substituted_fields
     }
@@ -3013,5 +3052,966 @@ BT /F1 9 Tf 72 42 Td (Page 8) Tj ET\n",
                 (3, "PAGE", 8),
             ]
         );
+    }
+
+    mod card_c {
+        //! Lists, pictures with text beside them and vertical writing (ADR 0041, #879, card C).
+
+        use std::collections::{BTreeMap, BTreeSet};
+
+        use super::*;
+
+        /// A paragraph as Word shows it: the bullet or number it writes itself, and the text.
+        #[derive(Debug, PartialEq)]
+        struct Shown {
+            /// `w:numId` and `w:ilvl`.
+            list: Option<(usize, usize)>,
+            marker: String,
+            text: String,
+        }
+
+        /// The value of the first `name="…"` in `xml`.
+        fn attribute<'a>(xml: &'a str, name: &str) -> &'a str {
+            xml.split(&format!("{name}=\""))
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .unwrap_or_else(|| panic!("no {name} in {xml}"))
+        }
+
+        /// `number` in a format of `w:numFmt`, written without a look at how the exporter reads it.
+        fn word_number(format: &str, number: usize) -> String {
+            let roman = |mut number: usize| {
+                let mut text = String::new();
+                for (value, letters) in [(10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")] {
+                    while number >= value {
+                        text.push_str(letters);
+                        number -= value;
+                    }
+                }
+                text
+            };
+            match format {
+                "decimal" => number.to_string(),
+                "lowerLetter" => char::from(b'`' + number as u8).to_string(),
+                "upperLetter" => char::from(b'@' + number as u8).to_string(),
+                "lowerRoman" => roman(number),
+                "upperRoman" => roman(number).to_uppercase(),
+                "taiwaneseCountingThousand" => {
+                    let digit = |at: usize| "一二三四五六七八九".chars().nth(at - 1).unwrap();
+                    match (number / 10, number % 10) {
+                        (0, ones) => digit(ones).to_string(),
+                        (1, 0) => "十".to_owned(),
+                        (1, ones) => format!("十{}", digit(ones)),
+                        (tens, 0) => format!("{}十", digit(tens)),
+                        (tens, ones) => format!("{}十{}", digit(tens), digit(ones)),
+                    }
+                }
+                other => panic!("an unknown format: {other}"),
+            }
+        }
+
+        /// Reads `word/document.xml` and `word/numbering.xml` as Word does: the paragraphs in order, the
+        /// items of each list counted from its first number.
+        fn shown(docx: &[u8]) -> Vec<Shown> {
+            let has_numbering = zip::read(docx)
+                .iter()
+                .any(|(name, _)| name == "word/numbering.xml");
+            let numbering = if has_numbering {
+                part(docx, "word/numbering.xml")
+            } else {
+                String::new()
+            };
+            let definitions: BTreeMap<&str, Vec<&str>> = numbering
+                .split("<w:abstractNum ")
+                .skip(1)
+                .map(|definition| {
+                    let definition = definition.split("</w:abstractNum>").next().unwrap();
+                    let levels = definition.split("<w:lvl ").skip(1).collect();
+                    (attribute(definition, "w:abstractNumId"), levels)
+                })
+                .collect();
+            let lists: BTreeMap<usize, &str> = numbering
+                .split("<w:num ")
+                .skip(1)
+                .map(|list| {
+                    let definition = list.split("<w:abstractNumId ").nth(1).unwrap();
+                    (
+                        attribute(list, "w:numId").parse().unwrap(),
+                        attribute(definition, "w:val"),
+                    )
+                })
+                .collect();
+
+            let mut counted: BTreeMap<usize, usize> = BTreeMap::new();
+            let mut levels: BTreeMap<usize, usize> = BTreeMap::new();
+            let xml = part(docx, "word/document.xml");
+            let texts = paragraphs(&xml);
+            let shown = xml
+                .split("<w:p>")
+                .skip(1)
+                .zip(texts)
+                .map(|(paragraph, text)| {
+                    let paragraph = paragraph.split("</w:p>").next().unwrap();
+                    let text = xml_unescape(&text);
+                    let Some(properties) = paragraph.split("<w:numPr>").nth(1) else {
+                        return Shown {
+                            list: None,
+                            marker: String::new(),
+                            text,
+                        };
+                    };
+                    let level: usize = attribute(properties, "w:val").parse().unwrap();
+                    let id: usize =
+                        attribute(properties.split("<w:numId ").nth(1).unwrap(), "w:val")
+                            .parse()
+                            .unwrap();
+                    // A list of one level only never starts anew, whatever is between its items.
+                    assert_eq!(*levels.entry(id).or_insert(level), level, "list {id}");
+                    let definition = definitions[lists[&id]][level];
+                    assert_eq!(attribute(definition, "w:ilvl"), level.to_string());
+                    let value =
+                        |tag: &str| attribute(definition.split(tag).nth(1).unwrap(), "w:val");
+                    let count = counted.entry(id).or_insert(0);
+                    let number = value("<w:start ").parse::<usize>().unwrap() + *count;
+                    *count += 1;
+                    let template = xml_unescape(value("<w:lvlText "));
+                    let marker = match value("<w:numFmt ") {
+                        "bullet" => template,
+                        format => template
+                            .replace(&format!("%{}", level + 1), &word_number(format, number)),
+                    };
+                    Shown {
+                        list: Some((id, level)),
+                        marker,
+                        text,
+                    }
+                })
+                .collect();
+            assert_eq!(
+                lists.keys().collect::<Vec<_>>(),
+                counted.keys().collect::<Vec<_>>(),
+                "every list is used"
+            );
+            shown
+        }
+
+        /// The bullets and numbers that Word writes, in order: what the text of the document lacks.
+        pub(super) fn list_markers(docx: &[u8]) -> Vec<String> {
+            shown(docx)
+                .into_iter()
+                .filter(|paragraph| paragraph.list.is_some())
+                .map(|paragraph| paragraph.marker)
+                .collect()
+        }
+
+        /// The letters of the body in order, the bullets and numbers of lists in their place.
+        fn sequence(docx: &[u8]) -> String {
+            shown(docx)
+                .iter()
+                .flat_map(|paragraph| [paragraph.marker.as_str(), paragraph.text.as_str()])
+                .flat_map(str::chars)
+                .filter(|c| !c.is_whitespace())
+                .collect()
+        }
+
+        fn has_part(docx: &[u8], name: &str) -> bool {
+            zip::read(docx).iter().any(|(file, _)| file == name)
+        }
+
+        /// Exports the only page of `pdf` with its layout and checks what holds for every export: the package
+        /// is sound, and no letter is lost or there twice.
+        fn export(pdf: &[u8]) -> Vec<u8> {
+            let docx = docx_with_layout(pdf, &[0], true);
+            assert_package_invariants(&docx);
+            assert_readback_accounting(pdf, &[0], &docx);
+            docx
+        }
+
+        fn texts(docx: &[u8]) -> Vec<String> {
+            shown(docx)
+                .into_iter()
+                .map(|paragraph| paragraph.text)
+                .collect()
+        }
+
+        /// `text` in the font `F{font}` of `size` points at `(x, y)`, from the bottom of the page.
+        fn text(font: u8, size: u32, x: u32, y: u32, text: &str) -> String {
+            let text = text
+                .replace('\\', "\\\\")
+                .replace('(', "\\(")
+                .replace(')', "\\)")
+                // The bullet of the standard encoding.
+                .replace('•', "\\267");
+            format!("BT /F{font} {size} Tf {x} {y} Td ({text}) Tj ET\n")
+        }
+
+        /// A page of 612 by 792 points with `content`.
+        fn page(content: &str) -> Vec<u8> {
+            pdf_of(&[(612, 792, content)])
+        }
+
+        /// A red picture of `width` by `height` points, its lower left corner at `(x, y)`.
+        fn picture(x: u32, y: u32, width: u32, height: u32) -> String {
+            format!(
+                "q {width} 0 0 {height} {x} {y} cm BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID ff0000> EI Q\n"
+            )
+        }
+
+        /// A page with Chinese text: F2 writes it horizontally, F3 vertically; F1 is Helvetica.
+        fn chinese_page(content: &str) -> Vec<u8> {
+            let latin = |name: &str| format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name} >>");
+            let chinese = |way: char| {
+                format!(
+                    "<< /Type /Font /Subtype /Type0 /BaseFont /MingLiU /Encoding /UniCNS-UCS2-{way} \
+/DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /MingLiU \
+/CIDSystemInfo << /Registry (Adobe) /Ordering (CNS1) /Supplement 0 >> /DW2 [880 -1000] \
+/FontDescriptor << /Type /FontDescriptor /FontName /MingLiU /Flags 6 /FontBBox [0 -200 1000 900] \
+/ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >> >>] >>"
+                )
+            };
+            pdf_with_fonts(
+                &[
+                    latin("Helvetica"),
+                    chinese('H'),
+                    chinese('V'),
+                    latin("Courier"),
+                ],
+                &[(612, 792, content)],
+            )
+        }
+
+        /// Chinese `text` of 18 points in the font `F{font}` at `(x, y)`.
+        fn chinese(font: u8, x: u32, y: u32, text: &str) -> String {
+            let codes: String = text
+                .encode_utf16()
+                .map(|code| format!("{code:04X}"))
+                .collect();
+            format!("BT /F{font} 18 Tf {x} {y} Td <{codes}> Tj ET\n")
+        }
+
+        #[test]
+        fn the_list_sample_has_a_bulleted_and_a_numbered_list_of_word() {
+            let pdf = corpus("benign/docx-list.pdf");
+            let docx = export(&pdf);
+            let shown = shown(&docx);
+            let items: Vec<(usize, &str, &str)> = shown
+                .iter()
+                .filter_map(|p| Some((p.list?.0, p.marker.as_str(), p.text.as_str())))
+                .collect();
+            assert_eq!(
+                items,
+                [
+                    (
+                        1,
+                        "•",
+                        "Confirm pdf_worker runs inside AppContainer with zero network access and no \
+arbitrary filesystem paths."
+                    ),
+                    (
+                        1,
+                        "•",
+                        "Ensure DOCX packages strip names, creation timestamps, and generator metadata to \
+uphold privacy guarantees."
+                    ),
+                    (
+                        1,
+                        "•",
+                        "Validate multi-column and table formatting in Microsoft Word."
+                    ),
+                    (2, "1.", "Open the target PDF document in the viewer."),
+                    (
+                        2,
+                        "2.",
+                        "Select pages and choose Word Document (.docx) export."
+                    ),
+                    (2, "3.", "Inspect the resulting file in Microsoft Word."),
+                ]
+            );
+            let others: Vec<&str> = shown
+                .iter()
+                .filter(|p| p.list.is_none())
+                .map(|p| p.text.as_str())
+                .collect();
+            assert_eq!(
+                others,
+                [
+                    "Release Readiness Checklist",
+                    "Verify the following items before publishing:",
+                    "Numbered Steps",
+                    "Centered Caption Line",
+                    "Dated: 2026-12-25",
+                ]
+            );
+            let xml = part(&docx, "word/document.xml");
+            assert!(!xml.contains("<w:tbl>"), "a list is no table");
+            assert!(!xml.contains("<w:ind "), "the indents are the list's");
+            // The text hangs 16 points from the bullet, which is 16 points from the margin.
+            let numbering = part(&docx, "word/numbering.xml");
+            assert!(
+                numbering.contains("<w:ind w:left=\"640\" w:hanging=\"320\"/>"),
+                "{numbering}"
+            );
+            assert_eq!(numbering.matches("<w:abstractNum ").count(), 2);
+            assert_eq!(numbering.matches("<w:lvl ").count(), 18);
+        }
+
+        #[test]
+        fn a_paragraph_and_an_item_keep_their_narrow_last_line() {
+            // Wider than seventy hundredths of the text, and then not.
+            let wide =
+                "This line goes all the way to the right margin of the page, or nearly so, and the";
+            let content = [
+                text(1, 11, 72, 700, wide),
+                text(1, 11, 72, 686, "next one does not."),
+                text(1, 11, 72, 650, &format!("1. {wide}")),
+                text(1, 11, 84, 636, "next one does not."),
+                text(1, 11, 72, 616, "2. A short item"),
+                text(1, 11, 72, 596, &format!("3. {wide}")),
+                text(1, 11, 84, 582, "next one does not."),
+            ]
+            .concat();
+            let docx = export(&page(&content));
+            let long = format!("{wide} next one does not.");
+            let long = long.as_str();
+            assert_eq!(texts(&docx), [long, long, "A short item", long]);
+            assert_eq!(list_markers(&docx), ["1.", "2.", "3."]);
+
+            // A rule between two lines still parts them.
+            let ruled = [
+                text(1, 11, 72, 700, wide),
+                "0.5 w 72 696 m 540 696 l S\n".to_owned(),
+                text(1, 11, 72, 684, "next one does not."),
+            ]
+            .concat();
+            assert_eq!(texts(&export(&page(&ruled))), [wide, "next one does not."]);
+        }
+
+        #[test]
+        fn the_part_for_lists_is_in_the_package_only_if_there_is_one() {
+            let mentions = |docx: &[u8]| {
+                [
+                    has_part(docx, "word/numbering.xml"),
+                    part(docx, "[Content_Types].xml").contains("/word/numbering.xml"),
+                    part(docx, "word/_rels/document.xml.rels").contains("numbering.xml"),
+                    part(docx, "word/document.xml").contains("<w:numPr>"),
+                ]
+            };
+            let pdf = corpus("benign/docx-list.pdf");
+            assert_eq!(mentions(&docx_with_layout(&pdf, &[0], true)), [true; 4]);
+            let plain = docx_with_layout(&pdf, &[0], false);
+            assert_eq!(mentions(&plain), [false; 4]);
+            assert!(part(&plain, "word/document.xml").contains('•'));
+            let none = corpus("benign/docx-not-a-list.pdf");
+            assert_eq!(mentions(&docx_with_layout(&none, &[0], true)), [false; 4]);
+        }
+
+        #[test]
+        fn what_only_looks_like_a_list_keeps_its_numbers_as_text() {
+            let docx = export(&corpus("benign/docx-not-a-list.pdf"));
+            assert!(list_markers(&docx).is_empty());
+            let text = texts(&docx).join("\n");
+            for line in [
+                "2026. The year the first release was made.",
+                "2027. The year the second one is planned for.",
+                "3.5 times the usual load",
+                "4.5 times the usual load",
+                "struck out section 1. The rest of the text stays as it was",
+                "- a dash that opens a single line",
+                "1. The first point on the agenda",
+                "3. The third point on the agenda",
+                "7. The seventh point on the agenda",
+            ] {
+                assert!(text.contains(line), "{line:?} is not in {text:?}");
+            }
+        }
+
+        #[test]
+        fn a_list_in_a_list_is_a_level_deeper_and_the_outer_one_goes_on() {
+            let docx = export(&page(
+                &[
+                    text(1, 11, 72, 700, "1. Open the file"),
+                    text(1, 11, 90, 680, "a. from the menu"),
+                    text(1, 11, 90, 660, "b. from the folder"),
+                    text(1, 11, 72, 640, "2. Choose the pages"),
+                    text(1, 11, 72, 620, "3. Save"),
+                ]
+                .concat(),
+            ));
+            let items: Vec<_> = shown(&docx)
+                .into_iter()
+                .map(|p| (p.list.map(|(_, level)| level), p.marker, p.text))
+                .collect();
+            let item =
+                |level, marker: &str, text: &str| (Some(level), marker.to_owned(), text.to_owned());
+            assert_eq!(
+                items,
+                [
+                    item(0, "1.", "Open the file"),
+                    item(1, "a.", "from the menu"),
+                    item(1, "b.", "from the folder"),
+                    item(0, "2.", "Choose the pages"),
+                    item(0, "3.", "Save"),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_list_that_goes_on_on_the_next_page_goes_on_with_its_numbers() {
+            let content = |first: u32| {
+                (0..3)
+                    .map(|at| {
+                        text(
+                            1,
+                            11,
+                            72,
+                            700 - 20 * at,
+                            &format!("{}. An item", first + at),
+                        )
+                    })
+                    .collect::<String>()
+            };
+            let pdf = pdf_of(&[(612, 792, &content(1)), (612, 792, &content(4))]);
+            let docx = docx_with_layout(&pdf, &[0, 1], true);
+            assert_package_invariants(&docx);
+            assert_readback_accounting(&pdf, &[0, 1], &docx);
+            assert_eq!(list_markers(&docx), ["1.", "2.", "3.", "4.", "5.", "6."]);
+            // And what is exported in another order shows what each page did.
+            let turned = docx_with_layout(&pdf, &[1, 0], true);
+            assert_eq!(list_markers(&turned), ["4.", "5.", "6.", "1.", "2.", "3."]);
+        }
+
+        #[test]
+        fn the_number_of_an_item_looks_as_it_did_on_the_page() {
+            let marked = |y: u32, number: &str, rest: &str| {
+                format!(
+                    "1 0 0 rg {}0 g {}",
+                    text(2, 11, 72, y, number),
+                    text(1, 11, 92, y, rest)
+                )
+            };
+            let docx = export(&page(
+                &[
+                    marked(700, "1.", "The first"),
+                    marked(680, "2.", "The second"),
+                ]
+                .concat(),
+            ));
+            assert_eq!(list_markers(&docx), ["1.", "2."]);
+            let numbering = part(&docx, "word/numbering.xml");
+            assert!(
+                numbering.contains("<w:b/><w:bCs/><w:color w:val=\"FF0000\"/>"),
+                "{numbering}"
+            );
+            let xml = part(&docx, "word/document.xml");
+            assert!(!xml.contains("FF0000"), "{xml}");
+        }
+
+        #[test]
+        fn a_cell_of_a_table_has_lists_too() {
+            let mut table = String::from("0.5 w 0 0 0 RG\n");
+            for y in [700, 640, 600] {
+                let _ = writeln!(table, "72 {y} m 472 {y} l S");
+            }
+            for x in [72, 272, 472] {
+                let _ = writeln!(table, "{x} 700 m {x} 600 l S");
+            }
+            table.push_str(&text(1, 11, 80, 680, "1. In a cell"));
+            table.push_str(&text(1, 11, 80, 660, "2. In the same cell"));
+            table.push_str(&text(1, 11, 280, 680, "Another cell"));
+            table.push_str(&text(1, 11, 80, 620, "Below"));
+            let docx = export(&page(&table));
+            assert!(part(&docx, "word/document.xml").contains("<w:tbl>"));
+            assert_eq!(list_markers(&docx), ["1.", "2."]);
+        }
+
+        #[test]
+        fn every_column_of_the_page_has_a_list_of_its_own() {
+            let column = |x: u32, first: u32| -> String {
+                (0..4)
+                    .map(|at| {
+                        let number = first + at;
+                        let y = 640 - 32 * at;
+                        text(
+                            1,
+                            11,
+                            x,
+                            y,
+                            &format!("{number}. The item has a line that is full"),
+                        ) + &text(1, 11, x, y - 14, "and another one below it")
+                    })
+                    .collect()
+            };
+            let docx = export(&page(&(column(72, 1) + &column(330, 5))));
+            assert!(part(&docx, "word/document.xml").contains("<w:cols w:num=\"2\""));
+            assert_eq!(
+                list_markers(&docx),
+                ["1.", "2.", "3.", "4.", "5.", "6.", "7.", "8."]
+            );
+            assert_eq!(
+                shown(&docx)[4].text,
+                "The item has a line that is full and another one below it"
+            );
+        }
+
+        #[test]
+        fn numbers_that_stand_apart_from_their_texts_are_a_list_and_not_a_table() {
+            let rows = |numbers: [&str; 4]| -> String {
+                let texts = [
+                    "Open the file",
+                    "Read the pages",
+                    "Write the text",
+                    "Close it",
+                ];
+                (0..)
+                    .zip(numbers.iter().zip(texts))
+                    .map(|(at, (number, what))| {
+                        text(1, 11, 72, 640 - 20 * at, number)
+                            + &text(1, 11, 108, 640 - 20 * at, what)
+                    })
+                    .collect()
+            };
+            let docx = export(&page(&rows(["1.", "2.", "3.", "4."])));
+            assert!(!part(&docx, "word/document.xml").contains("<w:tbl>"));
+            assert_eq!(list_markers(&docx), ["1.", "2.", "3.", "4."]);
+            assert_eq!(texts(&docx)[0], "Open the file");
+            // The text begins half an inch from its number, as on the page.
+            assert!(part(&docx, "word/numbering.xml").contains(" w:hanging=\"720\"/>"));
+
+            // A column of other numbers is none.
+            let docx = export(&page(&rows(["7.", "3.", "9.", "5."])));
+            assert!(list_markers(&docx).is_empty());
+        }
+
+        #[test]
+        fn a_document_has_at_most_so_many_lists_and_the_ones_after_them_are_text() {
+            // Twenty-five lists a page, each of two items, clear of where headers and footers are.
+            let content: String = (0..50)
+                .map(|at| {
+                    let number = at % 2 + 1;
+                    text(1, 8, 72, 670 - 11 * at, &format!("{number}. An item"))
+                })
+                .collect();
+            let pages = list::MAX_LISTS / 25;
+            let specs = vec![(612, 792, content.as_str()); pages + 1];
+            let pdf = pdf_of(&specs);
+            let all: Vec<u32> = (0..=pages as u32).collect();
+            let lists = |docx: &[u8]| part(docx, "word/numbering.xml").matches("<w:num ").count();
+
+            let docx = docx_with_layout(&pdf, &all[..pages], true);
+            assert_eq!(lists(&docx), list::MAX_LISTS);
+            assert_eq!(list_markers(&docx).len(), 2 * list::MAX_LISTS);
+
+            let docx = docx_with_layout(&pdf, &all, true);
+            assert_eq!(lists(&docx), list::MAX_LISTS);
+            assert_eq!(list_markers(&docx).len(), 2 * list::MAX_LISTS);
+            let shown = shown(&docx);
+            assert_eq!(shown.len(), 2 * list::MAX_LISTS + 50);
+            assert_eq!(shown.last().unwrap().text, "2. An item");
+        }
+
+        /// The anchors of the document, each from its tag to its end.
+        fn anchors(docx: &[u8]) -> Vec<String> {
+            part(docx, "word/document.xml")
+                .split("<wp:anchor ")
+                .skip(1)
+                .map(|anchor| anchor.split("</wp:anchor>").next().unwrap().to_owned())
+                .collect()
+        }
+
+        fn inline_pictures(docx: &[u8]) -> usize {
+            part(docx, "word/document.xml")
+                .matches("<wp:inline ")
+                .count()
+        }
+
+        #[test]
+        fn the_picture_sample_floats_on_the_left_of_its_text() {
+            let pdf = corpus("benign/docx-picture-beside-text.pdf");
+            let docx = export(&pdf);
+            let anchors = anchors(&docx);
+            assert_eq!((anchors.len(), inline_pictures(&docx)), (1, 0));
+            let anchor = &anchors[0];
+            assert!(
+                anchor.contains("<wp:wrapSquare wrapText=\"right\"/>"),
+                "{anchor}"
+            );
+            assert!(
+                anchor.contains("<wp:extent cx=\"1828800\" cy=\"1828800\"/>"),
+                "{anchor}"
+            );
+            // At the left margin, and 20 points from the text on its right.
+            assert!(
+        anchor.contains(
+            "<wp:positionH relativeFrom=\"margin\"><wp:posOffset>0</wp:posOffset></wp:positionH>"
+        ),
+        "{anchor}"
+    );
+            let gap: i64 = attribute(anchor, "distR").parse().unwrap();
+            assert!((gap - 20 * 12_700).abs() < 12_700, "{gap}");
+            assert!(part(&docx, "word/_rels/document.xml.rels").contains("media/image1.png"));
+
+            assert_eq!(
+                texts(&docx),
+                [
+                    "Figure Beside Paragraph Layout",
+                    "This paragraph sits directly to the right of the 144x144 pt figure. Keeping the image \
+next to its companion text requires either a floating anchor (wp:anchor with square wrap) or a \
+two-column layout band / borderless table row instead of sequential inline blocks.",
+                    "Below the figure-and-text row, body content resumes across the full width of the page.",
+                ]
+            );
+            let xml = part(&docx, "word/document.xml");
+            let beside = xml.split("<w:p>").nth(2).unwrap();
+            assert!(beside.contains("<wp:anchor "), "in the paragraph beside it");
+            // What is below begins below the picture.
+            assert!(
+                beside.contains("<w:br w:type=\"textWrapping\" w:clear=\"all\"/></w:r></w:p>"),
+                "{beside}"
+            );
+
+            let plain = docx_with_layout(&pdf, &[0], false);
+            assert!(self::anchors(&plain).is_empty());
+            assert_eq!(inline_pictures(&plain), 1);
+        }
+
+        #[test]
+        fn a_picture_on_the_right_has_its_text_on_the_left() {
+            let lines = [
+                "The text of this page is on the left of",
+                "a picture that is on the right margin.",
+            ];
+            let docx = export(&page(
+                &[
+                    picture(400, 620, 140, 100),
+                    text(1, 11, 72, 700, lines[0]),
+                    text(1, 11, 72, 686, lines[1]),
+                    text(
+                        1,
+                        11,
+                        72,
+                        580,
+                        "And this is a paragraph of its own below the two of them.",
+                    ),
+                ]
+                .concat(),
+            ));
+            let anchors = anchors(&docx);
+            assert_eq!((anchors.len(), inline_pictures(&docx)), (1, 0));
+            assert!(anchors[0].contains("wrapText=\"left\""), "{}", anchors[0]);
+            let x = anchors[0].split("<wp:posOffset>").nth(1).unwrap();
+            let x: i64 = x.split('<').next().unwrap().parse().unwrap();
+            assert_eq!(x, 328 * 12_700);
+            assert_eq!(texts(&docx)[0], lines.join(" "));
+        }
+
+        #[test]
+        fn a_divider_line_under_the_text_beside_a_picture_is_not_lost() {
+            let docx = export(&page(
+                &[
+                    picture(72, 600, 100, 100),
+                    text(1, 11, 200, 680, "A heading beside the picture"),
+                    "0.5 w 200 672 m 540 672 l S\n".to_owned(),
+                    text(1, 11, 200, 640, "And the text under the line."),
+                ]
+                .concat(),
+            ));
+            assert_eq!(anchors(&docx).len(), 1);
+            assert_eq!(
+                part(&docx, "word/document.xml").matches("<w:pBdr>").count(),
+                1
+            );
+        }
+
+        #[test]
+        fn a_paragraph_that_goes_on_below_the_picture_stays_one() {
+            let mut content = picture(72, 650, 140, 70);
+            for (at, line) in [
+                "The first lines of this paragraph are beside the picture",
+                "and it is so long that it does not end where the picture",
+                "does. All of its lines beside it begin at the same place",
+                "to the right of it, as in a book, and each one is as wide",
+                "as the room there is, up to the last one of them, which is",
+            ]
+            .iter()
+            .enumerate()
+            {
+                content.push_str(&text(1, 11, 224, 708 - 14 * at as u32, line));
+            }
+            content.push_str(&text(
+        1,
+        11,
+        72,
+        638,
+        "here. From here on the lines are as wide as the page, and there is more than one of them,",
+    ));
+            content.push_str(&text(
+                1,
+                11,
+                72,
+                624,
+                "so that Word is below the picture at the end.",
+            ));
+            content.push_str(&text(1, 11, 72, 590, "The next paragraph."));
+            let docx = export(&page(&content));
+            assert_eq!(anchors(&docx).len(), 1);
+            let texts = texts(&docx);
+            assert_eq!(texts.len(), 2, "{texts:?}");
+            assert!(
+                texts[0].contains("which is here. From here on"),
+                "{texts:?}"
+            );
+        }
+
+        #[test]
+        fn a_picture_whose_text_is_not_sure_stays_in_a_paragraph_of_its_own() {
+            let beside = |x: u32, y: u32| text(1, 11, x, y, "Some text on the page");
+            for (what, content) in [
+                (
+                    "no text beside it",
+                    picture(72, 600, 144, 100) + &beside(72, 560),
+                ),
+                (
+                    "text on both sides",
+                    picture(240, 600, 100, 100) + &beside(72, 650) + &beside(400, 650),
+                ),
+                (
+                    "text on the picture",
+                    picture(72, 600, 300, 100) + &beside(200, 650),
+                ),
+                (
+                    "too little room for the text",
+                    picture(72, 600, 420, 100) + &text(1, 11, 500, 650, "Text") + &beside(72, 560),
+                ),
+                ("an icon", picture(72, 645, 20, 20) + &beside(110, 650)),
+                (
+                    "two pictures at one height",
+                    picture(72, 600, 100, 100) + &picture(180, 600, 100, 100) + &beside(320, 650),
+                ),
+            ] {
+                let docx = export(&page(&content));
+                assert!(anchors(&docx).is_empty(), "{what}");
+                assert_eq!(
+                    inline_pictures(&docx),
+                    content.matches(" BI ").count(),
+                    "{what}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_picture_in_one_column_does_not_float_beside_the_other_one() {
+            let mut content = picture(72, 540, 210, 90);
+            for at in 0..12 {
+                content.push_str(&text(
+                    1,
+                    10,
+                    320,
+                    720 - 16 * at,
+                    "The right column has lines all along it.",
+                ));
+            }
+            for at in 0..5 {
+                content.push_str(&text(
+                    1,
+                    10,
+                    72,
+                    720 - 16 * at,
+                    "The left column has some above it.",
+                ));
+            }
+            let docx = export(&page(&content));
+            assert!(anchors(&docx).is_empty());
+            assert_eq!(inline_pictures(&docx), 1);
+        }
+
+        #[test]
+        fn a_page_with_more_pictures_than_may_float_has_none_that_does() {
+            let content = |count: usize| {
+                (0..count as u32)
+                    .map(|at| {
+                        picture(72, 740 - 42 * at, 30, 30)
+                            + &text(
+                                1,
+                                11,
+                                120,
+                                750 - 42 * at,
+                                &format!("Text beside picture {at}"),
+                            )
+                    })
+                    .collect::<String>()
+            };
+            let limit = layout::MAX_FLOATING_PICTURES;
+            let docx = export(&page(&content(limit)));
+            assert_eq!((anchors(&docx).len(), inline_pictures(&docx)), (limit, 0));
+            let ids: BTreeSet<_> = anchors(&docx)
+                .iter()
+                .map(|anchor| attribute(anchor, " id").to_owned())
+                .collect();
+            assert_eq!(ids.len(), limit, "every picture has a number of its own");
+            let docx = export(&page(&content(limit + 1)));
+            assert_eq!(
+                (anchors(&docx).len(), inline_pictures(&docx)),
+                (0, limit + 1)
+            );
+        }
+
+        #[test]
+        fn the_vertical_sample_is_three_whole_paragraphs() {
+            let docx = export(&corpus("benign/docx-vertical-zh.pdf"));
+            assert_eq!(
+                texts(&docx),
+                ["中文直書一頁", "直書中文排版測試", "從右到左直行閱讀"]
+            );
+        }
+
+        #[test]
+        fn a_vertical_paragraph_goes_on_in_the_next_column_on_the_left() {
+            let docx = export(&chinese_page(
+                &[
+                    chinese(3, 500, 700, "天地玄黃宇宙洪荒日月"),
+                    // This column is not full: the paragraph ends here.
+                    chinese(3, 470, 700, "盈昃辰宿"),
+                    chinese(3, 440, 700, "寒來暑往秋收冬藏閏餘"),
+                    // This one begins lower: a new paragraph.
+                    chinese(3, 410, 664, "律呂調陽雲騰致雨"),
+                ]
+                .concat(),
+            ));
+            assert_eq!(
+                texts(&docx),
+                [
+                    "天地玄黃宇宙洪荒日月盈昃辰宿",
+                    "寒來暑往秋收冬藏閏餘",
+                    "律呂調陽雲騰致雨",
+                ]
+            );
+        }
+
+        #[test]
+        fn a_vertical_line_is_not_cut_where_a_picture_begins() {
+            let docx = export(&chinese_page(
+                &[
+                    picture(72, 560, 100, 80),
+                    chinese(3, 500, 700, "天地玄黃宇宙洪荒日月"),
+                ]
+                .concat(),
+            ));
+            let texts = texts(&docx);
+            assert!(
+                texts.contains(&"天地玄黃宇宙洪荒日月".to_owned()),
+                "{texts:?}"
+            );
+            assert!(anchors(&docx).is_empty());
+        }
+
+        #[test]
+        fn horizontal_text_around_vertical_writing_is_read_by_its_height() {
+            let docx = export(&chinese_page(
+                &[
+                    chinese(3, 500, 700, "天地玄黃宇宙洪荒"),
+                    chinese(3, 440, 700, "日月盈昃辰宿列張"),
+                    text(1, 11, 72, 500, "Below the columns"),
+                    chinese(2, 72, 730, "千字文"),
+                ]
+                .concat(),
+            ));
+            assert_eq!(
+                texts(&docx),
+                [
+                    "千字文",
+                    "天地玄黃宇宙洪荒",
+                    "日月盈昃辰宿列張",
+                    "Below the columns",
+                ]
+            );
+        }
+
+        #[test]
+        fn a_number_upright_in_a_vertical_line_stays_in_its_place() {
+            let docx = export(&chinese_page(
+                &[
+                    chinese(3, 500, 700, "民國"),
+                    text(1, 16, 491, 648, "15"),
+                    chinese(3, 500, 644, "年出版"),
+                    chinese(3, 440, 700, "作者不詳"),
+                ]
+                .concat(),
+            ));
+            assert_eq!(texts(&docx), ["民國15年出版", "作者不詳"]);
+        }
+
+        #[test]
+        fn letters_put_one_under_another_are_a_vertical_line_but_a_column_of_a_table_is_not() {
+            let stack = |x: u32, letters: &str| {
+                letters
+                    .chars()
+                    .zip(0..)
+                    .map(|(letter, at)| chinese(2, x, 700 - 20 * at, &letter.to_string()))
+                    .collect::<String>()
+            };
+            let docx = export(&chinese_page(
+                &(stack(300, "天地玄黃") + &stack(240, "宇宙洪荒")),
+            ));
+            assert_eq!(texts(&docx), ["天地玄黃", "宇宙洪荒"]);
+
+            // The same letters, each with a text of its own beside it.
+            let mut rows = stack(72, "甲乙丙丁");
+            for at in 0..4 {
+                rows.push_str(&text(
+                    1,
+                    11,
+                    140,
+                    700 - 20 * at,
+                    &format!("The text of row {at}"),
+                ));
+            }
+            let docx = export(&chinese_page(&rows));
+            assert_eq!(
+                sequence(&docx),
+                "甲Thetextofrow0乙Thetextofrow1丙Thetextofrow2丁Thetextofrow3"
+            );
+        }
+
+        #[test]
+        fn every_document_of_the_corpus_keeps_its_letters_and_their_order() {
+            // The text alone has these in another way.
+            const REORDERED: &[&str] = &[
+                // Text drawn over other text, which MuPDF reads otherwise when it collects the styles.
+                "alt-text-nested-forms.pdf",
+                "alt-text-shared-form.pdf",
+                // What repeats on every page is in a header or footer, not in the body.
+                "docx-header-footer-zh.pdf",
+                "docx-header-footer.pdf",
+                "docx-mixed-orientation.pdf",
+                // Text over other text again.
+                "recognised-text-layer.pdf",
+            ];
+            let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/corpus/benign");
+            let mut names: Vec<String> = std::fs::read_dir(folder)
+                .expect("the corpus")
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.ends_with(".pdf"))
+                .collect();
+            names.sort();
+            let (mut exported, mut reordered) = (0, Vec::new());
+            for name in &names {
+                let pdf = corpus(&format!("benign/{name}"));
+                // The ones with a password are not opened without it.
+                let Ok(doc) = PdfDocument::from_bytes(&pdf) else {
+                    continue;
+                };
+                let pages: Vec<u32> = (0..doc.page_count().expect("pages")).collect();
+                let mut docx = Vec::new();
+                doc.docx(&pages, true, &mut docx)
+                    .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+                exported += 1;
+                assert_readback_accounting(&pdf, &pages, &docx);
+                if sequence(&docx) != sequence(&docx_with_layout(&pdf, &pages, false)) {
+                    reordered.push(name.as_str());
+                }
+            }
+            assert!(exported >= 60, "{exported} of {}", names.len());
+            assert_eq!(reordered, REORDERED);
+        }
     }
 }
