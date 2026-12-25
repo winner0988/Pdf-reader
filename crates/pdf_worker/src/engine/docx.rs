@@ -3776,6 +3776,50 @@ two-column layout band / borderless table row instead of sequential inline block
             assert_eq!(inline_pictures(&plain), 1);
         }
 
+        /// How far below the top of its paragraph each picture beside text is, in EMU.
+        fn below_paragraph_top(docx: &[u8]) -> Vec<i64> {
+            anchors(docx)
+                .iter()
+                .map(|anchor| {
+                    let y = anchor
+                        .split("<wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>")
+                        .nth(1)
+                        .expect("a vertical position from the paragraph");
+                    y.split('<').next().unwrap().parse().unwrap()
+                })
+                .collect()
+        }
+
+        #[test]
+        fn a_picture_beside_text_does_not_touch_the_paragraph_above() {
+            // Word moves the last line above a picture that touches it beside the picture, too.
+            assert_eq!(
+                below_paragraph_top(&export(&corpus("benign/docx-picture-beside-text.pdf"))),
+                [12_700]
+            );
+            // The top of the picture is above the top of the text, and a few points below it.
+            for (top, least, most) in [(730, 1, 1), (706, 2, 6)] {
+                for x in [72, 400] {
+                    let text_x = if x == 72 { 240 } else { 72 };
+                    let docx = export(&page(
+                        &[
+                            text(1, 16, 72, 750, "A heading above the picture and the text"),
+                            picture(x, top - 140, 140, 140),
+                            text(1, 11, text_x, 700, "The first line beside the picture and"),
+                            text(1, 11, text_x, 686, "the second one, which is the last one."),
+                        ]
+                        .concat(),
+                    ));
+                    let below = below_paragraph_top(&docx);
+                    assert_eq!(below.len(), 1, "{top} {x}");
+                    assert!(
+                        (least * 12_700..=most * 12_700).contains(&below[0]),
+                        "{top} {x}: {below:?}"
+                    );
+                }
+            }
+        }
+
         #[test]
         fn a_picture_on_the_right_has_its_text_on_the_left() {
             let lines = [

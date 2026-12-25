@@ -75,6 +75,11 @@ const MIN_NARROW_TEXT: f32 = 12.0;
 /// The furthest that vertical lines stand from one another, in sizes of their letters. Letters
 /// further apart are in the columns of a table.
 const MAX_VERTICAL_PITCH: f32 = 4.0;
+/// The least a picture beside text stands below the top of the paragraph it is anchored to, in
+/// points. At 0 it touches the paragraph above, and Word (in the compatibility mode it opens these
+/// files in) then moves the last line of that paragraph beside the picture, too.
+const MIN_BELOW_PARAGRAPH_TOP_PT: f32 = 1.0;
+
 /// The furthest a picture may stand from what it is anchored to, in EMU: `wp:posOffset` is an
 /// `xsd:int`.
 const MAX_DISTANCE_EMU: f64 = i32::MAX as f64;
@@ -3143,11 +3148,12 @@ fn float_picture(
     let place = FloatingPlace {
         on_left: beside.on_left,
         x: img.x0 - col_x0,
-        y: img.y0
+        y: (img.y0
             - text
                 .iter()
                 .map(|line| line.y0)
-                .fold(f32::INFINITY, f32::min),
+                .fold(f32::INFINITY, f32::min))
+        .max(MIN_BELOW_PARAGRAPH_TOP_PT),
         gap: if beside.on_left {
             text_x0 - img.x1
         } else {
