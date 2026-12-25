@@ -31,8 +31,8 @@ codegen-units = 1
 lto = true
 strip = true
 
-# mupdf and mupdf-sys are patched to our fork branch fix/pdf-reader-device-names-appearance-loops
-# (on top of pdf-reader-238-form-scripts, branched from v0.8.0-mupdf-1.28 at 3add151), which upgrades MuPDF to 1.28.7 (#799), compiles out the Markdown
+# mupdf and mupdf-sys are patched to our fork branch fix/pdf-reader-appearance-page-limit
+# (on top of fix/pdf-reader-device-names-appearance-loops and pdf-reader-238-form-scripts, branched from v0.8.0-mupdf-1.28 at 3add151), which upgrades MuPDF to 1.28.7 (#799), compiles out the Markdown
 # reader (FZ_ENABLE_MD=0, #572), and applies upstream Tesseract model-loading bounds checks
 # (#563, #577) and recognition fixes (#580), and upstream FreeType 2.15.0 fixes (#626). It also
 # adds safe wrappers of MuPDF's content filter (pdf_filter_page_contents with a sanitize filter
@@ -49,13 +49,14 @@ strip = true
 # Font::name no longer panics on a name that is not UTF-8 (Big5 or GBK /BaseFont, or cut at 31
 # bytes inside a character): it replaces such bytes, and Font::name_bytes gives the bytes (#858).
 # The layer names, structure tags and alternate text a Rust device is given (Page::drawings) no
-# longer panic either when they are not UTF-8, and the appearances MuPDF draws for annotations that
-# have none are limited in detail (#928).
+# longer panic either when they are not UTF-8 (#928), and the appearances MuPDF draws for
+# annotations that have none are limited in detail, for a page and for a document, and take time in
+# proportion to the length of their text (#928, #942).
 # OpenJPEG (#539) and Little CMS (#562) fixes are already present in MuPDF 1.28.6.
 # See docs/architecture/mupdf-binding.md. fuzz/Cargo.toml has the same patch and
 # deny.toml allows this one repository. Remove the patches when releases on crates.io
 # of mupdf and mupdf-sys bundle a MuPDF that includes Tesseract 5.5.4 and
 # FreeType 2.15.0 or later.
 [patch.crates-io]
-mupdf = { git = "https://github.com/winner0988/mupdf-rs", rev = "4ba654f52147af6d70c31d96a397574b60de3f69" }
-mupdf-sys = { git = "https://github.com/winner0988/mupdf-rs", rev = "4ba654f52147af6d70c31d96a397574b60de3f69" }
+mupdf = { git = "https://github.com/winner0988/mupdf-rs", rev = "4c21b8a2848e0fea4d75593bb7eb4ba720711785" }
+mupdf-sys = { git = "https://github.com/winner0988/mupdf-rs", rev = "4c21b8a2848e0fea4d75593bb7eb4ba720711785" }
