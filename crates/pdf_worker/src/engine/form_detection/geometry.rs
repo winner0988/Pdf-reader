@@ -369,7 +369,8 @@ impl Page<'_> {
                 run.area.x1 > line.x0 + TOUCH
                     && run.area.x0 < line.x1 - TOUCH
                     && run.baseline <= line.y + TOUCH
-                    && run.baseline >= line.y - 1.5 * run.size
+                    // Less than a line of words further up, which is another line's.
+                    && run.baseline >= line.y - 1.2 * run.size
             })
             .collect();
         runs.sort_by(|a, b| a.area.x0.total_cmp(&b.area.x0));

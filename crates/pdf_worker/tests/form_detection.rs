@@ -173,7 +173,7 @@ fn accepted_fields_are_made_saved_and_not_suggested_again() {
     let PageFieldProperties::Usable { fields } = reopened.page_field_properties(0).unwrap() else {
         panic!("not usable");
     };
-    assert_eq!(fields[2].tooltip.as_deref(), Some("姓名："));
+    assert_eq!(fields[2].tooltip, "姓名：");
 }
 
 #[test]
