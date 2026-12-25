@@ -58,6 +58,20 @@ const VERTICAL_ORIGIN: f32 = 0.88;
 /// in sizes of the letters: a space, and what else may have kept the word off the line (a mark that
 /// must not begin or end one, a number that belongs to the word before it).
 const SPARE_ROOM: f32 = 2.0;
+/// The marks that must not end a line, and those that must not begin one.
+const OPENING_MARKS: &str = "（「『《〈【〔［｛([{“‘";
+const CLOSING_MARKS: &str = "）」』》〉】〕］｝，。、；：？！…—・．)]}”’,.;:?!";
+/// How much of a line is looked at for its first word.
+const MAX_WORD_LETTERS: usize = 200;
+/// How many lines before and after a line show whether it is full though the lines of its block go
+/// further, and how many of them must be.
+const NEAR_LINES: usize = 12;
+const LEAST_FULL_LINES: usize = 3;
+/// How exactly the width of a word is known, with the space before it, in sizes of the letters.
+const SLACK: f32 = 1.0;
+/// The narrowest text beside something unseen, in sizes of its letters. Lines that end alike and are
+/// shorter than that are an address or a list of names.
+const MIN_NARROW_TEXT: f32 = 12.0;
 /// The furthest that vertical lines stand from one another, in sizes of their letters. Letters
 /// further apart are in the columns of a table.
 const MAX_VERTICAL_PITCH: f32 = 4.0;
@@ -88,6 +102,8 @@ pub(super) struct TextSeg {
     pub(super) plain: String,
     /// The first space of the line: where what precedes it ends, and where the text goes on.
     pub(super) first_gap: Option<(f32, f32)>,
+    /// Where the nearest picture or drawing on the right of the line begins; infinite without one.
+    pub(super) limit: f32,
 }
 
 impl TextSeg {
@@ -117,29 +133,37 @@ impl TextSeg {
         self.x1 = self.x1.max(next.x1);
         self.y0 = self.y0.min(next.y0);
         self.y1 = self.y1.max(next.y1);
+        self.limit = next.limit;
     }
 
     pub(super) fn is_bold(&self) -> bool {
         self.spans.iter().all(|span| span.style.bold)
     }
 
-    /// How wide the first word is: in Chinese, a letter.
+    /// How wide the first word is: in Chinese, a letter. With the brackets and quotes that open
+    /// before it and the marks behind it, which cannot be on another line than the word.
     fn first_word_width(&self) -> f32 {
-        let word = self
-            .plain
-            .chars()
-            .take_while(|&c| !c.is_whitespace() && !is_wide(c))
-            .count();
-        let letters = |of: &str| {
-            of.chars()
-                .map(|c| if is_wide(c) { 2 } else { 1 })
-                .sum::<u32>()
+        let letters: Vec<char> = self.plain.chars().take(MAX_WORD_LETTERS).collect();
+        let run = |from: usize, of: &dyn Fn(char) -> bool| {
+            from + letters[from..].iter().take_while(|&&c| of(c)).count()
         };
-        match (self.plain.chars().nth(word), self.first_gap) {
-            _ if word == 0 => self.size_pt,
+        let opened = run(0, &|c| OPENING_MARKS.contains(c));
+        let word = match letters.get(opened) {
+            Some(&c) if is_wide(c) => opened + 1,
+            _ => run(opened, &|c| !c.is_whitespace() && !is_wide(c)),
+        };
+        let word = run(word, &|c| CLOSING_MARKS.contains(c));
+        let units = |of: &mut dyn Iterator<Item = char>| {
+            of.map(|c| if is_wide(c) { 2.0 } else { 1.0 }).sum::<f32>()
+        };
+        match (letters.get(word), self.first_gap) {
+            _ if letters[..word].iter().all(|&c| is_wide(c)) => self.size_pt * word as f32,
             (Some(c), Some((end, _))) if c.is_whitespace() => end - self.x0,
             // Chinese follows without a space: by the number of letters.
-            _ => (self.x1 - self.x0) * word as f32 / letters(&self.plain).max(1) as f32,
+            _ => {
+                (self.x1 - self.x0) * units(&mut letters[..word].iter().copied())
+                    / units(&mut self.plain.chars()).max(1.0)
+            }
         }
     }
 
@@ -151,13 +175,19 @@ impl TextSeg {
             && !next.vertical
             && !self.plain.ends_with(['-', '\u{AD}', '\u{2010}'])
             && !next.plain.starts_with(char::is_lowercase)
-            && self.x1 + next.first_word_width() + next.size_pt * SPARE_ROOM <= edge
+            && self.end_with(next, SPARE_ROOM) <= edge.min(self.limit)
+    }
+
+    /// Where this line would end with the first word of `next`, and `spare` sizes of the letters.
+    fn end_with(&self, next: &TextSeg, spare: f32) -> f32 {
+        self.x1 + next.first_word_width() + next.size_pt * spare
     }
 
     /// Moves the ends of the line; the room for it is another one than on the page.
     fn move_ends(&mut self, left: f32, right: f32) {
         self.x0 += left;
         self.x1 += right;
+        self.limit += right;
         if let Some((x1, x0)) = &mut self.first_gap {
             *x1 += left;
             *x0 += left;
@@ -531,6 +561,7 @@ impl SegAccum {
             spans: merged,
             plain,
             first_gap: self.first_gap,
+            limit: f32::INFINITY,
         });
     }
 }
@@ -1818,7 +1849,8 @@ fn goes_on_in_paragraph(
 fn mark_ended(block: &[TextSeg], ended: &mut [bool]) {
     let edge = right_edge(block);
     for at in 1..block.len() {
-        ended[at - 1] = block[at - 1].has_room_for(&block[at], edge);
+        ended[at - 1] =
+            block[at - 1].has_room_for(&block[at], edge) && !is_full_among_its_lines(block, at - 1);
     }
     // A bold line that ends there is a heading, also under a line that is full.
     for at in 1..block.len() {
@@ -1826,6 +1858,36 @@ fn mark_ended(block: &[TextSeg], ended: &mut [bool]) {
             ended[at - 1] = true;
         }
     }
+}
+
+/// Whether the line `at` is as full as the lines around it, though others of the block go further:
+/// something the page does not tell of may stand beside them. Most of these lines, and at least
+/// three, must have no room for the first word of the next one where the longest of them ends.
+fn is_full_among_its_lines(block: &[TextSeg], at: usize) -> bool {
+    // As far as the longest of them: less than what `has_room_for` spares.
+    let no_room = |line: usize, edge: f32| {
+        block
+            .get(line + 1)
+            .is_some_and(|next| block[line].end_with(next, SLACK) > edge)
+    };
+    let alike = |&line: &usize| no_room(at, block[line].x1);
+    let from = at
+        - (at.saturating_sub(NEAR_LINES)..at)
+            .rev()
+            .take_while(alike)
+            .count();
+    let to = at
+        + (at + 1..block.len().min(at + 1 + NEAR_LINES))
+            .take_while(alike)
+            .count();
+    let edge = block[from..=to]
+        .iter()
+        .map(|line| line.x1)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let full = (from..=to).filter(|&line| no_room(line, edge)).count();
+    full >= LEAST_FULL_LINES
+        && full * 2 > to - from
+        && edge - block[at].x0 >= block[at].size_pt * MIN_NARROW_TEXT
 }
 
 /// Where the full lines of a block end: where a third of them do, so that the few that stick out of
@@ -1838,6 +1900,29 @@ fn right_edge(block: &[TextSeg]) -> f32 {
         .take(ends.len() / 4 + 1)
         .find(|same| same[0] - same[least - 1] <= 1.5)
         .map_or(ends[0], |same| same[0])
+}
+
+/// Notes for each line where the nearest picture or drawing on its right begins: the lines beside it
+/// end there, not where those of the column do.
+fn limit_lines(page: &mut RawPage) {
+    let things: Vec<(f32, f32, f32)> = page
+        .imgs
+        .iter()
+        .map(|img| (img.x0, img.y0, img.y1))
+        .chain(page.vlines.iter().map(|line| (line.x, line.y0, line.y1)))
+        .chain(page.bg_rects.iter().map(|rect| (rect.x0, rect.y0, rect.y1)))
+        .collect();
+    for seg in &mut page.segs {
+        // What is just above or below the line keeps it short as well.
+        let near = seg.size_pt * 0.5;
+        seg.limit = things
+            .iter()
+            .filter(|&&(x0, y0, y1)| {
+                x0 >= seg.x1 - 2.0 && y0 <= seg.y1 + near && y1 >= seg.y0 - near
+            })
+            .map(|&(x0, ..)| x0)
+            .fold(f32::INFINITY, f32::min);
+    }
 }
 
 /// Puts Chinese letters of a font for horizontal text that are drawn one under another together to a
@@ -3122,7 +3207,9 @@ fn float_picture(
                 if beside.on_left {
                     0.0
                 } else {
-                    col_x1 - text_x1
+                    // The picture may stick out of the text.
+                    let ends = if below_x1 > text_x1 { below_x1 } else { col_x1 };
+                    ends - text_x1
                 },
             );
         }
@@ -3194,6 +3281,7 @@ pub(super) fn render_page(
             .retain(|h| !((h.y - ry).abs() <= 3.0 && (h.x1 - h.x0) >= min_w));
     }
 
+    limit_lines(&mut raw);
     let bordered = match detect_bordered_tables(&mut raw) {
         Ok(t) => t,
         Err(LayoutLimitExceeded) => return Ok(None),
@@ -3484,6 +3572,7 @@ mod tests {
                 let end = x0 + width(word);
                 (end, end + 5.0)
             }),
+            limit: f32::INFINITY,
         }
     }
 
@@ -3531,6 +3620,115 @@ mod tests {
         let ragged = [500.0, 480.0, 470.0, 400.0, 400.0, 400.0, 390.0, 500.0];
         let ragged: Vec<(f32, &str)> = ragged.into_iter().map(|x1| (x1, "A line")).collect();
         assert!(ended(&ragged)[3]);
+    }
+
+    #[test]
+    fn lines_that_end_alike_are_full_though_others_of_the_block_go_further() {
+        // Text of 200 points beside something the page does not tell of, and then below it.
+        let beside = |last: f32| {
+            [
+                (200.0, "這一行文字寫到旁邊那張圖的左邊"),
+                (190.0, "這一行文字也是這樣，但是第三行"),
+                (last, "這是這一段最後的一行文字在這裡結束。"),
+                (200.0, "下一段的第一行也寫到圖的左邊"),
+                (200.0, "這是最後一行還在圖的旁邊的文字"),
+                (500.0, "圖下面的行"),
+                (500.0, "圖下面的行"),
+            ]
+        };
+        assert_eq!(ended(&beside(190.0)), [false; 7]);
+        // The end of a paragraph is still one there.
+        let mut third = [false; 7];
+        third[2] = true;
+        assert_eq!(ended(&beside(150.0)), third);
+        // Two lines are too few to tell, and short ones are an address.
+        let full = (500.0, "A full line");
+        assert_eq!(
+            ended(&[
+                (200.0, "Two lines of a list that"),
+                (200.0, "End alike and are no text"),
+                full
+            ]),
+            [true, true, false]
+        );
+        assert_eq!(
+            ended(&[
+                (100.0, "Jane Smith"),
+                (95.0, "Mill Lane"),
+                (85.0, "Oxford"),
+                full
+            ]),
+            [true, true, true, false]
+        );
+    }
+
+    #[test]
+    fn the_first_word_is_as_wide_as_what_must_stay_on_one_line() {
+        // The letters are 5 points wide, Chinese ones and their marks 10.
+        for (text, width) in [
+            ("中文", 10.0),
+            ("Word and more", 20.0),
+            ("PDF檔案", 15.0),
+            ("（JavaScript）此", 70.0),
+            ("「Kubernetes」此", 70.0),
+            ("（Adobe Acrobat）此", 35.0),
+            ("「中文」", 20.0),
+            ("字，然後", 20.0),
+            ("字」。然後", 30.0),
+            ("“中文”", 15.0),
+        ] {
+            let word = line(500.0, text, false).first_word_width();
+            assert!((word - width).abs() < 0.1, "{text}: {word}");
+        }
+    }
+
+    #[test]
+    fn what_stands_on_the_right_of_a_line_limits_it() {
+        let rect = |x0: f32, y0: f32, y1: f32| BgRect {
+            x0,
+            y0,
+            x1: x0 + 50.0,
+            y1,
+            fill_rgb: 0,
+        };
+        // The line is from 0 to 10 points down and ends at 200.
+        let limit = |img: Option<f32>, vline: Option<f32>, bg_rects: Vec<BgRect>| {
+            let mut page = RawPage {
+                width_pt: 612.0,
+                height_pt: 792.0,
+                segs: vec![line(200.0, "A line", false)],
+                imgs: img
+                    .map(|x0| ImgItem {
+                        x0,
+                        y0: 0.0,
+                        x1: x0 + 50.0,
+                        y1: 90.0,
+                        png_bytes: Vec::new(),
+                    })
+                    .into_iter()
+                    .collect(),
+                hlines: Vec::new(),
+                vlines: vline
+                    .map(|x| VSeg {
+                        x,
+                        y0: 0.0,
+                        y1: 90.0,
+                        width_pt: 1.0,
+                        color: 0,
+                    })
+                    .into_iter()
+                    .collect(),
+                bg_rects,
+            };
+            limit_lines(&mut page);
+            page.segs[0].limit
+        };
+        assert_eq!(limit(Some(400.0), None, vec![]), 400.0);
+        assert_eq!(limit(Some(400.0), Some(300.0), vec![]), 300.0);
+        assert_eq!(limit(None, None, vec![rect(250.0, 5.0, 90.0)]), 250.0);
+        // On the left, and further down.
+        let others = vec![rect(100.0, 0.0, 90.0), rect(250.0, 20.0, 90.0)];
+        assert_eq!(limit(None, None, others), f32::INFINITY);
     }
 
     #[test]

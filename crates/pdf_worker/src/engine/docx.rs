@@ -3912,6 +3912,52 @@ two-column layout band / borderless table row instead of sequential inline block
         }
 
         #[test]
+        fn text_beside_a_drawing_is_not_cut_line_by_line() {
+            // Two lines beside a box with a line across it, which stays out of the export.
+            let content = "1 w 400 692 140 28 re S 400 692 m 540 720 l S\n".to_owned()
+                + &block(
+                    72,
+                    708,
+                    &[
+                        "The first line of this paragraph is beside a drawing, which as",
+                        "Some may say is a box, and this one is beside it too, as is its end:",
+                    ],
+                )
+                + &block(
+                    72,
+                    680,
+                    &[&format!("{WIDE} words end here"), "next one does not."],
+                );
+            let texts = texts(&export(&page(&content)));
+            assert_eq!(texts.len(), 1, "{texts:?}");
+        }
+
+        #[test]
+        fn a_paragraph_around_a_picture_that_sticks_out_of_the_text_is_not_cut() {
+            // The text below the picture ends at 451 points, the picture at 540.
+            let beside = [
+                "The first lines of this paragraph are beside a picture,",
+                "I may say, and it is so long that it goes on below it: all",
+                "I know is that the lines are as wide as the room there is",
+            ];
+            // A paragraph of its own, whose end is as far from the picture as before.
+            let first = "Dear Sir or Madam of the office,";
+            let content = picture(360, 678, 180, 56)
+                + &text(1, 11, 72, 722, first)
+                + &block(72, 708, &beside)
+                + &block(72, 666, &[WIDE, WIDE, "next one does not."]);
+            let docx = export(&page(&content));
+            assert_eq!(anchors(&docx).len(), 1);
+            assert_eq!(
+                texts(&docx),
+                [
+                    first.to_owned(),
+                    format!("{} {WIDE} {WIDE} next one does not.", beside.join(" "))
+                ]
+            );
+        }
+
+        #[test]
         fn a_picture_on_a_page_of_any_size_is_at_a_place_word_can_read() {
             // Word reads the place as a 32-bit number, 12,700 to the point.
             let content = picture(400_000, 500_000, 100_000, 100_000)

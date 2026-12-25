@@ -851,6 +851,7 @@ mod tests {
             }],
             plain: text.to_owned(),
             first_gap: space.map(|at| (end(at), end(at + 1))),
+            limit: f32::INFINITY,
         }
     }
 
