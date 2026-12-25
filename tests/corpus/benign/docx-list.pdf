@@ -1,0 +1,60 @@
+%PDF-1.7
+%ту╧╙
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<<  /Length 1167 >>
+stream
+BT /F2 16 Tf 72 740 Td (Release Readiness Checklist) Tj ET
+BT /F1 11 Tf 72 712 Td (Verify the following items before publishing:) Tj ET
+BT /F1 11 Tf 88 682 Td (Х) Tj ET
+BT /F1 11 Tf 104 682 Td (Confirm pdf_worker runs inside AppContainer with zero network access) Tj ET
+BT /F1 11 Tf 104 667 Td (and no arbitrary filesystem paths.) Tj ET
+BT /F1 11 Tf 88 644 Td (Х) Tj ET
+BT /F1 11 Tf 104 644 Td (Ensure DOCX packages strip names, creation timestamps, and generator) Tj ET
+BT /F1 11 Tf 104 629 Td (metadata to uphold privacy guarantees.) Tj ET
+BT /F1 11 Tf 88 606 Td (Х) Tj ET
+BT /F1 11 Tf 104 606 Td (Validate multi-column and table formatting in Microsoft Word.) Tj ET
+BT /F2 12 Tf 72 566 Td (Numbered Steps) Tj ET
+BT /F1 11 Tf 88 542 Td (1.) Tj ET
+BT /F1 11 Tf 108 542 Td (Open the target PDF document in the viewer.) Tj ET
+BT /F1 11 Tf 88 522 Td (2.) Tj ET
+BT /F1 11 Tf 108 522 Td (Select pages and choose Word Document \(.docx\) export.) Tj ET
+BT /F1 11 Tf 88 502 Td (3.) Tj ET
+BT /F1 11 Tf 108 502 Td (Inspect the resulting file in Microsoft Word.) Tj ET
+BT /F3 10.5 Tf 250 456 Td (Centered Caption Line) Tj ET
+BT /F1 10.5 Tf 452 430 Td (Dated: 2026-12-25) Tj ET
+
+endstream
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000218 00000 n 
+0000000320 00000 n 
+0000000425 00000 n 
+0000000571 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R /ID [<F078B9A339D10C0A5C00209AAA6B7B75> <F078B9A339D10C0A5C00209AAA6B7B75>] >>
+startxref
+1791
+%%EOF

@@ -115,7 +115,9 @@ fn enabled(doc: &PdfDocument) -> FormScriptSession {
 fn enabled_and_calculated(doc: &mut PdfDocument) -> FormScriptSession {
     let mut session = doc.prepare_form_scripts().expect("prepare");
     let result = session.enable(doc).expect("enable");
-    result.validate().expect("a result the main process accepts");
+    result
+        .validate()
+        .expect("a result the main process accepts");
     assert!(result.accepted);
     doc.set_field_values(&result.changed_fields).expect("set");
     session
@@ -278,7 +280,7 @@ fn scripts_of_other_events_are_not_offered() {
     assert_eq!(doc.form_scripts().unwrap(), FoundFormScripts::default());
 }
 
-/// MuPDF calculates only the fields listed in `/CO` (ADR 0044).
+/// MuPDF calculates only the fields listed in `/CO` (ADR 0045).
 #[test]
 fn a_calculation_outside_the_calculation_order_does_not_count() {
     let calculated = |name: &str| {
@@ -315,7 +317,7 @@ fn a_calculation_outside_the_calculation_order_does_not_count() {
     );
 }
 
-/// What was filled in before scripts were enabled reaches the total (ADR 0044).
+/// What was filled in before scripts were enabled reaches the total (ADR 0045).
 #[test]
 fn enabling_calculates_what_is_already_there() {
     let mut doc = open_corpus("benign/form-calculation-total-only.pdf");
@@ -488,7 +490,7 @@ fn only_the_four_events_of_fields_run() {
     doc.render(0, 1.0, 0).unwrap();
     assert_eq!(log(&doc), "log");
 
-    // Enabling runs only the calculation (ADR 0044).
+    // Enabling runs only the calculation (ADR 0045).
     let started = session.enable(&doc).unwrap();
     let written = &started
         .changed_fields
@@ -1058,7 +1060,7 @@ fn a_script_without_end_is_stopped_with_the_worker() {
         rotation: Rotation::None,
     })
     .unwrap();
-    // Enabling calculates once (ADR 0044), under the same limit as an event.
+    // Enabling calculates once (ADR 0045), under the same limit as an event.
     let started = Instant::now();
     let result = enable(&mut host, doc);
     assert!(matches!(result, Err(HostError::Timeout)), "{result:?}");

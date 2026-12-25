@@ -18,11 +18,14 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ipc_contract::limits::{
-    MAX_SOURCE_ANNOTATIONS, MAX_SOURCE_TEXT_BOXES, MAX_UNDO_EDITS, MAX_XFDF_IMPORT_BYTES,
+    MAX_FORM_IMPORT_BYTES, MAX_SOURCE_ANNOTATIONS, MAX_SOURCE_TEXT_BOXES, MAX_UNDO_EDITS,
+    MAX_XFDF_IMPORT_BYTES,
 };
-use ipc_contract::types::{AnnotationImportId, Edit, StampImageId, TextBoxModelId};
-use ipc_contract::validate::{Validate, stamp_png_size};
-use ipc_contract::worker::{PreparedXfdfAnnotation, TextBoxModel};
+use ipc_contract::types::{
+    AnnotationImportId, Edit, FormDataImportId, StampImageId, TextBoxModelId,
+};
+use ipc_contract::validate::{Validate, check_prepared_form_data, stamp_png_size};
+use ipc_contract::worker::{PreparedFieldValue, PreparedXfdfAnnotation, TextBoxModel};
 use serde::{Deserialize, Serialize};
 
 use crate::imports::MAX_IMPORTS;
@@ -66,6 +69,9 @@ struct Stored {
     /// The prepared XFDF annotation imports those edits name (B5-10, #447, ADR 0033).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     imports: Vec<StoredImport>,
+    /// The form data imports those edits name (B9-05, #905, ADR 0042).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    form_imports: Vec<StoredFormImport>,
     /// How many more were made, which are not here: the first that put the pages of another file
     /// into the document, and all after it (B2-06; the journal cannot keep the other file).
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -102,6 +108,14 @@ struct StoredImport {
     items: Vec<PreparedXfdfAnnotation>,
 }
 
+/// A form data import in a journal (B9-05, #905, ADR 0042): its number, and the values it fills in.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StoredFormImport {
+    id: u32,
+    fields: Vec<PreparedFieldValue>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredImportRef<'a> {
@@ -115,6 +129,11 @@ pub fn import_journal_bytes(items: &[PreparedXfdfAnnotation]) -> Option<usize> {
     serde_json::to_vec(&StoredImportRef { id: 0, items })
         .ok()
         .map(|json| json.len())
+}
+
+/// The size in bytes of the values of one form data import in the journal's JSON.
+pub fn form_import_journal_bytes(fields: &[PreparedFieldValue]) -> Option<usize> {
+    serde_json::to_vec(fields).ok().map(|json| json.len())
 }
 
 /// The pictures an edit list names, with their PNG files (B2-08).
@@ -135,13 +154,21 @@ pub type ImportFiles<'a> = &'a [(AnnotationImportId, &'a [PreparedXfdfAnnotation
 /// The same, read from a journal.
 pub type ReadImports = Vec<(AnnotationImportId, Vec<PreparedXfdfAnnotation>)>;
 
+/// The form data imports an edit list names (B9-05).
+pub type FormImportFiles<'a> = &'a [(FormDataImportId, &'a [PreparedFieldValue])];
+
+/// The same, read from a journal.
+pub type ReadFormImports = Vec<(FormDataImportId, Vec<PreparedFieldValue>)>;
+
 /// What the edits of a journal name besides themselves: the pictures of picture stamps (B2-08),
-/// the prepared words of text boxes (B2-29), and prepared XFDF imports (B5-10).
+/// the prepared words of text boxes (B2-29), prepared XFDF imports (B5-10), and form data imports
+/// (B9-05).
 #[derive(Clone, Copy, Default)]
 pub struct Named<'a> {
     pub pictures: PictureFiles<'a>,
     pub text_boxes: TextBoxFiles<'a>,
     pub imports: ImportFiles<'a>,
+    pub form_imports: FormImportFiles<'a>,
 }
 
 /// A journal's file name in the folder: random, so the folder says nothing of the files.
@@ -159,6 +186,8 @@ pub struct Found {
     pub text_boxes: ReadTextBoxes,
     /// The prepared XFDF imports the edits name, under the numbers they have in them (B5-10).
     pub imports: ReadImports,
+    /// The form data imports the edits name, under the numbers they have in them (B9-05).
+    pub form_imports: ReadFormImports,
     /// How many edits of the run are not in `edits` (see `Stored::lost`).
     pub lost: u32,
     /// The file is as it was when the edits were made: they can be made on it again.
@@ -269,7 +298,7 @@ impl Journals {
         if self.lock().contains(id) {
             return None;
         }
-        let (stored, pictures, text_boxes, imports) = read(&self.file(id)?, path)?;
+        let (stored, read) = read(&self.file(id)?, path)?;
         // Checked by `read`: the nanoseconds never carry into the seconds.
         let then = FileIdentity::from_parts(
             stored.len,
@@ -282,9 +311,10 @@ impl Journals {
         Some(Found {
             id: id.clone(),
             edits: stored.edits,
-            pictures,
-            text_boxes,
-            imports,
+            pictures: read.pictures,
+            text_boxes: read.text_boxes,
+            imports: read.imports,
+            form_imports: read.form_imports,
             lost: stored.lost,
             same_file: now.is_some() && now == then,
         })
@@ -370,6 +400,14 @@ fn encode(
                 items: (*items).to_vec(),
             })
             .collect(),
+        form_imports: named
+            .form_imports
+            .iter()
+            .map(|(id, fields)| StoredFormImport {
+                id: id.0,
+                fields: (*fields).to_vec(),
+            })
+            .collect(),
         lost,
     })
     .ok()
@@ -403,9 +441,17 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// `Named`, read from a journal and checked.
+struct Read {
+    pictures: ReadPictures,
+    text_boxes: ReadTextBoxes,
+    imports: ReadImports,
+    form_imports: ReadFormImports,
+}
+
 /// Journal `file`, if it is one the app could have written for the file at `path`; with its
-/// pictures, prepared words, and prepared XFDF imports, decoded.
-fn read(file: &Path, path: &Path) -> Option<(Stored, ReadPictures, ReadTextBoxes, ReadImports)> {
+/// pictures, prepared words, and prepared imports, decoded.
+fn read(file: &Path, path: &Path) -> Option<(Stored, Read)> {
     let json = local_data::read(file, MAX_JOURNAL_BYTES as u64)?;
     let stored: Stored = serde_json::from_slice(&json).ok()?;
     let valid = stored.version == VERSION
@@ -424,10 +470,39 @@ fn read(file: &Path, path: &Path) -> Option<(Stored, ReadPictures, ReadTextBoxes
     if !valid {
         return None;
     }
-    let pictures = pictures_of(&stored)?;
-    let text_boxes = text_boxes_of(&stored)?;
-    let imports = imports_of(&stored)?;
-    Some((stored, pictures, text_boxes, imports))
+    let read = Read {
+        pictures: pictures_of(&stored)?,
+        text_boxes: text_boxes_of(&stored)?,
+        imports: imports_of(&stored)?,
+        form_imports: form_imports_of(&stored)?,
+    };
+    Some((stored, read))
+}
+
+/// The form data imports of a journal, if all are valid: bounded count, no duplicate id, each
+/// non-empty, within `MAX_FORM_IMPORT_BYTES` and as the worker's are, and every `ImportFormData`
+/// edit names one that is present (B9-05, #905, ADR 0042).
+fn form_imports_of(stored: &Stored) -> Option<ReadFormImports> {
+    if stored.form_imports.len() > MAX_IMPORTS {
+        return None;
+    }
+    let mut imports = ReadFormImports::new();
+    for kept in &stored.form_imports {
+        let id = FormDataImportId(kept.id);
+        if imports.iter().any(|(seen, _)| *seen == id)
+            || kept.fields.is_empty()
+            || check_prepared_form_data(&kept.fields).is_err()
+            || form_import_journal_bytes(&kept.fields)? > MAX_FORM_IMPORT_BYTES
+        {
+            return None;
+        }
+        imports.push((id, kept.fields.clone()));
+    }
+    let named = stored.edits.iter().all(|edit| match edit {
+        Edit::ImportFormData { import } => imports.iter().any(|(id, _)| id == import),
+        _ => true,
+    });
+    named.then_some(imports)
 }
 
 /// The prepared XFDF imports of a journal, if all are valid: bounded count, no duplicate id,
@@ -529,9 +604,9 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use ipc_contract::types::{
-        Rotation, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
+        FieldId, Rotation, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
     };
-    use ipc_contract::worker::ModelGlyph;
+    use ipc_contract::worker::{FieldWidget, ModelGlyph};
 
     use super::*;
 
@@ -620,6 +695,7 @@ mod tests {
                 pictures: Vec::new(),
                 text_boxes: Vec::new(),
                 imports: Vec::new(),
+                form_imports: Vec::new(),
                 lost: 0,
                 same_file: true
             }
@@ -1644,5 +1720,67 @@ mod tests {
         let huge_boxes: Vec<PreparedXfdfAnnotation> = (0..10).map(|_| make_box(200_000)).collect();
         // 10 * 200_000 * 2 (hex) = ~4 MiB > MAX_XFDF_IMPORT_BYTES
         assert!(import_journal_bytes(&huge_boxes).unwrap() > MAX_XFDF_IMPORT_BYTES);
+    }
+
+    #[test]
+    fn form_data_imports_are_kept_in_the_journal_and_checked_when_read() {
+        let folder = Folder::new();
+        let widget = |field: u32| FieldWidget {
+            page: 0,
+            field: FieldId(field),
+        };
+        let fields = vec![
+            PreparedFieldValue {
+                value: "陳小華\nsecond line".to_owned(),
+                widgets: vec![widget(5), widget(6)],
+            },
+            PreparedFieldValue {
+                value: String::new(),
+                widgets: vec![widget(7)],
+            },
+        ];
+        let edit = Edit::ImportFormData {
+            import: FormDataImportId(2),
+        };
+        let write = |fields: &[PreparedFieldValue], number: u32| {
+            let journals = folder.journals();
+            let id = journals.create().unwrap();
+            journals
+                .write(
+                    &id,
+                    &file(),
+                    identity(1_000),
+                    std::slice::from_ref(&edit),
+                    Named {
+                        form_imports: &[(FormDataImportId(number), fields)],
+                        ..Named::default()
+                    },
+                    0,
+                )
+                .unwrap();
+            journals.release(&id);
+            let found = folder.journals().find(&file(), identity(1_000));
+            journals.remove(&id);
+            found
+        };
+
+        let found = write(&fields, 2).unwrap();
+        assert_eq!(found.edits, std::slice::from_ref(&edit));
+        assert_eq!(found.form_imports, [(FormDataImportId(2), fields.clone())]);
+
+        // The edit names none, one without a value, a widget twice, and more than one import may be.
+        assert_eq!(write(&fields, 3), None);
+        assert_eq!(write(&[], 2), None);
+        let twice = [fields[0].clone(), fields[0].clone()];
+        assert_eq!(write(&twice, 2), None);
+        let many: Vec<_> = (0..200)
+            .map(|index| PreparedFieldValue {
+                value: "v".repeat(16 * 1024),
+                widgets: vec![widget(index + 1)],
+            })
+            .collect();
+        assert!(form_import_journal_bytes(&many).unwrap() > MAX_FORM_IMPORT_BYTES);
+        assert_eq!(write(&many, 2), None);
+        assert!(write(&many[..190], 2).is_some());
     }
 }

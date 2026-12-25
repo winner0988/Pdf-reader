@@ -591,7 +591,7 @@ impl FormScriptSession {
     }
 
     /// The user agreed: turns JavaScript on in the copy. MuPDF runs the document's own scripts at
-    /// that moment. Then every calculated field is calculated once (ADR 0044), so that what was
+    /// that moment. Then every calculated field is calculated once (ADR 0045), so that what was
     /// filled in before counts too. The values that come of both are returned like those of an
     /// event.
     pub fn enable(&mut self, live: &PdfDocument) -> Result<FormScriptResult, EngineError> {

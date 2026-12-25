@@ -403,7 +403,14 @@ impl PdfDocument {
             }
         }
         per_page.sort_by_key(|(page_index, _)| *page_index);
+        self.apply_field_edits(per_page)
+    }
 
+    /// Applies checked edits: for each page, what the widgets with these object numbers become.
+    pub(super) fn apply_field_edits(
+        &mut self,
+        per_page: Vec<(u32, HashMap<i32, FieldEditValue>)>,
+    ) -> Result<(), EngineError> {
         for (page_index, mut edits) in per_page {
             let page = self.pdf_page(page_index)?;
             for mut widget in page.widgets() {
@@ -1557,7 +1564,7 @@ fn is_non_empty_pdf_string(obj: &PdfObject) -> Result<bool, EngineError> {
     }
 }
 
-enum FieldEditValue {
+pub(super) enum FieldEditValue {
     Text(String),
     Button(String),
 }
@@ -1565,7 +1572,7 @@ enum FieldEditValue {
 /// Checks that `value` may be written into `listed` (`object` is its widget dictionary) and returns
 /// the exact value to store. Shared by `set_field_value` and `reset_form` so an untrusted `/DV`
 /// from the file faces every check an IPC edit does.
-fn validate_field_edit(
+pub(super) fn validate_field_edit(
     object: &PdfObject,
     listed: &FormField,
     value: &str,
@@ -1680,12 +1687,12 @@ fn object_number(object: &PdfObject) -> Result<i32, EngineError> {
     })
 }
 
-fn no_such_field() -> EngineError {
+pub(super) fn no_such_field() -> EngineError {
     EngineError::InvalidEdit("no such field on the page")
 }
 
 /// `widget` as the page lists it; `None` for what it does not list.
-fn read_field(widget: &PdfWidget) -> Result<Option<FormField>, EngineError> {
+pub(super) fn read_field(widget: &PdfWidget) -> Result<Option<FormField>, EngineError> {
     let annotation = widget.annotation();
     if annotation.flags()?.intersects(
         AnnotationFlags::IS_HIDDEN | AnnotationFlags::NO_VIEW | AnnotationFlags::IS_INVISIBLE,
@@ -1961,7 +1968,7 @@ pub(super) fn set_button_state(widget: &PdfObject, name: &str) -> Result<(), Eng
 /// Constructs the fully qualified PDF field name (ISO 32000-1 §12.7.3.2) by walking `/Parent`
 /// up to `MAX_FIELD_DEPTH` levels (with cycle detection) and joining non-empty cleaned `/T`
 /// segments with `.`. Returns `Ok(None)` if the widget and its ancestors have no usable `/T`.
-fn full_field_name(widget: &PdfObject) -> Result<Option<String>, EngineError> {
+pub(super) fn full_field_name(widget: &PdfObject) -> Result<Option<String>, EngineError> {
     let mut parts: Vec<String> = Vec::new();
     let mut visited: HashSet<i32> = HashSet::new();
     let mut node = widget.try_clone()?;

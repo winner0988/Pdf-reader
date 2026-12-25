@@ -1,0 +1,68 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<<  /Length 1946 >>
+stream
+BT /F2 18 Tf 156 740 Td (Two-Column Layout Evaluation Report) Tj ET
+BT /F3 11 Tf 72 712 Td (Abstract: This synthetic article places a full-width header above two independent text columns.) Tj ET
+0.5 w 0.4 0.4 0.4 RG 72 698 m 540 698 l S 0 0 0 RG
+BT /F2 13 Tf 72 672 Td (1. Left Column Introduction) Tj ET
+BT /F1 10.5 Tf 72 650 Td (PDF files store glyphs at explicit page) Tj ET
+BT /F1 10.5 Tf 72 636 Td (coordinates without semantic columns.) Tj ET
+BT /F1 10.5 Tf 72 622 Td (When exported linearly, left and right) Tj ET
+BT /F1 10.5 Tf 72 608 Td (columns often interleave line by line) Tj ET
+BT /F1 10.5 Tf 72 594 Td (unless horizontal gaps are segmented.) Tj ET
+BT /F2 11 Tf 72 560 Td (1.1 Reading Order) Tj ET
+BT /F1 10.5 Tf 72 540 Td (Each paragraph inside the left column) Tj ET
+BT /F1 10.5 Tf 72 526 Td (must finish completely before the first) Tj ET
+BT /F1 10.5 Tf 72 512 Td (line of the right column starts in Word.) Tj ET
+BT /F1 10.5 Tf 72 498 Td (Continuous section breaks keep edit flow.) Tj ET
+BT /F2 13 Tf 324 672 Td (2. Right Column Analysis) Tj ET
+BT /F1 10.5 Tf 324 650 Td (Word represents multi-column layouts via) Tj ET
+BT /F1 10.5 Tf 324 636 Td (sectPr cols elements so editors can type) Tj ET
+BT /F1 10.5 Tf 324 622 Td (naturally and reflow across the gutter.) Tj ET
+BT /F1 10.5 Tf 324 608 Td (Gutter spacing should mirror the PDF) Tj ET
+BT /F1 10.5 Tf 324 594 Td (column separation of thirty-six points.) Tj ET
+BT /F2 11 Tf 324 560 Td (2.1 Mixed Width Sections) Tj ET
+BT /F1 10.5 Tf 324 540 Td (A concluding full-width paragraph below) Tj ET
+BT /F1 10.5 Tf 324 526 Td (both columns verifies whether mixed) Tj ET
+BT /F1 10.5 Tf 324 512 Td (one-column and two-column bands can) Tj ET
+BT /F1 10.5 Tf 324 498 Td (coexist cleanly on a single page.) Tj ET
+0.5 w 0.4 0.4 0.4 RG 72 468 m 540 468 l S 0 0 0 RG
+BT /F1 10.5 Tf 72 446 Td (Conclusion: This closing paragraph spans the full page width beneath the two-column region.) Tj ET
+
+endstream
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000218 00000 n 
+0000000320 00000 n 
+0000000425 00000 n 
+0000000571 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R /ID [<327D908E487BD178417786E3F12385BD> <327D908E487BD178417786E3F12385BD>] >>
+startxref
+2570
+%%EOF
