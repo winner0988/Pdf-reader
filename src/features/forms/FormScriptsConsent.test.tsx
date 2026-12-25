@@ -215,7 +215,10 @@ async function setup(found: Partial<FormScripts> = {}) {
 }
 
 /** Long enough for the bar to appear, had it been going to. */
-const pause = (ms = 100) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+const pause = (ms = 100) => {
+  const end = Date.now() + ms;
+  return waitFor(() => expect(Date.now()).toBeGreaterThanOrEqual(end), { timeout: ms + 1000 });
+};
 const press = (user: ReturnType<typeof userEvent.setup>, name: string) =>
   user.click(screen.getByRole("button", { name }));
 
@@ -311,21 +314,21 @@ describe("offering to turn a form's scripts on (#908, ADR 0045)", () => {
     await waitFor(() => expect(box("Total")).toHaveValue("40"));
     expect(ran()).toEqual([]);
     expect(screen.getByText(/除了你啟用、在沙盒中執行的表單腳本/)).toBeInTheDocument();
+  });
 
+  it("can be turned off again: what was calculated stays, and later values are only filled in", async () => {
+    const { box, bar, user, sent, ran, turnOn } = await setup();
+    await turnOn();
     // On: values go to the scripts, and never to the document as well.
-    await user.clear(box("B"));
     await user.type(box("B"), "5{Tab}");
-    await waitFor(() => expect(box("Total")).toHaveValue("20.00"));
+    await waitFor(() => expect(box("Total")).toHaveValue("5.00"));
     expect(ran()).toEqual([[B, "5"]]);
-    expect(sent()).toHaveLength(3);
-
-    // Off again: what was calculated stays, and later values are only filled in.
+    expect(sent()).toEqual([]);
     await press(user, "停用表單腳本");
-    await user.clear(box("B"));
-    await user.type(box("B"), "1{Tab}");
-    await waitFor(() => expect(sent()).toHaveLength(4));
+    await user.type(box("A"), "1{Tab}");
+    await waitFor(() => expect(sent()).toEqual([[A, "1"]]));
     expect(ran()).toHaveLength(1);
-    expect(box("Total")).toHaveValue("20.00");
+    expect(box("Total")).toHaveValue("5.00");
     expect(bar()).not.toBeInTheDocument();
   });
 
