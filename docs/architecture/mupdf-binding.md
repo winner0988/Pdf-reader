@@ -6,7 +6,7 @@
 
 | 選項 | 優點 | 缺點 | 結論 |
 |---|---|---|---|
-| **`mupdf` crate（messense/mupdf-rs）** | 安全的 Rust API；以 Cargo feature 在編譯期關閉 JavaScript 等功能；維護中（2026-06 發布 0.8.0，約 170 萬次下載） | 版本跟隨 crate 發布；Windows 建置需要 LLVM | ✅ 採用 |
+| **`mupdf` crate（messense/mupdf-rs）** | 安全的 Rust API；以 Cargo feature 在編譯期選擇要不要 JavaScript 等功能；維護中（2026-06 發布 0.8.0，約 170 萬次下載） | 版本跟隨 crate 發布；Windows 建置需要 LLVM | ✅ 採用 |
 | 自行以 bindgen 包裝 MuPDF C API | 完全掌控 | 要自己維護 unsafe FFI 與建置腳本，工具鏈需求相同 | ✗ |
 | 使用預先編譯的 MuPDF DLL | 建置快 | 來源無法驗證的二進位檔（AGENTS.md 禁止） | ✗ |
 
@@ -74,7 +74,7 @@
   - 表單腳本的安全包裝（#907，#238 的第一步，ADR 0021），沒有改 MuPDF 的原始碼：
     - `PdfDocument::field_event_keystroke`、`field_event_format`、`field_event_validate`、`field_event_calculate`（`src/pdf/form_scripts.rs`）包裝 `pdf_field_event_keystroke`、`pdf_field_event_format`、`pdf_field_event_validate`、`pdf_field_event_calculate`：輸入舊值、變動與選取範圍或候選值，回傳自己的 Rust 結構（`KeystrokeEventResult`、`ValidateEventResult`、`Option<String>`）；所有字串在 C 端以 `malloc` 複製出來並由 Rust RAII 釋放，不留指向 MuPDF 記憶體的指標。每個呼叫在 C 端先驗證欄位物件屬於同一份文件、尚未刪除、為字典且 `/FT`（含繼承）為有效欄位種類，不符合則以 `FZ_ERROR_ARGUMENT` 回傳 `Error::MuPdf`；
     - `PdfDocument::set_doc_event_handler`、`clear_doc_event_handler` 包裝 `pdf_set_doc_event_callback`，把 `PDF_DOCUMENT_EVENT_ALERT`、`PRINT`、`LAUNCH_URL`、`MAIL_DOC`、`SUBMIT`、`EXEC_MENU_ITEM` 轉成固定的 Rust 列舉 `PdfDocEvent`（不傳原始訊息、URL 或選單字串，不對外執行任何動作）。Rust 回呼與解構函式的 panic 由 `catch_unwind` 接住，轉回 C 端記錄旗標並拋出 `FZ_ERROR_ABORT`，`longjmp` 不穿過 Rust 的呼叫框架；`enable_js`、`calculate_form` 與四個欄位事件結束後皆檢查旗標，避免 JS 的 `try/catch` 吃掉 panic；
-    - C 的膠水在 `mupdf-sys/wrapper/pdf_form_scripts.c`（以及 `internal.h`、`pdf_document.c` 的 panic 檢查），每個呼叫都在 `fz_try` 裡，例外照 `ffi_try!` 變成 `Error::MuPdf`。沒有編入 `js` 功能時照樣編譯，驗證欄位後回傳無動作／空結果（worker 的 `js` 功能在 #907 尚未打開，仍由 `javascript_is_compiled_out` 守住）；
+    - C 的膠水在 `mupdf-sys/wrapper/pdf_form_scripts.c`（以及 `internal.h`、`pdf_document.c` 的 panic 檢查），每個呼叫都在 `fz_try` 裡，例外照 `ffi_try!` 變成 `Error::MuPdf`。沒有編入 `js` 功能時照樣編譯，驗證欄位後回傳無動作／空結果（worker 的 `js` 功能由 #238 打開）；
     - 測試在 fork 的 `tests/test_form_scripts.rs`（開 `js`：計算 `15 + 25 = 40` 與格式化 `40.00`、按鍵與驗證拒絕／改寫、文件事件轉固定列舉、回呼 panic 轉 `Error::MuPdf`、腳本例外／語法錯誤／無窮迴圈安全終止、非欄位與已刪除／跨文件物件回傳錯誤；不開 `js`：全部 API 編譯通過且回傳無動作結果）與 `src/pdf/form_scripts.rs` 單元測試（6 種文件事件含 `Submit` 與未知事件、空指標拒絕、Drop panic 攔截）。
 - **已移除的建置期修補**：OpenJPEG（#539）與 lcms2（#562）的修正已經在 1.28.6 內附的版本裡，建置期修補已經拿掉。
 - **舊分支保留**：`v0.8.0-bundled-fixes`（`1989036c0019c1b7f23ccf075024e3997a66c1bc`）保留不動。
@@ -95,7 +95,7 @@
 
 | 功能 | 狀態 | 說明 |
 |---|---|---|
-| JavaScript（`js`） | **關閉** | 以 `FZ_ENABLE_JS=0` 編譯，MuPDF 的腳本支援只剩空殼。測試 `javascript_is_compiled_out` 在測試碼中刻意呼叫 `enable_js()`，確認 `is_js_supported()` 仍為 false。正式程式碼不得呼叫 `enable_js`（ADR 0001 的表單腳本沙盒日後另行評估） |
+| JavaScript（`js`） | **編入，預設不啟用** | 表單腳本用（#238，ADR 0021）。編入之後，文件的 JavaScript 仍要呼叫 `enable_js()` 才有；正式程式碼只有 `engine/form_scripts.rs` 一處呼叫，對象是使用者同意後做的副本，不是開啟的文件。只用 fork 的安全 API（`field_event_keystroke`、`field_event_format`、`field_event_validate`、`field_event_calculate`、`set_doc_event_handler`），不用 `calculate_form`：計算由 worker 依 `/CO` 一個一個做。測試取代原本的 `javascript_is_compiled_out`：`opening_reading_and_saving_never_enable_javascript`、`only_the_script_session_enables_javascript`、`only_the_four_events_of_fields_run` |
 | Markdown（`FZ_ENABLE_MD`） | 關閉 | 1.28 新增，會依內容猜格式；worker 不需要；由 `markdown_reader_is_compiled_out` 確認 |
 | 標準 14 字型（`base14-fonts`） | 開啟 | 沒有它，使用未嵌入標準字型（Helvetica 等）的 PDF 會顯示成空白 |
 | Droid CJK 備援字型（`bundled-fonts-droid`） | 開啟 | 見下方「CJK 字型」 |

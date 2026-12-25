@@ -24,7 +24,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 邊界 | 不可信的一方 | 通道 | 主要的防線 |
 |---|---|---|---|
-| WebView → 主行程 | 前端頁面（假設可能被注入程式碼） | Tauri IPC（`ipc:`、`http://ipc.localhost`） | capability 只開放 app 自己的 133 個命令（§4）；每個命令檢查參數（§1）；前端只拿得到代號，拿不到路徑 |
+| WebView → 主行程 | 前端頁面（假設可能被注入程式碼） | Tauri IPC（`ipc:`、`http://ipc.localhost`） | capability 只開放 app 自己的 136 個命令（§4）；每個命令檢查參數（§1）；前端只拿得到代號，拿不到路徑 |
 | worker → 主行程 | `pdf_worker`（假設已被惡意檔案控制） | worker 標準輸入、輸出上的 postcard frame，每個 ≤ `MAX_FRAME_BYTES`（80 MiB） | 沙盒（§2.1）；每個回應都先驗證（§2.2）；逾時 |
 | 掃描器 → 主行程 → 專用 worker | WIA 2.0 驅動程式送來的影像位元組（含 Windows `stisvc` 轉接的 WSD／eSCL 區域網路掃描器） | 專用 MTA 執行緒上的記憶體 `IStream`（不寫暫存檔）→ 專用沙盒 worker | `IStream::Write` 實收位元組上限 64 MiB／合計 256 MiB／200 頁／單頁逾時 300 秒；影像只在沙盒 worker 解碼並去中繼資料；主行程與 worker 不連網 |
 | 檔案 → worker | PDF 與其他要讀的檔案 | 主行程開好的唯讀檔案代號，或主行程讀好的位元組 | 沙盒；程式庫見 §2.3 |
@@ -39,9 +39,9 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 3. 寫到使用者的檔案時，先寫同一個資料夾裡新建的暫存檔，寫完（存檔還要再檢查）才改名取代。批次只寫新的檔名，不取代任何檔案（§6）。
 4. 只有 `src-tauri/src/update_check.rs` 會連網，而且只在使用者按「檢查更新」時（ADR 0009，§5）。
 
-## 1. 前端能呼叫的命令（133 個）
+## 1. 前端能呼叫的命令（136 個）
 
-- **數目一致**：`generate_handler!`、`src-tauri/build.rs` 的 `AppManifest::commands`、`src-tauri/capabilities/main.json` 的 `allow-*` 都是同樣的 133 個（整理時以 diff 確認）。CI 的 `scripts/ci/check-security-config.mjs` 檢查前兩者一致，也檢查 capability 只用它允許清單裡的權限。每個權限的用途寫在那份允許清單裡，下表不再重複。
+- **數目一致**：`generate_handler!`、`src-tauri/build.rs` 的 `AppManifest::commands`、`src-tauri/capabilities/main.json` 的 `allow-*` 都是同樣的 136 個（整理時以 diff 確認）。CI 的 `scripts/ci/check-security-config.mjs` 檢查前兩者一致，也檢查 capability 只用它允許清單裡的權限。每個權限的用途寫在那份允許清單裡，下表不再重複。
 - **自由文字**：沒有命令接受路徑或 URI。會帶自由文字的只有這些參數：密碼、剪貼簿的文字、搜尋字串、個資的關鍵字、註解與文字方塊的文字、表單欄位的值、書籤標題、浮水印與頁面標記的文字、簽章的理由、朗讀的純文字與語音代號、設定、OCR 語言代碼。
 - **參數檢查**：參數先由 serde 解碼成固定的型別，型別不對就拒絕；再由 `crates/ipc_contract/src/validate.rs` 檢查（表中寫成 `XxxArgs`）。上限都在 `crates/ipc_contract/src/limits.rs`。主行程沒有另外限制一個 IPC 訊息的大小，參數整個解碼後才檢查（§9）。
 - **對話框**：都是 Windows 的 `IFileDialog`（`src-tauri/src/file_dialog.rs`），一律加 `FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT`，只能選真的檔案，也不記入 Windows 的最近使用。另存的對話框再加 `FOS_OVERWRITEPROMPT`。
@@ -77,7 +77,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `get_page_links` | 一頁的連結在哪裡、是哪一種 | `check_page_index` | `GetPageLinks` | worker `links.rs`；`links.rs` |
 | `get_page_annotations` | 一頁的註解（不含連結、表單欄位與彈出視窗） | `check_page_index` | `GetPageAnnotations` | `annotations.spec.ts`、`ink-stamps.spec.ts` |
 | `get_annotation_summary` | 整份文件的註解摘要（依閱讀順序） | 文件代號 | `AnnotationSummary` | `annotations.spec.ts`；`documents.rs` |
-| `get_page_fields` | 一頁的表單欄位（值、選項、有沒有腳本；腳本一律不執行） | `check_page_index` | `GetPageFields` | `forms.spec.ts` |
+| `get_page_fields` | 一頁的表單欄位（值、腳本格式化後顯示的文字、選項、有沒有腳本；列出時不執行腳本） | `check_page_index` | `GetPageFields` | `forms.spec.ts` |
 | `get_page_field_properties` | 一頁可編輯的表單欄位與目前屬性（含隱藏欄位與未簽名簽名欄），或說明無法編輯的原因（唯讀，B7-05、#687） | `check_page_index`；作者須同時允許 `modify` 與 `annotate`；回應過 `PageFieldProperties::validate`（≤ `MAX_FIELDS_PER_PAGE` 5000、不重複 ID、欄位文字清理與上限） | `GetPageFieldProperties` | `forms.spec.ts`；`documents.rs`；worker `form_field_edits.rs` |
 | `get_signatures` | 離線驗證文件的簽章 | 文件代號 | `VerifySignatures` | `signatures.spec.ts`；worker `signatures.rs` |
 | `get_redaction_summary` | 套用遮蔽會動到多少東西（只有數量） | 文件代號 | `SummariseRedactions` | `redaction.spec.ts` |
@@ -135,11 +135,14 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `remove_sensitive_file` | 從清單拿掉一筆（檔案本身不變） | 代號 | 寫 `sensitive.json` | `sensitive.spec.ts` |
 | `copy_protected_text` | 把機敏文件的文字放到剪貼簿，不進剪貼簿歷程（ADR 0004） | `check_clipboard_text`：不得為空、≤ 16 MiB、不含 NUL | 寫剪貼簿，加上不進歷程的格式；從不讀剪貼簿 | `sensitive.spec.ts`、`clipboard.spec.ts`；`clipboard.rs` |
 
-### 1.7 編輯與存檔（10 個）
+### 1.7 編輯與存檔（13 個）
 
 | 命令 | 做什麼 | 主行程的檢查與上限 | 對話框、寫入、行程 | 測試 |
 |---|---|---|---|---|
-| `apply_edit` | 一個有型別的編輯，在文件的 worker 套用（ADR 0013） | `EditArgs`：每種編輯各自的檢查（`Edit::validate`，§2.4）；作者禁止註解或修改時拒絕；undo ≤ `MAX_UNDO_EDITS`（1000）；拒絕前端帶入 `EditTextLine.ocrLines` 與任何註解編輯的 `author`（`author` 僅由主行程從 `Settings.authorName` 填入並記入復原日誌，`SetNoteText` 修改回覆時檢查無作者或符合目前顯示名稱，ADR 0035）；對僅有記憶體 OCR 的掃描頁套用 `EditTextLine` 時，主行程先送 `GetOcrPageText` 驗證並填入 `ocr_lines`（ADR 0037），若復原日誌超過 4 MiB 先以 `LimitExceeded` 拒絕且不動文件 | `Edit`、`GetOcrPageText`；寫復原日誌（§6） | `annotations.spec.ts`、`pages.spec.ts`、`forms.spec.ts`、`redaction.spec.ts`、`outline-edit.spec.ts`、`edit-page-text.spec.ts` 等；`documents.rs`（`an_author_who_forbids_annotations_is_obeyed`、`frontend_supplied_ocr_lines_is_refused_by_apply_edit`、`annotation_replies_author_permissions_edit_restriction_journal_and_hidden_render` 等） |
+| `apply_edit` | 一個有型別的編輯，在文件的 worker 套用（ADR 0013） | `EditArgs`：每種編輯各自的檢查（`Edit::validate`，§2.4）；作者禁止註解或修改時拒絕；undo ≤ `MAX_UNDO_EDITS`（1000）；拒絕前端送來的 `SetFieldValues`（只有主行程能記錄腳本的結果，#238）；拒絕前端帶入 `EditTextLine.ocrLines` 與任何註解編輯的 `author`（`author` 僅由主行程從 `Settings.authorName` 填入並記入復原日誌，`SetNoteText` 修改回覆時檢查無作者或符合目前顯示名稱，ADR 0035）；對僅有記憶體 OCR 的掃描頁套用 `EditTextLine` 時，主行程先送 `GetOcrPageText` 驗證並填入 `ocr_lines`（ADR 0037），若復原日誌超過 4 MiB 先以 `LimitExceeded` 拒絕且不動文件 | `Edit`、`GetOcrPageText`；寫復原日誌（§6） | `annotations.spec.ts`、`pages.spec.ts`、`forms.spec.ts`、`redaction.spec.ts`、`outline-edit.spec.ts`、`edit-page-text.spec.ts` 等；`documents.rs`（`an_author_who_forbids_annotations_is_obeyed`、`frontend_supplied_ocr_lines_is_refused_by_apply_edit`、`annotation_replies_author_permissions_edit_restriction_journal_and_hidden_render` 等） |
+| `get_form_scripts` | 文件有哪些欄位有可以執行的腳本、是否啟用（#238、ADR 0021）；不執行任何東西 | 文件代號；worker 的回答過 `FoundFormScripts::validate`（≤ `MAX_SCRIPT_FIELDS`） | `GetFormScripts` | `documents.rs`；worker `form_scripts.rs` |
+| `enable_form_scripts` | 使用者同意後，為這一份文件啟用表單腳本：worker 做一份副本，在副本裡打開 JavaScript | 文件代號；作者禁止填寫表單時拒絕；腳本超過 1 MB 或文件太大時拒絕；每個請求 ≤ 2 秒（`FORM_SCRIPT_TIMEOUT_MILLIS`），逾時就結束 worker | `PrepareFormScripts`、`EnableFormScripts`；有欄位因此改變時是一個 `SetFieldValues` 編輯。**同意的畫面在前端**（#908），見 §9 | 同上 |
+| `run_field_event` | 一個欄位的按鍵或送出：在副本裡執行 `K`、`V`、`C`、`F` 腳本 | `FieldEventArgs::validate`（頁碼、欄位編號、值與選取範圍）；沒有啟用時回答 `notEnabled`，什麼都不執行；同樣 ≤ 2 秒 | `RunFieldEvent`；結果是一個 `SetFieldValues` 編輯 | 同上 |
 | `undo_edit` | 復原上一個編輯：worker 從保留的位元組重新開啟，再做一次其餘的編輯 | `UndoArgs`：以密碼開啟的文件要再給密碼，過 `check_password` | `Revert` | `saving.spec.ts` 等；worker `saving.rs` |
 | `redo_edit` | 重做上一個復原的編輯 | 文件代號 | `Edit` | 同上 |
 | `get_editable_lines` | 「編輯文字」列出一頁的行（字、位置、字級、顏色、字型特徵、右邊的空間、是否為掃描行，以及是否為僅記憶體 OCR 頁）與不能改的原因（B7-13 #750、B7-14 #751、ADR 0037） | `check_page_index`；作者禁止修改、文件已簽章，或掃描頁等待 OCR／辨識失敗／辨識逾時時整頁回答不能改；worker 的回答過 `EditableLinesPage::validate`（≤ `MAX_EDITABLE_LINES_PER_PAGE` 行、每行 ≤ `MAX_EDITABLE_LINE_BYTES`、座標在 `MAX_PAGE_SIDE_PT` 內） | `GetEditableLines` | `EditText.test.tsx`、`edit-page-text.spec.ts`；`documents.rs`；worker `edit_text_line.rs`、`edit_scanned_text.rs` |
@@ -287,14 +290,14 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 程式庫 | 解析什麼 | `unsafe` | fuzz |
 |---|---|---|---|
-| MuPDF 1.28.7（`mupdf` =0.8.0、`mupdf-sys` =0.8.0，兩者皆來自 fork git，關閉 Markdown 讀取器並保留 Tesseract 修正，見 [mupdf-binding.md](../architecture/mupdf-binding.md)） | PDF（含內嵌的字型與圖片）、PNG、JPEG、EPUB、HTML、SVG、XPS、docx、xlsx、pptx、純文字 | C 程式庫；`owner_password.rs` 直接呼叫 C 函式 | `open_document`、`create_pdf`、`compress_images`、`exif_clean`、`stamp_image`；缺的見 #426、#427 |
+| MuPDF 1.28.7（`mupdf` =0.8.0、`mupdf-sys` =0.8.0，兩者皆來自 fork git，關閉 Markdown 讀取器並保留 Tesseract 修正，見 [mupdf-binding.md](../architecture/mupdf-binding.md)） | PDF（含內嵌的字型與圖片；使用者同意後，表單欄位的 JavaScript 由內附的 MuJS 執行，#238）、PNG、JPEG、EPUB、HTML、SVG、XPS、docx、xlsx、pptx、純文字 | C 程式庫；`owner_password.rs` 直接呼叫 C 函式 | `open_document`、`create_pdf`、`compress_images`、`exif_clean`、`stamp_image`、`field_events`；缺的見 #426、#427 |
 | Tesseract、Leptonica（MuPDF 內建的 Artifex 版本） | `.traineddata`、掃描頁的像素 | C++、C；呼叫集中在 `ocr.rs` | `ocr`（#431） |
 | skrifa 0.49、subsetter 0.2.6 | 文字方塊與匯入用的字型 | 純 Rust，沒有 `unsafe` | `text_box_font`（含 `InspectFont`，#428） |
 | quick-xml =0.42.0（`default-features = false`） | 匯入註解的 XFDF XML 檔（B5-10、#447、ADR 0033） | 純 Rust，解析模組 `#![forbid(unsafe_code)]`，不遞迴，拒絕 DOCTYPE 與自訂實體 | `xfdf_import` |
 | Windows CryptoAPI（`crypt.rs`） | 簽章的 CMS 與憑證；憑證鏈只用本機的快取 | Windows | 沒有：Linux 的 fuzz 跑不到（#426 只 fuzz 讀簽章欄位） |
 | jpeg-encoder 0.7.1 | 只編碼 worker 自己渲染的像素，不解析輸入 | 純 Rust（不開 `simd`） | 不需要 |
 
-### 2.4 worker 的請求（70 個）
+### 2.4 worker 的請求（74 個）
 
 除了另外註明的，請求都送到那個分頁自己的 worker（ADR 0012）。用新的 worker 的有：驗證剛簽好的副本、批次的每個檔案、`CreatePdf`、`InspectFont`、批次的浮水印圖片、多份合併專用 worker（`MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite`），以及掃描專用 worker（`ScanAddPage`、`ScanAppendPage`、`ScanWritePdf`、`ScanBuildSource`）。
 
@@ -308,6 +311,10 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `GetPageLinks` | 連結與它們的 URI | `engine.rs` | worker `links.rs` | `open_document` |
 | `GetPageAnnotations` | 註解 | `engine/annotations.rs` | worker `merge.rs`、`stamp_image.rs`、`text_box_worker.rs`；`annotations.spec.ts` | `read_document`（前兩頁，#426） |
 | `GetPageFields` | 表單欄位 | `engine/forms.rs`（沒有單元測試） | `forms.spec.ts` | `read_document`（前兩頁，#426） |
+| `GetFormScripts` | 從 `/AcroForm /Fields` 走訪欄位的 `K`、`F`、`V`、`C` 腳本與 `/CO`，只量長度、不執行（#238、ADR 0021） | `engine/form_scripts.rs` | worker `form_scripts.rs` | `field_events`、`worker_messages` |
+| `PrepareFormScripts` | 把文件寫成記憶體裡的副本（≤ 128 MiB）再開啟；JavaScript 還是關的 | `engine/form_scripts.rs` | 同上 | 同上 |
+| `EnableFormScripts` | 在副本裡打開 JavaScript，MuPDF 這時執行文件層級的腳本；接著照 `/CO` 計算一次 | `engine/form_scripts.rs` | 同上 | 同上 |
+| `RunFieldEvent` | 在副本裡執行一個欄位事件的腳本，回傳改變的欄位值與被擋下的動作 | `engine/form_scripts.rs` | 同上 | 同上 |
 | `GetPageFieldProperties` | 一頁可編輯表單欄位的目前屬性（含隱藏欄位與未簽名簽名欄；唯讀不改文件，B7-05、#687） | `engine/form_edits.rs` | worker `form_field_edits.rs`；`documents.rs`；`forms.spec.ts` | `read_document`（前兩頁，斷言通過驗證）、`worker_messages` |
 | `VerifySignatures` | 簽章欄位、簽章字典、CMS | `engine/signatures.rs`、`signatures.rs`、`crypt.rs` | worker `signatures.rs`、`signature_poc.rs`；`signatures.spec.ts` | `read_document`（簽章欄位部分，#426） |
 | `SummariseRedactions` | 遮蔽標記會蓋到的東西 | `engine/redaction.rs` | `redaction.rs` 的單元測試；`redaction.spec.ts` | `read_document`（#426） |
@@ -329,7 +336,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `CheckEditableLine` | 再列一次、比對原文字，判斷原字型能否寫新字（讀 `ToUnicode` ≤ 1 MiB、`CIDToGIDMap`）；掃描行（含僅記憶體 OCR 頁）一律回報不用原字型 | `engine/edit_text.rs` | worker `edit_text_line.rs`、`edit_scanned_text.rs` | `worker_messages` |
 | `GetOcrPageText` | 僅由主行程在套用 `EditTextLine` 前查詢該頁是否為「無自有文字且有記憶體 OCR」並取回辨識文字（`recognised: true`、≤ `MAX_OCR_EDIT_LINES` 行、≤ `MAX_PAGE_TEXT_CHARS` 字元），只讀不改（ADR 0037） | `engine/edit_text.rs` | worker `edit_scanned_text.rs`；`documents.rs` | `worker_messages` |
 | `GetTextBox` | 文字方塊註解 | `engine/text_box.rs` | worker `text_box_worker.rs` | `read_document`（前兩頁，#426） |
-| `Edit` | 49 種編輯（§2.5） | `engine.rs`、`engine/form_edits.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs`、`replies.rs`、`xfdf_import.rs`、`form_field_edits.rs` | `edit_document`（49 種） |
+| `Edit` | 50 種編輯（§2.5） | `engine.rs`、`engine/form_edits.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs`、`replies.rs`、`xfdf_import.rs`、`form_field_edits.rs` | `edit_document`（49 種）；`field_events`（`SetFieldValues`） |
 | `ExportDocx` | 頁面的文字、圖片與（`keep_layout = true` 時）段落／表格版面，寫成 .docx（#877） | `engine/docx.rs`、`engine/docx/layout.rs` | worker `docx.rs` | `open_document`（兩種 `keep_layout` 值） |
 | `Revert` | 從保留的位元組重新開啟，再做一次編輯 | `engine.rs` | worker `saving.rs`、`merge.rs` | `edit_document` |
 | `Rebase` | 把剛存的檔案當成 undo 的起點；只保留位元組，不解析 | `serve.rs` | worker `saving.rs` | 不需要 |
@@ -359,7 +366,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `Cancel` | 主行程目前不送；worker 收到也不處理 | `serve.rs` | — | `worker_messages` |
 | `Shutdown` | 主行程目前不送（直接結束 worker）；worker 收到就結束 | `serve.rs` | `crates/ipc_contract/src/frame.rs` | `worker_messages` |
 
-### 2.5 編輯（`WorkerEdit`，49 種）
+### 2.5 編輯（`WorkerEdit`，50 種）
 
 前端送的是 `Edit`，主行程檢查後轉成 `WorkerEdit`。插入的頁面來源與文字方塊的字型子集是主行程留著的，前端不能直接給位元組；註解作者（`author`）僅由主行程依設定填入，前端不得提供。結構不正確的頁碼標籤樹在改動頁面之前由 worker 拒絕（有上限）。
 
@@ -373,6 +380,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `AddNote`、`AddReply`、`SetNoteText` | 頁碼；位置或目標編號（`in_reply_to != 0`，worker 檢查目標存在且非遮蔽／審閱狀態、深度 < `MAX_REPLY_DEPTH` 64）；文字過 `check_note_text`；`SetNoteText` 修改回覆限無作者或符合目前顯示名稱（ADR 0035） |
 | `DeleteAnnotation`、`SetAnnotationRect`、`SetPictureAngle` | 頁碼；矩形（`check_annotation_rect`）；角度（`check_angle`） |
 | `SetFieldValue`、`ResetForm`、`FlattenForm` | 頁碼；值過 `check_field_value`；`ResetForm` 讀取的 `/DV` 同樣先經共同檢查 |
+| `SetFieldValues` | 表單腳本的結果（#238）：只由主行程從 `RunFieldEvent`／`EnableFormScripts` 的回答或復原日誌產生，前端送來就拒絕；1～`MAX_CHANGED_FIELDS`（1,000）個欄位、不重複、文字合計 ≤ `MAX_CHANGED_FIELDS_BYTES`（1 MiB）；每個值與顯示文字過 `check_field_value`；worker 先檢查全部再寫入，有一個不合就都不寫 |
 | `AddRedaction`、`AddRedactionGroup`、`ApplyRedactions` | 頁碼；矩形；一組 ≤ `MAX_REDACTION_GROUP_RECTS` |
 | `AddInk` | 頁碼；筆畫不得為空，≤ `MAX_INK_STROKES`；點數 ≤ `MAX_INK_POINTS`；顏色與筆寬是固定的選項 |
 | `AddShape`、`SetLineEnds`、`SetShapeStyle`、`SetShapeVertices`、`SetShapeCloudy` | 頁碼；矩形、線段端點或多邊形／折線頂點座標（頂點數 3–`MAX_SHAPE_VERTICES` 或 2–`MAX_SHAPE_VERTICES`，不得相鄰重複）；形狀、箭頭、雲形邊框（僅矩形與多邊形）、顏色與線寬是固定的選項 |
@@ -408,7 +416,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 項目 | 設定 | 檢查 |
 |---|---|---|
-| capability | `src-tauri/capabilities/main.json`：只給 `main` 視窗；133 個 `allow-*`；沒有 `core:*`、`dialog`、`fs`；沒有 `remote`，外部網頁拿不到 IPC | `check-security-config.mjs`（靜態）；`refused-commands.spec.ts`（#425） |
+| capability | `src-tauri/capabilities/main.json`：只給 `main` 視窗；136 個 `allow-*`；沒有 `core:*`、`dialog`、`fs`；沒有 `remote`，外部網頁拿不到 IPC | `check-security-config.mjs`（靜態）；`refused-commands.spec.ts`（#425） |
 | CSP | `default-src 'self'`、`script-src 'self'`、`style-src 'self'`、`img-src 'self' data: blob:`、`font-src 'self'`、`connect-src ipc: http://ipc.localhost`、`object-src`／`base-uri`／`form-action`／`frame-src` 都是 `'none'` | `check-security-config.mjs`（正式版與 `vite.config.ts` 的開發用 CSP）；`check-dist.mjs`（建置產物不引用外部資源）；`csp.spec.ts`（#613） |
 | 全域 API | `withGlobalTauri: false` | — |
 | 開發人員工具 | `tauri` 沒有開 `devtools` 功能，正式版沒有開發人員工具 | 人工檢查（manual-checks §3） |
@@ -485,6 +493,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 這些不開 Issue：有的是 ADR 已接受的設計，有的是只能記錄、由人工檢查確認的風險。
 
 - **只在 WebView 裡做的確認**：開啟連結前的確認、危險附件的警告、套用遮蔽前的摘要、未存的變更。頁面被注入程式碼時可以略過這些確認，但主行程仍然限制結果：只開 `http`、`https`、`mailto` 的連結，附件只存不開，遮蔽與存檔仍然由使用者的檔案選擇決定。
+- **表單腳本的同意**（#238、#908、ADR 0021）：主行程不知道使用者有沒有看過同意的畫面。頁面被注入程式碼時可以自己呼叫 `enable_form_scripts`，但腳本仍然只在沙盒 worker 的副本裡執行，只能改表單欄位的值，沒有網路、檔案或其他動作可用，每次最多 2 秒。
 - **IPC 的大小**：主行程不限制一個 IPC 訊息的大小，參數整個解碼後才檢查。被注入的頁面可以送很大的參數讓主行程用掉記憶體；這和它本來就能做的事（例如一直呼叫命令）相比，不會多拿到什麼。
 - **沒有用 Tauri 的 Isolation pattern**：靠 CSP、capability 與「前端不碰路徑」。
 - **同一個使用者的其他程式**：能用 `WM_COPYDATA`、命令列、`recent.json` 讓 app 開某個檔案，能設環境變數（`PDF_READER_DATA_DIR`、WebView2 的變數，例如打開除錯埠）。這些程式本來就能以同樣的權限做任何事，所以不當成邊界；但 1.0 前要人工確認正常啟動時沒有除錯埠（manual-checks §3）。

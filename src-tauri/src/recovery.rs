@@ -759,6 +759,39 @@ mod tests {
                 ),
                 "",
             ),
+            // Values of form scripts (#238): none, a field twice, more than one script may give,
+            // text that is not clean, an entry that is not known.
+            journal(r#"[{"kind":"setFieldValues","changes":[]}]"#, ""),
+            journal(
+                &format!(
+                    r#"[{{"kind":"setFieldValues","changes":[{0},{0}]}}]"#,
+                    r#"{"page":0,"field":5,"value":"a","shown":null}"#
+                ),
+                "",
+            ),
+            journal(
+                &format!(
+                    r#"[{{"kind":"setFieldValues","changes":[{}]}}]"#,
+                    (0..=MAX_CHANGED_FIELDS)
+                        .map(|index| format!(
+                            r#"{{"page":0,"field":{},"value":"a","shown":null}}"#,
+                            index + 1
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                "",
+            ),
+            journal(
+                r#"[{"kind":"setFieldValues","changes":[{"page":0,"field":5,"value":"a","shown":"\u202e"}]}]"#,
+                "",
+            ),
+            journal(
+                r#"[{"kind":"setFieldValues","changes":[{"page":0,"field":5,"value":"a","shown":null,"script":"b"}]}]"#,
+                "",
+            ),
+            // An edit of a later version.
+            journal(r#"[{"kind":"notKnownHere"}]"#, ""),
             // A relative path.
             journal(r#"[{"kind":"deletePages","pages":[2]}]"#, "").replace(&path, r#""報告.pdf""#),
         ];

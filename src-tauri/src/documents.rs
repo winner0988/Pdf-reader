@@ -14,7 +14,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 use ipc_contract::attachments::{attachment_extension, clean_attachment_name};
 use ipc_contract::form_scripts::{
-    EnableFormScriptsArgs, FieldEventArgs, FormScriptOutcome, FormScripts,
+    EnableFormScriptsArgs, FieldEvent, FieldEventArgs, FormScriptOutcome, FormScriptResult,
+    FormScripts, FormScriptsState, FormScriptsStop,
 };
 use ipc_contract::limits::{
     MAX_CREATE_SOURCES, MAX_DISPLAY_NAME_BYTES, MAX_PAGE_COUNT, MAX_SCAN_PAGES, MAX_SOURCE_BYTES,
@@ -203,6 +204,37 @@ struct OpenDocument {
     /// The app's document identifier in the file (ADR 0010): the file is marked as sensitive
     /// (B3-05), and `info.sensitive` says so.
     identifier: Option<[u8; 16]>,
+    /// Whether the user had the form's scripts enabled (#238, ADR 0021).
+    scripts: ScriptRun,
+}
+
+/// Whether a document's form scripts run (#238, ADR 0021). Off for every document that opens, and
+/// again whenever its worker is started anew.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ScriptRun {
+    #[default]
+    Off,
+    /// The user agreed. `ready`: the worker's copy they run in still has the document's fields;
+    /// otherwise it is made anew before the next event.
+    On { ready: bool },
+}
+
+impl ScriptRun {
+    /// The document changed in more than the values of its fields.
+    fn stale(&mut self) {
+        if let Self::On { ready } = self {
+            *ready = false;
+        }
+    }
+}
+
+/// Whether `edit` changes nothing but the values of form fields. The worker keeps the copy form
+/// scripts run in for the same edits.
+fn only_field_values(edit: &Edit) -> bool {
+    matches!(
+        edit,
+        Edit::SetFieldValue { .. } | Edit::SetFieldValues { .. } | Edit::ResetForm
+    )
 }
 
 impl Documents {
@@ -451,6 +483,7 @@ impl Documents {
                 password: facts,
                 signed: facts_of_file.signed,
                 identifier: facts_of_file.identifier,
+                scripts: ScriptRun::Off,
             };
             self.recover_on_open(&tab, &mut document);
             Ok(document)
@@ -782,61 +815,75 @@ impl Documents {
                     ));
                 }
             }
-            let edit = worker_edit(
-                &document.sources,
-                &document.pictures,
-                &document.text_boxes,
-                &document.imports,
-                &recorded_edit,
-            )?;
-            if !document.history.has_room() {
-                return Err(IpcError {
-                    code: ErrorCode::LimitExceeded,
-                    message: format!("at most {MAX_UNDO_EDITS} edits between saves"),
-                });
-            }
-            // The crash recovery journal must be able to keep it too (B2-13).
-            let mut edits = document.history.applied().to_vec();
-            edits.push(recorded_edit.clone());
-            let (kept, lost) = journalled(&edits);
-            let pictures = document.pictures.used_by(kept);
-            let text_boxes = document.text_boxes.used_by(kept);
-            let imports = document.imports.used_by(kept);
-            Journals::check(
-                &document.path,
-                document.identity,
-                kept,
-                Named {
-                    pictures: &pictures,
-                    text_boxes: &text_boxes,
-                    imports: &imports,
-                },
-                lost,
-            )
-            .map_err(|TooLarge| IpcError {
-                code: ErrorCode::LimitExceeded,
-                message: "too many unsaved changes to keep safe: save first".to_owned(),
-            })?;
-            let (pages, page_labels) = edit_in_worker(document, &edit).inspect_err(|error| {
-                // The worker failed partway through: its copy may be half edited. Opened again
-                // from the file with the edits made so far, it is as it was.
-                if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
-                    document.lost = true;
-                }
-            })?;
-            if pages.len() != expected_pages as usize {
-                return Err(unexpected_on(document, "Edit"));
-            }
-            document.history.push(recorded_edit);
-            document.edit_count += 1;
-            document.info.pages = pages;
-            document.info.page_labels = page_labels;
-            show_history(document);
-            self.keep_journal(document);
-            document.info.doc = DocumentId(self.next_id());
-            Ok(())
+            self.make_edit(document, recorded_edit, expected_pages)
         })?;
         Ok(event)
+    }
+
+    /// Makes `recorded_edit`, already checked, on `document`: in its worker, in the history and in
+    /// the recovery journal. `expected_pages`: the page count it leaves.
+    fn make_edit(
+        &self,
+        document: &mut OpenDocument,
+        recorded_edit: Edit,
+        expected_pages: u32,
+    ) -> Result<(), IpcError> {
+        let edit = worker_edit(
+            &document.sources,
+            &document.pictures,
+            &document.text_boxes,
+            &document.imports,
+            &recorded_edit,
+        )?;
+        if !document.history.has_room() {
+            return Err(IpcError {
+                code: ErrorCode::LimitExceeded,
+                message: format!("at most {MAX_UNDO_EDITS} edits between saves"),
+            });
+        }
+        // The crash recovery journal must be able to keep it too (B2-13).
+        let mut edits = document.history.applied().to_vec();
+        edits.push(recorded_edit.clone());
+        let (kept, lost) = journalled(&edits);
+        let pictures = document.pictures.used_by(kept);
+        let text_boxes = document.text_boxes.used_by(kept);
+        let imports = document.imports.used_by(kept);
+        Journals::check(
+            &document.path,
+            document.identity,
+            kept,
+            Named {
+                pictures: &pictures,
+                text_boxes: &text_boxes,
+                imports: &imports,
+            },
+            lost,
+        )
+        .map_err(|TooLarge| IpcError {
+            code: ErrorCode::LimitExceeded,
+            message: "too many unsaved changes to keep safe: save first".to_owned(),
+        })?;
+        let (pages, page_labels) = edit_in_worker(document, &edit).inspect_err(|error| {
+            // The worker failed partway through: its copy may be half edited. Opened again
+            // from the file with the edits made so far, it is as it was.
+            if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
+                document.lost = true;
+            }
+        })?;
+        if pages.len() != expected_pages as usize {
+            return Err(unexpected_on(document, "Edit"));
+        }
+        if !only_field_values(&recorded_edit) {
+            document.scripts.stale();
+        }
+        document.history.push(recorded_edit);
+        document.edit_count += 1;
+        document.info.pages = pages;
+        document.info.page_labels = page_labels;
+        show_history(document);
+        self.keep_journal(document);
+        document.info.doc = DocumentId(self.next_id());
+        Ok(())
     }
 
     /// Undoes the last edit of `doc` (B2-05, ADR 0013): its worker opens the document again from
@@ -883,6 +930,7 @@ impl Documents {
                     }
                 })?;
             document.history.undone();
+            document.scripts.stale();
             document.edit_count += 1;
             document.info.pages = pages;
             document.info.page_labels = page_labels;
@@ -917,6 +965,7 @@ impl Documents {
                 }
             })?;
             document.history.redone();
+            document.scripts.stale();
             document.edit_count += 1;
             document.info.pages = pages;
             document.info.page_labels = page_labels;
@@ -972,6 +1021,7 @@ impl Documents {
                 // The journal of the edits is the document's own now.
                 document.journal = Some(found.id);
             }
+            document.scripts.stale();
             document.info.recovery = Recovery::None;
             document.edit_count += 1;
             self.keep_journal(document);
@@ -2385,24 +2435,171 @@ impl Documents {
 
     /// What form scripts `doc` has and whether they are on (#238, ADR 0021). Runs nothing.
     pub fn form_scripts(&self, doc: DocumentId) -> Result<FormScripts, IpcError> {
-        self.with_document(doc, |_| Err(scripts_unsupported()))
+        self.with_document(doc, |document| {
+            let response = request(document, |request, doc| WorkerRequest::GetFormScripts {
+                request,
+                doc,
+            })?;
+            let WorkerResponse::FormScripts { found, .. } = response else {
+                return Err(unexpected_on(document, "GetFormScripts"));
+            };
+            let state = if found.too_large {
+                FormScriptsState::TooLarge
+            } else if found.fields.is_empty() && !found.calculates {
+                FormScriptsState::None
+            } else if !document.info.permissions.fill_forms {
+                FormScriptsState::NotAllowed
+            } else if document.scripts == ScriptRun::Off {
+                FormScriptsState::Off
+            } else {
+                FormScriptsState::On
+            };
+            Ok(FormScripts {
+                state,
+                fields: found.fields,
+                calculates: found.calculates,
+            })
+        })
     }
 
-    /// Enables the form scripts of `doc`, once the user agreed (#238, ADR 0021).
+    /// Enables the form scripts of `doc`, once the user agreed (#238, ADR 0021). The document's
+    /// own scripts run then, and every calculated field is calculated once (ADR 0044); what that
+    /// gives the fields is one edit like that of an event. All of it has the time limit of one
+    /// event. If it cannot be done, scripts stay off. Called again, it does all of it again: the
+    /// page may have gone without scripts for a while.
     pub fn enable_form_scripts(
         &self,
         args: EnableFormScriptsArgs,
     ) -> Result<(FormScriptOutcome, Option<OpenEvent>), IpcError> {
-        self.with_document(args.doc, |_| Err(scripts_unsupported()))
+        self.run_scripts(args.doc, |document| {
+            if !document.info.permissions.fill_forms {
+                return Err(not_allowed());
+            }
+            document.scripts = ScriptRun::Off;
+            start_scripts(document)
+        }, true)
     }
 
-    /// Runs the scripts for something the user did in a form field (#238, ADR 0021).
+    /// Runs the scripts for something the user did in a form field (#238, ADR 0021), and makes
+    /// the values that come of it one edit.
     pub fn run_field_event(
         &self,
         args: FieldEventArgs,
     ) -> Result<(FormScriptOutcome, Option<OpenEvent>), IpcError> {
         args.validate().map_err(invalid_argument)?;
-        self.with_document(args.doc, |_| Err(scripts_unsupported()))
+        let FieldEventArgs {
+            doc,
+            page,
+            field,
+            event,
+        } = args;
+        let typing = matches!(event, FieldEvent::Keystroke { .. });
+        self.run_scripts(doc, |document| {
+            if !document.info.permissions.fill_forms {
+                return Err(not_allowed());
+            }
+            let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+            check_page_index(page, page_count).map_err(invalid_argument)?;
+            let ready = match document.scripts {
+                ScriptRun::On { ready } if !document.lost => ready,
+                _ => return Ok(Err(FormScriptOutcome::NotEnabled)),
+            };
+            if !ready {
+                // The user agreed before the document changed: the scripts go on in a copy of
+                // what it is now. What the document's own scripts write is not taken again.
+                match start_scripts(document) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(outcome)) => return Ok(Err(outcome)),
+                    Err(error) if error.code == ErrorCode::LimitExceeded => {
+                        document.scripts = ScriptRun::Off;
+                        return Ok(Err(FormScriptOutcome::NotEnabled));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            let answer = request_scripts(document, |request, doc| WorkerRequest::RunFieldEvent {
+                request,
+                doc,
+                page,
+                field,
+                event: event.into(),
+            })?;
+            if let Ok(result) = &answer {
+                let fits = if typing {
+                    result.changed_fields.is_empty()
+                } else {
+                    result.keystroke.is_none()
+                };
+                if !fits {
+                    return Err(unexpected_on(document, "RunFieldEvent"));
+                }
+            }
+            Ok(answer)
+        }, false)
+    }
+
+    /// Runs scripts of `doc` with `run`, and puts the field values that come of it into the
+    /// document. The tab's new state is only returned when there are some. `enabling`: scripts
+    /// are off again when those values cannot be put there.
+    fn run_scripts(
+        &self,
+        doc: DocumentId,
+        run: impl FnOnce(
+            &mut OpenDocument,
+        ) -> Result<Result<FormScriptResult, FormScriptOutcome>, IpcError>,
+        enabling: bool,
+    ) -> Result<(FormScriptOutcome, Option<OpenEvent>), IpcError> {
+        let mut stopped = None;
+        let changed = self.change_document(doc, |document| {
+            let result = match run(document)? {
+                Ok(result) => result,
+                Err(outcome) => {
+                    stopped = Some(outcome.clone());
+                    return Ok((outcome, false));
+                }
+            };
+            if result.too_many_changes {
+                if enabling {
+                    document.scripts = ScriptRun::Off;
+                }
+                return Ok((
+                    FormScriptOutcome::TooManyChanges {
+                        blocked_actions: result.blocked_actions,
+                    },
+                    false,
+                ));
+            }
+            let changes = !result.changed_fields.is_empty();
+            if changes {
+                let edit = Edit::SetFieldValues {
+                    changes: result.changed_fields.clone(),
+                };
+                let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+                pages_after(&edit, page_count, document.info.permissions, &|_| None)
+                    .and_then(|pages| self.make_edit(document, edit, pages))
+                    .inspect_err(|_| {
+                        if enabling {
+                            document.scripts = ScriptRun::Off;
+                        }
+                    })?;
+            }
+            Ok((
+                FormScriptOutcome::Done {
+                    accepted: result.accepted,
+                    keystroke: result.keystroke,
+                    changed_fields: result.changed_fields,
+                    blocked_actions: result.blocked_actions,
+                },
+                changes,
+            ))
+        });
+        match (changed, stopped) {
+            (Ok(((outcome, changes), event)), _) => Ok((outcome, changes.then_some(event))),
+            // The document had a password, and its tab now asks for it again (`lose`): what
+            // happened is still what the page is told here.
+            (Err(_), Some(outcome)) => Ok((outcome, None)),
+            (Err(error), None) => Err(error),
+        }
     }
 
     /// The editable form fields of one page together with their current properties (including
@@ -3940,6 +4137,54 @@ fn request_long(
         .map_err(|error| lost_on(document, &error))
 }
 
+/// As [`request`], for what runs form scripts (#238, ADR 0021): `Err` inside `Ok` when they took
+/// too long or broke the worker. Their document is opened again, without them, at the next
+/// request.
+fn request_scripts(
+    document: &mut OpenDocument,
+    make: impl FnOnce(ipc_contract::types::RequestId, DocumentId) -> WorkerRequest,
+) -> Result<Result<FormScriptResult, FormScriptOutcome>, IpcError> {
+    let doc = live_worker(document)?;
+    let error = match document.host.request_scripts(|request| make(request, doc)) {
+        Ok(WorkerResponse::FormScriptsRan { result, .. }) => return Ok(Ok(result)),
+        Ok(_) => {
+            document.host.stop();
+            HostError::ProtocolViolation("unexpected response to form scripts".to_owned())
+        }
+        Err(error) => error,
+    };
+    let reason = match error {
+        HostError::Timeout => FormScriptsStop::Timeout,
+        HostError::Crashed | HostError::ProtocolViolation(_) => FormScriptsStop::WorkerFailed,
+        error => return Err(lost_on(document, &error)),
+    };
+    document.lost = true;
+    document.scripts = ScriptRun::Off;
+    Ok(Err(FormScriptOutcome::Stopped { reason }))
+}
+
+/// Has the worker make the copy that the form scripts of `document` run in, and enables them
+/// there. Only for a document whose user agreed.
+fn start_scripts(
+    document: &mut OpenDocument,
+) -> Result<Result<FormScriptResult, FormScriptOutcome>, IpcError> {
+    let prepared = request(document, |request, doc| WorkerRequest::PrepareFormScripts {
+        request,
+        doc,
+    })?;
+    if !matches!(prepared, WorkerResponse::FormScriptsPrepared { .. }) {
+        return Err(unexpected_on(document, "PrepareFormScripts"));
+    }
+    let answer = request_scripts(document, |request, doc| WorkerRequest::EnableFormScripts {
+        request,
+        doc,
+    })?;
+    if answer.is_ok() {
+        document.scripts = ScriptRun::On { ready: true };
+    }
+    Ok(answer)
+}
+
 /// Prepared words for an edit of a line of text (B7-13): the model's number, whether its font
 /// may only be viewed and printed, and how long the words are in thousandths of their size.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -3969,6 +4214,7 @@ fn live_worker(document: &mut OpenDocument) -> Result<DocumentId, IpcError> {
                 message: "the document's password is needed again".to_owned(),
             });
         }
+        document.scripts = ScriptRun::Off;
         document.worker_doc = reopen(document)?;
         document.lost = false;
     }
@@ -4622,13 +4868,6 @@ fn reopen(document: &mut OpenDocument) -> Result<DocumentId, IpcError> {
         });
     }
     Ok(doc)
-}
-
-fn scripts_unsupported() -> IpcError {
-    IpcError {
-        code: ErrorCode::Internal,
-        message: "unsupported: form scripts are not implemented yet".to_owned(),
-    }
 }
 
 fn unknown_document() -> IpcError {
@@ -11554,6 +11793,523 @@ mod with_worker {
             "Regular value"
         );
         assert_eq!(field(&documents, current, "Password").value, "");
+        std::fs::remove_file(path).ok();
+    }
+
+    // Form scripts (B3-07, #238, ADR 0021).
+
+    /// A form whose scripts leave a trace each time they run: `runs` counts, `log` gets the name
+    /// of the event. The fields are 5 (`typed`), 6 (`runs`), 7 (`log`) and 8 (`endless`).
+    fn counting_form() -> Vec<u8> {
+        let action =
+            |event: &str, script: &str| format!("/{event} << /S /JavaScript /JS ({script}) >>");
+        let log = |event: &str| action(event, &format!("getField\\('log'\\).value += '{event}';"));
+        let widget = |name: &str, actions: &str| {
+            format!(
+                "<< /Type /Annot /Subtype /Widget /Rect [72 600 272 624] /F 4 /P 3 0 R /FT /Tx \
+                 /T ({name}) /TU ({name}) /AA << {actions} >> >>"
+            )
+        };
+        pdf_objects(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R 8 0 R] \
+             /CO [6 0 R] /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv 4 0 R >> >> >> >>"
+                .into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+             /Annots [5 0 R 6 0 R 7 0 R 8 0 R] >>"
+                .into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+            widget("typed", &[log("K"), log("V"), log("F")].concat()),
+            widget(
+                "runs",
+                &action("C", "event.value = Number\\(event.value\\) + 1;"),
+            ),
+            widget("log", ""),
+            widget(
+                "endless",
+                &action(
+                    "V",
+                    "while \\(true\\) { /\\(a+\\)+b/.test\\('aaaaaaaaaaaaaaaa!'\\); }",
+                ),
+            ),
+        ])
+    }
+
+    /// Writes a copy of `doc` that asks for the password "user", next to its file `path`.
+    fn encrypted_beside(
+        documents: &Documents,
+        doc: DocumentId,
+        path: &Path,
+        restrictions: Restrictions,
+    ) -> PathBuf {
+        let copy = path.with_extension("encrypted.pdf");
+        std::fs::remove_file(&copy).ok();
+        documents
+            .encrypted_copy(
+                doc,
+                &copy,
+                Some(password("user")),
+                password("pw-owner-7Qz"),
+                restrictions,
+            )
+            .unwrap();
+        copy
+    }
+
+    /// Enables the scripts of `doc`, and calculates; it has a new number if that changed it.
+    fn enable_scripts(documents: &Documents, doc: &mut DocumentId) {
+        let (outcome, event) = documents
+            .enable_form_scripts(EnableFormScriptsArgs { doc: *doc })
+            .unwrap();
+        let FormScriptOutcome::Done {
+            accepted: true,
+            changed_fields,
+            ..
+        } = outcome
+        else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(changed_fields.is_empty(), event.is_none());
+        if let Some(event) = event {
+            *doc = opened_info(event).doc;
+        }
+    }
+
+    fn commit(
+        documents: &Documents,
+        doc: DocumentId,
+        field: u32,
+        value: &str,
+    ) -> (FormScriptOutcome, Option<OpenEvent>) {
+        documents
+            .run_field_event(FieldEventArgs {
+                doc,
+                page: 0,
+                field: FieldId(field),
+                event: FieldEvent::Commit {
+                    value: value.to_owned(),
+                },
+            })
+            .unwrap()
+    }
+
+    fn script_state(documents: &Documents, doc: DocumentId) -> FormScriptsState {
+        documents.form_scripts(doc).unwrap().state
+    }
+
+    /// Every field of the first page, whole.
+    fn listing(documents: &Documents, doc: DocumentId) -> Vec<FormField> {
+        documents.page_fields(doc, 0).unwrap()
+    }
+
+    fn kill_worker(documents: &Documents, doc: DocumentId) {
+        let pid = documents.worker_id(doc).expect("worker running");
+        std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            documents
+                .render(&args(doc, 0, 0.5, Rotation::None))
+                .unwrap_err()
+                .code,
+            ErrorCode::WorkerCrashed
+        );
+    }
+
+    #[test]
+    fn form_scripts_run_only_once_enabled_and_what_they_do_is_one_edit() {
+        let source = corpus_path("benign/form-calculation.pdf");
+        let (documents, info, path) = open_bytes("b307-total", &std::fs::read(source).unwrap());
+        let mut doc = info.doc;
+        let first = field(&documents, doc, "First number").id;
+        let total = field(&documents, doc, "Total").id;
+        let found = documents.form_scripts(doc).unwrap();
+        assert_eq!(found.state, FormScriptsState::Off);
+        assert!(found.calculates && found.fields.len() == 3);
+
+        // Off: an event runs nothing and changes nothing, and a plain edit calculates nothing.
+        let original = listing(&documents, doc);
+        let (outcome, event) = commit(&documents, doc, first.0, "12.5");
+        assert_eq!(outcome, FormScriptOutcome::NotEnabled);
+        assert!(event.is_none());
+        assert_eq!(listing(&documents, doc), original);
+        fill(&documents, &mut doc, "First number", "1");
+        fill(&documents, &mut doc, "Second number", "2");
+        assert_eq!(field(&documents, doc, "Total").value, "");
+
+        // Enabling calculates what was filled in before (ADR 0044): one edit, which one undo
+        // takes back without running anything.
+        let before = listing(&documents, doc);
+        enable_scripts(&documents, &mut doc);
+        assert_eq!(script_state(&documents, doc), FormScriptsState::On);
+        assert_eq!(field(&documents, doc, "Total").value, "3");
+        let enabled = listing(&documents, doc);
+        stepped(&documents, &mut doc, true);
+        assert_eq!(listing(&documents, doc), before);
+        stepped(&documents, &mut doc, false);
+        assert_eq!(listing(&documents, doc), enabled);
+
+        // Refused by the keystroke script: nothing changes.
+        let (outcome, event) = commit(&documents, doc, first.0, "twelve");
+        assert!(matches!(
+            outcome,
+            FormScriptOutcome::Done {
+                accepted: false,
+                ..
+            }
+        ));
+        assert!(event.is_none());
+        assert_eq!(listing(&documents, doc), enabled);
+
+        let (outcome, event) = commit(&documents, doc, first.0, "12.5");
+        let FormScriptOutcome::Done { changed_fields, .. } = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(
+            changed_fields
+                .iter()
+                .map(|change| change.field)
+                .collect::<Vec<_>>(),
+            [first, total]
+        );
+        doc = opened_info(event.expect("the changed document")).doc;
+        let calculated = listing(&documents, doc);
+        assert_eq!(field(&documents, doc, "Total").value, "14.5");
+        assert_eq!(
+            field(&documents, doc, "Total").shown.as_deref(),
+            Some("14.50")
+        );
+
+        // One undo takes back both; the scripts stay on.
+        stepped(&documents, &mut doc, true);
+        assert_eq!(listing(&documents, doc), enabled);
+        stepped(&documents, &mut doc, false);
+        assert_eq!(listing(&documents, doc), calculated);
+        assert_eq!(script_state(&documents, doc), FormScriptsState::On);
+        let (_, event) = commit(&documents, doc, first.0, "3");
+        doc = opened_info(event.unwrap()).doc;
+        assert_eq!(field(&documents, doc, "Total").value, "5");
+
+        // Saved, the values are in the file, whose scripts are off when it opens again.
+        documents.save(doc, None).unwrap();
+        let other = Documents::new(worker());
+        let again = open_in(&other, &path);
+        assert_eq!(field(&other, again.doc, "Total").value, "5");
+        assert_eq!(script_state(&other, again.doc), FormScriptsState::Off);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// The user may stop scripts again (ADR 0044): the page then makes plain edits. Those run
+    /// nothing in a document whose scripts are on, and neither does drawing or saving it.
+    #[test]
+    fn plain_edits_and_drawing_run_no_scripts_while_they_are_on() {
+        let (documents, info, path) = open_bytes("b307-plain", &counting_form());
+        let mut doc = info.doc;
+        enable_scripts(&documents, &mut doc);
+        assert_eq!(field(&documents, doc, "runs").value, "1");
+        let untouched = |doc: DocumentId, typed: &str| {
+            documents
+                .render(&args(doc, 0, 0.5, Rotation::None))
+                .unwrap();
+            assert_eq!(field(&documents, doc, "typed").value, typed);
+            assert_eq!(field(&documents, doc, "runs").value, "1");
+            assert_eq!(field(&documents, doc, "log").value, "");
+        };
+        fill(&documents, &mut doc, "typed", "a");
+        untouched(doc, "a");
+        stepped(&documents, &mut doc, true);
+        untouched(doc, "");
+        stepped(&documents, &mut doc, false);
+        untouched(doc, "a");
+        documents.save(doc, None).unwrap();
+        doc = opened_info(documents.snapshot().remove(0)).doc;
+        untouched(doc, "a");
+        // On again: enabling a second time calculates what was typed meanwhile.
+        enable_scripts(&documents, &mut doc);
+        assert_eq!(field(&documents, doc, "runs").value, "2");
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Undo, redo, a worker that died and crash recovery make the recorded edits again: the
+    /// values are the recorded ones, and no script runs, whether scripts are on or not.
+    #[test]
+    fn values_of_form_scripts_are_replayed_without_running_scripts() {
+        let data = DataFolder::new("form-scripts");
+        let path = write_pdf("b307-replay", &counting_form());
+        let documents = data.documents();
+        let mut doc = open_in(&documents, &path).doc;
+        let original = listing(&documents, doc);
+        enable_scripts(&documents, &mut doc);
+        for value in ["a", "b"] {
+            let (_, event) = commit(&documents, doc, 5, value);
+            doc = opened_info(event.expect("changed")).doc;
+        }
+        let made = listing(&documents, doc);
+        assert_eq!(field(&documents, doc, "runs").value, "3");
+        assert!(field(&documents, doc, "log").value.starts_with("KV"));
+
+        // A page turned is an edit of another kind among them.
+        edited_pages(&documents, &mut doc, turn(0));
+        for _ in 0..4 {
+            stepped(&documents, &mut doc, true);
+        }
+        assert_eq!(listing(&documents, doc), original);
+        assert_eq!(script_state(&documents, doc), FormScriptsState::On);
+        for _ in 0..3 {
+            stepped(&documents, &mut doc, false);
+        }
+        documents
+            .render(&args(doc, 0, 0.5, Rotation::None))
+            .unwrap();
+        assert_eq!(listing(&documents, doc), made);
+
+        // The worker dies: opened again with the edits, scripts off.
+        kill_worker(&documents, doc);
+        assert_eq!(listing(&documents, doc), made);
+        assert_eq!(script_state(&documents, doc), FormScriptsState::Off);
+        assert_eq!(
+            commit(&documents, doc, 5, "c").0,
+            FormScriptOutcome::NotEnabled
+        );
+
+        // The app dies: recovered from the journal, scripts off until the user agrees again.
+        drop(documents);
+        let later = data.documents();
+        let reopened = open_in(&later, &path);
+        assert_eq!(reopened.recovery, Recovery::Available);
+        let mut doc = opened_info(later.recover(reopened.doc).unwrap()).doc;
+        assert_eq!(listing(&later, doc), made);
+        assert_eq!(script_state(&later, doc), FormScriptsState::Off);
+        enable_scripts(&later, &mut doc);
+        assert_eq!(field(&later, doc, "runs").value, "4");
+        std::fs::remove_file(path).ok();
+    }
+
+    /// The same with scripts already on when the journal is made again. This form calculates
+    /// nothing, so that enabling is no edit of its own.
+    #[test]
+    fn crash_recovery_runs_no_scripts_even_when_they_are_on() {
+        let data = DataFolder::new("form-scripts-recover");
+        let bytes = String::from_utf8(counting_form())
+            .unwrap()
+            .replace("/CO [6 0 R]", "/XX [6 0 R]");
+        let path = write_pdf("b307-recover", bytes.as_bytes());
+        let documents = data.documents();
+        let mut doc = open_in(&documents, &path).doc;
+        assert!(!documents.form_scripts(doc).unwrap().calculates);
+        enable_scripts(&documents, &mut doc);
+        let (_, event) = commit(&documents, doc, 5, "a");
+        doc = opened_info(event.expect("changed")).doc;
+        let made = listing(&documents, doc);
+        assert!(field(&documents, doc, "log").value.starts_with("KV"));
+        drop(documents);
+
+        let later = data.documents();
+        let mut doc = open_in(&later, &path).doc;
+        enable_scripts(&later, &mut doc);
+        assert_eq!(script_state(&later, doc), FormScriptsState::On);
+        let doc = opened_info(later.recover(doc).unwrap()).doc;
+        later.render(&args(doc, 0, 0.5, Rotation::None)).unwrap();
+        assert_eq!(listing(&later, doc), made);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_form_script_that_does_not_end_leaves_the_document_as_it_was_with_scripts_off() {
+        let (documents, info, path) = open_bytes("b307-endless", &counting_form());
+        let mut doc = info.doc;
+        enable_scripts(&documents, &mut doc);
+        let (_, event) = commit(&documents, doc, 5, "a");
+        doc = opened_info(event.unwrap()).doc;
+        let before = listing(&documents, doc);
+        let (outcome, event) = commit(&documents, doc, 8, "x");
+        assert_eq!(
+            outcome,
+            FormScriptOutcome::Stopped {
+                reason: FormScriptsStop::Timeout
+            }
+        );
+        assert!(event.is_none());
+        // The same document, its edits made again, and scripts off.
+        assert_eq!(listing(&documents, doc), before);
+        assert_eq!(script_state(&documents, doc), FormScriptsState::Off);
+        assert_eq!(
+            commit(&documents, doc, 5, "b").0,
+            FormScriptOutcome::NotEnabled
+        );
+        enable_scripts(&documents, &mut doc);
+        assert_eq!(field(&documents, doc, "runs").value, "3");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn enabling_form_scripts_that_do_not_end_changes_nothing_and_leaves_them_off() {
+        let source = corpus_path("malicious/form-script-runaway.pdf");
+        let (documents, info, path) = open_bytes("b307-runaway", &std::fs::read(source).unwrap());
+        let mut doc = info.doc;
+        fill(&documents, &mut doc, "First number", "1");
+        let before = listing(&documents, doc);
+        let (outcome, event) = documents
+            .enable_form_scripts(EnableFormScriptsArgs { doc })
+            .unwrap();
+        assert_eq!(
+            outcome,
+            FormScriptOutcome::Stopped {
+                reason: FormScriptsStop::Timeout
+            }
+        );
+        assert!(event.is_none());
+        assert_eq!(listing(&documents, doc), before);
+        assert_eq!(script_state(&documents, doc), FormScriptsState::Off);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Its password was not kept: the page is told that the scripts were stopped, and the tab asks
+    /// for the password; the edits come back with it.
+    #[test]
+    fn a_form_script_that_does_not_end_in_a_document_with_a_password() {
+        let data = DataFolder::new("form-scripts-password");
+        let plain = write_pdf("b307-password-plain", &counting_form());
+        let documents = data.documents();
+        let opened = open_in(&documents, &plain);
+        let path = encrypted_beside(&documents, opened.doc, &plain, Restrictions::default());
+        let (tab, opened) = unlocked(&documents, &path);
+        let mut doc = opened.doc;
+        enable_scripts(&documents, &mut doc);
+        let (_, event) = commit(&documents, doc, 5, "a");
+        let doc = opened_info(event.unwrap()).doc;
+        let before = listing(&documents, doc);
+        let (outcome, event) = commit(&documents, doc, 8, "x");
+        assert_eq!(
+            outcome,
+            FormScriptOutcome::Stopped {
+                reason: FormScriptsStop::Timeout
+            }
+        );
+        assert!(event.is_none());
+        assert!(documents.snapshot().iter().any(
+            |event| matches!(event, OpenEvent::PasswordNeeded { tab: asked, .. } if *asked == tab)
+        ));
+        let reopened = std::cell::RefCell::new(None);
+        documents
+            .unlock(tab, Password::new("user".to_owned()), false, &|event| {
+                *reopened.borrow_mut() = Some(event);
+            })
+            .unwrap();
+        let reopened = opened_info(reopened.into_inner().unwrap());
+        assert_eq!(listing(&documents, reopened.doc), before);
+        assert_eq!(
+            script_state(&documents, reopened.doc),
+            FormScriptsState::Off
+        );
+        std::fs::remove_file(path).ok();
+        std::fs::remove_file(plain).ok();
+    }
+
+    #[test]
+    fn the_page_cannot_make_the_edit_of_form_scripts_itself() {
+        use ipc_contract::form_scripts::ChangedField;
+
+        let (documents, info, path) = open_form("b307-refused");
+        let name = field(&documents, info.doc, "Your name").id;
+        let before = listing(&documents, info.doc);
+        let refused = documents
+            .apply_edit(&EditArgs {
+                doc: info.doc,
+                edit: Edit::SetFieldValues {
+                    changes: vec![ChangedField {
+                        page: 0,
+                        field: name,
+                        value: "x".to_owned(),
+                        shown: Some("y".to_owned()),
+                    }],
+                },
+            })
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidArgument);
+        assert_eq!(listing(&documents, info.doc), before);
+        // A form without scripts has nothing to enable.
+        assert_eq!(script_state(&documents, info.doc), FormScriptsState::None);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_form_that_may_not_be_filled_in_runs_no_scripts() {
+        let (documents, info, plain) = open_bytes("b307-not-allowed", &counting_form());
+        let restrictions = Restrictions {
+            modify: true,
+            ..Restrictions::default()
+        };
+        let path = encrypted_beside(&documents, info.doc, &plain, restrictions);
+        let (_, info) = unlocked(&documents, &path);
+        assert!(!info.permissions.fill_forms);
+        assert_eq!(
+            script_state(&documents, info.doc),
+            FormScriptsState::NotAllowed
+        );
+        for refused in [
+            documents.enable_form_scripts(EnableFormScriptsArgs { doc: info.doc }),
+            documents.run_field_event(FieldEventArgs {
+                doc: info.doc,
+                page: 0,
+                field: FieldId(5),
+                event: FieldEvent::Commit {
+                    value: "a".to_owned(),
+                },
+            }),
+        ] {
+            assert_eq!(refused.unwrap_err().message, not_allowed().message);
+        }
+        std::fs::remove_file(path).ok();
+        std::fs::remove_file(plain).ok();
+    }
+
+    /// Journals are untrusted: one whose values of form scripts are not what the app writes is
+    /// not offered, and its file opens as it is.
+    #[test]
+    fn a_journal_with_values_of_form_scripts_is_checked() {
+        let path = write_pdf("b307-journal", &counting_form());
+        let change = |field: u32, value: &str| serde_json::json!({ "page": 0, "field": field, "value": value, "shown": null });
+        let edit = |changes: Vec<serde_json::Value>| serde_json::json!([{ "kind": "setFieldValues", "changes": changes }]);
+        let good = DataFolder::new("form-scripts-journal");
+        good.leave(&path, edit(vec![change(5, "a"), change(6, "7")]));
+        let documents = good.documents();
+        let opened = open_in(&documents, &path);
+        assert_eq!(opened.recovery, Recovery::Available);
+        let recovered = opened_info(documents.recover(opened.doc).unwrap());
+        assert_eq!(field(&documents, recovered.doc, "runs").value, "7");
+        assert_eq!(field(&documents, recovered.doc, "log").value, "");
+        drop(documents);
+
+        let bytes = std::fs::read(&path).unwrap();
+        for bad in [
+            edit(vec![]),
+            edit(vec![change(5, "a"), change(5, "b")]),
+            edit(vec![change(5, "a\u{202e}b")]),
+            edit(
+                (0..=ipc_contract::limits::MAX_CHANGED_FIELDS)
+                    .map(|index| change(index + 1, "a"))
+                    .collect(),
+            ),
+            // What an app that does not know a kind of edit does with it.
+            serde_json::json!([{ "kind": "anEditOfALaterVersion", "changes": [] }]),
+        ] {
+            let data = DataFolder::new("form-scripts-bad-journal");
+            data.leave(&path, bad);
+            let documents = data.documents();
+            assert_eq!(open_in(&documents, &path).recovery, Recovery::None);
+            assert_eq!(data.journals(), 1, "left for the version that knows it");
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+
+        // A field that is not there: refused as a whole, and the document stays as the file.
+        let data = DataFolder::new("form-scripts-no-field");
+        data.leave(&path, edit(vec![change(5, "a"), change(99, "b")]));
+        let documents = data.documents();
+        let opened = open_in(&documents, &path);
+        assert!(documents.recover(opened.doc).is_err());
+        assert_eq!(field(&documents, opened.doc, "typed").value, "");
         std::fs::remove_file(path).ok();
     }
 

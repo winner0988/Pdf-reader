@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [worker_messages, open_document, read_document, text_box_font, compress_images, create_pdf, exif_clean, stamp_image, language_data, ocr, edit_document, merge_pdfs, xfdf_import]
+        target: [worker_messages, open_document, read_document, text_box_font, compress_images, create_pdf, exif_clean, stamp_image, language_data, ocr, edit_document, merge_pdfs, xfdf_import, field_events]
     env:
       FUZZ_SECONDS: ${{ github.event_name == 'pull_request' && '120' || '1200' }}
       # MuPDF and its C libraries get coverage and AddressSanitizer like the Rust code. Only
@@ -111,10 +111,11 @@ jobs:
           cargo install cargo-fuzz --version 0.13.2 --locked
       - name: Seed corpus
         run: |
-          mkdir -p fuzz/corpus/worker_messages fuzz/corpus/open_document fuzz/corpus/read_document fuzz/corpus/text_box_font fuzz/corpus/compress_images fuzz/corpus/create_pdf fuzz/corpus/exif_clean fuzz/corpus/stamp_image fuzz/corpus/language_data fuzz/corpus/ocr fuzz/corpus/edit_document fuzz/corpus/merge_pdfs fuzz/corpus/xfdf_import
+          mkdir -p fuzz/corpus/worker_messages fuzz/corpus/open_document fuzz/corpus/read_document fuzz/corpus/text_box_font fuzz/corpus/compress_images fuzz/corpus/create_pdf fuzz/corpus/exif_clean fuzz/corpus/stamp_image fuzz/corpus/language_data fuzz/corpus/ocr fuzz/corpus/edit_document fuzz/corpus/merge_pdfs fuzz/corpus/xfdf_import fuzz/corpus/field_events
           env -u CC -u CXX -u CFLAGS cargo run --locked -q -p ipc_contract --bin fuzz_seeds -- fuzz/corpus/worker_messages
           env -u CC -u CXX -u CFLAGS cargo run --locked -q -p ipc_contract --bin fuzz_seeds -- fuzz/corpus/language_data language_data
           env -u CC -u CXX -u CFLAGS cargo run --locked -q -p ipc_contract --bin fuzz_seeds -- fuzz/corpus/xfdf_import xfdf_import
+          env -u CC -u CXX -u CFLAGS cargo run --locked -q -p ipc_contract --bin fuzz_seeds -- fuzz/corpus/field_events field_events
           head -c 1048576 src-tauri/resources/tessdata/eng.traineddata > fuzz/corpus/language_data/eng_1m.traineddata
           # The generated test corpus (QA-01); the 200 MB files are only made on demand.
           find tests/corpus -name '*.pdf' -not -path '*/large/*' -exec cp {} fuzz/corpus/open_document/ \;
@@ -183,6 +184,17 @@ jobs:
             b3=$(printf '%02x' "$(( (len >> 24) & 255 ))")
             printf "\x$hex_flag\x$b0\x$b1\x$b2\x$b3" | cat - "$file" "$partner" > "fuzz/corpus/merge_pdfs/$(basename "$file")"
             merge_flag=$(( merge_flag + 1 ))
+          done
+          # Form scripts (B3-07, #238): 16 bytes that choose what is typed where, the first of them 0
+          # for a PDF, before each form of the corpus that has scripts. form-script-runaway.pdf is
+          # left out: only the app's time limit ends its script, and the fuzzer has none.
+          field=0
+          for name in benign/form-calculation benign/form-calculation-total-only malicious/field-aa; do
+            for value in 02 05; do
+              hex_field=$(printf '%02x' "$field")
+              (printf "\x00\x$hex_field\x$value\x01\x04\x00\x06"; head -c 9 /dev/zero) | cat - "tests/corpus/$name.pdf" > "fuzz/corpus/field_events/$(basename "$name")-$value.pdf"
+              field=$(( (field + 1) % 3 ))
+            done
           done
       # Built separately so that compiler errors stay visible; the run step below prints nothing.
       - name: Build the fuzz target

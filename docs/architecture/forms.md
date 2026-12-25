@@ -1,12 +1,12 @@
 # 表單填寫與扁平化（B2-09）
 
-工作卡 [#98](https://github.com/winner0988/Pdf-reader/issues/98)；規格 §6「互動表單填寫」；[ADR 0001](../adr/0001-sandboxed-form-js.md)（表單腳本沙盒：本卡不做）。編輯的共通做法（指令、復原、存檔、崩潰復原）見 [ADR 0013](../adr/0013-editing-and-saving.md)、[page-management.md](page-management.md)、[saving.md](saving.md) 與 [crash-recovery.md](crash-recovery.md)；註解的做法見 [annotations.md](annotations.md)。
+工作卡 [#98](https://github.com/winner0988/Pdf-reader/issues/98)；規格 §6「互動表單填寫」；[ADR 0001](../adr/0001-sandboxed-form-js.md)與 [ADR 0021](../adr/0021-form-scripts-in-worker.md)（表單腳本，見「表單腳本」）。編輯的共通做法（指令、復原、存檔、崩潰復原）見 [ADR 0013](../adr/0013-editing-and-saving.md)、[page-management.md](page-management.md)、[saving.md](saving.md) 與 [crash-recovery.md](crash-recovery.md)；註解的做法見 [annotations.md](annotations.md)。
 
 這份文件說明 worker 與主行程的部分，以及畫面（頁面上的輸入元件、`Tab` 順序、「扁平化表單…」，見「畫面」）。
 
-## 不執行任何腳本
+## 不經同意不執行任何腳本
 
-- MuPDF 編譯時就沒有 JavaScript 引擎（`javascript_is_compiled_out` 測試）。填寫欄位時 worker 也不通知欄位的腳本（`ignore_trigger_events`）。
+- 開啟的文件從不打開 JavaScript。用 `setFieldValue` 填寫欄位時 worker 也不通知欄位的腳本（`ignore_trigger_events`）。唯一會執行腳本的是下面的「表單腳本」，在使用者同意後做的副本裡。
 - 欄位有腳本時（`/AA` 的格式化、檢查、計算、按鍵，或按鈕的 `/A`，欄位自己或它上面的任何一層都算），`FormField.hasScript` 為真，畫面據此說明「這個欄位的自動計算不會執行」。
 - 送出表單、匯入資料等按鈕不在列出的欄位中（只列文字欄位、核取方塊、選項按鈕、下拉選單與清單方塊），維持封鎖（MVP-11）。
 - XFA 表單與簽章欄位不處理；有簽章的文件不能扁平化。
@@ -38,6 +38,66 @@
   - 每頁最多 `LIMITS.maxFieldsPerPage`（5,000）個欄位、每個欄位最多 `LIMITS.maxFieldOptions`（1,000）個選項、值最多 `LIMITS.maxFieldValueBytes`（16 KiB）；
   - 編號不重複、範圍是有限值。
 
+## 表單腳本（B3-07，#238）
+
+[ADR 0021](../adr/0021-form-scripts-in-worker.md)。這一節是 worker 與 IPC；問使用者、在輸入時呼叫這些命令的畫面是 #908。**在 #908 之前，app 不會呼叫它們，使用者看到的和以前一樣：計算欄位不會自己更新。**
+
+### 命令
+
+| 命令 | 做什麼 |
+|---|---|
+| `get_form_scripts` | 只看、不執行。`state`：`none`（沒有可以執行的腳本）、`off`（可以啟用）、`tooLarge`（超過上限，不能啟用）、`notAllowed`（作者禁止填寫表單）、`on`。`fields`：有腳本的欄位；`calculates`：表單有計算順序 |
+| `enable_form_scripts` | 使用者同意之後呼叫。只對這一份文件、到關閉為止 |
+| `run_field_event` | 使用者在欄位裡做的一件事：`keystroke`（打了一段字，還沒送出）或 `commit`（送出一個值） |
+
+`calculates` 與 `fields` 分開，因為使用者輸入的欄位常常自己沒有腳本，只有總計有（語料 `form-calculation-total-only.pdf`）。`calculates` 為真時送出值也要走 `run_field_event`，總計才會更新。
+
+### 執行什麼
+
+- **`commit`**：`K`（`willCommit` 為真）→ `V` → 寫入值 → 依 `/CO` 的順序執行每個 `C`（每個欄位最多一次）→ 值有變的文字欄位執行 `F`，得到顯示的文字。核取方塊與選項按鈕沒有 `K`、`V`。
+- **`keystroke`**：只執行那個欄位的 `K`，回傳要打進去的字與選取範圍，不改變文件。**頁面送幾次就執行幾次**：每打一個字送一次，或只在送出時才送 `commit`，都可以；`commit` 一定會再執行一次 `K`，所以不送 `keystroke` 也不會漏掉檢查。
+- **`K` 或 `V` 拒絕**：`accepted` 為假，文件什麼都不改。
+- 只從 `/AcroForm /Fields` 往下找欄位；腳本可以在欄位自己或上面的任何一層。其他動作永遠不執行，見 [active-content.md](active-content.md)。
+- **啟用時**：MuPDF 執行文件層級的腳本（欄位腳本用的函式定義在那裡），接著照 `/CO` 把每個計算欄位算一次，啟用之前填的值因此也反映到總計。兩者改變的欄位合成**一個**可以復原的編輯，在回傳的 `changedFields` 裡，上限和事件相同。整個請求（文件層級的腳本加一次計算）一起受一次 2 秒的上限；做副本是另一個請求，不算在內。逾時、改變太多或寫不進文件時，什麼都不改，腳本維持關閉。
+- 已經啟用時再呼叫一次 `enable_form_scripts`，會重新做一次上面的事：頁面停用過一陣子再啟用，中間填的值才會算進去。
+- **計算只看 `/CO`**：有 `C` 但沒有列在 `/CO` 的欄位永遠不會被計算，所以不算在 `calculates` 裡；它沒有別的腳本時，也不在 `fields` 裡。
+- **停用**：頁面改回送 `setFieldValue` 就可以，不需要另外的命令。開啟的文件的 JavaScript 是關的，所以 `setFieldValue`、復原、重做、畫頁面與存檔不會觸發任何腳本或計算，不論腳本是否啟用。`get_form_scripts` 仍然回答 `on`，直到文件關閉或腳本被停止；使用者選了停用要由頁面自己記住。
+
+### 在副本裡執行
+
+- 開啟的文件的 JavaScript 永遠是關的。啟用時 worker 把文件寫成記憶體裡的副本（物件編號不變，最大 `MAX_SCRIPT_COPY_BYTES` 128 MiB），在副本裡打開 JavaScript。所以畫頁面、存檔、復原都不可能執行到腳本。
+- 每個事件之前，副本的欄位值先改成和文件一樣；上一次腳本留下的東西就沒有了。
+- 事件之後，worker 比較副本前後的欄位值，回傳有變的（`changedFields`）。主行程把它們做成**一個**編輯 `setFieldValues`。副本的其他改變都不會帶回來。
+- 不帶回來的：密碼欄位、按鈕與簽章欄位；下拉選單與清單方塊沒有的選項；核取方塊沒有的狀態。文字經 `clean_field_text` 清理並截短到 `LIMITS.maxFieldValueBytes`。
+- 文件有填值以外的編輯、復原或重做之後，下一個事件之前重新做一份副本（使用者不必再同意）；這時文件層級的腳本與計算會再執行一次，但它們改的欄位值不帶回來，復原因此不會被蓋掉。
+
+### 上限與失敗
+
+| 情況 | 結果 |
+|---|---|
+| 腳本（欄位的四種加上文件層級的）解開後合計超過 1 MB，或欄位太多、太深走不完 | `state` 是 `tooLarge`；啟用回傳 `limitExceeded` |
+| 一個請求超過 2 秒（`LIMITS.formScriptTimeoutMillis`） | `stopped`、`reason: timeout`。主行程結束 worker，重新開啟文件並套用已有的編輯，腳本關閉；這次事件什麼都不改。以密碼開啟、而且沒有記住密碼的文件，分頁會再問一次密碼 |
+| worker 當掉 | `stopped`、`reason: workerFailed`，其餘同上 |
+| 改變的欄位超過 1,000 個或文字超過 1 MiB | `tooManyChanges`，什麼都不改 |
+| 還沒啟用，或因上面的原因關閉了 | `notEnabled`，什麼都不執行 |
+| 腳本丟出例外，或超過 MuPDF 的步數上限（1,000 萬） | MuPDF 結束那一段腳本，不告訴呼叫端，事件照常往下走（和「沒有拒絕」一樣）。結果仍然是一個可以整個復原的編輯 |
+| 腳本要求對話框、列印、開網址、寄信、送出表單、選單命令 | 不做；`blockedActions` 列出種類（每種一次），不含腳本給的文字或網址 |
+
+### 復原、重做與崩潰復原
+
+`setFieldValues` 記的是結果：每個欄位的值，與腳本格式化後顯示的文字（`shown`）。復原一次，輸入的欄位和總計一起回去。復原、重做、worker 重啟、崩潰復原都只把記下的值寫回去，**不執行腳本**，腳本啟用中也一樣。日誌裡的 `setFieldValues` 和 worker 回傳的一樣當成不可信的資料再檢查一次。舊版 app 不認得這種編輯，會忽略整份日誌（留在原處），文件照檔案原樣開啟。
+
+### 顯示的文字（`FormField.shown`）
+
+- 值是 `42.5`、格式腳本要顯示 `42.50` 時，`/V` 存 `42.5`，外觀畫 `42.50`，`shown` 是 `42.50`。存檔後，其他閱讀器看到的也是這樣。
+- `shown` 只在這次開啟期間知道；存檔後重新開啟，`shown` 是空的，檔案裡的外觀還在。
+
+### 和 Acrobat 不同的地方
+
+- 只有文字欄位的 `F` 有作用；下拉選單顯示選項本來的文字。
+- 還沒送出的 `keystroke` 裡，腳本改的其他欄位不會帶回來。
+- 腳本算出來的值不受 `maxLen` 限制；使用者輸入的仍然受限。
+
 ## 編輯指令
 
 都是 `apply_edit` 的 `Edit`：記入編輯歷史（可以復原、重做）與崩潰復原日誌，存檔時才寫入檔案。
@@ -45,6 +105,7 @@
 | `Edit` | 內容 |
 |---|---|
 | `setFieldValue { page, field, value }` | 設定欄位的值 |
+| `setFieldValues { changes }` | 表單腳本的結果，一次設定多個欄位的值與顯示的文字，全部成功或都不改。只由主行程產生（見「表單腳本」）；頁面送來就拒絕 |
 | `resetForm` | 清除表單，把可填寫的欄位恢復為 `/DV` 或清空 |
 | `flattenForm` | 把表單變成頁面內容 |
 
@@ -182,11 +243,13 @@
   - 填寫文字（含中文與多行）、核取方塊、選項按鈕（整組一起變）、下拉選單、清單方塊，存檔、重新開啟後值都在（密碼欄位除外）；按鈕的值是名稱；核取方塊可以關掉，欄位可以清空；
   - 不能有的值一律拒絕、什麼都不改變：唯讀欄位、密碼欄位（直接或繼承 `/Ff` 第 14 位元，以不壓縮存檔確認找不到輸入的值、去掉 trailer `/ID` 後存檔位元組不變，且檔案裡原有的值不受 `set_field_value` 或 `reset_form` 影響）、太長、單行欄位有換行、不是選項、核取方塊的其他值、選項按鈕關掉、不在那一頁或不存在的欄位；
   - 腳本：`malicious/field-aa.pdf` 的欄位 `hasScript` 為真，填寫後值改了，腳本沒有執行；沒有腳本的樣本都是假；
+  - 表單腳本（`tests/form_scripts.rs`，語料 `form-calculation.pdf`、`form-calculation-total-only.pdf`、`malicious/form-script-runaway.pdf`）：啟用前不執行；計算與格式；拒絕、例外、太多改變、逾時之後文件不變（比對去掉 `/ID` 的存檔位元組）；只執行四種事件；上限；清理；同一欄位的多個 widget；加密文件；
   - 扁平化：沒有欄位、檔案中沒有 `AcroForm`、`/FT`、`/Widget`，填的值在頁面文字中；有簽章的文件拒絕；
   - 清除表單：各種欄位（含單行／多行文字、核取方塊、選項按鈕整組、下拉選單、清單方塊）、有／無 `/DV`、繼承的 `/DV`（含超過 `MAX_FIELD_DEPTH` 截斷）、不合法 `/DV` 被共同檢查拒絕並清空、唯讀與隱藏欄位不動、多頁、有簽章文件不拒絕、選項按鈕 `SetFieldValue` 仍拒絕 `Off`，以及 worker 整合測試（存檔後重新開啟、通過 `qpdf --check` 與 `Revert` 復原）；
   - 填寫外觀（`crates/pdf_worker/src/engine/forms.rs` 與 `tests/saving.rs`，#865）：未設 `/Lang` 時改用 `UniCNS-UTF16-H`（不改 `/Catalog /Lang` 且移除暫時 `/Lang`）、保留既有文件與欄位 `/Lang`（如 `ja`、`zh-CN`）、中文字後空白改用拉丁字型並維持對齊／自動字級／換行一致、清單方塊依 `/TI` 與字級畫出選取底色（清空或捲出時不畫）、下拉選單／多行／comb 欄位與扁平化正常，以及 `qpdf --check`；
   - 權限位元（含修訂版 2 的例外）。
   - 負向對照：選項按鈕只改自己的 widget，測試失敗；`/DV` 不經檢查直接設、不跳過唯讀、拿掉主行程權限檢查或拿掉 worker 的密碼欄位檢查時各對應測試失敗；拿掉語言預設、空白改寫或清單底色時，對應的外觀測試失敗。
+- 主行程的表單腳本（`documents.rs`）：輸入與總計是一個編輯、一次復原；以會計數的腳本確認復原、重做、worker 重啟、崩潰復原都不執行腳本（腳本啟用中也一樣）；逾時後文件不變、腳本關閉（含有密碼的文件）；頁面送 `setFieldValues` 被拒絕；日誌裡不合法或不認得的編輯。
 - 主行程（`src-tauri/src/documents.rs`）：填寫、清除表單、復原、重做（編號不變）、存檔後的值、扁平化與它的復原；不是文字的值、不存在的頁與欄位、唯讀欄位、密碼欄位、單行有換行都被拒絕且不算編輯；作者不允許時（RC4 語料）拒絕；建立與修改表單欄位（#687）的 `modify` + `annotate` 權限檢查（含擁有者密碼全部允許）、合約拒絕不變、復原／重做／worker 重啟／崩潰復原重播後物件編號與屬性不變。
 - 建立與修改欄位（`crates/pdf_worker/tests/form_field_edits.rs`，#687）：六種欄位建立、存檔、重開、填寫、扁平化與 `qpdf --check`；唯讀查詢 `page_field_properties` 逐項比對六種欄位的全部屬性、既有表單、隱藏欄位、空白簽名欄、CMYK／非 Base-14 字型等「其他」值、已簽章／XFA／四個壞表單語料與查詢前後去 `/ID` 存檔位元組一致；每個寫出檔案走訪全部物件驗證不含禁用鍵且每個 widget 皆有 `/AP /N`；四個決定（空白簽名欄邊框外觀與存活、`/Tabs` 規則、ZapfDingbats 去 `/Encoding`、間接 `/AcroForm` 補 `/DR`/`/DA`）；多 widget 欄位分層更新與刪除最後一個才刪欄位；既有 `/AA` 與其他屬性保留、刪除時清理 `/CO`；各種不合法編輯／已簽章／XFA 拒絕且去掉 trailer `/ID` 後位元組不變；四個壞掉的表單結構語料（由 `tests/corpus/generate.py` 產生）與 `fuzz/fuzz_targets/edit_document.rs`、`fuzz/fuzz_targets/read_document.rs`。
 - 合約（`crates/ipc_contract`）：編輯與 worker 回傳的欄位的驗證、欄位文字的清理、五種表單欄位編輯的驗證與 JSON／postcard 往返。
