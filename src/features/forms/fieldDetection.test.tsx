@@ -212,6 +212,30 @@ describe("looking for form fields (#929)", () => {
     await waitFor(() => expect(button()).toHaveFocus());
   });
 
+  it("does not take the keyboard from where the user has gone meanwhile", async () => {
+    const { changeDocument } = await setup(both);
+    const list = await panel();
+    const elsewhere = screen.getByRole("button", { name: strings.toolbar.more });
+    act(() => elsewhere.focus());
+    changeDocument(6);
+    expect(list).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: d.button })).toBeEnabled();
+    expect(elsewhere).toHaveFocus();
+  });
+
+  it("gives the keyboard back only when the fields are added, if the document changes first", async () => {
+    let done: () => void = () => {};
+    const { changeDocument, user } = await setup(both, () => new Promise((resolve) => (done = resolve)));
+    const list = await panel();
+    await user.click(within(list).getByRole("button", { name: d.accept(2) }));
+    changeDocument(6);
+    expect(list).not.toBeInTheDocument();
+    const button = screen.getByRole("button", { name: d.button });
+    expect(button).toBeDisabled();
+    await act(async () => done());
+    await waitFor(() => expect(button).toHaveFocus());
+  });
+
   it("does not come back when the mode is left for editing text and entered again", async () => {
     const { user } = await setup(both);
     await panel();
