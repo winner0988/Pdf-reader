@@ -946,6 +946,66 @@
       "sha256": "cdfd917312d79c89e57d7c6cfdf4cbf945925d9f1477417e4275065e63e6f45d"
     },
     {
+      "path": "benign/docx-list.pdf",
+      "category": "benign",
+      "purpose": "One page with a bulleted list of three items (two of them wrap) and a numbered list of three steps (ADR 0041, #879).",
+      "expected": "Word export with keepLayout=true emits native lists (w:numPr and word/numbering.xml) and no longer writes the bullets and numbers as text; keepLayout=false keeps them as text.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Release Readiness Checklist",
+        "Confirm pdf_worker runs",
+        "Open the target PDF document",
+        "Dated: 2026-12-25"
+      ],
+      "bytes": 2091,
+      "sha256": "cedd4b63581bee255c9b1b366145beb53a856464ee41c97ccad496d98657b844"
+    },
+    {
+      "path": "benign/docx-not-a-list.pdf",
+      "category": "benign",
+      "purpose": "Anti-example: lines that start with a year, a decimal number, a number in running text, one dash, or numbers that do not go on from one another (ADR 0041, #879).",
+      "expected": "Word export with keepLayout=true must not make a list of any of them; every number and dash stays text.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "2026. The year",
+        "3.5 times",
+        "1. The rest of the text",
+        "7. The seventh point"
+      ],
+      "bytes": 1448,
+      "sha256": "a4e9a3aba2ab59a77b86e1dc32b668e03318a7ae6e8d076a710106942ac5ea1b"
+    },
+    {
+      "path": "benign/docx-picture-beside-text.pdf",
+      "category": "benign",
+      "purpose": "One page with a picture on the left, a paragraph on its right and a full-width paragraph below both (ADR 0041, #879).",
+      "expected": "Word export with keepLayout=true floats the picture (wp:anchor with wp:wrapSquare) beside its paragraph and starts the next paragraph below it; keepLayout=false puts it in a paragraph of its own.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Figure Beside Paragraph Layout",
+        "floating anchor",
+        "Below the figure-and-text row"
+      ],
+      "bytes": 2061,
+      "sha256": "5d8a77ebf8e5c09f2dc36d3a92c337346f4842e7d123ebe7b0746b0b8b797abc"
+    },
+    {
+      "path": "benign/docx-vertical-zh.pdf",
+      "category": "benign",
+      "purpose": "One page with a horizontal Chinese title and two columns of vertical Chinese writing, right to left (ADR 0041, #879).",
+      "expected": "Word export with keepLayout=true writes three whole paragraphs: the title, the right column, then the left one.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "中文直書一頁"
+      ],
+      "bytes": 2200,
+      "sha256": "34fe041a2f049e1a4a44e2ab26e1a44090d31fa71a30e7c47ec227210729e73b"
+    },
+    {
       "path": "malicious/js-document-level.pdf",
       "category": "malicious",
       "purpose": "Document-level JavaScript in the names tree.",

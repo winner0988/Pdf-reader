@@ -4474,6 +4474,161 @@ def benign_docx_distinct_headers() -> bytes:
     return doc.build()
 
 
+def benign_docx_list() -> bytes:
+    """One page with a bulleted list whose items wrap, and a numbered list (#879)."""
+    doc = Document("docx-list")
+    bold = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    )
+    italic = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>"
+    )
+    ops: list[str] = [
+        _docx_text_op("F2", 16, 72, 740, "Release Readiness Checklist"),
+        _docx_text_op("F1", 11, 72, 712, "Verify the following items before publishing:"),
+    ]
+    # The bullet (0x95 in WinAnsiEncoding) hangs at x=88, the text starts at x=104.
+    bullets = [
+        (682, "Confirm pdf_worker runs inside AppContainer with zero network access",
+         "and no arbitrary filesystem paths."),
+        (644, "Ensure DOCX packages strip names, creation timestamps, and generator",
+         "metadata to uphold privacy guarantees."),
+        (606, "Validate multi-column and table formatting in Microsoft Word.", ""),
+    ]
+    for y, line1, line2 in bullets:
+        ops.append(_docx_text_op("F1", 11, 88, y, "\x95"))
+        ops.append(_docx_text_op("F1", 11, 104, y, line1))
+        if line2:
+            ops.append(_docx_text_op("F1", 11, 104, y - 15, line2))
+    ops.append(_docx_text_op("F2", 12, 72, 566, "Numbered Steps"))
+    steps = [
+        "Open the target PDF document in the viewer.",
+        "Select pages and choose Word Document (.docx) export.",
+        "Inspect the resulting file in Microsoft Word.",
+    ]
+    for i, text in enumerate(steps):
+        ops.append(_docx_text_op("F1", 11, 88, 542 - i * 20, f"{i + 1}."))
+        ops.append(_docx_text_op("F1", 11, 108, 542 - i * 20, text))
+    ops += [
+        _docx_text_op("F3", 10.5, 250, 456, "Centered Caption Line"),
+        _docx_text_op("F1", 10.5, 452, 430, "Dated: 2026-12-25"),
+    ]
+    doc.add_pages([Page(
+        extra_content=("\n".join(ops) + "\n").encode("latin-1"),
+        fonts=f"/F2 {bold} 0 R /F3 {italic} 0 R ",
+    )])
+    return doc.build()
+
+
+def benign_docx_not_a_list() -> bytes:
+    """Anti-example: lines that open like an item of a list and are none (#879)."""
+    doc = Document("docx-not-a-list")
+    lines = [
+        # Years.
+        (720, "2026. The year the first release was made."),
+        (700, "2027. The year the second one is planned for."),
+        # Decimal numbers.
+        (660, "3.5 times the usual load was measured in the second run."),
+        (640, "4.5 times the usual load was measured in the third run."),
+        # Running text that happens to wrap before a number.
+        (600, "The committee kept the wording of the first paragraph and struck out section"),
+        (586, "1. The rest of the text stays as it was, and so does this sentence."),
+        # One dash.
+        (546, "- a dash that opens a single line"),
+        # Numbers that do not go on from one another.
+        (506, "1. The first point on the agenda"),
+        (486, "3. The third point on the agenda"),
+        (466, "7. The seventh point on the agenda"),
+    ]
+    ops = "\n".join(_docx_text_op("F1", 11, 72, y, text) for y, text in lines) + "\n"
+    doc.add_pages([Page(extra_content=ops.encode("latin-1"))])
+    return doc.build()
+
+
+def benign_docx_picture_beside_text() -> bytes:
+    """One page with a picture on the left, a paragraph beside it and one below both (#879)."""
+    doc = Document("docx-picture-beside-text")
+    bold = doc.pdf.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+    )
+
+    def pixel(x: int, y: int) -> tuple[int, int, int]:
+        return (52, 101, 164) if (x // 16 + y // 16) % 2 == 0 else (237, 212, 0)
+
+    image = doc.pdf.add_stream(
+        "/Type /XObject /Subtype /Image /Width 64 /Height 64"
+        " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode",
+        dc_only_jpeg(64, 64, pixel),
+    )
+    beside = [
+        "This paragraph sits directly to the right of",
+        "the 144x144 pt figure. Keeping the image next",
+        "to its companion text requires either a",
+        "floating anchor (wp:anchor with square wrap)",
+        "or a two-column layout band / borderless",
+        "table row instead of sequential inline blocks.",
+    ]
+    ops: list[str] = [
+        _docx_text_op("F2", 16, 72, 740, "Figure Beside Paragraph Layout"),
+        "q 144 0 0 144 72 560 cm /Im1 Do Q",
+    ]
+    ops += [_docx_text_op("F1", 11, 236, 690 - i * 18, line) for i, line in enumerate(beside)]
+    ops.append(_docx_text_op(
+        "F1", 11, 72, 516,
+        "Below the figure-and-text row, body content resumes across the full width of the page.",
+    ))
+    doc.add_pages([Page(
+        extra_content=("\n".join(ops) + "\n").encode("latin-1"),
+        fonts=f"/F2 {bold} 0 R ",
+        resources=f"/XObject << /Im1 {image} 0 R >> ",
+    )])
+    return doc.build()
+
+
+def benign_docx_vertical_zh() -> bytes:
+    """One page with a horizontal Chinese title and two columns of vertical writing (#879)."""
+    doc = Document("docx-vertical-zh")
+    title = "中文直書一頁"
+    columns = [(480, "直書中文排版測試"), (430, "從右到左直行閱讀")]
+    codes = sorted({ord(ch) for ch in title + "".join(text for _, text in columns)})
+    bfchars = "\n".join(f"<{c:04X}> <{c:04X}>" for c in codes)
+    to_unicode = (
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+        "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
+        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+        f"{len(codes)} beginbfchar\n{bfchars}\nendbfchar\n"
+        "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+    ).encode("latin-1")
+    cmap = doc.pdf.add_stream("", to_unicode)
+    descriptor = doc.pdf.add(
+        "<< /Type /FontDescriptor /FontName /MingLiU /Flags 6 /FontBBox [0 -200 1000 900]"
+        " /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >>"
+    )
+    cid_font = doc.pdf.add(
+        "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /MingLiU"
+        " /CIDSystemInfo << /Registry (Adobe) /Ordering (CNS1) /Supplement 0 >>"
+        f" /FontDescriptor {descriptor} 0 R /DW2 [880 -1000] >>"
+    )
+    horizontal, vertical = (
+        doc.pdf.add(
+            f"<< /Type /Font /Subtype /Type0 /BaseFont /MingLiU /Encoding /UniCNS-UCS2-{way}"
+            f" /DescendantFonts [{cid_font} 0 R] /ToUnicode {cmap} 0 R >>"
+        )
+        for way in "HV"
+    )
+    ops = [f"BT /F2 18 Tf 72 730 Td <{title.encode('utf-16-be').hex().upper()}> Tj ET"]
+    ops += [
+        f"BT /F3 18 Tf {x} 680 Td <{text.encode('utf-16-be').hex().upper()}> Tj ET"
+        for x, text in columns
+    ]
+    doc.add_pages([Page(
+        extra_content=("\n".join(ops) + "\n").encode("latin-1"),
+        fonts=f"/F2 {horizontal} 0 R /F3 {vertical} 0 R ",
+    )])
+    return doc.build()
+
+
 @dataclass
 class Sample:
     path: str
@@ -4793,6 +4948,22 @@ SAMPLES = [
            "Anti-example: three pages with completely distinct top and bottom lines on every page (ADR 0041, #878).",
            "Word export with keepLayout=true must not promote non-repeating headers or footers; all lines stay in body.",
            3, text=["Department A - Operations", "Department B - Engineering", "Department C - Compliance"]),
+    Sample("benign/docx-list.pdf", benign_docx_list,
+           "One page with a bulleted list of three items (two of them wrap) and a numbered list of three steps (ADR 0041, #879).",
+           "Word export with keepLayout=true emits native lists (w:numPr and word/numbering.xml) and no longer writes the bullets and numbers as text; keepLayout=false keeps them as text.",
+           1, text=["Release Readiness Checklist", "Confirm pdf_worker runs", "Open the target PDF document", "Dated: 2026-12-25"]),
+    Sample("benign/docx-not-a-list.pdf", benign_docx_not_a_list,
+           "Anti-example: lines that start with a year, a decimal number, a number in running text, one dash, or numbers that do not go on from one another (ADR 0041, #879).",
+           "Word export with keepLayout=true must not make a list of any of them; every number and dash stays text.",
+           1, text=["2026. The year", "3.5 times", "1. The rest of the text", "7. The seventh point"]),
+    Sample("benign/docx-picture-beside-text.pdf", benign_docx_picture_beside_text,
+           "One page with a picture on the left, a paragraph on its right and a full-width paragraph below both (ADR 0041, #879).",
+           "Word export with keepLayout=true floats the picture (wp:anchor with wp:wrapSquare) beside its paragraph and starts the next paragraph below it; keepLayout=false puts it in a paragraph of its own.",
+           1, text=["Figure Beside Paragraph Layout", "floating anchor", "Below the figure-and-text row"]),
+    Sample("benign/docx-vertical-zh.pdf", benign_docx_vertical_zh,
+           "One page with a horizontal Chinese title and two columns of vertical Chinese writing, right to left (ADR 0041, #879).",
+           "Word export with keepLayout=true writes three whole paragraphs: the title, the right column, then the left one.",
+           1, text=["中文直書一頁"]),
     # malicious
     Sample("malicious/js-document-level.pdf", malicious_js_document, "Document-level JavaScript in the names tree.",
            "No script runs; finding reported.", 1, ["javaScript"]),
