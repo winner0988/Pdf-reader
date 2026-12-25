@@ -3798,7 +3798,7 @@ two-column layout band / borderless table row instead of sequential inline block
                 [12_700]
             );
             // The top of the picture is above the top of the text, and a few points below it.
-            for (top, least, most) in [(730, 1, 1), (706, 2, 6)] {
+            for (top, least, most) in [(730, 1, 1), (706, 2, 8)] {
                 for x in [72, 400] {
                     let text_x = if x == 72 { 240 } else { 72 };
                     let docx = export(&page(
