@@ -12,6 +12,7 @@
 //! usual; one that has not is refused with [`EngineError::Damaged`], and its file is left alone.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash as _, Hasher as _};
 
@@ -167,20 +168,26 @@ fn pages_and_fields(doc: &MuPdfDocument) -> u64 {
     hasher.finish()
 }
 
-/// Puts every node below `root`, an array of nodes or a node with `/Kids`, into `hasher`.
+/// Puts every node below `root`, an array of nodes or a node with `/Kids`, into `hasher`, each once.
 fn hash_tree(
     root: Option<PdfObject>,
     hasher: &mut DefaultHasher,
     text: impl Fn(&PdfObject) -> Vec<u8>,
 ) {
     let mut pending: Vec<PdfObject> = root.into_iter().collect();
+    let mut seen: HashSet<i32> = HashSet::new();
     let mut nodes = 0usize;
     while let Some(node) = pending.pop() {
         nodes += 1;
         if nodes > MAX_TREE_NODES {
             break;
         }
-        node.as_indirect().ok().hash(hasher);
+        let number = node.as_indirect().unwrap_or(0);
+        number.hash(hasher);
+        // In a damaged tree nodes may be below one another, or below many others.
+        if number != 0 && !seen.insert(number) {
+            continue;
+        }
         let node = node.resolve().ok().flatten().unwrap_or(node);
         let kids = if node.is_array().unwrap_or(false) {
             Some(node)
