@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import type { SavingApi } from "@/features/saving/api";
+import { editFailure } from "@/features/saving/messages";
 import { demoDocument } from "@/features/shell/demo";
 import type { ShellState } from "@/features/shell/model";
 import { ReaderShell } from "@/features/shell/ReaderShell";
@@ -177,6 +178,24 @@ describe("saving (B2-02)", () => {
     await user.click(within(dialog).getByRole("button", { name: t.saveAs }));
     expect(api.saveAs).toHaveBeenCalledWith(5);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: t.failedTitle })).not.toBeInTheDocument());
+  });
+
+  it("says that a damaged file was left as it is, and not that the changes are kept", async () => {
+    const api = fakeSavingApi({ save: vi.fn(() => Promise.reject({ code: "damaged", message: "" })) });
+    const { user } = renderShell(api, true);
+
+    await user.keyboard("{Control>}s{/Control}");
+    const dialog = await screen.findByRole("dialog", { name: t.failedTitle });
+    expect(dialog).toHaveTextContent(strings.error.messages.damaged);
+    expect(dialog).not.toHaveTextContent(t.keptChanges);
+    expect(within(dialog).queryByRole("button", { name: t.saveAs })).not.toBeInTheDocument();
+  });
+
+  it("gives the reason an edit was not made when there is one to act on", () => {
+    expect(editFailure({ code: "damaged" }, "other")).toBe(strings.error.messages.damaged);
+    expect(editFailure({ code: "limitExceeded" }, "other")).toBe(strings.pages.saveFirst);
+    expect(editFailure({ code: "internal" }, "other")).toBe("other");
+    expect(editFailure(new Error("no code"), "other")).toBe("other");
   });
 
   it("never lets Ctrl+S save the page itself, even with no document", () => {

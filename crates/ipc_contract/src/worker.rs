@@ -2688,6 +2688,9 @@ pub enum WorkerErrorCode {
     UnsupportedText,
     /// A picture is stored in a way its metadata cannot be taken out of (B3-04).
     PictureNotCleaned,
+    /// The file is damaged in a way only found after it was opened, and repairing it took pages,
+    /// fields or edits away (#958): nothing was written.
+    Damaged,
     Internal,
 }
 
@@ -2719,6 +2722,7 @@ impl From<WorkerErrorCode> for ErrorCode {
             },
             WorkerErrorCode::UnsupportedText => ErrorCode::TextNotSupported,
             WorkerErrorCode::PictureNotCleaned => ErrorCode::PictureNotCleaned,
+            WorkerErrorCode::Damaged => ErrorCode::Damaged,
             WorkerErrorCode::Internal => ErrorCode::Internal,
         }
     }
@@ -3434,6 +3438,14 @@ mod tests {
         assert_eq!(
             ErrorCode::from(WorkerErrorCode::UnsupportedText),
             ErrorCode::TextNotSupported
+        );
+    }
+
+    #[test]
+    fn a_file_a_repair_took_something_from_reaches_the_frontend_as_its_own_code() {
+        assert_eq!(
+            ErrorCode::from(WorkerErrorCode::Damaged),
+            ErrorCode::Damaged
         );
     }
 

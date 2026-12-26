@@ -2,6 +2,7 @@
 // points either to a page in the document (1-based in UI, 0-based in IPC)
 // or to a web/email address (http, https, or mailto).
 
+import { editFailure } from "@/features/saving/messages";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -86,9 +87,9 @@ export function LinkEditDialog({
     setError(null);
     try {
       await onConfirm(target);
-    } catch {
+    } catch (error: unknown) {
       if (mountedRef.current) {
-        setError(mode === "add" ? t.addFailed : t.editFailed);
+        setError(editFailure(error, mode === "add" ? t.addFailed : t.editFailed));
       }
     } finally {
       if (mountedRef.current) {
