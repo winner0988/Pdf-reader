@@ -18,20 +18,20 @@ use ipc_contract::types::{
     EncryptArgs, ErrorCode, ExplorerCreateStatus, ExportAnnotationSummaryArgs, ExportArgs,
     ExportCompareTextArgs, ExportCompareTextOutcome, ExportDone, ExportEvent, ExportFormDataArgs,
     ExportFormat, ExportXfdfArgs, FileRecordingArgs, FindPersonalDataQuery, FontImport, FontInfo,
-    FormDataExportOutcome, FormField, ImportXfdfArgs, IndexSearchArgs, IndexSearchEvent, IpcError,
-    LanguageImport, LayersResult, LinkArgs, LinkPreview, MarkCheck, MergeAddOutcome,
-    MergeProgressEvent, MergeRemoveArgs, MergeResult, MergeRunArgs, MergeUnlockArgs, OcrArgs,
-    OcrFocusArgs, OcrLanguages, OpenEvent, OpenIndexedArgs, OutlineLinkArgs, OutlineResult,
-    PageAnnotation, PageLink, PageMarksCopyArgs, PageText, PagesSource, Password,
-    PersonalDataMatches, PrepareSignatureStampArgs, PrepareTextBoxArgs, PreparedTextBox,
-    RecentFile, RecentId, RedactionSummary, RememberedPasswords, RemoteAddressArgs, RemoveFontArgs,
-    RemoveLanguageArgs, RenderPageArgs, RequestId, Rotation, SanitizeArgs, SanitizeResult,
-    SaveAttachmentResult, SaveResult, ScanCreateResult, ScanEvent, ScanListResult,
-    ScanPageMoveArgs, ScanPageRemoveArgs, ScanPageRotateArgs, ScanStartArgs, SearchArgs,
-    SearchEvent, SearchableCopyArgs, SearchableCopyResult, SensitiveArgs, SensitiveFile,
-    SensitiveId, Settings, SignArgs, SignCheck, SignResult, SignatureImage, SignatureImageArgs,
-    SignatureReport, SigningFile, SigningFileKey, SigningKey, SigningStoreKey, SpeakArgs,
-    SpeechEvent, SpeechVoice, StampImageInfo, StoreCertificate, TabId, TextBoxInfo,
+    FormDataExportOutcome, FormDataImportOutcome, FormField, ImportFormDataArgs, ImportXfdfArgs,
+    IndexSearchArgs, IndexSearchEvent, IpcError, LanguageImport, LayersResult, LinkArgs,
+    LinkPreview, MarkCheck, MergeAddOutcome, MergeProgressEvent, MergeRemoveArgs, MergeResult,
+    MergeRunArgs, MergeUnlockArgs, OcrArgs, OcrFocusArgs, OcrLanguages, OpenEvent, OpenIndexedArgs,
+    OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksCopyArgs, PageText,
+    PagesSource, Password, PersonalDataMatches, PrepareSignatureStampArgs, PrepareTextBoxArgs,
+    PreparedTextBox, RecentFile, RecentId, RedactionSummary, RememberedPasswords,
+    RemoteAddressArgs, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, RequestId, Rotation,
+    SanitizeArgs, SanitizeResult, SaveAttachmentResult, SaveResult, ScanCreateResult, ScanEvent,
+    ScanListResult, ScanPageMoveArgs, ScanPageRemoveArgs, ScanPageRotateArgs, ScanStartArgs,
+    SearchArgs, SearchEvent, SearchableCopyArgs, SearchableCopyResult, SensitiveArgs,
+    SensitiveFile, SensitiveId, Settings, SignArgs, SignCheck, SignResult, SignatureImage,
+    SignatureImageArgs, SignatureReport, SigningFile, SigningFileKey, SigningKey, SigningStoreKey,
+    SpeakArgs, SpeechEvent, SpeechVoice, StampImageInfo, StoreCertificate, TabId, TextBoxInfo,
     TextIndexStatus, ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockOutcome, UnlockSourceArgs,
     UpdateCheck, WatermarkContent, XfdfImportOutcome, XfdfOutcome,
 };
@@ -1075,6 +1075,17 @@ pub async fn get_page_field_properties(
     .await
 }
 
+/// Suggests form fields for one page from its lines, boxes and words (B9-09, #929), or says why
+/// none can be. Read-only: accepted suggestions come back as one `Edit::AddFields`.
+#[tauri::command]
+pub async fn detect_form_fields(
+    app: AppHandle,
+    doc: DocumentId,
+    page_index: u32,
+) -> Result<ipc_contract::form_detection::FieldDetection, IpcError> {
+    blocking(move || app.state::<Documents>().detect_form_fields(doc, page_index)).await
+}
+
 /// The digital signatures of an open document (B2-14, ADR 0014), verified offline by the
 /// document's own worker: whether each holds, whether the file changed after it, and who signed.
 /// Nothing is fetched from anywhere.
@@ -1679,6 +1690,32 @@ pub async fn pick_xfdf_import(
     .await
 }
 
+/// Lets the user choose an FDF, XFDF, XML or CSV file in the system's open dialog, reads it with a
+/// size check on the open handle, has the document's sandboxed worker parse it and check its values
+/// against the form, and returns only an opaque import id and counts (B9-05, #905, ADR 0042). The
+/// document changes only when that id comes back in an `ImportFormData` edit.
+///
+/// Refused before showing the dialog when the document author forbids filling in the form (MVP-19).
+#[tauri::command]
+pub async fn pick_form_data_import(
+    app: AppHandle,
+    window: WebviewWindow,
+    args: ImportFormDataArgs,
+) -> Result<FormDataImportOutcome, IpcError> {
+    let ImportFormDataArgs { doc } = args;
+    app.state::<Documents>().check_can_fill_form(doc)?;
+    let Some(path) = file_dialog::pick_form_data_file(&window).await? else {
+        return Ok(FormDataImportOutcome::Cancelled);
+    };
+    let worker_app = app.clone();
+    blocking(move || {
+        worker_app
+            .state::<Documents>()
+            .prepare_form_data_import(doc, &path)
+    })
+    .await
+}
+
 /// The open document `doc`, if its author allows copying its content (MVP-19).
 fn copy_allowed(app: &AppHandle, doc: DocumentId) -> Result<DocumentInfo, IpcError> {
     let info = app
@@ -2191,6 +2228,7 @@ pub async fn sign_document(
         place,
         reason,
         utc_offset_minutes,
+        certify,
     } = args;
     let ui_strings = *app.state::<&'static crate::strings::Strings>();
     let info = app
@@ -2200,7 +2238,7 @@ pub async fn sign_document(
             code: ErrorCode::UnknownDocument,
             message: "no such open document".to_owned(),
         })?;
-    if let Some(id) = place.and_then(|chosen| chosen.signature_image) {
+    if let Some(id) = place.and_then(|chosen| chosen.signature_image()) {
         // Fail before prompting PIN or file dialog if the selected image is gone (#744).
         drop(signing::load_signature_picture(
             &app.state::<SignatureImages>(),
@@ -2293,6 +2331,7 @@ pub async fn sign_document(
         reason,
         time,
         lines,
+        certify,
         &app.state::<SignatureImages>(),
     )?;
     let name = documents::display_name(&destination);

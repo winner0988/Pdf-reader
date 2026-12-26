@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 use thiserror::Error;
 
+use crate::form_detection::check_new_fields;
 use crate::limits::*;
 use crate::ocr::is_language_name;
 use crate::text::{
@@ -21,29 +22,31 @@ use crate::types::{
     AnnotationSummaryKind, AttachmentInfo, AttachmentSource, BatchArgs, BatchOperation,
     CalloutLine, CompareTextArgs, CompareTextResult, CompressArgs, CropMargins, DecryptArgs,
     DocumentFontEntry, DocumentFonts, DocumentInfo, DocumentProperties, Edit, EditArgs,
-    EditableFormField, EncryptArgs, ExportArgs, ExportCompareTextArgs, ExportFormat, FieldId,
-    FieldMaxLen, FieldMaxLenValue, FieldOption, FieldPropertiesPatch, FindPersonalDataQuery,
-    FindingKind, FontImport, FontInfo, FormField, IndexSearchArgs, IndexSearchEvent, IndexSnippet,
-    IpcError, LayerEntry, LayerEntryKind, LayersResult, LineEnds, LinkTarget, NewFieldKind,
-    NewFieldProperties, NewLinkTarget, OcrLanguages, OcrProgress, OpenEvent, OutlineItem,
-    OutlineResult, PageAnnotation, PageFieldProperties, PageLink, PageMarkPages, PageMarkPosition,
-    PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize, PageText, Password, PdfDate,
-    PersonalDataMatch, PersonalDataMatches, Point, PrepareSignatureStampArgs, PrepareTextBoxArgs,
-    Quad, RasterRegion, RecentFile, Rect, RedactionSummary, RemoveFontArgs, RemoveLanguageArgs,
-    RenderPageArgs, Restrictions, Rotation, SanitizeArgs, SanitizeOptions, SanitizeReport,
-    SanitizeResult, SaveAttachmentResult, SearchArgs, SearchHit, SearchableCopyArgs,
-    SecurityReport, SensitiveArgs, SensitiveFile, Settings, Shape, SignArgs, SignatureImageArgs,
-    SignatureInfo, SignatureReport, SignatureStatus, SigningFileKey, SigningKey, SpeakArgs,
-    StoreCertificate, TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine, ToggleLayerArgs, UndoArgs,
-    UnlockArgs, UnlockSourceArgs, Watermark, WatermarkContent, WatermarkPages,
+    EditableFormField, EmptySignatureField, EncryptArgs, ExportArgs, ExportCompareTextArgs,
+    ExportFormat, FieldId, FieldMaxLen, FieldMaxLenValue, FieldOption, FieldPropertiesPatch,
+    FindPersonalDataQuery, FindingKind, FontImport, FontInfo, FormField, IndexSearchArgs,
+    IndexSearchEvent, IndexSnippet, IpcError, LayerEntry, LayerEntryKind, LayersResult, LineEnds,
+    LinkTarget, NewFieldKind, NewFieldProperties, NewLinkTarget, OcrLanguages, OcrProgress,
+    OpenEvent, OutlineItem, OutlineResult, PageAnnotation, PageFieldProperties, PageLink,
+    PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize,
+    PageText, Password, PdfDate, PersonalDataMatch, PersonalDataMatches, Point,
+    PrepareSignatureStampArgs, PrepareTextBoxArgs, Quad, RasterRegion, RecentFile, Rect,
+    RedactionSummary, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, Restrictions, Rotation,
+    SanitizeArgs, SanitizeOptions, SanitizeReport, SanitizeResult, SaveAttachmentResult,
+    SearchArgs, SearchHit, SearchableCopyArgs, SecurityReport, SensitiveArgs, SensitiveFile,
+    Settings, Shape, SignArgs, SignatureImageArgs, SignatureInfo, SignaturePlace, SignatureReport,
+    SignatureStatus, SigningFileKey, SigningKey, SpeakArgs, StoreCertificate, TextBoxInfo,
+    TextBoxStyle, TextDiffItem, TextLine, ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockSourceArgs,
+    Watermark, WatermarkContent, WatermarkPages,
 };
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedFormData,
     ExportedFormField, ExportedTextStyle, InsertedTextBox, InspectedFont, OcrOutcome,
-    OpenedDocument, PageBlock, PageBlockSource, ParsedXfdf, ParsedXfdfAnnotation,
-    ParsedXfdfOutcome, PreparedTextBoxModel, PreparedXfdfAnnotation, Raster, SourceTextBox,
-    TextBoxModel, WorkerAttachment, WorkerDocumentProperties, WorkerError, WorkerErrorCode,
-    WorkerPageMarks, WorkerPageNumberFormat, WorkerResponse,
+    OpenedDocument, PageBlock, PageBlockSource, ParsedFormData, ParsedFormDataOutcome, ParsedXfdf,
+    ParsedXfdfAnnotation, ParsedXfdfOutcome, PreparedFieldValue, PreparedTextBoxModel,
+    PreparedXfdfAnnotation, Raster, SourceTextBox, TextBoxModel, WorkerAttachment,
+    WorkerDocumentProperties, WorkerError, WorkerErrorCode, WorkerPageMarks,
+    WorkerPageNumberFormat, WorkerResponse,
 };
 
 /// Maximum length of the worker version string in `Hello`.
@@ -771,8 +774,27 @@ impl Validate for WorkerResponse {
                 let _ = page_index;
                 result.validate()
             }
+            WorkerResponse::FieldDetection { result, .. } => result.validate(),
             WorkerResponse::PageText { text, .. } => text.validate(),
             WorkerResponse::Signatures { report, .. } => report.validate(),
+            WorkerResponse::EmptySignatureFields { fields, .. } => {
+                check_count(
+                    "empty signature fields",
+                    fields.len(),
+                    MAX_EMPTY_SIGNATURE_FIELDS,
+                )?;
+                let mut seen = HashSet::with_capacity(fields.len());
+                for field in fields {
+                    field.validate()?;
+                    if !seen.insert(field.field) {
+                        return Err(ValidationError::Invalid {
+                            what: "empty signature fields",
+                            reason: "duplicate field number",
+                        });
+                    }
+                }
+                Ok(())
+            }
             WorkerResponse::RedactionSummary { summary, .. } => summary.validate(),
             WorkerResponse::AccessibilityReport { report, .. } => report.validate(),
             WorkerResponse::AnnotationSummary { summary, .. } => summary.validate(),
@@ -1198,6 +1220,7 @@ impl Validate for WorkerResponse {
                 Ok(())
             }
             WorkerResponse::XfdfParsed { outcome, .. } => outcome.validate(),
+            WorkerResponse::FormDataParsed { outcome, .. } => outcome.validate(),
             WorkerResponse::PageBlocks {
                 source,
                 blocks,
@@ -1672,6 +1695,24 @@ impl Validate for SignatureReport {
     fn validate(&self) -> Result<(), ValidationError> {
         check_count("signatures", self.signatures.len(), MAX_SIGNATURES)?;
         self.signatures.iter().try_for_each(SignatureInfo::validate)
+    }
+}
+
+impl Validate for EmptySignatureField {
+    fn validate(&self) -> Result<(), ValidationError> {
+        if self.field == 0 {
+            return Err(ValidationError::OutOfRange {
+                what: "signature field",
+            });
+        }
+        if self.page_index >= MAX_PAGE_COUNT {
+            return Err(ValidationError::OutOfRange {
+                what: "signature field page",
+            });
+        }
+        check_text("signature field name", &self.name, MAX_SIGNATURE_TEXT_BYTES)?;
+        check_clean("signature field name", &self.name)?;
+        Ok(())
     }
 }
 
@@ -2959,6 +3000,105 @@ impl Validate for ExportedFormData {
     }
 }
 
+impl Validate for PreparedFieldValue {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_field_value(&self.value)?;
+        if self.widgets.is_empty() {
+            return Err(ValidationError::Invalid {
+                what: "imported form field",
+                reason: "no widget",
+            });
+        }
+        check_count(
+            "widgets of an imported form field",
+            self.widgets.len(),
+            MAX_FORM_IMPORT_WIDGETS,
+        )?;
+        for widget in &self.widgets {
+            check_annotated_page(widget.page)?;
+            check_field_id(widget.field)?;
+        }
+        Ok(())
+    }
+}
+
+/// The values of one form data import (B9-05, #905, ADR 0042): each good by itself, all together
+/// within the limits, and no widget filled in twice.
+pub fn check_prepared_form_data(fields: &[PreparedFieldValue]) -> Result<(), ValidationError> {
+    check_count("imported form fields", fields.len(), MAX_FORM_DATA_FIELDS)?;
+    let mut widgets = HashSet::new();
+    let mut bytes = 0usize;
+    for field in fields {
+        field.validate()?;
+        bytes = bytes.saturating_add(field.value.len());
+        for widget in &field.widgets {
+            if !widgets.insert(*widget) {
+                return Err(ValidationError::Invalid {
+                    what: "imported form field",
+                    reason: "a widget is filled in twice",
+                });
+            }
+        }
+        check_count(
+            "widgets of a form data import",
+            widgets.len(),
+            MAX_FORM_IMPORT_WIDGETS,
+        )?;
+    }
+    if bytes > MAX_FORM_DATA_TOTAL_BYTES {
+        return Err(ValidationError::TooLong {
+            what: "imported form values",
+            len: bytes,
+            max: MAX_FORM_DATA_TOTAL_BYTES,
+        });
+    }
+    Ok(())
+}
+
+impl Validate for ParsedFormData {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_prepared_form_data(&self.fields)?;
+        let skipped = &self.skipped;
+        let total = [
+            skipped.unknown_field,
+            skipped.hidden,
+            skipped.read_only,
+            skipped.button,
+            skipped.signature,
+            skipped.password,
+            skipped.invalid_value,
+        ]
+        .into_iter()
+        .map(u64::from)
+        .sum::<u64>()
+            + self.fields.len() as u64;
+        if total > u64::from(MAX_FORM_DATA_FIELDS) {
+            return Err(ValidationError::OutOfRange {
+                what: "form data field count",
+            });
+        }
+        if let Some(name) = &self.source_name {
+            check_text("form data source name", name, MAX_DISPLAY_NAME_BYTES)?;
+            if name.is_empty() || !is_clean_display_text(name) || name.contains(['/', '\\']) {
+                return Err(ValidationError::Invalid {
+                    what: "form data source name",
+                    reason: "not a clean base file name",
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Validate for ParsedFormDataOutcome {
+    fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            ParsedFormDataOutcome::Parsed(parsed) => parsed.validate(),
+            ParsedFormDataOutcome::Refused(_) => Ok(()),
+        }
+    }
+}
+
 impl Validate for EditArgs {
     fn validate(&self) -> Result<(), ValidationError> {
         self.edit.validate()
@@ -3361,7 +3501,7 @@ impl Validate for Edit {
                 }
                 Ok(())
             }
-            Edit::ImportAnnotations { import: _ } => Ok(()),
+            Edit::ImportAnnotations { import: _ } | Edit::ImportFormData { import: _ } => Ok(()),
             Edit::AddField {
                 page,
                 field_kind,
@@ -3381,6 +3521,10 @@ impl Validate for Edit {
                 check_field_rect(rect)
             }
             Edit::DeleteField { field } => check_field_id(*field),
+            Edit::AddFields { page, fields } => {
+                check_annotated_page(*page)?;
+                check_new_fields(fields)
+            }
             Edit::SetTabOrder { page, fields } => {
                 check_annotated_page(*page)?;
                 if fields.is_empty() {
@@ -4857,6 +5001,11 @@ impl Validate for SignArgs {
     fn validate(&self) -> Result<(), ValidationError> {
         if let SigningKey::File(SigningFileKey { password, .. }) = &self.key {
             check_password(password)?;
+        }
+        if let Some(SignaturePlace::Field { field: 0, .. }) = self.place {
+            return Err(ValidationError::OutOfRange {
+                what: "signature field",
+            });
         }
         if let Some(reason) = &self.reason {
             check_signing_text("signing reason", reason, MAX_SIGNING_REASON_BYTES)?;
@@ -6751,6 +6900,7 @@ mod tests {
         let report = |signatures| SignatureReport {
             signatures,
             truncated: false,
+            has_doc_mdp: false,
         };
         let holds = SignatureInfo {
             signer: Some("Jane Public".to_owned()),
@@ -9748,6 +9898,7 @@ mod tests {
             place: None,
             reason: reason.map(str::to_owned),
             utc_offset_minutes,
+            certify: None,
         };
         assert!(args("secret", None, 480).validate().is_ok());
         assert!(args("secret", Some("同意本合約"), -720).validate().is_ok());
@@ -9769,29 +9920,142 @@ mod tests {
         assert!(args("secret", None, 841).validate().is_err());
         assert!(args("secret", None, -841).validate().is_err());
         // The page sends nothing else: no path of a certificate, no signer.
-        let json = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":{"pageIndex":0,"corner":"bottomRight"},"reason":null,"utcOffsetMinutes":0}"#;
+        let json = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":{"kind":"corner","pageIndex":0,"corner":"bottomRight"},"reason":null,"utcOffsetMinutes":0}"#;
         assert!(serde_json::from_str::<SignArgs>(json).is_ok());
         let more = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":null,"reason":null,"utcOffsetMinutes":0,"path":"C:/x.pfx"}"#;
         assert!(serde_json::from_str::<SignArgs>(more).is_err());
-        let corner = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":{"pageIndex":0,"corner":"middle"},"reason":null,"utcOffsetMinutes":0}"#;
+        let corner = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":{"kind":"corner","pageIndex":0,"corner":"middle"},"reason":null,"utcOffsetMinutes":0}"#;
         assert!(serde_json::from_str::<SignArgs>(corner).is_err());
 
         // Optional saved signature picture (#744): allowed in `place`, rejected when `place` is null.
-        let with_pic_json = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":{"pageIndex":0,"corner":"bottomRight","signatureImage":3},"reason":null,"utcOffsetMinutes":0}"#;
+        let with_pic_json = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":{"kind":"corner","pageIndex":0,"corner":"bottomRight","signatureImage":3},"reason":null,"utcOffsetMinutes":0}"#;
         let with_pic = serde_json::from_str::<SignArgs>(with_pic_json).unwrap();
         assert!(with_pic.validate().is_ok());
         assert_eq!(
-            with_pic.place.and_then(|place| place.signature_image),
+            with_pic.place.and_then(|place| place.signature_image()),
             Some(crate::types::SignatureImageId(3))
         );
-        let with_null_pic_json = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":{"pageIndex":0,"corner":"bottomRight","signatureImage":null},"reason":null,"utcOffsetMinutes":0}"#;
+        let with_null_pic_json = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":{"kind":"corner","pageIndex":0,"corner":"bottomRight","signatureImage":null},"reason":null,"utcOffsetMinutes":0}"#;
         let with_null_pic = serde_json::from_str::<SignArgs>(with_null_pic_json).unwrap();
         assert_eq!(
-            with_null_pic.place.and_then(|place| place.signature_image),
+            with_null_pic
+                .place
+                .and_then(|place| place.signature_image()),
             None
         );
         let invisible_with_pic_json = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":null,"signatureImage":3,"reason":null,"utcOffsetMinutes":0}"#;
         assert!(serde_json::from_str::<SignArgs>(invisible_with_pic_json).is_err());
+
+        // DocMDP certification level (B9-03): accepts null or the three DocMDP levels only.
+        for (raw, expected) in [
+            ("null", None),
+            (
+                "\"noChanges\"",
+                Some(crate::types::Certification::NoChanges),
+            ),
+            (
+                "\"fillForms\"",
+                Some(crate::types::Certification::FillForms),
+            ),
+            (
+                "\"fillFormsAndAnnotate\"",
+                Some(crate::types::Certification::FillFormsAndAnnotate),
+            ),
+        ] {
+            let parsed = serde_json::from_str::<SignArgs>(&format!(
+                r#"{{"doc":1,"key":{{"kind":"file","file":1,"password":"p"}},"place":null,"reason":null,"utcOffsetMinutes":0,"certify":{raw}}}"#
+            ))
+            .unwrap();
+            assert_eq!(parsed.certify, expected, "{raw}");
+            assert!(parsed.validate().is_ok(), "{raw}");
+        }
+        for bad in ["0", "1", "2", "3", "4", "\"other\"", "true", "{}"] {
+            assert!(
+                serde_json::from_str::<SignArgs>(&format!(
+                    r#"{{"doc":1,"key":{{"kind":"file","file":1,"password":"p"}},"place":null,"reason":null,"utcOffsetMinutes":0,"certify":{bad}}}"#
+                ))
+                .is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(crate::types::Certification::NoChanges.pdf_permission(), 1);
+        assert_eq!(crate::types::Certification::FillForms.pdf_permission(), 2);
+        assert_eq!(
+            crate::types::Certification::FillFormsAndAnnotate.pdf_permission(),
+            3
+        );
+
+        // Existing signature field (#902): carries only the field number (and optional picture).
+        let field_json = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":{"kind":"field","field":12},"reason":null,"utcOffsetMinutes":0}"#;
+        let field_args = serde_json::from_str::<SignArgs>(field_json).unwrap();
+        assert!(field_args.validate().is_ok());
+        assert_eq!(
+            field_args.place,
+            Some(SignaturePlace::Field {
+                field: 12,
+                signature_image: None
+            })
+        );
+        let field_zero = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":{"kind":"field","field":0},"reason":null,"utcOffsetMinutes":0}"#;
+        assert!(
+            serde_json::from_str::<SignArgs>(field_zero)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        let field_extra = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":{"kind":"field","field":12,"rect":[0,0,10,10]},"reason":null,"utcOffsetMinutes":0}"#;
+        assert!(serde_json::from_str::<SignArgs>(field_extra).is_err());
+    }
+
+    #[test]
+    fn empty_signature_fields_are_bounded_unique_and_clean() {
+        let field = |number: u32, name: &str, page_index: u32| EmptySignatureField {
+            field: number,
+            name: name.to_owned(),
+            page_index,
+            visible: true,
+            problem: None,
+        };
+        let response = |fields: Vec<EmptySignatureField>| WorkerResponse::EmptySignatureFields {
+            request: RequestId(1),
+            fields,
+        };
+        assert!(
+            response(vec![field(5, "Section1.Sig1", 0)])
+                .validate()
+                .is_ok()
+        );
+        assert!(response(vec![field(5, "", 0)]).validate().is_ok());
+        assert!(response(vec![field(0, "Sig1", 0)]).validate().is_err());
+        assert!(
+            response(vec![field(5, "Sig1", MAX_PAGE_COUNT)])
+                .validate()
+                .is_err()
+        );
+        assert!(
+            response(vec![field(
+                5,
+                &"a".repeat(MAX_SIGNATURE_TEXT_BYTES as usize + 1),
+                0
+            )])
+            .validate()
+            .is_err()
+        );
+        assert!(
+            response(vec![field(5, "Sig\u{202E}1", 0)])
+                .validate()
+                .is_err()
+        );
+        assert!(response(vec![field(5, "Sig\n1", 0)]).validate().is_err());
+        assert!(
+            response(vec![field(5, "A", 0), field(5, "B", 1)])
+                .validate()
+                .is_err()
+        );
+        let too_many: Vec<_> = (1..=MAX_EMPTY_SIGNATURE_FIELDS + 1)
+            .map(|n| field(n, "Sig", 0))
+            .collect();
+        assert!(response(too_many).validate().is_err());
     }
 
     #[test]
@@ -11412,7 +11676,7 @@ mod tests {
             let json = serde_json::to_string(edit).expect("json encode");
             let from_json: Edit = serde_json::from_str(&json).expect("json decode");
             assert_eq!(&from_json, edit);
-            let w_edit = WorkerEdit::of(edit, |_| None, |_| None, |_| None, |_| None)
+            let w_edit = WorkerEdit::of(edit, |_| None, |_| None, |_| None, |_| None, |_| None)
                 .expect("to WorkerEdit");
             let req = WorkerRequest::Edit {
                 request: crate::types::RequestId(1),

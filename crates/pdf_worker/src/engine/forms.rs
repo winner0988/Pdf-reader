@@ -247,7 +247,14 @@ impl PdfDocument {
             }
         }
         per_page.sort_by_key(|(page_index, _)| *page_index);
+        self.apply_field_edits(per_page)
+    }
 
+    /// Applies checked edits: for each page, what the widgets with these object numbers become.
+    pub(super) fn apply_field_edits(
+        &mut self,
+        per_page: Vec<(u32, HashMap<i32, FieldEditValue>)>,
+    ) -> Result<(), EngineError> {
         for (page_index, mut edits) in per_page {
             let page = self.pdf_page(page_index)?;
             for mut widget in page.widgets() {
@@ -309,38 +316,41 @@ impl PdfDocument {
         widget: &mut PdfWidget,
         value: &str,
     ) -> Result<(), EngineError> {
-        let widget_obj = widget.annotation().object();
-        // When neither the field hierarchy nor the document catalog specifies `/Lang`, MuPDF
-        // defaults Han characters to Adobe-Japan1 (`/Mincho`, `UniJIS-UTF16-H`), which drops
-        // Traditional Chinese glyphs in readers such as Chrome. Temporarily set `/Lang` to
-        // `zh-Hant` during appearance synthesis so MuPDF emits Adobe-CNS1 (`/Ming`,
-        // `UniCNS-UTF16-H`), then remove it without touching the document catalog or leaving
-        // PDF 2.0 annotation `/Lang` metadata behind on fields that did not have one (#865).
-        let temp_lang = if has_explicit_language(&self.doc, &widget_obj)? {
-            None
-        } else {
-            let mut target = if widget_obj.get_dict("Lang")?.is_some() {
-                widget_obj.try_clone()?
-            } else {
-                field_head(&widget_obj)?
-            };
-            let previous = target.get_dict("Lang")?;
-            target.dict_put("Lang", PdfObject::new_string("zh-Hant")?)?;
-            Some((target, previous))
-        };
+        let lent = self.lend_language(&widget.annotation().object())?;
+        #[cfg(test)]
+        super::form_edits::count_walk();
         let update_result = widget.update();
-        if let Some((mut target, previous)) = temp_lang {
-            let restore = match previous {
-                Some(old) => target.dict_put("Lang", old),
-                None => target.dict_delete("Lang"),
-            };
-            if update_result.is_ok() {
-                restore?;
-            }
+        let returned = return_language(lent);
+        if update_result.is_ok() {
+            returned?;
         }
         update_result?;
         self.postprocess_appearance(widget, value)?;
         Ok(())
+    }
+
+    /// When neither the field hierarchy nor the document catalog specifies `/Lang`, MuPDF
+    /// defaults Han characters to Adobe-Japan1 (`/Mincho`, `UniJIS-UTF16-H`), which drops
+    /// Traditional Chinese glyphs in readers such as Chrome. Temporarily set `/Lang` to
+    /// `zh-Hant` during appearance synthesis so MuPDF emits Adobe-CNS1 (`/Ming`,
+    /// `UniCNS-UTF16-H`), then remove it ([`return_language`]) without touching the document
+    /// catalog or leaving PDF 2.0 annotation `/Lang` metadata behind on fields that did not have
+    /// one (#865).
+    pub(super) fn lend_language(
+        &self,
+        widget_obj: &PdfObject,
+    ) -> Result<Option<LentLanguage>, EngineError> {
+        if has_explicit_language(&self.doc, widget_obj)? {
+            return Ok(None);
+        }
+        let mut target = if widget_obj.get_dict("Lang")?.is_some() {
+            widget_obj.try_clone()?
+        } else {
+            field_head(widget_obj)?
+        };
+        let previous = target.get_dict("Lang")?;
+        target.dict_put("Lang", PdfObject::new_string("zh-Hant")?)?;
+        Ok(Some(LentLanguage { target, previous }))
     }
 
     /// Post-processes a widget's MuPDF-generated `/AP /N` appearance stream after `widget.update()`
@@ -349,7 +359,7 @@ impl PdfDocument {
     ///    consistent width metrics for sizing, alignment, and line wrapping; and
     /// 2. draw a selection highlight rectangle behind the selected option of a list box based on
     ///    `/TI` and font size (#865).
-    fn postprocess_appearance(
+    pub(super) fn postprocess_appearance(
         &mut self,
         widget: &PdfWidget,
         value: &str,
@@ -1373,6 +1383,26 @@ pub(super) fn push_pdf_num(out: &mut Vec<u8>, value: f32) {
 
 /// Whether `widget` (or any `/Parent` ancestor) or the document catalog has a non-empty `/Lang`
 /// string.
+/// The object that has a `/Lang` for now, and what it had before.
+pub(super) struct LentLanguage {
+    target: PdfObject,
+    previous: Option<PdfObject>,
+}
+
+pub(super) fn return_language(lent: Option<LentLanguage>) -> Result<(), EngineError> {
+    if let Some(LentLanguage {
+        mut target,
+        previous,
+    }) = lent
+    {
+        match previous {
+            Some(old) => target.dict_put("Lang", old)?,
+            None => target.dict_delete("Lang")?,
+        }
+    }
+    Ok(())
+}
+
 fn has_explicit_language(
     doc: &mupdf::pdf::PdfDocument,
     widget: &PdfObject,
@@ -1401,7 +1431,7 @@ fn is_non_empty_pdf_string(obj: &PdfObject) -> Result<bool, EngineError> {
     }
 }
 
-enum FieldEditValue {
+pub(super) enum FieldEditValue {
     Text(String),
     Button(String),
 }
@@ -1409,7 +1439,7 @@ enum FieldEditValue {
 /// Checks that `value` may be written into `listed` (`object` is its widget dictionary) and returns
 /// the exact value to store. Shared by `set_field_value` and `reset_form` so an untrusted `/DV`
 /// from the file faces every check an IPC edit does.
-fn validate_field_edit(
+pub(super) fn validate_field_edit(
     object: &PdfObject,
     listed: &FormField,
     value: &str,
@@ -1493,12 +1523,12 @@ fn read_default_value(widget: &PdfObject, kind: FieldKind) -> Result<Option<Stri
     Ok(None)
 }
 
-fn no_such_field() -> EngineError {
+pub(super) fn no_such_field() -> EngineError {
     EngineError::InvalidEdit("no such field on the page")
 }
 
 /// `widget` as the page lists it; `None` for what it does not list.
-fn read_field(widget: &PdfWidget) -> Result<Option<FormField>, EngineError> {
+pub(super) fn read_field(widget: &PdfWidget) -> Result<Option<FormField>, EngineError> {
     let annotation = widget.annotation();
     if annotation.flags()?.intersects(
         AnnotationFlags::IS_HIDDEN | AnnotationFlags::NO_VIEW | AnnotationFlags::IS_INVISIBLE,
@@ -1767,7 +1797,7 @@ pub(super) fn set_button_state(widget: &PdfObject, name: &str) -> Result<(), Eng
 /// Constructs the fully qualified PDF field name (ISO 32000-1 §12.7.3.2) by walking `/Parent`
 /// up to `MAX_FIELD_DEPTH` levels (with cycle detection) and joining non-empty cleaned `/T`
 /// segments with `.`. Returns `Ok(None)` if the widget and its ancestors have no usable `/T`.
-fn full_field_name(widget: &PdfObject) -> Result<Option<String>, EngineError> {
+pub(super) fn full_field_name(widget: &PdfObject) -> Result<Option<String>, EngineError> {
     let mut parts: Vec<String> = Vec::new();
     let mut visited: HashSet<i32> = HashSet::new();
     let mut node = widget.try_clone()?;

@@ -218,6 +218,7 @@ describe("SanitizeDialog (B3-15)", () => {
           },
         ],
         truncated: false,
+        hasDocMdp: false,
       },
     };
     const { user } = renderShell(api, {}, signatures);

@@ -280,6 +280,76 @@ test("fills two fields and exports form data as XFDF without private data (B9-05
   }
 });
 
+test("fills a cleared form in again from the XFDF it was exported to, undone in one step (B9-05)", async ({ launch }) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-form-import-"));
+  try {
+    const file = path.join(folder, "form.pdf");
+    copyFileSync(corpus("benign/form-fields.pdf"), file);
+    const page = await launch(file);
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+    const choose = async (label: string) => {
+      await page.getByRole("button", { name: strings.toolbar.more }).click();
+      await page.getByRole("menuitem", { name: new RegExp(label.replace("…", "")) }).click();
+    };
+
+    await box(page, "Your name").fill("林 小明");
+    await box(page, "Your name").press("Enter");
+    await expect(unsaved(page, "form\\.pdf")).toBeVisible();
+    await box(page, "Country").selectOption("JP");
+    await expect(box(page, "Country")).toHaveValue("JP");
+
+    const xfdfFile = path.join(folder, "exported.xfdf");
+    const saveReport = answerFileDialog(page, { path: xfdfFile });
+    await choose(t.exportData);
+    await saveReport;
+    await expect(page.getByRole("contentinfo")).toContainText(t.exportDone(9));
+
+    await choose(t.reset);
+    await page.getByRole("dialog").getByRole("button", { name: t.resetDialog.confirm }).click();
+    await expect(box(page, "Your name")).not.toHaveValue("林 小明");
+    await expect(box(page, "Country")).not.toHaveValue("JP");
+
+    const text = strings.importFormData;
+    const openReport = answerFileDialog(page, { path: xfdfFile });
+    await choose(text.menu);
+    await openReport;
+    const dialog = page.getByRole("dialog", { name: text.title });
+    // All nine but the read-only one.
+    await expect(dialog).toContainText(text.readyCount(8));
+    await expect(dialog).toContainText(text.skipReasons.readOnly(1));
+    // The file names this PDF: there is nothing to ask.
+    await expect(dialog.getByRole("note")).toHaveCount(0);
+    await dialog.getByRole("button", { name: text.confirm }).click();
+    await expect(page.getByRole("contentinfo")).toContainText(text.done(8));
+    await expect(box(page, "Your name")).toHaveValue("林 小明");
+    await expect(box(page, "Country")).toHaveValue("JP");
+
+    await page.keyboard.press("Control+z");
+    await expect(box(page, "Your name")).not.toHaveValue("林 小明");
+    await expect(box(page, "Country")).not.toHaveValue("JP");
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("refuses a form data file with a stream and keeps the form usable (B9-05)", async ({ launch }) => {
+  const page = await launch(corpus("benign/form-fields.pdf"));
+  await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+  const text = strings.importFormData;
+  const openReport = answerFileDialog(page, { path: corpus("form-data/stream.fdf") });
+  await page.getByRole("button", { name: strings.toolbar.more }).click();
+  await page.getByRole("menuitem", { name: new RegExp(text.menu.replace("…", "")) }).click();
+  await openReport;
+  const dialog = page.getByRole("dialog", { name: text.refusedTitle });
+  await expect(dialog.getByRole("alert")).toHaveText(text.refusal.streamForbidden);
+  await dialog.getByRole("button", { name: text.close }).first().click();
+  await expect(dialog).toHaveCount(0);
+
+  await box(page, "Your name").fill("Still works");
+  await box(page, "Your name").press("Enter");
+  await expect(unsaved(page, "form-fields\\.pdf")).toBeVisible();
+});
+
 test("create every form field kind, edit properties, save, reopen, fill, and flatten (#687)", async ({ launch }) => {
   const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-form-edit-"));
   try {
@@ -471,6 +541,67 @@ test("keyboard-only creation of a form field in visible center (#687)", async ({
     await box(page, "Text1").fill("KeyboardOK");
     await box(page, "Text1").press("Enter");
     await expect(box(page, "Text1")).toHaveValue("KeyboardOK");
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("detects the fields of a printed form, adds the wanted ones, undoes, saves and fills (#929)", async ({ launch }) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-form-detect-"));
+  try {
+    const file = path.join(folder, "printed.pdf");
+    copyFileSync(corpus("benign/form-detection.pdf"), file);
+    const page = await launch(file);
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+
+    const em = strings.forms.editMode;
+    const d = em.detect;
+    const fields = page.locator("[data-page-editable-fields='1'] [data-editable-field]");
+    await page.getByRole("button", { name: strings.toolbar.more }).click();
+    await page.getByRole("menuitem", { name: new RegExp(em.menu) }).click();
+    const band = page.getByRole("region", { name: em.modeLabel });
+    await band.getByRole("button", { name: d.button, exact: true }).click();
+
+    // Nothing is written before the suggestions are accepted.
+    const panel = page.getByRole("complementary", { name: d.title(1, 13) });
+    await expect(panel).toBeVisible();
+    await expect(page.locator("[data-detected-field]")).toHaveCount(13);
+    await expect(fields).toHaveCount(0);
+    await expect(unsaved(page, "printed\\.pdf")).toHaveCount(0);
+    await panel.getByRole("button", { name: d.cancel, exact: true }).click();
+    await expect(page.locator("[data-detected-field]")).toHaveCount(0);
+
+    // One is left out in the list, one on the page.
+    await band.getByRole("button", { name: d.button, exact: true }).click();
+    await panel.getByRole("checkbox", { name: d.fieldLabel("Phone", em.kinds.text), exact: true }).uncheck();
+    await page.locator("[data-detected-field='Address']").click();
+    await panel.getByRole("button", { name: d.accept(11), exact: true }).click();
+    await expect(fields).toHaveCount(11);
+
+    // One step back takes all of them, one forward brings them again.
+    await page.keyboard.press("Control+z");
+    await expect(fields).toHaveCount(0);
+    await page.keyboard.press("Control+y");
+    await expect(fields).toHaveCount(11);
+
+    // What has a field is not suggested again.
+    await band.getByRole("button", { name: d.button, exact: true }).click();
+    await expect(page.getByRole("complementary", { name: d.title(1, 2) })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await band.getByRole("button", { name: em.exitMode, exact: true }).click();
+
+    const saved = path.join(folder, "with-fields.pdf");
+    await page.keyboard.press("Control+Shift+S");
+    await answerFileDialog(page, { path: saved });
+    await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
+    await quit(page);
+
+    const reopened = await launch(saved);
+    await expect(firstPage(reopened)).toHaveAttribute("data-state", "ready");
+    await box(reopened, "姓名：").fill("陳小明");
+    await box(reopened, "姓名：").press("Enter");
+    await box(reopened, "Yes").check();
+    await expect(box(reopened, "姓名：")).toHaveValue("陳小明");
   } finally {
     rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

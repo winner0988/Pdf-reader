@@ -226,6 +226,25 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
                 },
             }),
+            WorkerRequest::DetectFormFields {
+                request,
+                doc,
+                page_index,
+            } => Some(match documents.get(&doc) {
+                None => error(
+                    request,
+                    WorkerErrorCode::UnknownDocument,
+                    "unknown document",
+                ),
+                Some(document) => match document.detect_form_fields(page_index) {
+                    Ok(result) => WorkerResponse::FieldDetection {
+                        request,
+                        page_index,
+                        result,
+                    },
+                    Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                },
+            }),
             WorkerRequest::GetPageAnnotations {
                 request,
                 doc,
@@ -321,6 +340,22 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
                 },
             }),
+            WorkerRequest::ParseFormData {
+                request,
+                doc,
+                format,
+                bytes,
+            } => Some(match documents.get(&doc) {
+                None => error(
+                    request,
+                    WorkerErrorCode::UnknownDocument,
+                    "unknown document",
+                ),
+                Some(document) => match document.parse_form_data(format, &bytes) {
+                    Ok(outcome) => WorkerResponse::FormDataParsed { request, outcome },
+                    Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                },
+            }),
             WorkerRequest::GetTextBox {
                 request,
                 doc,
@@ -355,6 +390,19 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                         Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
                     },
                     _ => error(
+                        request,
+                        WorkerErrorCode::UnknownDocument,
+                        "unknown document",
+                    ),
+                })
+            }
+            WorkerRequest::ListEmptySignatureFields { request, doc } => {
+                Some(match documents.get(&doc) {
+                    Some(document) => match document.empty_signature_fields() {
+                        Ok(fields) => WorkerResponse::EmptySignatureFields { request, fields },
+                        Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                    },
+                    None => error(
                         request,
                         WorkerErrorCode::UnknownDocument,
                         "unknown document",
@@ -1402,6 +1450,9 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
         WorkerEdit::ImportAnnotations { items } => {
             document.import_annotations(items)?;
         }
+        WorkerEdit::ImportFormData { fields } => {
+            document.import_form_data(fields)?;
+        }
         WorkerEdit::AddField {
             page,
             field_kind,
@@ -1421,6 +1472,9 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
         }
         WorkerEdit::SetTabOrder { page, fields } => {
             document.set_tab_order(*page, fields)?;
+        }
+        WorkerEdit::AddFields { page, fields } => {
+            document.add_fields(*page, fields)?;
         }
     }
     document.clear_text_cache();

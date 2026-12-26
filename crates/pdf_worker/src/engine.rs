@@ -84,6 +84,8 @@ mod crop;
 mod deskew;
 mod docx;
 mod edit_text;
+mod form_data;
+mod form_detection;
 mod form_edits;
 mod forms;
 mod identifier;
