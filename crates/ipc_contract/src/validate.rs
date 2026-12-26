@@ -6884,6 +6884,7 @@ mod tests {
         let report = |signatures| SignatureReport {
             signatures,
             truncated: false,
+            has_doc_mdp: false,
         };
         let holds = SignatureInfo {
             signer: Some("Jane Public".to_owned()),
@@ -9851,6 +9852,7 @@ mod tests {
             place: None,
             reason: reason.map(str::to_owned),
             utc_offset_minutes,
+            certify: None,
         };
         assert!(args("secret", None, 480).validate().is_ok());
         assert!(args("secret", Some("同意本合約"), -720).validate().is_ok());
@@ -9897,6 +9899,45 @@ mod tests {
         );
         let invisible_with_pic_json = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":null,"signatureImage":3,"reason":null,"utcOffsetMinutes":0}"#;
         assert!(serde_json::from_str::<SignArgs>(invisible_with_pic_json).is_err());
+
+        // DocMDP certification level (B9-03): accepts null or the three DocMDP levels only.
+        for (raw, expected) in [
+            ("null", None),
+            (
+                "\"noChanges\"",
+                Some(crate::types::Certification::NoChanges),
+            ),
+            (
+                "\"fillForms\"",
+                Some(crate::types::Certification::FillForms),
+            ),
+            (
+                "\"fillFormsAndAnnotate\"",
+                Some(crate::types::Certification::FillFormsAndAnnotate),
+            ),
+        ] {
+            let parsed = serde_json::from_str::<SignArgs>(&format!(
+                r#"{{"doc":1,"key":{{"kind":"file","file":1,"password":"p"}},"place":null,"reason":null,"utcOffsetMinutes":0,"certify":{raw}}}"#
+            ))
+            .unwrap();
+            assert_eq!(parsed.certify, expected, "{raw}");
+            assert!(parsed.validate().is_ok(), "{raw}");
+        }
+        for bad in ["0", "1", "2", "3", "4", "\"other\"", "true", "{}"] {
+            assert!(
+                serde_json::from_str::<SignArgs>(&format!(
+                    r#"{{"doc":1,"key":{{"kind":"file","file":1,"password":"p"}},"place":null,"reason":null,"utcOffsetMinutes":0,"certify":{bad}}}"#
+                ))
+                .is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(crate::types::Certification::NoChanges.pdf_permission(), 1);
+        assert_eq!(crate::types::Certification::FillForms.pdf_permission(), 2);
+        assert_eq!(
+            crate::types::Certification::FillFormsAndAnnotate.pdf_permission(),
+            3
+        );
 
         // Existing signature field (#902): carries only the field number (and optional picture).
         let field_json = r#"{"doc":1,"key":{"kind":"file","file":1,"password":"p"},"place":{"kind":"field","field":12},"reason":null,"utcOffsetMinutes":0}"#;

@@ -70,6 +70,8 @@ pub struct PreparedSignature {
 /// - for an encrypted document (`NotAllowed`, or `Encrypted` when it needs a password to open);
 /// - for one certified to allow no change, not even another signature (DocMDP `/P` 1:
 ///   `NotAllowed`);
+/// - when certifying (`signature.certify.is_some()`), for a document that already has any signed
+///   signature field or `/Perms /DocMDP` (`NotAllowed`, ISO 32000-2 §12.8.2.2);
 /// - for a file MuPDF had to repair to open it (`NotAppendable`): its own bytes cannot be kept as
 ///   they are.
 pub fn prepare_signature(
@@ -84,8 +86,8 @@ pub fn prepare_signature(
             "an encrypted document is not signed",
         ));
     }
-    if document
-        .signature_fields()?
+    let existing = document.signature_fields()?;
+    if existing
         .fields
         .iter()
         .any(|field| field.certification == Some(1))
@@ -93,6 +95,21 @@ pub fn prepare_signature(
         return Err(EngineError::NotAllowed(
             "the document is certified to allow no change",
         ));
+    }
+    if signature.certify.is_some() {
+        if existing.has_doc_mdp
+            || existing
+                .fields
+                .iter()
+                .any(|field| field.certification.is_some())
+        {
+            return Err(EngineError::NotAllowed("the document is already certified"));
+        }
+        if !existing.fields.is_empty() || existing.truncated {
+            return Err(EngineError::NotAllowed(
+                "a certified signature must be the first signature in the document",
+            ));
+        }
     }
     if !document.doc.can_be_saved_incrementally() {
         return Err(EngineError::NotAppendable);
@@ -206,9 +223,20 @@ impl PdfDocument {
             .as_deref()
             .map(|reason| format!(" /Reason {}", utf16_hex(reason)))
             .unwrap_or_default();
+        // DocMDP signature reference dictionary (ISO 32000-2 §12.8.2.2) when certifying.
+        let reference = signature
+            .certify
+            .map(|level| {
+                format!(
+                    " /Reference [<< /Type /SigRef /TransformMethod /DocMDP \
+                     /TransformParams << /Type /TransformParams /P {} /V /1.2 >> >>]",
+                    level.pdf_permission()
+                )
+            })
+            .unwrap_or_default();
         let value = self.doc.new_object_from_str(&format!(
             "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
-             /Name {} /M ({}){reason} \
+             /Name {} /M ({}){reason}{reference} \
              /ByteRange [0 {BYTE_RANGE_PLACEHOLDER} {BYTE_RANGE_PLACEHOLDER} {BYTE_RANGE_PLACEHOLDER}] \
              /Contents <{}> >>",
             utf16_hex(&signature.signer),
@@ -247,6 +275,9 @@ impl PdfDocument {
             None
         };
         let value = self.create_signature_value(signature)?;
+        if signature.certify.is_some() {
+            self.point_perms_at(&value)?;
+        }
         target.field_obj.dict_put("V", value)?;
         if let Some(ap) = appearance {
             target.widget_obj.dict_put("AP", ap)?;
@@ -332,6 +363,34 @@ impl PdfDocument {
             _ => 0,
         };
         form.dict_put("SigFlags", self.doc.new_int(flags | 3)?)?;
+        if signature.certify.is_some() {
+            self.point_perms_at(&value)?;
+        }
+        Ok(())
+    }
+
+    /// Certifies the document with the signature dictionary `value` (B9-03, ISO 32000-2
+    /// §12.8.2.2): the Catalog's `/Perms /DocMDP` refers to it. Other entries of `/Perms` stay.
+    fn point_perms_at(&self, value: &PdfObject) -> Result<(), EngineError> {
+        if self.has_doc_mdp()? {
+            return Err(EngineError::NotAllowed("the document is already certified"));
+        }
+        let mut catalog = self.doc.catalog()?;
+        match catalog.get_dict("Perms")? {
+            Some(mut perms) if perms.is_dict()? => {
+                perms.dict_put("DocMDP", value.try_clone()?)?;
+                if !perms.is_indirect()? {
+                    // A direct /Perms dictionary lives inside the Catalog: writing it back
+                    // marks the Catalog dirty so incremental save emits the updated Catalog.
+                    catalog.dict_put("Perms", perms)?;
+                }
+            }
+            _ => {
+                let mut perms = self.doc.new_dict()?;
+                perms.dict_put("DocMDP", value.try_clone()?)?;
+                catalog.dict_put("Perms", perms)?;
+            }
+        }
         Ok(())
     }
 
@@ -643,6 +702,8 @@ fn find_once(haystack: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use ipc_contract::types::Certification;
+
     use super::*;
     use crate::engine::RenderedPage;
 
@@ -669,6 +730,7 @@ mod tests {
             reason: Some("同意本文件".to_owned()),
             time: TIME,
             target: SignatureTarget::Invisible,
+            certify: None,
         }
     }
 
@@ -1196,6 +1258,329 @@ mod tests {
         }
     }
 
+    #[test]
+    fn certifying_writes_docmdp_reference_and_catalog_perms_for_all_three_levels() {
+        let original = corpus("benign/single-page.pdf");
+        for (level, expected_p) in [
+            (Certification::NoChanges, 1),
+            (Certification::FillForms, 2),
+            (Certification::FillFormsAndAnnotate, 3),
+        ] {
+            for make_visible in [false, true] {
+                let mut signature = if make_visible {
+                    visible(0, PageCorner::BottomRight)
+                } else {
+                    invisible()
+                };
+                signature.certify = Some(level);
+                let (copy, prepared) = prepare(&original, &signature);
+                assert!(
+                    copy.starts_with(&original),
+                    "original bytes untouched for {level:?}"
+                );
+                let (start, end) = (
+                    prepared.contents_start as usize,
+                    prepared.contents_end as usize,
+                );
+                assert_eq!(
+                    byte_range(&copy),
+                    [0, start as u64, end as u64, (copy.len() - end) as u64]
+                );
+
+                let signed = PdfDocument::from_bytes(&copy).expect("opens");
+                assert!(signed.has_doc_mdp().unwrap());
+                let fields = signed.signature_fields().unwrap();
+                assert!(fields.has_doc_mdp);
+                assert_eq!(fields.fields.len(), 1);
+                assert_eq!(fields.fields[0].certification, Some(expected_p));
+
+                let appended = &copy[original.len()..];
+                // The whole reference, as ISO 32000-2 12.8.2.2 has it, however it is spaced.
+                let written: String = String::from_utf8_lossy(appended)
+                    .split_whitespace()
+                    .collect();
+                assert!(
+                    written.contains(&format!(
+                        "/Reference[<</Type/SigRef/TransformMethod/DocMDP/TransformParams\
+                         <</Type/TransformParams/P{expected_p}/V/1.2>>>>]"
+                    )),
+                    "{level:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn certifying_preserves_other_catalog_perms_entries_direct_and_indirect() {
+        // First check the committed corpus sample whose Catalog carries `/Perms << /UR3 ... >>`.
+        let corpus_ur3 = corpus("benign/perms-ur3.pdf");
+        let mut sig = invisible();
+        sig.certify = Some(Certification::FillForms);
+        let (corpus_copy, _) = prepare(&corpus_ur3, &sig);
+        assert!(corpus_copy.starts_with(&corpus_ur3));
+        let signed = PdfDocument::from_bytes(&corpus_copy).unwrap();
+        let fields = signed.signature_fields().unwrap();
+        assert!(fields.has_doc_mdp);
+        assert_eq!(fields.fields.len(), 1);
+        assert_eq!(fields.fields[0].certification, Some(2));
+        let perms = signed
+            .doc
+            .catalog()
+            .unwrap()
+            .get_dict("Perms")
+            .unwrap()
+            .expect("/Perms exists");
+        assert!(perms.get_dict("UR3").unwrap().is_some());
+        assert!(perms.get_dict("DocMDP").unwrap().is_some());
+
+        // Test both direct `/Perms << /UR3 ... >>` (with an indirect `/AcroForm` so Catalog is
+        // only dirtied through `/Perms`) and indirect `/Perms N 0 R`.
+        for indirect_perms in [false, true] {
+            let mut base = PdfDocument::from_bytes(&corpus("benign/single-page.pdf")).unwrap();
+            let ur3 = base
+                .doc
+                .new_object_from_str(
+                    "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
+                     /Reference [<< /Type /SigRef /TransformMethod /UR3 \
+                     /TransformParams << /Type /TransformParams /V /2.2 /Document [/FullSave] >> >>] >>",
+                )
+                .unwrap();
+            let ur3 = base.doc.add_object(&ur3).unwrap();
+            let mut perms = base.doc.new_dict().unwrap();
+            perms.dict_put("UR3", ur3).unwrap();
+            let perms_value = if indirect_perms {
+                base.doc.add_object(&perms).unwrap()
+            } else {
+                perms
+            };
+            let mut catalog = base.doc.catalog().unwrap();
+            catalog.dict_put("Perms", perms_value).unwrap();
+            // Put an indirect empty AcroForm on the Catalog so updating AcroForm alone does not
+            // dirty the Catalog object.
+            let form = base.doc.new_object_from_str("<< /Fields [] >>").unwrap();
+            let form = base.doc.add_object(&form).unwrap();
+            catalog.dict_put("AcroForm", form).unwrap();
+
+            let mut original = Vec::new();
+            base.save(&mut original).unwrap();
+
+            let mut signature = invisible();
+            signature.certify = Some(Certification::FillForms);
+            let (copy, _) = prepare(&original, &signature);
+            assert!(copy.starts_with(&original));
+
+            let signed = PdfDocument::from_bytes(&copy).unwrap();
+            let fields = signed.signature_fields().unwrap();
+            assert!(fields.has_doc_mdp);
+            assert_eq!(fields.fields.len(), 1);
+            assert_eq!(fields.fields[0].certification, Some(2));
+            let perms = signed
+                .doc
+                .catalog()
+                .unwrap()
+                .get_dict("Perms")
+                .unwrap()
+                .expect("/Perms exists");
+            assert!(
+                perms.get_dict("UR3").unwrap().is_some(),
+                "existing /UR3 preserved (indirect_perms={indirect_perms})"
+            );
+            assert!(
+                perms.get_dict("DocMDP").unwrap().is_some(),
+                "/DocMDP added (indirect_perms={indirect_perms})"
+            );
+        }
+    }
+
+    #[test]
+    fn certifying_refuses_signed_or_already_certified_documents_and_writes_nothing() {
+        let mut certify_p2 = invisible();
+        certify_p2.certify = Some(Certification::FillForms);
+
+        // Already has an ordinary signature.
+        let mut out = Vec::new();
+        assert!(matches!(
+            prepare_signature(&corpus("benign/signed.pdf"), &certify_p2, &mut out),
+            Err(EngineError::NotAllowed(_))
+        ));
+        assert!(out.is_empty());
+
+        // Already certified with /P 1.
+        assert!(matches!(
+            prepare_signature(
+                &corpus("benign/signed-docmdp-p1.pdf"),
+                &certify_p2,
+                &mut out
+            ),
+            Err(EngineError::NotAllowed(_))
+        ));
+        assert!(out.is_empty());
+
+        // Already certified with /P 2: cannot certify again, CAN add an ordinary approval
+        // signature, while /P 1 still refuses any further signature.
+        let (p2_copy, _) = prepare(&corpus("benign/single-page.pdf"), &certify_p2);
+        assert!(matches!(
+            prepare_signature(&p2_copy, &certify_p2, &mut out),
+            Err(EngineError::NotAllowed(_))
+        ));
+        assert!(out.is_empty());
+
+        let (p2_then_approval, _) = prepare(&p2_copy, &invisible());
+        assert!(p2_then_approval.starts_with(&p2_copy));
+        let fields = PdfDocument::from_bytes(&p2_then_approval)
+            .unwrap()
+            .signature_fields()
+            .unwrap();
+        assert_eq!(fields.fields.len(), 2);
+        assert_eq!(fields.fields[0].certification, Some(2));
+        assert_eq!(fields.fields[1].certification, None);
+
+        let mut certify_p1 = invisible();
+        certify_p1.certify = Some(Certification::NoChanges);
+        let (p1_copy, _) = prepare(&corpus("benign/single-page.pdf"), &certify_p1);
+        assert!(matches!(
+            prepare_signature(&p1_copy, &invisible(), &mut out),
+            Err(EngineError::NotAllowed(_))
+        ));
+        assert!(out.is_empty());
+
+        // Catalog already has /Perms /DocMDP even with no AcroForm signature fields.
+        let mut base = PdfDocument::from_bytes(&corpus("benign/single-page.pdf")).unwrap();
+        let dummy = base.doc.new_object_from_str("<< /Type /Sig >>").unwrap();
+        let dummy = base.doc.add_object(&dummy).unwrap();
+        let mut perms = base.doc.new_dict().unwrap();
+        perms.dict_put("DocMDP", dummy).unwrap();
+        base.doc
+            .catalog()
+            .unwrap()
+            .dict_put("Perms", perms)
+            .unwrap();
+        let mut orphan_docmdp = Vec::new();
+        base.save(&mut orphan_docmdp).unwrap();
+        assert!(matches!(
+            prepare_signature(&orphan_docmdp, &certify_p2, &mut out),
+            Err(EngineError::NotAllowed(_))
+        ));
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn a_docmdp_entry_that_refers_to_nothing_is_none() {
+        let base = [
+            "<< /Type /Catalog /Pages 2 0 R /Perms << /DocMDP ENTRY >> >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".to_owned(),
+            "null".to_owned(),
+            "<< /Type /Sig >>".to_owned(),
+        ];
+        let mut certify = invisible();
+        certify.certify = Some(Certification::FillForms);
+        for (entry, certified) in [
+            ("99 0 R", false),
+            ("4 0 R", false),
+            ("null", false),
+            ("5 0 R", true),
+            ("<< /Type /Sig >>", true),
+        ] {
+            let mut objects = base.to_vec();
+            objects[0] = objects[0].replace("ENTRY", entry);
+            let original = build_minimal_pdf(&objects);
+            let document = PdfDocument::from_bytes(&original).unwrap();
+            assert_eq!(document.has_doc_mdp().unwrap(), certified, "{entry}");
+            let mut out = Vec::new();
+            let prepared = prepare_signature(&original, &certify, &mut out);
+            if certified {
+                assert!(
+                    matches!(prepared, Err(EngineError::NotAllowed(_))),
+                    "{entry}"
+                );
+                assert!(out.is_empty());
+                continue;
+            }
+            prepared.unwrap();
+            let report = PdfDocument::from_bytes(&out)
+                .unwrap()
+                .signature_fields()
+                .unwrap();
+            assert!(report.has_doc_mdp, "{entry}");
+            assert_eq!(report.fields[0].certification, Some(2), "{entry}");
+        }
+    }
+
+    /// A page with an empty signature field (object 4) before `others` in the form's `/Fields`,
+    /// and a signed one as object 5.
+    fn form_with_a_signed_field(others: &str, more: &[String]) -> Vec<u8> {
+        let mut objects = vec![
+            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R {others}] >> >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>".to_owned(),
+            "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Empty) /Rect [72 72 200 120] >>"
+                .to_owned(),
+            "<< /FT /Sig /T (Signed) /V << /Type /Sig /SubFilter /adbe.pkcs7.detached \
+             /ByteRange [0 1 2 3] /Contents <00> >> >>"
+                .to_owned(),
+        ];
+        objects.extend(more.iter().cloned());
+        build_minimal_pdf(&objects)
+    }
+
+    #[test]
+    fn a_form_with_fields_that_are_not_looked_at_is_said_so_and_never_certified() {
+        let text_fields = |count: usize| "<< /FT /Tx /T (t) >> ".repeat(count) + "5 0 R";
+        let one_parent = |count: usize| {
+            form_with_a_signed_field(
+                "6 0 R",
+                &[format!("<< /T (p) /Kids [{}] >>", text_fields(count))],
+            )
+        };
+        // A signed field under `depth` parents of its own.
+        let nested = |depth: usize| {
+            let parents: Vec<String> = (0..depth)
+                .map(|index| {
+                    let kid = if index + 1 == depth { 5 } else { index + 7 };
+                    format!("<< /T (p) /Kids [{kid} 0 R] >>")
+                })
+                .collect();
+            form_with_a_signed_field("6 0 R", &parents)
+        };
+        for (what, original, all_seen) in [
+            // The empty field, the text fields and the signed one.
+            (
+                "10000 fields",
+                form_with_a_signed_field(&text_fields(9_998), &[]),
+                true,
+            ),
+            (
+                "10001 fields",
+                form_with_a_signed_field(&text_fields(9_999), &[]),
+                false,
+            ),
+            // The same under one parent, which is a field looked at too.
+            ("9998 kids", one_parent(9_997), true),
+            ("9999 kids", one_parent(9_998), false),
+            ("64 deep", nested(64), true),
+            ("65 deep", nested(65), false),
+        ] {
+            let document = PdfDocument::from_bytes(&original).unwrap();
+            let report = document.signature_fields().unwrap();
+            assert_eq!(report.truncated, !all_seen, "{what}");
+            assert_eq!(report.fields.len(), usize::from(all_seen), "{what}");
+            // The signature that is there makes it impossible, seen or not.
+            for mut signature in [invisible(), existing_field(4)] {
+                signature.certify = Some(Certification::FillForms);
+                let mut out = Vec::new();
+                assert!(
+                    matches!(
+                        prepare_signature(&original, &signature, &mut out),
+                        Err(EngineError::NotAllowed(_))
+                    ),
+                    "{what}"
+                );
+                assert!(out.is_empty(), "{what}");
+            }
+        }
+    }
+
     fn existing_field(field: u32) -> NewSignature {
         NewSignature {
             target: SignatureTarget::ExistingField(ExistingFieldSignature {
@@ -1576,6 +1961,202 @@ mod tests {
         assert!(
             prepare_signature(&one_signed, &existing_field(signed_field_num), &mut out).is_err()
         );
+        assert!(out.is_empty());
+    }
+
+    /// The number of the object a dictionary entry of the Catalog's `/Perms` refers to.
+    fn perms_entry(document: &PdfDocument, key: &str) -> Option<i32> {
+        document
+            .doc
+            .catalog()
+            .unwrap()
+            .get_dict("Perms")
+            .unwrap()
+            .and_then(|perms| perms.get_dict(key).unwrap())
+            .map(|entry| entry.as_indirect().unwrap())
+    }
+
+    /// The first field at the top of the document's form.
+    fn first_field(document: &PdfDocument) -> PdfObject {
+        document
+            .doc
+            .catalog()
+            .unwrap()
+            .get_dict("AcroForm")
+            .unwrap()
+            .unwrap()
+            .get_dict("Fields")
+            .unwrap()
+            .unwrap()
+            .get_array(0)
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn certifying_into_an_existing_field_points_perms_at_that_fields_signature() {
+        for (sample, name, visible) in [
+            ("benign/signature-field-unsigned.pdf", "ApplicantSig", true),
+            ("benign/signature-field-hidden.pdf", "HiddenSig", false),
+        ] {
+            let original = corpus(sample);
+            let before = PdfDocument::from_bytes(&original).unwrap();
+            let number = before.empty_signature_fields().unwrap()[0].field;
+            for (level, expected_p) in [
+                (Certification::NoChanges, 1),
+                (Certification::FillForms, 2),
+                (Certification::FillFormsAndAnnotate, 3),
+            ] {
+                let mut signature = existing_field(number);
+                signature.certify = Some(level);
+                let (copy, prepared) = prepare(&original, &signature);
+                assert!(copy.starts_with(&original), "{sample} {level:?}");
+                assert_eq!(
+                    byte_range(&copy),
+                    [
+                        0,
+                        prepared.contents_start,
+                        prepared.contents_end,
+                        copy.len() as u64 - prepared.contents_end,
+                    ]
+                );
+
+                let signed = PdfDocument::from_bytes(&copy).unwrap();
+                let report = signed.signature_fields().unwrap();
+                assert!(report.has_doc_mdp, "{sample} {level:?}");
+                let [only] = &report.fields[..] else {
+                    panic!("{sample} {level:?}: one signature, no field of its own")
+                };
+                assert_eq!(only.name.as_deref(), Some(name));
+                assert_eq!(only.certification, Some(expected_p));
+                assert!(signed.empty_signature_fields().unwrap().is_empty());
+
+                let field = first_field(&signed);
+                assert_eq!(field.as_indirect().unwrap() as u32, number);
+                let value = field.get_dict("V").unwrap().unwrap().as_indirect().unwrap();
+                assert_eq!(perms_entry(&signed, "DocMDP"), Some(value));
+                assert_eq!(field.get_dict("AP").unwrap().is_some(), visible);
+            }
+        }
+    }
+
+    #[test]
+    fn certifying_into_an_existing_field_keeps_other_perms_entries() {
+        for indirect in [false, true] {
+            let mut base =
+                PdfDocument::from_bytes(&corpus("benign/signature-field-unsigned.pdf")).unwrap();
+            let other = base.doc.new_object_from_str("<< /Type /Sig >>").unwrap();
+            let other = base.doc.add_object(&other).unwrap();
+            let mut perms = base.doc.new_dict().unwrap();
+            perms.dict_put("UR3", other).unwrap();
+            let perms = if indirect {
+                base.doc.add_object(&perms).unwrap()
+            } else {
+                perms
+            };
+            base.doc
+                .catalog()
+                .unwrap()
+                .dict_put("Perms", perms)
+                .unwrap();
+            let mut original = Vec::new();
+            base.save(&mut original).unwrap();
+
+            let opened = PdfDocument::from_bytes(&original).unwrap();
+            let other = perms_entry(&opened, "UR3");
+            assert!(other.is_some());
+            let number = opened.empty_signature_fields().unwrap()[0].field;
+            let mut signature = existing_field(number);
+            signature.certify = Some(Certification::FillForms);
+            let (copy, _) = prepare(&original, &signature);
+
+            let signed = PdfDocument::from_bytes(&copy).unwrap();
+            assert_eq!(perms_entry(&signed, "UR3"), other, "indirect: {indirect}");
+            let value = first_field(&signed).get_dict("V").unwrap().unwrap();
+            assert_eq!(
+                perms_entry(&signed, "DocMDP"),
+                Some(value.as_indirect().unwrap()),
+                "indirect: {indirect}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_first_signature_certifies_an_existing_field_and_later_ones_sign_the_rest() {
+        let mut out = Vec::new();
+
+        // Another field is signed already: the empty one is signed, not certified.
+        let one_signed = corpus("benign/signature-fields-one-signed-one-unsigned.pdf");
+        let number = PdfDocument::from_bytes(&one_signed)
+            .unwrap()
+            .empty_signature_fields()
+            .unwrap()[0]
+            .field;
+        let mut certify = existing_field(number);
+        certify.certify = Some(Certification::FillForms);
+        assert!(matches!(
+            prepare_signature(&one_signed, &certify, &mut out),
+            Err(EngineError::NotAllowed(_))
+        ));
+        assert!(out.is_empty());
+        prepare(&one_signed, &existing_field(number));
+
+        let original = corpus("benign/signature-fields-two-pages.pdf");
+        let fields = PdfDocument::from_bytes(&original)
+            .unwrap()
+            .empty_signature_fields()
+            .unwrap();
+        let [first, second] = &fields[..] else {
+            panic!("two empty fields")
+        };
+        for (level, expected_p) in [
+            (Certification::FillForms, 2),
+            (Certification::FillFormsAndAnnotate, 3),
+        ] {
+            let mut certify = existing_field(first.field);
+            certify.certify = Some(level);
+            let (certified, _) = prepare(&original, &certify);
+            let document = PdfDocument::from_bytes(&certified).unwrap();
+            let left = document.empty_signature_fields().unwrap();
+            assert_eq!(left.len(), 1);
+            assert_eq!(left[0].field, second.field);
+            let certifying = perms_entry(&document, "DocMDP");
+
+            // The other field cannot certify the document again, but it can be signed.
+            let mut again = existing_field(second.field);
+            again.certify = Some(level);
+            assert!(matches!(
+                prepare_signature(&certified, &again, &mut out),
+                Err(EngineError::NotAllowed(_))
+            ));
+            assert!(out.is_empty());
+            let (countersigned, _) = prepare(&certified, &existing_field(second.field));
+            assert!(countersigned.starts_with(&certified));
+            let document = PdfDocument::from_bytes(&countersigned).unwrap();
+            assert_eq!(perms_entry(&document, "DocMDP"), certifying);
+            let report = document.signature_fields().unwrap();
+            let said: Vec<_> = report
+                .fields
+                .iter()
+                .map(|field| (field.name.as_deref(), field.certification))
+                .collect();
+            assert_eq!(
+                said,
+                [
+                    (Some("Page1Sig"), Some(expected_p)),
+                    (Some("Page2Sig"), None)
+                ]
+            );
+        }
+
+        // Certified to allow no change: the other field stays empty.
+        let mut certify = existing_field(first.field);
+        certify.certify = Some(Certification::NoChanges);
+        let (certified, _) = prepare(&original, &certify);
+        assert!(matches!(
+            prepare_signature(&certified, &existing_field(second.field), &mut out),
+            Err(EngineError::NotAllowed(_))
+        ));
         assert!(out.is_empty());
     }
 }

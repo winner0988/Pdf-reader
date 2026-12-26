@@ -60,7 +60,7 @@ const EXPIRED: StoreCertificate = {
   lastUsed: false,
 };
 
-const READY: SignCheck = { kind: "ready", fields: [] };
+const READY: SignCheck = { kind: "ready", fields: [], cannotCertify: null };
 
 /** The main process, with no certificate on this computer unless `listed` says so. */
 function fakeApi(
@@ -142,12 +142,20 @@ describe("what is sent to sign (B3-06)", () => {
       place: { kind: "corner", pageIndex: 1, corner: "bottomRight" },
       reason: null,
       utcOffsetMinutes: -now.getTimezoneOffset(),
+      certify: null,
     });
     expect(
       argsOf(
         5,
         file,
-        { corner: null, reason: "  同意  ", withPicture: true, signatureImage: 3 },
+        {
+          corner: null,
+          reason: "  同意  ",
+          withPicture: true,
+          signatureImage: 3,
+          certify: true,
+          certifyLevel: "noChanges",
+        },
         2,
         { kind: "new" },
         true,
@@ -156,12 +164,20 @@ describe("what is sent to sign (B3-06)", () => {
     ).toMatchObject({
       place: null,
       reason: "同意",
+      certify: "noChanges",
     });
     expect(
       argsOf(
         5,
         { kind: "store", certificate: 7 },
-        { corner: "topLeft", reason: "   ", withPicture: false, signatureImage: null },
+        {
+          corner: "topLeft",
+          reason: "   ",
+          withPicture: false,
+          signatureImage: null,
+          certify: false,
+          certifyLevel: "fillFormsAndAnnotate",
+        },
         1,
         { kind: "new" },
         true,
@@ -171,12 +187,20 @@ describe("what is sent to sign (B3-06)", () => {
       key: { kind: "store", certificate: 7 },
       place: { kind: "corner", pageIndex: 0, corner: "topLeft" },
       reason: null,
+      certify: null,
     });
     expect(
       argsOf(
         5,
         file,
-        { corner: "bottomLeft", reason: "", withPicture: true, signatureImage: 4 },
+        {
+          corner: "bottomLeft",
+          reason: "",
+          withPicture: true,
+          signatureImage: 4,
+          certify: true,
+          certifyLevel: "fillForms",
+        },
         1,
         { kind: "new" },
         true,
@@ -184,13 +208,14 @@ describe("what is sent to sign (B3-06)", () => {
       ),
     ).toMatchObject({
       place: { kind: "corner", pageIndex: 0, corner: "bottomLeft", signatureImage: 4 },
+      certify: "fillForms",
     });
     // Existing visible field with picture, and hidden field (picture dropped).
     expect(
       argsOf(
         5,
         file,
-        { corner: "bottomRight", reason: "", withPicture: true, signatureImage: 4 },
+        { corner: "bottomRight", reason: "", withPicture: true, signatureImage: 4, certify: true, certifyLevel: "fillFormsAndAnnotate" },
         1,
         { kind: "field", field: 12 },
         true,
@@ -198,12 +223,13 @@ describe("what is sent to sign (B3-06)", () => {
       ),
     ).toMatchObject({
       place: { kind: "field", field: 12, signatureImage: 4 },
+      certify: "fillFormsAndAnnotate",
     });
     expect(
       argsOf(
         5,
         file,
-        { corner: "bottomRight", reason: "", withPicture: true, signatureImage: 4 },
+        { corner: "bottomRight", reason: "", withPicture: true, signatureImage: 4, certify: false, certifyLevel: "fillForms" },
         1,
         { kind: "field", field: 12 },
         false,
@@ -211,6 +237,7 @@ describe("what is sent to sign (B3-06)", () => {
       ),
     ).toMatchObject({
       place: { kind: "field", field: 12 },
+      certify: null,
     });
   });
 
@@ -292,7 +319,8 @@ describe("the signing dialog (B3-06)", () => {
       place: { kind: "corner", pageIndex: 0, corner: "bottomRight" },
       reason: "同意本合約",
     });
-    expect(Object.keys(args).sort()).toEqual(["doc", "key", "place", "reason", "utcOffsetMinutes"]);
+    expect(Object.keys(args).sort()).toEqual(["certify", "doc", "key", "place", "reason", "utcOffsetMinutes"]);
+    expect(args.certify).toBeNull();
     expect(await within(dialog).findByRole("status")).toHaveTextContent(t.result("報告（已簽署）.pdf"));
     expect(screen.getByRole("dialog", { name: t.resultTitle })).toBeInTheDocument();
     // Its own name: the dialog's corner button is the one called "關閉".
@@ -629,6 +657,79 @@ describe("visible signature with saved picture (#744)", () => {
   });
 });
 
+describe("certifying a document with DocMDP (B9-03, #903)", () => {
+  it("leaves certification unchecked by default, defaults to fillForms when checked, and shows descriptions for all three levels", async () => {
+    const api = fakeApi(READY, undefined, [CARD]);
+    const { user } = renderShell(api);
+    const dialog = await openDialog(user);
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: t.start })).toBeEnabled());
+
+    const certify = within(dialog).getByRole("checkbox", { name: t.certifyLabel });
+    expect(certify).toBeEnabled();
+    expect(certify).not.toBeChecked();
+    expect(within(dialog).queryByText(t.certifyLevelTitle)).toBeNull();
+
+    await user.click(certify);
+    expect(certify).toBeChecked();
+    expect(within(dialog).getByText(t.certifyLevelTitle)).toBeInTheDocument();
+
+    const noChanges = within(dialog).getByRole("radio", { name: t.certifyLevels.noChanges.label });
+    const fillForms = within(dialog).getByRole("radio", { name: t.certifyLevels.fillForms.label });
+    const annotate = within(dialog).getByRole("radio", { name: t.certifyLevels.fillFormsAndAnnotate.label });
+    expect(fillForms).toBeChecked();
+    expect(noChanges).not.toBeChecked();
+    expect(annotate).not.toBeChecked();
+    expect(noChanges).toHaveAccessibleDescription(t.certifyLevels.noChanges.description);
+    expect(fillForms).toHaveAccessibleDescription(t.certifyLevels.fillForms.description);
+    expect(annotate).toHaveAccessibleDescription(t.certifyLevels.fillFormsAndAnnotate.description);
+
+    await user.click(annotate);
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(sent(api).certify).toBe("fillFormsAndAnnotate");
+  });
+
+  it("can certify an invisible signature with noChanges (/P 1) and resets on reopen", async () => {
+    const api = fakeApi(READY, undefined, [CARD]);
+    const { user } = renderShell(api);
+    let dialog = await openDialog(user);
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: t.start })).toBeEnabled());
+
+    await user.click(within(dialog).getByRole("radio", { name: t.invisible }));
+    await user.click(within(dialog).getByRole("checkbox", { name: t.certifyLabel }));
+    await user.click(within(dialog).getByRole("radio", { name: t.certifyLevels.noChanges.label }));
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(sent(api)).toMatchObject({ place: null, certify: "noChanges" });
+
+    await user.click(await within(dialog).findByRole("button", { name: t.done }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    dialog = await openDialog(user);
+    const certify = await within(dialog).findByRole("checkbox", { name: t.certifyLabel });
+    expect(certify).not.toBeChecked();
+  });
+
+  it.each([
+    ["alreadySigned", t.cannotCertify.alreadySigned],
+    ["alreadyCertified", t.cannotCertify.alreadyCertified],
+    ["tooManyFields", t.cannotCertify.tooManyFields],
+  ] as const)("disables certification and explains why when %s", async (reason, message) => {
+    const api = fakeApi({ kind: "ready", fields: [], cannotCertify: reason }, undefined, [CARD]);
+    const { user } = renderShell(api);
+    const dialog = await openDialog(user);
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: t.start })).toBeEnabled());
+
+    const certify = within(dialog).getByRole("checkbox", { name: t.certifyLabel });
+    expect(certify).toBeDisabled();
+    expect(certify).not.toBeChecked();
+    expect(certify).toHaveAccessibleDescription(message);
+    expect(within(dialog).getByText(message)).toBeInTheDocument();
+
+    // Ordinary signing is still allowed and sends certify: null.
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(sent(api).certify).toBeNull();
+  });
+});
+
 describe("signing into an existing empty signature field (#902)", () => {
   const FIELDS: EmptySignatureField[] = [
     { field: 10, name: "LockedField", pageIndex: 0, visible: true, problem: "fieldLock" },
@@ -646,7 +747,7 @@ describe("signing into an existing empty signature field (#902)", () => {
   });
 
   it("shows the where-to-sign choices, defaults to the first usable field, and explains disabled ones", async () => {
-    const api = fakeApi({ kind: "ready", fields: FIELDS }, undefined, [CARD]);
+    const api = fakeApi({ kind: "ready", fields: FIELDS, cannotCertify: null }, undefined, [CARD]);
     const sigApi = fakeSignaturesApi([{ id: 5, width: 120, height: 60 }]);
     const { user } = renderShell(api, false, sigApi);
     const dialog = await openDialog(user);
@@ -682,7 +783,7 @@ describe("signing into an existing empty signature field (#902)", () => {
   });
 
   it("signs a hidden field invisibly without sending signatureImage, and allows switching to new signature", async () => {
-    const api = fakeApi({ kind: "ready", fields: FIELDS }, undefined, [CARD]);
+    const api = fakeApi({ kind: "ready", fields: FIELDS, cannotCertify: null }, undefined, [CARD]);
     const sigApi = fakeSignaturesApi([{ id: 5, width: 120, height: 60 }]);
     const { user } = renderShell(api, false, sigApi);
     const dialog = await openDialog(user);
@@ -703,7 +804,7 @@ describe("signing into an existing empty signature field (#902)", () => {
 
   it("defaults to new signature when every empty signature field is disabled", async () => {
     const disabledOnly = [FIELDS[0]!, FIELDS[3]!, FIELDS[4]!];
-    const api = fakeApi({ kind: "ready", fields: disabledOnly }, undefined, [CARD]);
+    const api = fakeApi({ kind: "ready", fields: disabledOnly, cannotCertify: null }, undefined, [CARD]);
     const { user } = renderShell(api);
     const dialog = await openDialog(user);
 
@@ -713,6 +814,34 @@ describe("signing into an existing empty signature field (#902)", () => {
 
     await user.click(within(dialog).getByRole("button", { name: t.start }));
     expect(sent(api).place).toEqual({ kind: "corner", pageIndex: 0, corner: "bottomRight" });
+  });
+
+  it("certifies in the field chosen, and keeps the choice when another field is picked (#903)", async () => {
+    const api = fakeApi({ kind: "ready", fields: FIELDS, cannotCertify: null }, undefined, [CARD]);
+    const { user } = renderShell(api);
+    const dialog = await openDialog(user);
+
+    await user.click(await within(dialog).findByRole("checkbox", { name: t.certifyLabel }));
+    await user.click(within(dialog).getByRole("radio", { name: t.certifyLevels.noChanges.label }));
+    await user.click(within(dialog).getByRole("radio", { name: t.fieldLabel("HiddenSig", 2) }));
+    expect(within(dialog).getByRole("checkbox", { name: t.certifyLabel })).toBeChecked();
+    expect(within(dialog).getByRole("radio", { name: t.certifyLevels.noChanges.label })).toBeChecked();
+    // The place and the level are two choices of their own: neither radio group takes the other's.
+    expect(within(dialog).getByRole("radio", { name: t.fieldLabel("HiddenSig", 2) })).toBeChecked();
+
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(sent(api)).toMatchObject({ place: { kind: "field", field: 12 }, certify: "noChanges" });
+  });
+
+  it("still offers the empty fields of a document that can no longer be certified (#903)", async () => {
+    const api = fakeApi({ kind: "ready", fields: FIELDS, cannotCertify: "alreadySigned" }, undefined, [CARD]);
+    const { user } = renderShell(api);
+    const dialog = await openDialog(user);
+
+    expect(await within(dialog).findByRole("radio", { name: t.fieldLabel("ManagerSig", 1) })).toBeChecked();
+    expect(within(dialog).getByRole("checkbox", { name: t.certifyLabel })).toBeDisabled();
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(sent(api)).toMatchObject({ place: { kind: "field", field: 11 }, certify: null });
   });
 
   it("omits the where-to-sign section when the document has no empty signature fields", async () => {

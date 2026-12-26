@@ -13,8 +13,8 @@ use crate::form_data::FormDataFormat;
 use crate::form_scripts::{ChangedField, FormScriptResult, FoundFormScripts, WorkerFieldEvent};
 use crate::types::{
     AccessibilityReport, AnnotationId, AnnotationImportId, AnnotationSummary, AttachmentId,
-    AttachmentSource, BatesMark, BookmarkId, CalloutLine, CreateKind, CropMargins, DocumentFonts,
-    DocumentId, DocumentPermissions, Edit, EmptySignatureField, ErrorCode, FieldId,
+    AttachmentSource, BatesMark, BookmarkId, CalloutLine, Certification, CreateKind, CropMargins,
+    DocumentFonts, DocumentId, DocumentPermissions, Edit, EmptySignatureField, ErrorCode, FieldId,
     FieldPropertiesPatch, FindPersonalDataQuery, FontRefusal, FormDataImportId,
     FormDataRefusalReason, FormDataSkipCounts, FormField, HeaderFooterMarks, HighlightColor,
     HighlightMark, ImageQuality, InkColor, InkWidth, LayersResult, LinkId, MergeSourceId,
@@ -523,7 +523,8 @@ mod hex_when_text {
     }
 }
 
-/// What a signed copy says of its signature, besides the room for it (B3-06, B9-02, ADR 0020).
+/// What a signed copy says of its signature, besides the room for it (B3-06, B9-02, B9-03,
+/// ADR 0020).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewSignature {
     /// Who signs, as their certificate names them (its common name): `/Name`.
@@ -535,6 +536,9 @@ pub struct NewSignature {
     /// Where the signature goes: a new invisible field, a new visible field in a corner, or an
     /// existing empty signature field already in the document.
     pub target: SignatureTarget,
+    /// Certify the document with this DocMDP level (`/Perms /DocMDP` and `/Reference`,
+    /// B9-03, ISO 32000-2 §12.8.2.2); none: an ordinary approval signature.
+    pub certify: Option<Certification>,
 }
 
 /// Where the worker places a signature (B3-06, B9-02, ADR 0020).
@@ -3847,6 +3851,7 @@ mod tests {
                     lines: vec!["Jane Doe".to_owned()],
                     picture: Some(secret.clone()),
                 }),
+                certify: Some(Certification::FillForms),
             },
         };
         let debug = format!("{request:?}");
@@ -3882,6 +3887,7 @@ mod tests {
                     lines: vec!["Jane Doe".to_owned()],
                     picture: Some(secret),
                 }),
+                certify: None,
             },
         };
         let existing_debug = format!("{existing:?}");
@@ -3900,6 +3906,42 @@ mod tests {
             postcard::from_bytes::<WorkerRequest>(&existing_bytes).unwrap(),
             existing
         );
+    }
+
+    #[test]
+    fn prepare_signature_certify_levels_round_trip() {
+        for certify in [
+            None,
+            Some(Certification::NoChanges),
+            Some(Certification::FillForms),
+            Some(Certification::FillFormsAndAnnotate),
+        ] {
+            let request = WorkerRequest::PrepareSignature {
+                request: RequestId(10),
+                doc: DocumentId(4),
+                file: FileHandle(0x124),
+                signature: NewSignature {
+                    signer: "Jane Doe".to_owned(),
+                    reason: None,
+                    time: SigningTime {
+                        year: 2026,
+                        month: 12,
+                        day: 22,
+                        hour: 12,
+                        minute: 0,
+                        second: 0,
+                        utc_offset_minutes: 480,
+                    },
+                    target: SignatureTarget::Invisible,
+                    certify,
+                },
+            };
+            let bytes = postcard::to_stdvec(&request).unwrap();
+            assert_eq!(
+                postcard::from_bytes::<WorkerRequest>(&bytes).unwrap(),
+                request
+            );
+        }
     }
 
     #[test]
