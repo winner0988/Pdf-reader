@@ -118,6 +118,8 @@ type PasswordStateProps = {
   canRemember?: boolean;
   /** The password the app remembered did not open the file. */
   rememberedFailed?: boolean;
+  /** What the user typed in the form is not in the file yet, and is lost if they cancel (#908). */
+  valuesWaiting?: boolean;
   /** Whether "remember" is ticked. The shell keeps it across a wrong password; without it the box has its own. */
   remember?: boolean;
   onRememberChange?: (remember: boolean) => void;
@@ -135,6 +137,7 @@ export function PasswordState({
   wrong,
   canRemember,
   rememberedFailed = false,
+  valuesWaiting = false,
   remember,
   onRememberChange,
   onUnlock,
@@ -165,6 +168,11 @@ export function PasswordState({
         {t.title}
       </h1>
       <p className="max-w-md text-muted-foreground">{t.description(displayName)}</p>
+      {valuesWaiting && (
+        <p role="status" className="max-w-md text-sm text-amber-900 dark:text-amber-100">
+          {t.valuesWaiting}
+        </p>
+      )}
       {rememberedFailed && !wrong && (
         <p role="status" className="max-w-md text-sm text-muted-foreground">
           {t.rememberedFailed}
@@ -213,7 +221,15 @@ export function PasswordState({
         <Button type="submit" disabled={password === ""}>
           {t.submit}
         </Button>
-        <Button type="button" variant="outline" onClick={onCancel}>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => {
+            // The tab may take a moment to close.
+            setPassword("");
+            onCancel();
+          }}
+        >
           {t.cancel}
         </Button>
       </div>

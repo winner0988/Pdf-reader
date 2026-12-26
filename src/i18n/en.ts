@@ -116,6 +116,8 @@ export const strings: Strings = {
     submit: "Unlock",
     cancel: "Cancel",
     wrong: "Incorrect password. Please try again.",
+    valuesWaiting:
+      "What you just typed in the form is not in the document yet. It is filled in when you unlock the document; it is lost if you cancel or close this tab.",
     remember: "Remember the password for this document (stored in Windows Credential Manager)",
     rememberNote:
       "Future opens of this document (including copies moved or renamed) will not require entering it again. Other programs under the same Windows account can read passwords in Credential Manager.",
@@ -366,6 +368,49 @@ export const strings: Strings = {
   },
   forms: {
     scriptNotRun: "This field contains scripts (auto-calculation, formatting, or validation) which will not be executed.",
+    scripts: {
+      barLabel: "Form scripts notice",
+      offer: {
+        calculates:
+          "This form has fields that are calculated automatically, such as totals; they are not running now. Once turned on, results update as you make changes. Turning them on runs this form's calculation, format, validation, keystroke and document-level scripts. Scripts run in the sandbox and can only read and write the fields of this form; actions outside it, such as going online, opening links, printing or sending email, are always blocked.",
+        formats:
+          "This form has scripts that check or format what is in its fields; they are not running now. Turning them on runs this form's calculation, format, validation, keystroke and document-level scripts. Scripts run in the sandbox and can only read and write the fields of this form; actions outside it, such as going online, opening links, printing or sending email, are always blocked.",
+      },
+      turnOn: "Turn on",
+      keepOff: "Keep off",
+      turnOff: "Turn off",
+      dismiss: "Dismiss form scripts notice",
+      entry: {
+        off: "Form scripts: off",
+        enabling: "Form scripts: turning on…",
+        on: "Form scripts: on",
+        stopped: "Form scripts: cannot be turned on",
+      },
+      entryTurnOn: "Turn on form scripts",
+      entryTurnOff: "Turn off form scripts",
+      notices: {
+        tooLarge:
+          "This form's scripts are over 1 MB in total and cannot be turned on. You can still fill in the fields.",
+        timedOut:
+          "The form's scripts took too long and were stopped. They cannot be turned on again in this tab. You can still fill in the fields.",
+        crashed:
+          "The form's scripts ran into a problem and were stopped. They cannot be turned on again in this tab. You can still fill in the fields.",
+        damaged: "This file is damaged, so its form scripts cannot be used. You can still fill in the fields.",
+        stopped:
+          "The form's scripts were stopped earlier. They cannot be turned on again in this tab. You can still fill in the fields.",
+        enableFailed:
+          "The form's scripts could not be turned on. You can still fill in the fields, and try again from the status bar.",
+        limitExceeded:
+          "The form's scripts were not turned on because they go over a limit. You can still fill in the fields.",
+        tooManyChanges:
+          "The form's scripts were not turned on because they tried to change too many fields. You can still fill in the fields.",
+        notRun:
+          "The form's scripts did not handle the last value and are now off; the value was filled in as you entered it. Turn them on again from the status bar to recalculate.",
+        lost: "The document was opened again, so the form's scripts are off. You can still fill in the fields, and turn them on again from the status bar.",
+      },
+      refused: "The form does not accept this value; the field keeps what it had.",
+      tooManyChanges: "The form's scripts tried to change too many fields; only the value you entered was filled in.",
+    },
     passwordNotSaved: "Values entered in password fields are not saved to the file.",
     notAllowed: "The document author does not permit filling out forms",
     readOnly: "This field is read-only",
@@ -1985,10 +2030,26 @@ export const strings: Strings = {
     label: "Blocked content alert",
     summary: (total: number, kinds: string[], more: boolean) =>
       `Blocked ${total === 1 ? "1 item" : `${total} items`} in this document: ${kinds.join(", ")}${more ? ", etc." : ""}. These items will not execute.`,
+    summaryScriptsRunning: (total: number, kinds: string[], more: boolean) =>
+      `Blocked ${total === 1 ? "1 item" : `${total} items`} in this document: ${kinds.join(", ")}${more ? ", etc." : ""}. Apart from the form scripts you turned on, which run in the sandbox, these items will not execute.`,
+    formScriptsNotRun: "This form has scripts that calculate, format or check its fields; they are not running now.",
+    formActionsBlocked: (actions: string[]) => `Blocked what the form's scripts tried to do: ${actions.join(", ")}.`,
+    formActions: {
+      alert: "show a message",
+      print: "print",
+      launchUrl: "open a web address",
+      mailDocument: "send the document by email",
+      submitForm: "submit the form",
+      menuCommand: "run a menu command",
+    },
     details: "Details",
     dismiss: "Dismiss alert",
     detailsTitle: "Blocked Content",
     detailsNote: "These items will never execute in this program; there is no \"Allow\" option.",
+    detailsNoteFormScripts:
+      "The form's calculation, format, validation, keystroke and document-level scripts run in the sandbox only after you turn them on, and can only read and write the fields of this form. The other items will never execute in this program; there is no \"Allow\" option.",
+    detailsNoteFormScriptsStopped:
+      "The scripts of this form cannot be turned on in this tab. The other items will never execute in this program; there is no \"Allow\" option.",
     detailsCount: (count: number) => (count === 1 ? "1 item" : `${count.toLocaleString("en-US")} items`),
     detailsClose: "Close blocked content details",
     scanIncomplete: "Document too large; scan incomplete; unlisted items may exist.",

@@ -15,11 +15,12 @@
 | 0 | 分頁列 | 有開啟檔案時出現在最上方。每個檔案一個分頁：檔名（太長時截斷，滑鼠停留顯示全名）；載入中顯示轉動圖示，開檔失敗顯示警告圖示。右側「＋」開啟檔案。✕ 或中鍵關閉分頁；關閉目前的分頁後顯示右邊的分頁，沒有就顯示左邊的。最多 20 個分頁。每個分頁記住自己的頁碼、縮放、旋轉、側欄與搜尋。 | MVP-14 |
 | 1 | 標題列 | `<檔名> — PDF Reader`（目前分頁的檔名）；沒有開啟文件時只顯示 `PDF Reader`。只顯示檔名，不顯示路徑。 | MVP-05、14 |
 | 2 | 工具列 | 左到右：側欄開關、開啟、頁碼輸入框／總頁數、縮小、縮放比例下拉、放大、符合寬度、符合頁面、逆時針旋轉、順時針旋轉；右側：搜尋、更多（⋯：設定、快捷鍵、關於）。沒有開啟文件時只顯示側欄開關、開啟、更多。每個圖示按鈕都有工具提示，內容包含快捷鍵。 | MVP-05、08 |
-| 3 | 安全警示橫幅 | 文件含有已封鎖內容、或掃描未完成時才出現，位於工具列下方、頁面畫布上方。顯示摘要（最多列 3 類，其餘以「等」表示；數字是類別數，不是各類數量的總和，因為類別會重疊，例如頁面事件執行的腳本同時是「JavaScript」與「事件觸發動作」）與「詳細資訊」、關閉（✕）。沒有任何發現但掃描未完成時，摘要改為 scanIncomplete 的文字。關閉只對目前這份文件的這次開啟有效。 | MVP-11 |
+| 3 | 安全警示橫幅 | 文件含有已封鎖內容、或掃描未完成時才出現，位於工具列下方、頁面畫布上方。顯示摘要（最多列 3 類，其餘以「等」表示；數字是類別數，不是各類數量的總和，因為類別會重疊，例如頁面事件執行的腳本同時是「JavaScript」與「事件觸發動作」）與「詳細資訊」、關閉（✕）。沒有任何發現但掃描未完成時，摘要改為 scanIncomplete 的文字。關閉只對目前這份文件的這次開啟有效。表單有可以執行的腳本時，加上 formScriptsNotRun（停用時）與 formActionsBlocked（腳本想做表單以外的事時）；啟用時摘要改用 bannerSummaryScriptsRunning（#908）。 | MVP-11 |
 | 3a | 未儲存變更的提示列 | 上一次執行留下這個檔案的未儲存變更時才出現（app 當機、被強制結束或斷電），位於工具列下方、安全警示橫幅上方。說明 recovery.available，按鈕 recovery.restore、recovery.discard、✕（recovery.later）；檔案在那之後被修改過時說明 recovery.stale，只有 recovery.discard 與 ✕。見「崩潰復原」。 | B2-13 |
+| 3b | 表單腳本提示列 | 有腳本的表單第一次改變內容時才出現，位於安全警示橫幅下方。說明 forms.scripts.offer，按鈕 forms.scripts.turnOn、forms.scripts.keepOff；腳本停止或不能啟用時說明原因（forms.scripts.notices）與 ✕。不搶走焦點，沒有預設的按鈕。見「表單」。 | B9-07 |
 | 4 | 側欄 | 預設寬 280 px，可拖曳調整為 200～480 px。分頁：「目錄」、「縮圖」、「附件」、「遮蔽」。目前頁面所屬的目錄項目以底色標示。「縮圖」：每頁一張，寬 128 px、依頁面比例（很細長的頁面最高 256 px），下方標示頁碼；只渲染畫面附近的縮圖，在畫面上停留片刻才渲染；點擊跳到該頁；目前頁以強調色外框標示並保持在畫面內；`↑`／`↓` 在縮圖之間移動，`Enter` 跳到該頁。縮圖可以多選並變更頁面（見第 7 節「頁面管理」）。機敏文件（B3-10）的縮圖不畫出頁面：清單上方顯示 sidebar.thumbnailsSensitive（`role="note"`），每一頁是空白頁框、中間一個鎖頭檔案圖示、下方頁碼，其餘操作照常。視窗寬度小於 960 px 時側欄改為浮動覆蓋，開啟後點畫布即關閉。「附件」：列出文件層級與頁面附件註解，顯示真實副檔名與危險類型圖示，可「另存…」（B3-20，ADR 0025）。 | MVP-05、09、18、B3-10、B3-20 |
 | 5 | 頁面畫布 | 連續垂直捲動，頁與頁間距 12 px，水平置中；放大後比視窗寬時出現水平捲軸。尚未渲染的頁面顯示淺灰占位框（尺寸正確）。連結區域滑鼠游標變成手指，懸停時狀態列顯示目標。文字上方游標變成 I 字形，可以選取與複製文字；右鍵顯示 app 自己的功能表（見「選取與複製文字」）。 | MVP-07、08、12、15 |
-| 6 | 狀態列 | 左：檔名；文件作者限制了複製或列印時，後面接著鎖頭圖示與 permissions.restricted（見「文件權限」）。辨識掃描頁的文字時：進度與「停止」（見「掃描頁的文字辨識」）；目前這一頁的文字是辨識出來的時候：ocr.pageNote。右：連結懸停目標（見「連結」）或暫時的提示（沒有文字層、作者不允許複製或列印、辨識的結果；螢幕閱讀器會讀出）、`第 n / N 頁 · 縮放%`。 | MVP-05、15、19、B2-10 |
+| 6 | 狀態列 | 左：檔名；文件作者限制了複製或列印時，後面接著鎖頭圖示與 permissions.restricted（見「文件權限」）。辨識掃描頁的文字時：進度與「停止」（見「掃描頁的文字辨識」）；目前這一頁的文字是辨識出來的時候：ocr.pageNote。表單有腳本時：forms.scripts.entry 與「啟用」／「停用」（見「表單」）。右：連結懸停目標（見「連結」）或暫時的提示（沒有文字層、作者不允許複製或列印、辨識的結果；螢幕閱讀器會讀出）、`第 n / N 頁 · 縮放%`。 | MVP-05、15、19、B2-10 |
 
 「目前頁」定義：與畫布垂直中線相交的頁面；若中線落在頁與頁之間，取上方那一頁。
 
@@ -42,7 +43,8 @@
 - **需要密碼**（MVP-16）：加密的檔案在它的分頁中顯示鎖頭圖示、「這份文件受密碼保護」、說明與密碼欄位（遮蔽輸入，焦點預設在欄位上），以及「解鎖」（欄位空白時停用）與「取消」。
   - `Enter` 或「解鎖」送出；送出後欄位立刻清空，分頁改為載入中。
   - 密碼不對時回到這個畫面，欄位下方以紅字顯示 password.wrong。
-  - 「取消」關閉這個分頁。
+  - 「取消」關閉這個分頁，並清空密碼欄位。
+  - 表單的腳本停止而要重新輸入密碼，而且有輸入的內容還沒放進文件時，說明 password.valuesWaiting；解鎖後自動填入。
   - 分頁列上這個分頁顯示鎖頭圖示。
   - 以憑證加密等不支援的方式時，顯示錯誤畫面與 unsupportedEncryption 的說明。
   - **記住密碼**（B2-26，ADR 0017；做法見 [encryption.md](../architecture/encryption.md)）：
@@ -538,7 +540,19 @@ app 在編輯途中當機、被強制結束或斷電時，下次開啟同一個�
   - 輸入到一半按 `Ctrl+S`、`Ctrl+Shift+S`、關閉分頁或關閉視窗（標題列的 ✕），會先送出輸入的值；儲存之後焦點仍在原來的欄位，可以接著輸入；關閉分頁與關閉視窗時照常詢問是否儲存（輸入的值是一個未儲存的變更）。
 - **必填欄位**空著時有紅色外框。
 - **唯讀欄位**與作者不允許填寫表單（MVP-19）：欄位只能看（文字框仍可選取與複製），滑鼠停留時說明原因（forms.readOnly、forms.notAllowed）；「扁平化表單…」停用並標示 permissions.notAllowed。
-- **有腳本的欄位**：進入欄位時，狀態列顯示 forms.scriptNotRun 4 秒；欄位仍可填寫，腳本不會執行（自動計算、格式化與檢查都沒有作用）。
+- **有腳本的表單**（#908，ADR 0021、ADR 0045）：開檔時不執行任何腳本，也不提示。
+  - **什麼時候提示**：表單有計算欄位時，使用者第一次在任何可填的欄位改變內容；只有按鍵、格式或驗證腳本時，第一次在有這些腳本的欄位改變內容。改變內容包括輸入、刪除或貼上文字、勾選、切換選項按鈕、變更下拉選單或清單的選擇；只是點到、用 `Tab` 移到欄位，或打開選單而沒有改變選擇，都不提示。密碼欄位不算。只有文件層級腳本的表單不提示，也不能啟用。
+  - **提示列**（安全警示橫幅下方，region，名稱 forms.scripts.barLabel）：說明 forms.scripts.offer.calculates 或 forms.scripts.offer.formats，螢幕閱讀器會讀出。不搶走焦點，可以繼續打字，沒有選擇之前輸入的值照一般的填寫送出。沒有預設的按鈕，打字中的 `Enter` 與空白鍵不會按到；用 `F6` 可以移到提示列。按下按鈕後提示列收起，焦點回到原來的欄位。
+  - **forms.scripts.turnOn**：等前面的值送出後啟用，照計算順序重算一次，之前填的值因此也反映到結果；之後送出的值交給腳本，算出來而改變的欄位跟著更新，和自己填的值一樣可以復原。
+  - **forms.scripts.keepOff**：腳本不執行，提示列不再主動出現。
+  - **正在輸入的內容**：前一個值送出後繼續輸入的內容，不會因為前一個值的結果或腳本改了欄位而消失，離開欄位時照常送出。提示列出現或收起時，頁面內容留在原來的位置（捲到頂端或底端而沒有空間可以捲時除外）。
+  - **狀態列的入口**：表單有腳本時一直都在（提示列出現時除外），顯示 forms.scripts.entry 與「啟用」或「停用」。放在狀態列而不是安全警示橫幅，因為橫幅可以關閉。停用之後送出的值不再經過腳本，已經算出的值留著。
+  - 選擇只對這個分頁有效，不記住，下次開檔再問。
+  - **不能啟用**：腳本合計超過 1 MB 時，在第一次改變內容時顯示 forms.scripts.notices.tooLarge；執行超過 2 秒顯示 forms.scripts.notices.timedOut；執行時 worker 結束顯示 forms.scripts.notices.crashed；檔案有損壞而不能執行時顯示 forms.scripts.notices.damaged；頁面不知道原因時顯示 forms.scripts.notices.stopped。這時沒有「啟用」，狀態列顯示 forms.scripts.entry.stopped，文件重新開啟或重新輸入密碼之後也一樣；輸入的值照一般的填寫送出。
+  - **可以再啟用**：啟用失敗顯示 forms.scripts.notices.enableFailed，超過上限時顯示 forms.scripts.notices.limitExceeded，啟用時要改的欄位太多顯示 forms.scripts.notices.tooManyChanges；腳本沒有處理某一個值時，值照一般的填寫送出並停用腳本，顯示 forms.scripts.notices.notRun；啟用中的文件重新開啟過顯示 forms.scripts.notices.lost。
+  - 腳本不接受輸入的值時，欄位回到原來的內容，狀態列顯示 forms.scripts.refused；腳本要改的欄位太多時只填入輸入的值，狀態列顯示 forms.scripts.tooManyChanges。
+  - 腳本想顯示訊息、列印、開啟網址、寄出文件、傳送表單或執行選單指令時，什麼都不會發生，安全警示橫幅寫出是哪一種（formActionsBlocked）。
+  - 進入有腳本、但腳本不能執行的欄位時，狀態列顯示 forms.scriptNotRun 4 秒，欄位仍可填寫。
 - 填寫失敗時，欄位回到原來的值，狀態列顯示 forms.failed；未儲存的變更太多時顯示 pages.saveFirst。
 - **扁平化**：「⋯」→ forms.flatten（只在文件有表單時出現）；對話框 forms.flattenDialog.title 說明欄位會成為頁面的一部分、可以復原；按 forms.flattenDialog.confirm 後立刻顯示另存新檔的對話框（原檔不變）。有簽章的文件不能扁平化（forms.flattenFailed）。扁平化之後頁面上沒有欄位，選單裡也不再有這個項目。
 - **清除表單**：「⋯」→ forms.reset（在 forms.flatten 旁邊，以及命令面板）；沒有表單時停用並標示 forms.resetNoForm，作者不允許時停用並標示 permissions.notAllowed。點擊後確認對話框（forms.resetDialog.title）說明將清除的可填寫欄位數與可復原；確認後送出 `resetForm`，將可填寫欄位恢復為檔案預設值（`/DV`）或清空，狀態列顯示 forms.resetDone（沒有可填寫欄位時不開對話框並顯示 forms.resetEmpty；失敗顯示 forms.resetFailed）。
@@ -636,7 +650,7 @@ app 在編輯途中當機、被強制結束或斷電時，下次開啟同一個�
 | 上移／下移書籤 | `Alt+↑`／`Alt+↓`（焦點在目錄項目時） |
 | 升級／降級書籤 | `Alt+←`／`Alt+→`（焦點在目錄項目時） |
 | 開關側欄 | `F4` |
-| 在區域間移動焦點 | `F6`／`Shift+F6`（工具列 → 橫幅 → 側欄 → 畫布） |
+| 在區域間移動焦點 | `F6`／`Shift+F6`（工具列 → 橫幅 → 表單腳本提示列 → 側欄 → 畫布） |
 | 關閉對話框、面板、搜尋列 | `Esc` |
 | 快捷鍵說明 | `Ctrl+/` |
 | 命令面板 | `Ctrl+K` |
@@ -899,9 +913,15 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | 鍵 | 文字 |
 |---|---|
 | bannerSummary | 已封鎖此文件中的 <類別數> 項內容：<類別 1>、<類別 2>、<類別 3>（等）。這些內容不會執行。 |
+| bannerSummaryScriptsRunning | 已封鎖此文件中的 <類別數> 項內容：<類別>…。除了你啟用、在沙盒中執行的表單腳本，這些內容不會執行。 |
+| formScriptsNotRun | 這份表單有計算、格式或檢查欄位的腳本，目前沒有執行。 |
+| formActionsBlocked | 表單的腳本想要<動作 1>、<動作 2>…，已封鎖。 |
+| formActions | 顯示訊息（alert）／列印（print）／開啟網址（launchURL）／寄出文件（mailDoc）／傳送表單（submitForm）／執行選單指令 |
 | bannerDetails | 詳細資訊 |
 | detailsTitle | 已封鎖的內容 |
 | detailsNote | 這些內容在本程式中永遠不會執行，也沒有「允許」選項。 |
+| detailsNoteFormScriptsStopped | 這份表單的腳本在這個分頁不能啟用。其他內容在本程式中永遠不會執行，也沒有「允許」選項。（腳本停止過或不能啟用時，代替 detailsNote） |
+| detailsNoteFormScripts | 表單的計算、格式、驗證、按鍵與文件層級腳本只有在你啟用後才會在沙盒中執行，而且只能讀寫這份表單的欄位。其他內容在本程式中永遠不會執行，也沒有「允許」選項。（表單有可以執行的腳本時，代替 detailsNote） |
 | detailsCount | <n> 項 |
 | detailsClose | 關閉已封鎖的內容（✕ 的無障礙名稱） |
 | scanIncomplete | 文件太大，掃描未完成；可能還有未列出的項目。 |
@@ -1050,6 +1070,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | password.wrong | 密碼不正確，請再試一次。 |
 | password.remember | 記住這份文件的密碼（存在 Windows 認證管理員） |
 | password.rememberNote | 之後開啟這份文件（搬移或改名後的複本也一樣）就不必再輸入。同一個 Windows 帳號的其他程式讀得到認證管理員裡的密碼。 |
+| password.valuesWaiting | 你剛才在表單輸入的內容還沒有放進文件。解鎖後會自動填入；取消或關閉這個分頁，這些內容就會遺失。 |
 | password.cannotRemember | 這份文件不能記住密碼：它的加密資料沒有可以用來查找的部分。 |
 | password.rememberedFailed | 記住的密碼打不開這份文件，可能已經改過了。請輸入目前的密碼；勾選「記住」會取代舊的。 |
 | password.notRemembered.noKey | 沒有記住密碼：這份文件的加密資料沒有可以用來查找的部分。 |
@@ -1622,6 +1643,26 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | 鍵 | 文字 |
 |---|---|
 | forms.scriptNotRun | 這個欄位有腳本（自動計算、格式化或檢查），本程式不會執行它。 |
+| forms.scripts.barLabel | 表單腳本提示（提示列的無障礙名稱） |
+| forms.scripts.offer.calculates | 這份表單有總計之類的自動計算欄位，目前沒有執行。啟用後，修改內容會自動更新結果。啟用會執行這份表單的計算、格式、驗證、按鍵與文件層級腳本。腳本在沙盒中執行，只能讀寫這份表單的欄位；連網、開啟連結、列印、寄信等對外動作一律封鎖。 |
+| forms.scripts.offer.formats | 這份表單有檢查或格式化欄位內容的腳本，目前沒有執行。啟用會執行這份表單的計算、格式、驗證、按鍵與文件層級腳本。腳本在沙盒中執行，只能讀寫這份表單的欄位；連網、開啟連結、列印、寄信等對外動作一律封鎖。 |
+| forms.scripts.turnOn／forms.scripts.keepOff | 啟用／保持停用 |
+| forms.scripts.turnOff | 停用 |
+| forms.scripts.dismiss | 關閉表單腳本提示（✕ 的無障礙名稱） |
+| forms.scripts.entry.off／enabling／on／stopped | 表單腳本：停用／表單腳本：正在啟用…／表單腳本：啟用中／表單腳本：不能啟用 |
+| forms.scripts.entryTurnOn／forms.scripts.entryTurnOff | 啟用表單腳本／停用表單腳本（狀態列按鈕的無障礙名稱） |
+| forms.scripts.notices.tooLarge | 這份表單的腳本合計超過 1 MB，不能啟用；欄位仍可填寫。 |
+| forms.scripts.notices.timedOut | 表單的腳本執行太久，已停止，這個分頁不能再啟用；欄位仍可填寫。 |
+| forms.scripts.notices.crashed | 表單的腳本執行時發生問題，已停止，這個分頁不能再啟用；欄位仍可填寫。 |
+| forms.scripts.notices.damaged | 這份檔案有損壞，表單的腳本不能使用；欄位仍可填寫。 |
+| forms.scripts.notices.stopped | 表單的腳本先前已停止，這個分頁不能再啟用；欄位仍可填寫。 |
+| forms.scripts.notices.enableFailed | 無法啟用表單的腳本；欄位仍可填寫。可以從狀態列再試一次。 |
+| forms.scripts.notices.limitExceeded | 超過可以執行的上限，沒有啟用表單的腳本；欄位仍可填寫。 |
+| forms.scripts.notices.tooManyChanges | 表單的腳本要改的欄位太多，沒有啟用；欄位仍可填寫。 |
+| forms.scripts.notices.notRun | 表單的腳本沒有處理剛才的值，已停用；值已照你輸入的填入。可以從狀態列再啟用，重新計算。 |
+| forms.scripts.notices.lost | 文件重新開啟過，表單的腳本已停用；欄位仍可填寫。可以從狀態列再啟用。 |
+| forms.scripts.refused | 表單的檢查不接受這個值，欄位保持原來的內容。 |
+| forms.scripts.tooManyChanges | 表單的腳本要改的欄位太多，只填入了你輸入的值。 |
 | forms.notAllowed | 文件作者不允許填寫表單 |
 | forms.readOnly | 這個欄位是唯讀的 |
 | forms.failed | 無法填寫這個欄位，請再試一次。 |

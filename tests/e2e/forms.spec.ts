@@ -1,6 +1,6 @@
 // Filling in a form (B2-09) in the real app: every kind of field of a sample form is filled in and
-// the document saved as a copy; the copy opens again with the values. A field with scripts says
-// that they do not run. Flattening turns the fields into page content, which is saved as another
+// the document saved as a copy; the copy opens again with the values. A form's
+// scripts run only while the user has them on. Flattening turns the fields into page content, which is saved as another
 // file, and the values are still on its page.
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -97,30 +97,137 @@ test("closing the window while a value is being typed asks whether to save it (#
   }
 });
 
-test("a field with scripts can be filled in, and says that its scripts do not run (B2-09)", async ({ launch }) => {
+test("a form's scripts run only once the user turns them on, and show no window (B2-09, #908)", async ({ launch }) => {
   const page = await launch(corpus("malicious/field-aa.pdf"));
+  const windows: string[] = [];
+  page.on("dialog", (dialog) => {
+    windows.push(dialog.message());
+    void dialog.dismiss();
+  });
   await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
   const amount = box(page, "amount");
+  const bar = page.getByRole("region", { name: t.scripts.barLabel });
   await amount.click();
-  await expect(page.getByRole("contentinfo")).toContainText(t.scriptNotRun);
+  // Going into the field offers nothing; changing it does, and typing goes on.
+  await expect(page.getByRole("button", { name: t.scripts.entryTurnOn })).toBeVisible();
+  await expect(bar).toHaveCount(0);
   await amount.fill("12.5");
-  await amount.press("Enter");
+  await expect(bar).toContainText(t.scripts.offer.formats);
+  await expect(amount).toBeFocused();
+  await bar.getByRole("button", { name: t.scripts.keepOff }).click();
+  await expect(bar).toHaveCount(0);
   await expect(unsaved(page, "field-aa\\.pdf")).toBeVisible();
-  // Its scripts would have shown an alert; nothing ran.
-  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(amount).toHaveValue("12.5");
+  await expect(page.getByText(strings.banner.formActions.alert)).toHaveCount(0);
+
+  await page.getByRole("button", { name: t.scripts.entryTurnOn }).click();
+  await expect(page.getByTestId("form-scripts-entry")).toContainText(t.scripts.entry.on);
+  await amount.fill("13");
+  await amount.press("Enter");
+  // The script asked for an alert: nothing opened, and the banner says so.
+  await expect(page.getByRole("region", { name: strings.banner.label })).toContainText(strings.banner.formActions.alert);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(windows).toEqual([]);
 });
+
+test("turned on from the bar, the scripts calculate and format as the user fills in (#908)", async ({ launch }) => {
+  const page = await launch(corpus("benign/form-calculation.pdf"));
+  await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+  const first = box(page, "First number");
+  const before = await first.boundingBox();
+  await first.fill("1");
+  await expect(page.getByRole("region", { name: t.scripts.barLabel })).toBeVisible();
+  // The page has not moved under the pointer.
+  await expect
+    .poll(async () => Math.abs((await first.boundingBox())!.y - before!.y))
+    .toBeLessThanOrEqual(1);
+  await page
+    .getByRole("region", { name: t.scripts.barLabel })
+    .getByRole("button", { name: t.scripts.turnOn, exact: true })
+    .click();
+  // The user goes on typing at once, in the box that has the focus again.
+  await expect(first).toBeFocused();
+  await page.keyboard.press("End");
+  await page.keyboard.type("5");
+  await expect(page.getByTestId("form-scripts-entry")).toContainText(t.scripts.entry.on);
+  await expect(first).toHaveValue("15");
+  await box(page, "Second number").fill("25");
+  await box(page, "Second number").press("Enter");
+  await expect(box(page, "Total")).toHaveValue("40.00");
+});
+
+test("a total is calculated after all when the user first kept the scripts off (#908, ADR 0045)", async ({ launch }) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-form-scripts-"));
+  try {
+    const file = path.join(folder, "order.pdf");
+    writeFileSync(file, buildCalculatedFormPdf());
+    const page = await launch(file);
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+    const bar = page.getByRole("region", { name: t.scripts.barLabel });
+    const total = box(page, "Total");
+
+    // The name has nothing to do with the total, and yet its first change is when they are offered.
+    await box(page, "Name").pressSequentially("Jane");
+    await expect(bar).toContainText(t.scripts.offer.calculates);
+    await expect(box(page, "Name")).toHaveValue("Jane");
+    await bar.getByRole("button", { name: t.scripts.keepOff }).click();
+    await box(page, "First").fill("15");
+    await box(page, "Second").fill("25");
+    await box(page, "Second").press("Enter");
+    await expect(unsaved(page, "order\\.pdf")).toBeVisible();
+    await expect(box(page, "Second")).toHaveValue("25");
+    await expect(bar).toHaveCount(0);
+    await expect(total).toHaveValue("");
+
+    await page.getByRole("button", { name: t.scripts.entryTurnOn }).click();
+    await expect(total).toHaveValue("40");
+    await box(page, "Second").fill("5");
+    await box(page, "Second").press("Enter");
+    await expect(total).toHaveValue("20");
+
+    // Off again: what was calculated stays.
+    await page.getByRole("button", { name: t.scripts.entryTurnOff }).click();
+    await box(page, "Second").fill("1");
+    await box(page, "Second").press("Enter");
+    await expect(page.getByRole("button", { name: t.scripts.entryTurnOn })).toBeVisible();
+    await expect(box(page, "Second")).toHaveValue("1");
+    await expect(total).toHaveValue("20");
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+/** A name, two numbers without scripts, and their sum, which is the only field in `/CO`. */
+function buildCalculatedFormPdf(): Buffer {
+  const field = (name: string, bottom: number, more = "") =>
+    `<< /Type /Annot /Subtype /Widget /FT /Tx /T (${name}) /TU (${name}) /Rect [72 ${bottom} 300 ${bottom + 24}] /F 4 /P 3 0 R ${more}>>`;
+  const sum = 'AFSimple_Calculate("SUM", new Array("First", "Second"));';
+  return buildPdf([
+    "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R 7 0 R] /CO [7 0 R] /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv 8 0 R >> >> >> >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >>",
+    field("Name", 650),
+    field("First", 600),
+    field("Second", 550),
+    field("Total", 500, `/Ff 1 /AA << /C << /S /JavaScript /JS (${sum}) >> >> `),
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+  ]);
+}
 
 /** Builds a minimal 1-page PDF with a password text field (`/Ff` bit 14 = 8192) and a regular text field. */
 function buildPasswordFormPdf(): Buffer {
-  const objects = [
+  return buildPdf([
     "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /NeedAppearances true /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R] >>",
     "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 8192 /T (secret) /TU (Password) /Rect [72 650 300 674] /F 4 /P 3 0 R >>",
     "<< /Type /Annot /Subtype /Widget /FT /Tx /T (plain) /TU (Plain text) /Rect [72 600 300 624] /F 4 /P 3 0 R >>",
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-  ];
+  ]);
+}
+
+/** A PDF of `objects`, numbered from 1; the first is the catalog. */
+function buildPdf(objects: string[]): Buffer {
   const chunks: Buffer[] = [Buffer.from("%PDF-1.4\n", "latin1")];
   let offset = chunks[0]!.length;
   const offsets: number[] = [];

@@ -4,9 +4,19 @@
 // sent to the document when the user is done with it (leaves a text box, or picks); it is shown as
 // the user made it until the document has it, so that nothing jumps back, and the focus stays.
 
-import { useEffect, useId, useRef, useState, type ChangeEvent, type CSSProperties, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type CSSProperties,
+  type KeyboardEvent,
+} from "react";
 
 import type { FormSource } from "@/features/forms/source";
+import type { FieldScripts } from "@/features/forms/useFormScripts";
 import type { PageSize, Rotation } from "@/features/shell/model";
 import { rectToBox, type PageBox } from "@/features/viewer/layout";
 import { strings } from "@/i18n";
@@ -14,17 +24,69 @@ import type { DocumentId, Edit, FormField } from "@/ipc/generated/contract";
 
 const t = strings.forms;
 
-/** What the user made of a field, until the document has it (or it could not be made). */
-function useDraft(server: string) {
-  const [draft, setDraft] = useState<{ value: string; basedOn: string } | null>(null);
-  // A value from the document ends the draft: it became what the draft was, or was replaced.
-  const shown = draft !== null && draft.basedOn === server ? draft.value : server;
+/** A value on its way to the document. */
+type Sent = {
+  value: string;
+  /** The field as it was listed when the value was sent. */
+  field: FormField;
+  /** The document has the value: it is shown until the document's new list of fields is here. */
+  settled: boolean;
+};
+
+/**
+ * What the user made of a field, until the document has it (or it could not be made). What is
+ * being typed (`typed`) is the user's until they leave the field: no answer to a value sent
+ * before, and no value that the field gets from elsewhere, takes it away. `current`: `field` is
+ * from the list of the document shown. `leaving` gets what was not sent when the field goes away
+ * under the user.
+ */
+function useDraft(
+  field: FormField,
+  current: boolean,
+  commit: (value: string) => Promise<boolean | void>,
+  leaving?: (value: string) => void,
+) {
+  const [typed, setTyped] = useState<string | null>(null);
+  const [sent, setSent] = useState<Sent | null>(null);
+  // The document's own value takes over for good: an undo must not bring the sent one back.
+  if (sent?.settled && current && (field !== sent.field || field.value === sent.value)) setSent(null);
+  /** What the document has, or is about to have. */
+  const known = sent?.value ?? field.value;
+  const leave = useRef(() => {});
+  useLayoutEffect(() => {
+    leave.current = () => {
+      if (typed !== null && typed !== known) leaving?.(typed);
+    };
+  });
+  useLayoutEffect(() => () => leave.current(), []);
   return {
-    shown,
-    edit: (value: string) => setDraft({ value, basedOn: server }),
-    clear: () => setDraft(null),
+    shown: typed ?? known,
+    /** Whether `shown` is what the user made of it. */
+    drafted: typed !== null || sent !== null,
+    edit: (value: string) => setTyped(value),
+    /** Gives up what was typed and not sent. */
+    clear: () => setTyped(null),
+    /** The user is done: sends `value`, unless the document has it, or is about to. */
+    send: (value: string | null = typed) => {
+      setTyped(null);
+      if (value === null || value === known) return;
+      const mine: Sent = { value, field, settled: false };
+      setSent(mine);
+      // An answer is only about its own value, not about a later one.
+      const settle = (next: Sent | null) => setSent((now) => (now === mine ? next : now));
+      // `false`: the document kept its own value.
+      commit(value).then(
+        (changed) => settle(changed === false ? null : { ...mine, settled: true }),
+        () => settle(null),
+      );
+    },
   };
 }
+
+/** Sends what is being typed when the file goes away with its worker (#908): it is kept for the file. */
+const keepWhenGone = (commit: ControlProps["commit"], scripts: FieldScripts | undefined) => (value: string) => {
+  if (scripts?.fileGone()) commit(value).catch(() => {});
+};
 
 type PageFieldsProps = {
   source: FormSource;
@@ -37,10 +99,15 @@ type PageFieldsProps = {
   delayMs: number;
   /** The author allows filling in forms (MVP-19): without it the fields are only shown. */
   allowed: boolean;
-  /** Changes the document; rejects if it could not. */
-  onEdit: (edit: Edit) => Promise<void>;
+  /**
+   * Changes the document; rejects if it could not. `false`: the field has the value it had
+   * before (a script of the form may have put it back).
+   */
+  onEdit: (edit: Edit) => Promise<boolean | void>;
   /** The user entered a field that has scripts: they are not run. */
   onScript: () => void;
+  /** The form's scripts (#908); without them none run. */
+  scripts?: FieldScripts;
   /** Per-tab values typed into password fields: never sent to the worker or saved (#864). */
   passwordValues?: ReadonlyMap<number, string>;
   /** Whether "Clear form" cleared password field inputs in this tab (#864). */
@@ -63,6 +130,7 @@ export function PageFields({
   allowed,
   onEdit,
   onScript,
+  scripts,
   passwordValues,
   passwordCleared = false,
   onPasswordChange,
@@ -70,14 +138,14 @@ export function PageFields({
 }: PageFieldsProps) {
   // The fields of the last document that answered: an edit gives the document a new id, and the
   // box the user is in must stay where it is until the new list arrives.
-  const [fields, setFields] = useState<FormField[]>([]);
+  const [{ of, fields }, setListed] = useState<{ of?: DocumentId; fields: FormField[] }>({ fields: [] });
 
   useEffect(() => {
     let current = true;
     const load = () =>
       source.fields(doc, index).then(
         (answer) => {
-          if (current) setFields(answer);
+          if (current) setListed({ of: doc, fields: answer });
         },
         // No fields is better than an error for what is only an aid: the page is still there.
         () => {},
@@ -107,12 +175,14 @@ export function PageFields({
           <FieldControl
             key={field.id}
             field={field}
+            current={of === doc}
             style={{ left: area.left, top: area.top, width: area.width, height: area.height, fontSize }}
             allowed={allowed}
             commit={(value) =>
               field.password ? Promise.resolve() : onEdit({ kind: "setFieldValue", page: index, field: field.id, value })
             }
             onScript={onScript}
+            scripts={scripts}
             passwordValue={field.password ? passwordValues?.get(field.id) : undefined}
             passwordCleared={passwordCleared}
             onPasswordChange={onPasswordChange}
@@ -126,11 +196,14 @@ export function PageFields({
 
 type ControlProps = {
   field: FormField;
+  /** `field` is from the list of the document shown, not of an earlier one. */
+  current: boolean;
   style: CSSProperties;
   allowed: boolean;
-  /** Gives the field `value` in the document; rejects if it could not. */
-  commit: (value: string) => Promise<void>;
+  /** Gives the field `value` in the document; rejects if it could not, `false` as for `onEdit`. */
+  commit: (value: string) => Promise<boolean | void>;
   onScript: () => void;
+  scripts?: FieldScripts;
   passwordValue?: string;
   passwordCleared?: boolean;
   onPasswordChange?: (field: number, value: string) => void;
@@ -161,6 +234,21 @@ function describe(field: FormField, allowed: boolean) {
   };
 }
 
+/** Says that a field's scripts do not run, unless they do or can be turned on. */
+function sayScripts(field: FormField, scripts: FieldScripts | undefined, onScript: () => void) {
+  if (field.hasScript && !scripts?.handles(field)) onScript();
+}
+
+/**
+ * What a box that is typed in shows: the value while the user is in it, and otherwise what the
+ * form's format script made of it (`40.00` for `40`).
+ */
+function useFormatted(field: FormField, locked: boolean, draft: { shown: string; drafted: boolean }) {
+  const [focused, setFocused] = useState(false);
+  const formatted = !draft.drafted && (!focused || locked) ? (field.shown ?? draft.shown) : draft.shown;
+  return { formatted, setFocused };
+}
+
 function FieldControl(props: ControlProps) {
   switch (props.field.kind) {
     case "text":
@@ -177,16 +265,24 @@ function FieldControl(props: ControlProps) {
 /** A text field: sent when the user leaves it, or presses Enter (Ctrl+Enter in several lines). */
 function TextControl({
   field,
+  current,
   style,
   allowed,
   commit,
   onScript,
+  scripts,
   passwordValue,
   passwordCleared = false,
   onPasswordChange,
   onPassword,
 }: ControlProps) {
-  const { shown: draftShown, edit, clear } = useDraft(field.value);
+  const { shown: draftShown, drafted, edit, send, clear } = useDraft(
+    field,
+    current,
+    commit,
+    keepWhenGone(commit, scripts),
+  );
+  const { formatted, setFocused } = useFormatted(field, field.readOnly || !allowed, { shown: draftShown, drafted });
   const [localPassword, setLocalPassword] = useState<string | null>(null);
   // Escape gives the draft up: leaving the box then sends nothing.
   const discarding = useRef(false);
@@ -199,7 +295,7 @@ function TextControl({
   const missing = field.required && shown === "";
   const attributes = {
     ...describe(field, allowed),
-    value: shown,
+    value: field.password ? shown : formatted,
     readOnly: field.readOnly || !allowed,
     maxLength: field.maxLen ?? undefined,
     autoComplete: "off",
@@ -215,6 +311,7 @@ function TextControl({
       return;
     }
     edit(event.target.value);
+    scripts?.changed(field);
   };
   const onFocus = () => {
     if (field.password) {
@@ -222,7 +319,8 @@ function TextControl({
       if (allowed && !field.readOnly) onPassword?.();
       return;
     }
-    if (field.hasScript) onScript();
+    setFocused(true);
+    sayScripts(field, scripts, onScript);
   };
   const onBlur = () => {
     if (field.password) {
@@ -233,11 +331,12 @@ function TextControl({
       }
       return;
     }
+    setFocused(false);
     if (discarding.current) {
       discarding.current = false;
       clear();
-    } else if (shown !== field.value) {
-      commit(shown).catch(clear);
+    } else {
+      send();
     }
   };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
@@ -270,8 +369,8 @@ function TextControl({
 }
 
 /** A check box or a radio button: sent at once. */
-function ButtonControl({ field, style, allowed, commit, onScript }: ControlProps) {
-  const { shown, edit, clear } = useDraft(field.value);
+function ButtonControl({ field, current, style, allowed, commit, onScript, scripts }: ControlProps) {
+  const { shown, send } = useDraft(field, current, commit);
   const on = field.onValue ?? "";
   const checked = on !== "" && shown === on;
   const named = describe(field, allowed);
@@ -289,26 +388,23 @@ function ButtonControl({ field, style, allowed, commit, onScript }: ControlProps
       disabled={field.readOnly || !allowed}
       className={`${BASE} border-sky-500/60 accent-sky-600`}
       style={{ ...style, padding: 0 }}
-      onFocus={() => field.hasScript && onScript()}
+      onFocus={() => sayScripts(field, scripts, onScript)}
       onChange={() => {
         // A radio button is only turned on; a check box is turned either way.
         const next = field.kind === "radio" || !checked ? on : "Off";
-        edit(next);
-        commit(next).catch(clear);
+        scripts?.changed(field);
+        send(next);
       }}
     />
   );
 }
 
 /** A drop-down list (which may also be typed in) or a list box: sent when the user picks. */
-function ChoiceControl({ field, style, allowed, commit, onScript }: ControlProps) {
-  const { shown, edit, clear } = useDraft(field.value);
+function ChoiceControl({ field, current, style, allowed, commit, onScript, scripts }: ControlProps) {
+  const { shown, drafted, edit, send } = useDraft(field, current, commit, keepWhenGone(commit, scripts));
   const listId = useId();
   const locked = field.readOnly || !allowed;
-  const send = (value: string) => {
-    edit(value);
-    commit(value).catch(clear);
-  };
+  const { formatted, setFocused } = useFormatted(field, locked, { shown, drafted });
   if (field.kind === "combo" && field.editable) {
     return (
       <>
@@ -316,15 +412,24 @@ function ChoiceControl({ field, style, allowed, commit, onScript }: ControlProps
           {...describe(field, allowed)}
           type="text"
           list={listId}
-          value={shown}
+          value={formatted}
           readOnly={locked}
           autoComplete="off"
           spellCheck={false}
           className={`${BASE} border-sky-500/60 px-1`}
           style={style}
-          onFocus={() => field.hasScript && onScript()}
-          onChange={(event) => edit(event.target.value)}
-          onBlur={() => shown !== field.value && send(shown)}
+          onFocus={() => {
+            setFocused(true);
+            sayScripts(field, scripts, onScript);
+          }}
+          onChange={(event) => {
+            edit(event.target.value);
+            scripts?.changed(field);
+          }}
+          onBlur={() => {
+            setFocused(false);
+            send();
+          }}
           onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
         />
         <datalist id={listId}>
@@ -343,8 +448,11 @@ function ChoiceControl({ field, style, allowed, commit, onScript }: ControlProps
       disabled={locked}
       className={`${BASE} border-sky-500/60 px-0.5`}
       style={style}
-      onFocus={() => field.hasScript && onScript()}
-      onChange={(event) => send(event.target.value)}
+      onFocus={() => sayScripts(field, scripts, onScript)}
+      onChange={(event) => {
+        scripts?.changed(field);
+        send(event.target.value);
+      }}
     >
       {!field.options.some((option) => option.value === shown) && <option value={shown}>{shown}</option>}
       {field.options.map((option) => (
