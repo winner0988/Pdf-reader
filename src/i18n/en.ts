@@ -1561,6 +1561,7 @@ export const strings: Strings = {
     pdfByBookmarkNote:
       "Files are named by a number and the bookmark's title; pages before the first bookmark become a file of their own.",
     bookmarksLoading: "Reading bookmarks…",
+    bookmarksFailed: "The bookmarks of this document could not be read, so it cannot be split by bookmarks.",
     noBookmarks: "This document has no top-level bookmark that goes to a page, so it cannot be split by bookmarks.",
     tooManyBookmarks: "This document has too many bookmarks to read them all, so it cannot be split by bookmarks.",
     pdfBySize: "PDF document (split by file size)",
@@ -1574,6 +1575,8 @@ export const strings: Strings = {
     maxSizeInvalid: (min: string, max: number) => `Please enter the largest file size (${min} to ${max} MB).`,
     tooManyParts: (limit: number) =>
       `Stopped: there would be more than ${limit} files. The files already saved stay in the folder. Please allow a larger file size.`,
+    tooManyChapters: (limit: number) =>
+      `Nothing was split: the bookmarks would make more than ${limit} files, the most at once. Please split the document another way.`,
     resolution: "Resolution",
     dpi: (dpi: number) => `${dpi} dpi`,
     range: "Pages",

@@ -1566,6 +1566,7 @@ export const strings = {
     pdfByBookmark: "PDF 檔案（每個最上層書籤存成一個檔案）",
     pdfByBookmarkNote: "檔名是編號加書籤的標題；第一個書籤之前的頁面自成一個檔案。",
     bookmarksLoading: "正在讀取書籤…",
+    bookmarksFailed: "無法讀取這份文件的書籤，不能依書籤拆分。",
     noBookmarks: "這份文件沒有指向頁面的最上層書籤，不能依書籤拆分。",
     tooManyBookmarks: "這份文件的書籤太多，無法全部讀取，不能依書籤拆分。",
     pdfBySize: "PDF 檔案（依檔案大小拆分）",
@@ -1578,6 +1579,8 @@ export const strings = {
     maxSizeInvalid: (min: string, max: number) => `請輸入每個檔案的上限（${min} 到 ${max} MB）。`,
     tooManyParts: (limit: number) =>
       `會超過一次最多的 ${limit} 個檔案，所以停止了；已經存好的檔案留在資料夾裡。請提高每個檔案的上限。`,
+    tooManyChapters: (limit: number) =>
+      `依書籤拆分會超過一次最多的 ${limit} 個檔案，所以沒有拆分。請改用其他方式拆分。`,
     resolution: "解析度",
     dpi: (dpi: number) => `${dpi} dpi`,
     range: "頁面",

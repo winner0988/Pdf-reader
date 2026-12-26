@@ -448,6 +448,19 @@ pub fn bookmark_targets(
         .collect()
 }
 
+/// `name` as Windows compares file names: letter by letter, without what a letter becomes only at
+/// the end of a word (`to_lowercase` of a Greek sigma) or as two letters.
+fn without_case(name: &str) -> String {
+    let upper = |letter: char| {
+        let mut upper = letter.to_uppercase();
+        match (upper.next(), upper.next()) {
+            (Some(one), None) => one,
+            _ => letter,
+        }
+    };
+    name.chars().map(upper).collect()
+}
+
 /// The files in `folder` with a name that a split by size of a document of `page_count` pages may
 /// write (B11-01): `<stem>-p<page>.pdf` or `<stem>-p<first>-<last>.pdf`, in any case, as Windows
 /// compares names. Which pages go together is only known once they are written, so the user is
@@ -457,7 +470,7 @@ pub fn files_a_split_by_size_may_replace(
     stem: &str,
     page_count: u32,
 ) -> Result<Vec<PathBuf>, IpcError> {
-    let prefix = format!("{stem}-p").to_lowercase();
+    let prefix = without_case(&format!("{stem}-p"));
     // A page's number as it is written: no sign, no leading zero.
     let number = |text: &str| -> Option<u32> {
         let number = text.parse().ok()?;
@@ -466,10 +479,10 @@ pub fn files_a_split_by_size_may_replace(
     let mut found = Vec::new();
     for entry in fs::read_dir(folder).map_err(not_written)? {
         let entry = entry.map_err(not_written)?;
-        let name = entry.file_name().to_string_lossy().to_lowercase();
+        let name = without_case(&entry.file_name().to_string_lossy());
         let Some(pages) = name
             .strip_prefix(&prefix)
-            .and_then(|rest| rest.strip_suffix(".pdf"))
+            .and_then(|rest| rest.strip_suffix(".PDF"))
         else {
             continue;
         };
@@ -1460,7 +1473,7 @@ mod tests {
             })
             .unwrap();
             assert_eq!((count, bytes), (boundary, 1));
-            assert!(trials <= ESTIMATED_TRIALS + 13, "{boundary}: {trials}");
+            assert!(trials <= ESTIMATED_TRIALS + 12, "{boundary}: {trials}");
         }
     }
 
@@ -1530,6 +1543,18 @@ mod tests {
         let mut expected = mine.map(str::to_owned);
         expected.sort();
         assert_eq!(found, expected);
+        // Windows has one name for these: a capital sigma is the same letter at the end of a word.
+        for name in ["ασ-p1.pdf", "ΑΣ-P2.PDF", "straße-p1.pdf"] {
+            fs::write(dir.join(name), "x").unwrap();
+        }
+        let count = |stem| {
+            files_a_split_by_size_may_replace(&dir, stem, 10)
+                .unwrap()
+                .len()
+        };
+        assert_eq!(count("ΑΣ"), 2);
+        assert_eq!(count("STRAßE"), 1);
+        assert_eq!(count("STRASSE"), 0);
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -384,7 +384,7 @@ describe("export (B2-04)", () => {
 
   it.each([
     ["has none", { status: "none" }, t.noBookmarks],
-    ["could not be read", { status: "failed" }, t.noBookmarks],
+    ["could not be read", { status: "failed" }, t.bookmarksFailed],
     ["is still being read", { status: "loading" }, t.bookmarksLoading],
     [
       "has no top-level one that goes to a page",
@@ -404,6 +404,51 @@ describe("export (B2-04)", () => {
       expect(within(dialog).getByRole("radio", { name: t.pdfBySize })).toBeEnabled();
     },
   );
+
+  it("explains that the bookmarks would make too many files (B11-01)", async () => {
+    const fake = fakeExportApi();
+    const { user } = renderShell(fake.api, undefined, {
+      outline: { status: "ready", items: [bookmark(0, 0)], truncated: false },
+    });
+    const dialog = await openExport(user);
+    await user.click(within(dialog).getByRole("radio", { name: t.pdfByBookmark }));
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    await fake.fail({ code: "tooManyFiles", message: "" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(t.tooManyChapters(1000));
+  });
+
+  it("does not keep a choice that the document no longer allows (B11-01)", async () => {
+    const fake = fakeExportApi();
+    const props = {
+      open: true,
+      onOpenChange: vi.fn(),
+      doc: 5,
+      pageCount: 3,
+      currentPage: 1,
+      api: fake.api,
+      onFinished: vi.fn(),
+    };
+    const ready: OutlineView = { status: "ready", items: [bookmark(0, 0)], truncated: false };
+    const user = userEvent.setup();
+    const { rerender } = render(<ExportDialog {...props} outline={ready} />);
+    await user.click(screen.getByRole("radio", { name: t.pdfByBookmark }));
+
+    // The bookmarks go while the dialog is open: it says so and sends nothing.
+    rerender(<ExportDialog {...props} outline={{ status: "none" }} />);
+    await user.click(screen.getByRole("button", { name: t.start }));
+    expect(screen.getByRole("alert")).toHaveTextContent(t.noBookmarks);
+    expect(fake.api.exportPages).not.toHaveBeenCalled();
+
+    // Opened again, it starts with a choice that can be made.
+    rerender(<ExportDialog {...props} open={false} outline={{ status: "none" }} />);
+    rerender(<ExportDialog {...props} outline={{ status: "none" }} />);
+    expect(await screen.findByRole("radio", { name: t.text })).toBeChecked();
+
+    await user.click(screen.getByRole("radio", { name: t.pdfBySize }));
+    rerender(<ExportDialog {...props} open={false} encrypted />);
+    rerender(<ExportDialog {...props} encrypted />);
+    expect(await screen.findByRole("radio", { name: t.text })).toBeChecked();
+  });
 
   it("splits by size, and says how many files are larger than asked (B11-01)", async () => {
     const fake = fakeExportApi();

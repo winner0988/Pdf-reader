@@ -152,6 +152,26 @@ test.describe("split", () => {
     await expect(pageStatus(second)).toContainText(strings.statusBar.pageStatus(1, 2, strings.toolbar.fitWidth));
   });
 
+  test("the buttons and what went wrong are in sight in the smallest window (B11-01)", async ({ launch }) => {
+    const page = await launch(corpus("benign/outline-3-levels.pdf"));
+    await page.setViewportSize({ width: 800, height: 600 });
+    const dialog = await openExport(page);
+    const start = dialog.getByRole("button", { name: t.start });
+    await expect(start).toBeInViewport({ ratio: 1 });
+    // The choice with the most text below it, then an error.
+    await dialog.getByRole("radio", { name: t.docx }).check();
+    await expect(start).toBeInViewport({ ratio: 1 });
+    await dialog.getByRole("textbox", { name: t.maxSize }).fill("0");
+    await start.click();
+    await expect(dialog.getByRole("alert")).toBeInViewport({ ratio: 1 });
+    await expect(start).toBeInViewport({ ratio: 1 });
+    await expect(dialog.getByRole("heading", { name: t.title })).toBeInViewport({ ratio: 1 });
+    // The last choice can be scrolled to.
+    const pages = dialog.getByRole("textbox", { name: strings.print.pages });
+    await pages.scrollIntoViewIfNeeded();
+    await expect(pages).toBeInViewport({ ratio: 1 });
+  });
+
   test("files split by size are no larger on the disk than asked (B11-01)", async ({ launch }) => {
     const source = path.join(folder, "report.pdf");
     writeFileSync(source, picturesPdf(12));
