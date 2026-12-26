@@ -1,6 +1,7 @@
 //! A PDF made of files that are not one (B3-03, docs/architecture/create-pdf.md): pictures (each a
 //! page), a web page, plain text, an EPUB, an XPS file, an SVG picture, and Word, Excel and
-//! PowerPoint files (the Office ones are experimental: MuPDF makes of them what it can).
+//! PowerPoint files (the Office ones are experimental: MuPDF makes of them what it can). Or of
+//! what was on the clipboard, a picture or a text, or of nothing: blank pages (B10-02).
 //!
 //! Every source is untrusted and MuPDF reads it in this sandboxed process: no script runs, nothing
 //! is fetched (the worker has no network, and a source is given as bytes, so a page that points at
@@ -17,7 +18,8 @@ use std::io::Write;
 use std::sync::Mutex;
 
 use ipc_contract::limits::MAX_PAGE_COUNT;
-use ipc_contract::types::CreateKind;
+use ipc_contract::types::{BlankDocument, CreateKind};
+use ipc_contract::validate::Validate;
 use mupdf::pdf::{
     InsertImageOptions, InsertPdfOptions, PageImageSource, PdfDocument as MuPdfDocument,
     PdfWriteOptions,
@@ -66,6 +68,8 @@ pub struct PdfBuilder {
     pdf: Option<MuPdfDocument>,
     /// Whether the document is of pictures, which more pictures can be added to.
     pictures: bool,
+    /// Whether the document is of blank pages.
+    blank: bool,
     pages: u32,
     /// How many bytes of pixels more pictures that are not JPEGs may take.
     raw_left: u64,
@@ -76,6 +80,7 @@ impl Default for PdfBuilder {
         Self {
             pdf: None,
             pictures: false,
+            blank: false,
             pages: 0,
             raw_left: MAX_RAW_BYTES,
         }
@@ -109,6 +114,25 @@ impl PdfBuilder {
         }
     }
 
+    /// Makes the document one of blank pages: they are the whole document.
+    pub fn add_blank(&mut self, blank: &BlankDocument) -> Result<(), EngineError> {
+        if self.pdf.is_some() {
+            return Err(EngineError::InvalidEdit("blank pages are alone"));
+        }
+        if blank.validate().is_err() {
+            return Err(EngineError::InvalidEdit("no blank pages, or too many"));
+        }
+        let (width, height) = blank.page_size_pt();
+        let mut pdf = MuPdfDocument::new();
+        for _ in 0..blank.pages {
+            pdf.new_page(Size { width, height })?;
+        }
+        self.pdf = Some(pdf);
+        self.blank = true;
+        self.pages = blank.pages;
+        Ok(())
+    }
+
     /// The pages so far.
     pub fn pages(&self) -> u32 {
         self.pages
@@ -126,7 +150,9 @@ impl PdfBuilder {
         let mut catalog = pdf.catalog()?;
         catalog.dict_delete("Info")?;
         let mut options = PdfWriteOptions::default();
-        if self.pictures {
+        if self.pictures || self.blank {
+            // Blank pages are alike, but nothing of one may be another's too: what is put on the
+            // one later would be on the other.
             options.set_garbage(true);
         } else {
             options.set_garbage_level(4);
@@ -177,6 +203,11 @@ impl PdfBuilder {
             picture
         } else {
             let pixmap = picture.to_pixmap().map_err(invalid)?;
+            // MuPDF makes of a BMP that is cut short a picture of the rows there are: the page
+            // would be of the size it claims, with the few rows drawn out over it.
+            if (pixmap.width(), pixmap.height()) != (width, height) {
+                return Err(EngineError::InvalidSource("the picture is cut short"));
+            }
             self.raw_left = self
                 .raw_left
                 .checked_sub(pixmap.samples().len() as u64)
@@ -537,6 +568,8 @@ fn utf8_text(bytes: &[u8]) -> Result<Cow<'_, [u8]>, EngineError> {
 mod tests {
     use super::*;
     use crate::engine::PdfDocument as Engine;
+    use ipc_contract::limits::MAX_BLANK_PAGES;
+    use ipc_contract::types::{BlankPageSize, PageOrientation};
 
     const KINDS_FOR_TEST: [CreateKind; 9] = [
         CreateKind::Image,
@@ -1148,6 +1181,111 @@ xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><
         // A GIF too.
         let gif = b"GIF89a\x01\0\x01\0\x80\0\0\xff\xff\xff\0\0\0\x21\xf9\x04\x01\0\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0\x3b";
         assert_eq!(made(&[(gif, CreateKind::Image)]).unwrap().1.pages, 1);
+    }
+
+    fn blank(blank: BlankDocument) -> Result<(Vec<u8>, Created), EngineError> {
+        let mut builder = PdfBuilder::new();
+        builder.add_blank(&blank)?;
+        let mut out = Vec::new();
+        let created = builder.finish(&mut out)?;
+        assert_eq!(created.bytes, out.len() as u64);
+        assert!(!contains(&out, b"/Info") && !contains(&out, b"/Producer"));
+        Ok((out, created))
+    }
+
+    #[test]
+    fn blank_pages_are_of_the_size_the_way_round_and_the_number_asked_for() {
+        for (size, orientation, expected) in [
+            (
+                BlankPageSize::A3,
+                PageOrientation::Portrait,
+                (842.0, 1191.0),
+            ),
+            (BlankPageSize::A4, PageOrientation::Portrait, (595.0, 842.0)),
+            (
+                BlankPageSize::A4,
+                PageOrientation::Landscape,
+                (842.0, 595.0),
+            ),
+            (BlankPageSize::A5, PageOrientation::Portrait, (420.0, 595.0)),
+            (
+                BlankPageSize::Letter,
+                PageOrientation::Portrait,
+                (612.0, 792.0),
+            ),
+            (
+                BlankPageSize::Legal,
+                PageOrientation::Landscape,
+                (1008.0, 612.0),
+            ),
+        ] {
+            let (pdf, created) = blank(BlankDocument {
+                size,
+                orientation,
+                pages: 3,
+            })
+            .unwrap();
+            assert_eq!(created.pages, 3);
+            assert_eq!(Engine::from_bytes(&pdf).unwrap().page_count().unwrap(), 3);
+            for page in 0..3 {
+                assert_eq!(size_of(&pdf, page), expected, "{size:?} {orientation:?}");
+            }
+            assert_eq!(text_of(&pdf), "");
+        }
+    }
+
+    #[test]
+    fn a_blank_document_has_one_page_to_the_most_there_may_be_and_is_alone() {
+        let a4 = |pages| BlankDocument {
+            size: BlankPageSize::A4,
+            orientation: PageOrientation::Portrait,
+            pages,
+        };
+        let (pdf, created) = blank(a4(MAX_BLANK_PAGES)).unwrap();
+        assert_eq!(created.pages, MAX_BLANK_PAGES);
+        // Every page is one of its own: what is put on one is on no other.
+        let doc = MuPdfDocument::from_bytes(&pdf).unwrap();
+        let mut objects: Vec<i32> = (0..MAX_BLANK_PAGES as i32)
+            .map(|page| doc.find_page(page).unwrap().as_indirect().unwrap())
+            .collect();
+        objects.sort_unstable();
+        objects.dedup();
+        assert_eq!(objects.len(), MAX_BLANK_PAGES as usize);
+
+        for pages in [0, MAX_BLANK_PAGES + 1, u32::MAX] {
+            assert!(
+                matches!(blank(a4(pages)), Err(EngineError::InvalidEdit(_))),
+                "{pages}"
+            );
+        }
+        let mut builder = PdfBuilder::new();
+        builder.add_blank(&a4(1)).unwrap();
+        assert!(builder.add_blank(&a4(1)).is_err());
+        assert!(builder.add(&bmp(2, 2), CreateKind::Image).is_err());
+        assert!(builder.add(b"words", CreateKind::Text).is_err());
+        assert_eq!(builder.pages(), 1);
+    }
+
+    #[test]
+    fn a_picture_with_fewer_rows_than_it_says_is_refused() {
+        // As a program may leave a bitmap on the clipboard (B10-02), or a file cut short.
+        let whole = bmp(40, 30);
+        assert!(made(&[(&whole, CreateKind::Image)]).is_ok(), "the control");
+        for left in [54, 55, 54 + 120, whole.len() / 2, whole.len() - 120] {
+            assert!(
+                matches!(
+                    made(&[(&whole[..left], CreateKind::Image)]),
+                    Err(EngineError::InvalidSource(_))
+                ),
+                "{left} bytes"
+            );
+        }
+        let mut lies = whole;
+        lies[22..26].copy_from_slice(&3_000u32.to_le_bytes());
+        assert!(matches!(
+            made(&[(&lies, CreateKind::Image)]),
+            Err(EngineError::InvalidSource(_))
+        ));
     }
 
     #[test]

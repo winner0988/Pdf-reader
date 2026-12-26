@@ -129,7 +129,7 @@
 | 取出文件裡所有的圖片 | H | P2 | 小 |  | 先決定原始圖片的 EXIF、GPS 要不要清 |
 | 用電子郵件寄出（交給郵件程式） | H | P2 | 小 |  | app 自己不連網；機敏文件先提醒 |
 | 從 Office 檔建立：不再是實驗性 | G | P0 | 中 |  | 先列出現在少了什麼 |
-| 從剪貼簿、空白文件建立 | G | P2 | 小 |  |  |
+| 從剪貼簿、空白文件建立 | G | P2 | 小 | [#932] |  |
 | 從剪貼簿插入頁面 | F | P2 | 小 |  | 接在上一項之後 |
 | 在檔案總管按右鍵建立 PDF：圖片以外的格式 | G | P2 | 小 | [#450] 的後續 |  |
 
@@ -351,7 +351,7 @@
 | 從多張圖片建立 | 有：png、jpg、gif、bmp、tif，最多 200 張；EXIF 不帶進 PDF | — | P0 | |
 | 從 Office 檔建立（Word、Excel、PowerPoint） | 部分：實驗性 | — | P0 | |
 | 從 HTML、純文字、SVG、EPUB、XPS 建立 | 有：網頁的遠端資源不載入、指令碼不執行 | — | P1 | |
-| 從剪貼簿、空白文件建立 | 沒有 | — | P2 | |
+| 從剪貼簿、空白文件建立 | 有：空白文件可以選 A3、A4、A5、Letter、Legal、方向與頁數（最多 1,000 頁）；剪貼簿有圖片用圖片，沒有才用文字，只在使用者選這個功能時讀一次 | — | P2 | [#932] |
 | 從掃描器建立 | 有：Windows 內建的 WIA 2.0；平台與送紙器、彩色／灰階／黑白、多頁續掃；影像只在記憶體，由沙盒 worker 解碼並清掉 EXIF；網路掃描器的連線由 Windows 的掃描服務建立，app 不連網 | ADR：0031 已接受 | P1 | [#689] |
 | 在檔案總管按右鍵建立 PDF | 部分：只有圖片（PNG、JPEG、GIF、BMP、TIFF） | — | P2 | [#450] |
 | PDF 文件包（Portfolio） | 沒有 | — | P2 | |
@@ -601,3 +601,4 @@
 [#902]: https://github.com/winner0988/Pdf-reader/issues/902
 [#903]: https://github.com/winner0988/Pdf-reader/issues/903
 [#905]: https://github.com/winner0988/Pdf-reader/issues/905
+[#932]: https://github.com/winner0988/Pdf-reader/issues/932

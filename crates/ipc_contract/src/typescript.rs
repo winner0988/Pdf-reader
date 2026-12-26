@@ -186,6 +186,10 @@ pub fn bindings() -> String {
         SanitizeArgs,
         SanitizeResult,
         CreateKind,
+        BlankPageSize,
+        PageOrientation,
+        BlankDocument,
+        CreatePdfArgs,
         CreateResult,
         ExplorerCreateStatus,
         UpdateCheck,
@@ -323,7 +327,7 @@ pub fn bindings() -> String {
         ScanCreateResult,
     );
 
-    let limits: [(&str, String); 127] = [
+    let limits: [(&str, String); 128] = [
         ("maxPageCount", MAX_PAGE_COUNT.to_string()),
         ("maxSourceBytes", MAX_SOURCE_BYTES.to_string()),
         ("maxSourcesBytes", MAX_SOURCES_BYTES.to_string()),
@@ -364,6 +368,7 @@ pub fn bindings() -> String {
             MAX_CLIPBOARD_TEXT_BYTES.to_string(),
         ),
         ("maxExportPages", MAX_EXPORT_PAGES.to_string()),
+        ("maxBlankPages", MAX_BLANK_PAGES.to_string()),
         ("maxBatchFiles", MAX_BATCH_FILES.to_string()),
         ("maxSplitFiles", MAX_SPLIT_FILES.to_string()),
         ("maxAnnotationQuads", MAX_ANNOTATION_QUADS.to_string()),

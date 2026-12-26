@@ -3037,13 +3037,83 @@ impl CreateKind {
     }
 }
 
+/// The size of the pages of a blank document (B10-02, #932).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum BlankPageSize {
+    A3,
+    A4,
+    A5,
+    Letter,
+    Legal,
+}
+
+impl BlankPageSize {
+    /// The width and height of an upright page, in points: whole ones, as MuPDF has them and as
+    /// the A4 pages a text is laid out on are.
+    pub fn upright_pt(self) -> (f32, f32) {
+        match self {
+            Self::A3 => (842.0, 1191.0),
+            Self::A4 => (595.0, 842.0),
+            Self::A5 => (420.0, 595.0),
+            Self::Letter => (612.0, 792.0),
+            Self::Legal => (612.0, 1008.0),
+        }
+    }
+}
+
+/// Which way round the pages of a blank document are (B10-02, #932).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum PageOrientation {
+    Portrait,
+    Landscape,
+}
+
+/// A document of blank pages, all alike (B10-02, #932): 1 to `MAX_BLANK_PAGES` of them. Any other
+/// field is rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BlankDocument {
+    pub size: BlankPageSize,
+    pub orientation: PageOrientation,
+    pub pages: u32,
+}
+
+impl BlankDocument {
+    /// The width and height of each page, in points.
+    pub fn page_size_pt(&self) -> (f32, f32) {
+        let (width, height) = self.size.upright_pt();
+        match self.orientation {
+            PageOrientation::Portrait => (width, height),
+            PageOrientation::Landscape => (height, width),
+        }
+    }
+}
+
+/// Argument of `create_pdf` (B3-03, B10-02): what the PDF is made of, never which files, where
+/// it goes or what is on the clipboard: the main process asks the user in the system's dialogs,
+/// and reads the clipboard itself, once. Any other field is rejected (which serde does for a
+/// variant with braces only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "from", rename_all = "camelCase", deny_unknown_fields)]
+pub enum CreatePdfArgs {
+    /// Files the user picks (B3-03).
+    Files {},
+    /// Nothing: a document of blank pages.
+    Blank { document: BlankDocument },
+    /// The picture on the clipboard, or the text when there is no picture.
+    Clipboard {},
+}
+
 /// What `create_pdf` made (B3-03).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateResult {
     pub pages: u32,
-    /// What the PDF was made of (that of the first file, when there are pictures).
-    pub kind: CreateKind,
+    /// What the PDF was made of (that of the first file, when there are pictures); null for a
+    /// blank document.
+    pub kind: Option<CreateKind>,
 }
 
 /// Arguments of `set_file_recording` (#73): whether an open document's file may be on the recent
@@ -4560,6 +4630,10 @@ pub enum ErrorCode {
     BatesOverflow,
     /// A batch copy with page marks: the file has no pages to mark or custom pages are out of range (B3-19).
     NoPageToMark,
+    /// Making a PDF of the clipboard (B10-02, #932): there is no picture and no text on it.
+    ClipboardEmpty,
+    /// Making a PDF of the clipboard: another program has the clipboard open.
+    ClipboardInUse,
     /// Signing (B3-06, ADR 0020): the password of the certificate file is wrong, or the file is
     /// not a certificate with its private key (PKCS #12).
     CertificateUnreadable,

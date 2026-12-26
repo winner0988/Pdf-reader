@@ -306,6 +306,12 @@ pub const MAX_IMAGES_PER_DOCUMENT: u32 = 10_000_000;
 /// Most files a PDF may be made of (B3-03): pictures, a page each.
 pub const MAX_CREATE_SOURCES: usize = 200;
 
+/// Most pages of a new blank document (B10-02, #932). A blank document is something to start
+/// from, and a page can be added at any time, so this is far more than anyone needs and small
+/// enough that a slip of the hand (one more zero) ends in a message, not in a document of
+/// thousands of pages.
+pub const MAX_BLANK_PAGES: u32 = 1_000;
+
 /// Most annotations reported for one page (B2-07); the rest are not listed.
 pub const MAX_ANNOTATIONS_PER_PAGE: u32 = 2_000;
 

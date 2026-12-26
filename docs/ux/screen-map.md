@@ -29,7 +29,7 @@
 |---|---|---|
 | ![空狀態](wireframes/empty-state.svg) | ![載入中](wireframes/loading-state.svg) | ![錯誤](wireframes/error-state.svg) |
 
-- **空狀態**：上方顯示象徵離線與隱私的向量插畫（文件、盾牌與鎖頭，`aria-hidden="true"`，詳見 [視覺風格指南](visual-style.md)）；①「選擇檔案…（Ctrl+O）」是主要按鈕，啟動後焦點預設在它上面；拖放提示下方有次要按鈕「從檔案建立 PDF…」（B3-03，見第 7 節）；本機全文索引開著時旁邊多一個「在所有文件中搜尋…」（B3-21，見第 3 節）。② 隱私說明固定顯示。整個畫布都是拖放目標；拖曳進入時畫布邊框以強調色虛線標示，帶有 200 ms 的縮放與淡入微動態（Windows「動畫效果」關閉時即時顯示）。
+- **空狀態**：上方顯示象徵離線與隱私的向量插畫（文件、盾牌與鎖頭，`aria-hidden="true"`，詳見 [視覺風格指南](visual-style.md)）；①「選擇檔案…（Ctrl+O）」是主要按鈕，啟動後焦點預設在它上面；拖放提示下方有次要按鈕「從檔案建立 PDF…」（B3-03，見第 7 節）、「建立空白 PDF…」與「從剪貼簿建立 PDF…」（B10-02，見第 7 節）；本機全文索引開著時旁邊多一個「在所有文件中搜尋…」（B3-21，見第 3 節）。② 隱私說明固定顯示。整個畫布都是拖放目標；拖曳進入時畫布邊框以強調色虛線標示，帶有 200 ms 的縮放與淡入微動態（Windows「動畫效果」關閉時即時顯示）。
 - **最近開啟的檔案**（#73）：空狀態的拖放提示下方列出最近開啟的檔案，最新的在前，最多 20 筆；沒有時不顯示這一區。
   - 每一筆只顯示**檔名**（不顯示資料夾），按下以新分頁開啟；右側的 × 從清單移除。
   - 「清除清單」一鍵清除全部。
@@ -323,6 +323,20 @@
 - 選的檔案不能一起（圖片與別的種類、或兩個以上不是圖片的檔案、不支援的副檔名）時，在對話框顯示 create.failures.invalidArgument，沒有檔案被留下。
 - 進行中顯示 create.running（`role="status"`），「選擇檔案…」與「取消」停用，`Esc` 不關閉對話框。關閉任一個系統對話框時回到這個對話框，可以再試；失敗時顯示 create.failures 中該錯誤碼的說明（沒有的錯誤碼用一般的錯誤訊息，都沒有則 create.failed）。
 - 完成後關閉對話框，新的 PDF 在新分頁開啟並成為目前的分頁；在有文件的視窗，狀態列顯示 create.done 4 秒。新的檔案和任何開啟的檔案一樣，依設定記錄在最近開啟的檔案。
+
+### 建立空白 PDF（B10-02）
+
+- 入口：空狀態的次要按鈕、「⋯」選單（在「從檔案建立 PDF…」之後）與命令面板。示範資料（沒有主行程）時停用或不顯示。
+- **對話框**：createBlank.description；頁面大小（下拉選單，預設 A4）、方向（單選，預設直向）、頁數（數字欄，預設 1，下方的說明是 createBlank.pagesNote）。頁數不是 1 到 1000 的整數時，說明改成紅字、欄位標成無效，「選擇位置…」停用。每次開啟都回到預設值。
+- **選擇位置…**（在欄位按 `Enter` 相同）：主行程顯示另存對話框，建議檔名「空白文件.pdf」。進行中顯示 create.running，按鈕停用，`Esc` 不關閉。關閉系統對話框時回到這個對話框，選好的值還在；失敗時顯示 createBlank.failures 或一般的錯誤訊息。
+- 完成後和從檔案建立相同：新分頁開啟，狀態列顯示 create.done。
+
+### 從剪貼簿建立 PDF（B10-02）
+
+- 入口同上，在「建立空白 PDF…」之後。項目永遠可以按，不顯示剪貼簿裡有沒有內容。
+- 沒有東西要選，所以選了就開始：主行程讀一次剪貼簿，有圖片或文字時顯示另存對話框，建議檔名「剪貼簿.pdf」。這段時間 app 的對話框顯示 createClipboard.description 與 create.running，不能關閉。
+- 使用者關閉另存對話框時整個結束。完成時和從檔案建立相同。
+- 沒有圖片也沒有文字（error.messages.clipboardEmpty）、剪貼簿被占用（error.messages.clipboardInUse）、太大或損壞（createClipboard.failures）時，對話框留著說明原因；「再試一次」重新讀一次剪貼簿，「關閉」結束。
 
 ### 機敏文件（B3-05）
 
@@ -693,6 +707,8 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | emptyOpenButton | 選擇檔案…（Ctrl+O） |
 | emptyDropHint | 或將檔案拖放到這個視窗 |
 | empty.createButton | 從檔案建立 PDF… |
+| empty.createBlankButton | 建立空白 PDF… |
+| empty.createFromClipboardButton | 從剪貼簿建立 PDF… |
 | empty.searchAllButton | 在所有文件中搜尋… |
 | privacyNote | 所有處理都在這台電腦上完成：不會自行連網、不收集任何資料。 |
 | recent.title | 最近開啟的檔案 |
@@ -1444,6 +1460,34 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | CREATE_PDF_DIALOG_TITLE（主行程） | 建立 PDF：選擇 PDF 的位置 |
 | created_pdf_file_name（主行程） | <第一個檔名>.pdf |
 | CREATE_PDF_SAME_FILE_TITLE／MESSAGE（主行程） | 請選擇其他檔案／建立 PDF 不會改動原本的檔案。請選擇原檔以外的位置或檔名。 |
+
+### 建立空白 PDF 與從剪貼簿建立 PDF（B10-02）
+
+| 鍵 | 文字 |
+|---|---|
+| menu.createBlankPdf | 建立空白 PDF… |
+| createBlank.title／createBlank.description | 建立空白 PDF／建立一份空白頁面的新 PDF，會在新分頁開啟。 |
+| createBlank.size | 頁面大小 |
+| createBlank.sizes | A3（297 × 420 公釐）／A4（210 × 297 公釐）／A5（148 × 210 公釐）／Letter（8.5 × 11 吋）／Legal（8.5 × 14 吋） |
+| createBlank.orientation／createBlank.orientations | 方向／直向、橫向 |
+| createBlank.pages／createBlank.pagesNote(most) | 頁數／請輸入 1 到 <N> 的整數。 |
+| createBlank.start | 選擇位置… |
+| createBlank.failures.unreadable | 寫不進選的位置，請確認你有存取權限，或選擇其他位置。 |
+| createBlank.failures.workerTimeout | 建立 PDF 花了太久，已經停止，沒有建立 PDF。 |
+| createBlank.failures.workerCrashed | PDF 引擎意外結束，沒有建立 PDF。 |
+| menu.createPdfFromClipboard | 從剪貼簿建立 PDF… |
+| createClipboard.title | 從剪貼簿建立 PDF |
+| createClipboard.description | 用剪貼簿裡的圖片建立一份新的 PDF；沒有圖片時用文字。只在你選這個功能時讀取一次剪貼簿，內容除了新的 PDF 之外不會存到任何地方。 |
+| createClipboard.again／createClipboard.close | 再試一次／關閉 |
+| createClipboard.failures.corrupted | 剪貼簿裡的圖片或文字損壞，或不是支援的格式，沒有建立 PDF。 |
+| createClipboard.failures.tooLarge | 剪貼簿裡的內容太大，最多 64 MB。 |
+| createClipboard.failures.limitExceeded | 剪貼簿裡的圖片尺寸太大，或文字太多頁，超過可處理的上限，沒有建立 PDF。 |
+| createClipboard.failures.unreadable | 寫不進選的位置，請確認你有存取權限，或選擇其他位置。 |
+| createClipboard.failures.workerTimeout | 轉換花了太久，已經停止，沒有建立 PDF。 |
+| createClipboard.failures.workerCrashed | 轉換時 PDF 引擎意外結束，沒有建立 PDF。 |
+| error.messages.clipboardEmpty | 剪貼簿裡沒有圖片或文字。請先複製圖片或文字，再試一次。 |
+| error.messages.clipboardInUse | 其他程式正在使用剪貼簿，請稍後再試一次。 |
+| blank_pdf_file_name／clipboard_pdf_file_name（主行程） | 空白文件.pdf／剪貼簿.pdf |
 
 ### 加密並另存新檔（B2-15）
 

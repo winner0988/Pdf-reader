@@ -153,4 +153,34 @@ test.describe("making a PDF of files", () => {
     await expect(page.getByRole("tab", { name: /single-page\.pdf/ })).toHaveAttribute("aria-selected", "false");
     await expect(page.getByRole("contentinfo").last()).toBeVisible();
   });
+
+  test("blank pages are made as asked for, after a first try whose save dialog is closed (B10-02)", async ({
+    launch,
+  }) => {
+    const b = strings.createBlank;
+    const page = await launch();
+    await page.getByRole("button", { name: strings.empty.createBlankButton }).click();
+    const dialog = page.getByRole("dialog", { name: b.title });
+    await dialog.getByLabel(b.size).selectOption({ label: b.sizes.letter });
+    await dialog.getByRole("radio", { name: b.orientations.landscape }).check();
+    await dialog.getByLabel(b.pages).fill("0");
+    await expect(dialog.getByRole("button", { name: b.start })).toBeDisabled();
+    await dialog.getByLabel(b.pages).fill("3");
+    await dialog.getByRole("button", { name: b.start }).click();
+    await answerFileDialog(page, "cancel");
+    await expect(dialog.getByRole("button", { name: b.start })).toBeEnabled();
+    await expect(dialog.getByLabel(b.pages)).toHaveValue("3");
+    expect(readdirSync(folder)).toEqual([]);
+
+    await dialog.getByRole("button", { name: b.start }).click();
+    const made = path.join(folder, "blank.pdf");
+    await answerFileDialog(page, { path: made });
+    await expect(page.getByRole("tab", { name: /blank\.pdf/ })).toHaveAttribute("aria-selected", "true");
+    const first = page.getByRole("img", { name: strings.canvas.page(1) }).first();
+    await expect(first).toHaveAttribute("data-state", "ready");
+    const box = (await first.boundingBox())!;
+    expect(box.width / box.height).toBeCloseTo(792 / 612, 1);
+    expect(readdirSync(folder)).toEqual(["blank.pdf"]);
+    expect(readFileSync(made).includes(Buffer.from("/Info"))).toBe(false);
+  });
 });

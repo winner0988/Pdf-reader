@@ -33,6 +33,8 @@ function makeOptions(opts: Partial<CommandOptions> = {}): CommandOptions {
     onUndo: vi.fn(),
     onRedo: vi.fn(),
     onCreatePdf: vi.fn(),
+    onCreateBlankPdf: vi.fn(),
+    onCreatePdfFromClipboard: vi.fn(),
     onScanCreatePdf: vi.fn(),
     onMergePdfs: vi.fn(),
     onExport: vi.fn(),
@@ -104,10 +106,10 @@ describe("CommandPalette", () => {
   });
 
   describe("completeness of menu commands", () => {
-    it("contains all 50 commands from the More menu", () => {
+    it("contains all 52 commands from the More menu", () => {
       const { commands } = setup();
       const menuCommands = commands.filter((c) => c.fromMenu);
-      expect(menuCommands).toHaveLength(50);
+      expect(menuCommands).toHaveLength(52);
 
       // Verify key More menu items are present
       const names = menuCommands.map((c) => c.name);

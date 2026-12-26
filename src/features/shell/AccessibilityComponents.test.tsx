@@ -22,7 +22,9 @@ import { OutlineTree } from "@/features/outline/OutlineTree";
 import { PageMarksDialog } from "@/features/saving/PageMarksDialog";
 import { PrintDialog } from "@/features/print/PrintDialog";
 import { RecoveryBanner } from "@/features/recovery/RecoveryBanner";
+import { BlankPdfDialog } from "@/features/create/BlankPdfDialog";
 import { CreatePdfDialog } from "@/features/create/CreatePdfDialog";
+import { useClipboardPdf } from "@/features/create/useClipboardPdf";
 import { CompressDialog } from "@/features/saving/CompressDialog";
 import { SearchableCopyDialog } from "@/features/ocr/SearchableCopyDialog";
 import { EncryptDialog } from "@/features/saving/EncryptDialog";
@@ -517,12 +519,53 @@ describe("dialogs", () => {
   });
 
   it("the PDF made of files, at rest and with a reason it failed", async () => {
-    const api = { createPdf: vi.fn(() => Promise.reject({ code: "corrupted", message: "" })) };
+    const api = {
+      createPdf: vi.fn(() => Promise.reject({ code: "corrupted", message: "" })),
+      createBlankPdf: vi.fn(),
+      createPdfFromClipboard: vi.fn(),
+    };
     render(<CreatePdfDialog open onOpenChange={vi.fn()} api={api} onFinished={vi.fn()} />);
     const dialog = await screen.findByRole("dialog");
     await expectAccessible(everything());
     await userEvent.click(within(dialog).getByRole("button", { name: strings.create.start }));
     await within(dialog).findByRole("alert");
+    await expectAccessible(everything());
+  });
+
+  it("the PDF made of blank pages, with a number of pages that cannot be and a reason it failed", async () => {
+    const api = {
+      createPdf: vi.fn(),
+      createBlankPdf: vi.fn(() => Promise.reject({ code: "unreadable", message: "" })),
+      createPdfFromClipboard: vi.fn(),
+    };
+    render(<BlankPdfDialog open onOpenChange={vi.fn()} api={api} onFinished={vi.fn()} />);
+    const dialog = await screen.findByRole("dialog");
+    await expectAccessible(everything());
+    await userEvent.click(within(dialog).getByRole("button", { name: strings.createBlank.start }));
+    await within(dialog).findByRole("alert");
+    await expectAccessible(everything());
+    await userEvent.clear(within(dialog).getByLabelText(strings.createBlank.pages));
+    await expectAccessible(everything());
+  });
+
+  it("the PDF made of what was copied, with a reason it failed", async () => {
+    const api = {
+      createPdf: vi.fn(),
+      createBlankPdf: vi.fn(),
+      createPdfFromClipboard: vi.fn(() => Promise.reject({ code: "clipboardEmpty", message: "" })),
+    };
+    function Command() {
+      const { start, dialog } = useClipboardPdf(api, vi.fn());
+      return (
+        <>
+          <button onClick={start}>start</button>
+          {dialog}
+        </>
+      );
+    }
+    render(<Command />);
+    await userEvent.click(screen.getByRole("button", { name: "start" }));
+    await within(await screen.findByRole("dialog")).findByRole("alert");
     await expectAccessible(everything());
   });
 

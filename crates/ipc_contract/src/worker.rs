@@ -13,9 +13,9 @@ use crate::form_data::FormDataFormat;
 use crate::form_detection::{FieldDetection, NewField};
 use crate::types::{
     AccessibilityReport, AnnotationId, AnnotationImportId, AnnotationSummary, AttachmentId,
-    AttachmentSource, BatesMark, BookmarkId, CalloutLine, Certification, CreateKind, CropMargins,
-    DocumentFonts, DocumentId, DocumentPermissions, Edit, EmptySignatureField, ErrorCode, FieldId,
-    FieldPropertiesPatch, FindPersonalDataQuery, FontRefusal, FormDataImportId,
+    AttachmentSource, BatesMark, BlankDocument, BookmarkId, CalloutLine, Certification, CreateKind,
+    CropMargins, DocumentFonts, DocumentId, DocumentPermissions, Edit, EmptySignatureField,
+    ErrorCode, FieldId, FieldPropertiesPatch, FindPersonalDataQuery, FontRefusal, FormDataImportId,
     FormDataRefusalReason, FormDataSkipCounts, FormField, HeaderFooterMarks, HighlightColor,
     HighlightMark, ImageQuality, InkColor, InkWidth, LayersResult, LinkId, MergeSourceId,
     NewFieldKind, NewFieldProperties, NewLinkTarget, OutlineResult, PageAnnotation, PageCorner,
@@ -876,6 +876,34 @@ impl WorkerPageMarks {
 pub struct CreateSource {
     pub file: FileHandle,
     pub kind: CreateKind,
+}
+
+/// What `CreatePdf` makes a PDF of.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CreateFrom {
+    /// Files (B3-03), 1 to `MAX_CREATE_SOURCES`: pictures are a page each and go together, any
+    /// other source is the whole document, alone.
+    Files(Vec<CreateSource>),
+    /// What was on the clipboard (B10-02, #932), at most `MAX_SOURCE_BYTES`: a picture or a text,
+    /// no other kind. It is in the message because it is in no file, and is never put in one.
+    Bytes { bytes: Vec<u8>, kind: CreateKind },
+    /// Blank pages (B10-02, #932).
+    Blank(BlankDocument),
+}
+
+impl std::fmt::Debug for CreateFrom {
+    /// Of what was copied, only how much it is: a request can be in the message of an error.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Files(files) => f.debug_tuple("Files").field(files).finish(),
+            Self::Bytes { bytes, kind } => f
+                .debug_struct("Bytes")
+                .field("bytes", &bytes.len())
+                .field("kind", kind)
+                .finish(),
+            Self::Blank(document) => f.debug_tuple("Blank").field(document).finish(),
+        }
+    }
 }
 
 /// An edit as the worker applies it (ADR 0013). The frontend's form is [`Edit`], which postcard
@@ -1929,12 +1957,11 @@ pub enum WorkerRequest {
         /// (ADR 0041, #877); when false, emit plain text-and-image paragraphs as before.
         keep_layout: bool,
     },
-    /// Makes a PDF of `sources` and writes it to `file` (write-only, as for `Save`): pictures
-    /// are a page each and go together, any other source is the whole document, alone (B3-03,
-    /// docs/architecture/create-pdf.md). No document is open for it. Answered by `Created`.
+    /// Makes a PDF (B3-03, B10-02, docs/architecture/create-pdf.md) and writes it to `file`
+    /// (write-only, as for `Save`). No document is open for it. Answered by `Created`.
     CreatePdf {
         request: RequestId,
-        sources: Vec<CreateSource>,
+        from: CreateFrom,
         file: FileHandle,
     },
     /// Loads the data of one language to recognise scanned pages in (B2-10, ADR 0015): the bytes
@@ -2728,6 +2755,15 @@ impl From<WorkerErrorCode> for ErrorCode {
 mod tests {
     use super::*;
     use crate::types::{BlockedAction, BookmarkId, LinkTarget, OutlineItem};
+
+    #[test]
+    fn what_was_copied_is_not_in_the_debug_output() {
+        let from = CreateFrom::Bytes {
+            bytes: b"secret".to_vec(),
+            kind: CreateKind::Text,
+        };
+        assert_eq!(format!("{from:?}"), "Bytes { bytes: 6, kind: Text }");
+    }
 
     fn targets() -> Vec<LinkTarget> {
         vec![

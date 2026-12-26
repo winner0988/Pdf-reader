@@ -19,15 +19,15 @@ use ipc_contract::limits::{
 use ipc_contract::ocr::{check_language_data, is_language_name};
 use ipc_contract::text::clean_display_text;
 use ipc_contract::types::{
-    AttachmentId, DocumentId, ImageQuality, LinkId, MergeSourceId, OutlineItem, OutlineResult,
-    PageLink, PageSize, Password, Rect, RequestId, Restrictions, Rotation, SanitizeOptions,
-    TextBoxInfo, Watermark,
+    AttachmentId, CreateKind, DocumentId, ImageQuality, LinkId, MergeSourceId, OutlineItem,
+    OutlineResult, PageLink, PageSize, Password, Rect, RequestId, Restrictions, Rotation,
+    SanitizeOptions, TextBoxInfo, Watermark,
 };
 use ipc_contract::validate::{Validate, check_prepare_text_boxes_request, stamp_png_size};
 use ipc_contract::worker::{
-    CreateSource, FileHandle, FontData, InsertedTextBox, NewSignature, OcrFinished, OcrOutcome,
-    OcrPageState, OpenedDocument, Raster, WorkerEdit, WorkerError, WorkerErrorCode, WorkerRequest,
-    WorkerResponse,
+    CreateFrom, CreateSource, FileHandle, FontData, InsertedTextBox, NewSignature, OcrFinished,
+    OcrOutcome, OcrPageState, OpenedDocument, Raster, WorkerEdit, WorkerError, WorkerErrorCode,
+    WorkerRequest, WorkerResponse,
 };
 
 use crate::engine::{
@@ -803,9 +803,9 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
             }),
             WorkerRequest::CreatePdf {
                 request,
-                sources,
+                from,
                 file,
-            } => Some(create_pdf(request, &sources, file)),
+            } => Some(create_pdf(request, from, file)),
             WorkerRequest::OcrLoad {
                 request,
                 language,
@@ -1877,25 +1877,19 @@ fn export_docx(
     }
 }
 
-/// Makes a PDF of the files `sources` are handles to (B3-03) and writes it to `file`, a handle like
-/// `save`'s. One source is in memory at a time.
-fn create_pdf(request: RequestId, sources: &[CreateSource], file: FileHandle) -> WorkerResponse {
-    if sources.is_empty() || sources.len() > MAX_CREATE_SOURCES {
-        return error(
-            request,
-            WorkerErrorCode::InvalidRequest,
-            "no files, or too many",
-        );
-    }
+/// Makes a PDF of files, of what was on the clipboard, or of blank pages (B3-03, B10-02) and
+/// writes it to `file`, a handle like `save`'s.
+fn create_pdf(request: RequestId, from: CreateFrom, file: FileHandle) -> WorkerResponse {
     let mut builder = PdfBuilder::new();
-    for source in sources {
-        let bytes = match read_limited(handle::take_file(source.file), MAX_SOURCE_BYTES as u64) {
-            Ok(bytes) => bytes,
-            Err(response) => return response(request),
-        };
-        if let Err(engine) = builder.add(&bytes, source.kind) {
-            return engine_error(request, &engine, WorkerErrorCode::Internal);
-        }
+    let added = match from {
+        CreateFrom::Files(sources) => add_files(&mut builder, request, &sources),
+        CreateFrom::Bytes { bytes, kind } => add_copied(&mut builder, request, &bytes, kind),
+        CreateFrom::Blank(blank) => builder
+            .add_blank(&blank)
+            .map_err(|engine| Box::new(engine_error(request, &engine, WorkerErrorCode::Internal))),
+    };
+    if let Err(response) = added {
+        return *response;
     }
     let Some(mut file) = handle::take_file(file) else {
         return error(
@@ -1912,6 +1906,55 @@ fn create_pdf(request: RequestId, sources: &[CreateSource], file: FileHandle) ->
         },
         Err(engine) => engine_error(request, &engine, WorkerErrorCode::Internal),
     }
+}
+
+/// Adds the files `sources` are handles to (B3-03). One of them is in memory at a time.
+fn add_files(
+    builder: &mut PdfBuilder,
+    request: RequestId,
+    sources: &[CreateSource],
+) -> Result<(), Box<WorkerResponse>> {
+    if sources.is_empty() || sources.len() > MAX_CREATE_SOURCES {
+        return Err(Box::new(error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "no files, or too many",
+        )));
+    }
+    for source in sources {
+        let bytes = read_limited(handle::take_file(source.file), MAX_SOURCE_BYTES as u64)
+            .map_err(|response| Box::new(response(request)))?;
+        builder.add(&bytes, source.kind).map_err(|engine| {
+            Box::new(engine_error(request, &engine, WorkerErrorCode::Internal))
+        })?;
+    }
+    Ok(())
+}
+
+/// Adds the picture or the text that was on the clipboard (B10-02).
+fn add_copied(
+    builder: &mut PdfBuilder,
+    request: RequestId,
+    bytes: &[u8],
+    kind: CreateKind,
+) -> Result<(), Box<WorkerResponse>> {
+    if !matches!(kind, CreateKind::Image | CreateKind::Text) {
+        return Err(Box::new(error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "only a picture or a text comes from the clipboard",
+        )));
+    }
+    if bytes.len() > MAX_SOURCE_BYTES {
+        return Err(Box::new(error(
+            request,
+            WorkerErrorCode::LimitExceeded,
+            "what was copied exceeds the limit",
+        )));
+    }
+    builder
+        .add(bytes, kind)
+        .map_err(|engine| Box::new(engine_error(request, &engine, WorkerErrorCode::Internal)))
 }
 
 /// Decodes one untrusted scanned image into a clean single-page PDF and PNG thumbnail

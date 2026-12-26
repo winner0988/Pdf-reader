@@ -11,19 +11,19 @@ use ipc_contract::frame::encode;
 use ipc_contract::types::{
     AccessibilityCheckId, AccessibilityCheckItem, AccessibilityReport, AccessibilityStatus,
     AnnotationId, AnnotationKind, AnnotationSummary, AnnotationSummaryItem, AnnotationSummaryKind,
-    AttachmentId, AttachmentSource, BatesMark, BlockedAction, BookmarkId, Certification,
-    CreateKind, DocumentFontEntry, DocumentFonts, DocumentId, DocumentPermissions,
-    EditableFormField, EditableLine, EditableLineFont, EditableLinesPage, EditableLinesUnusable,
-    EmptySignatureField, FieldBorderStyle, FieldColor, FieldColorValue, FieldFont, FieldId,
-    FieldKind, FieldMaxLen, FieldMaxLenValue, FieldOption, FieldPropertiesPatch,
-    FieldTextColorValue, FindPersonalDataQuery, FindingKind, FontRefusal, FormDataRefusalReason,
-    FormDataSkipCounts, FormEditUnusable, FormField, HeaderFooterMarks, HighlightColor,
-    HighlightMark, ImageQuality, InkColor, InkWidth, LayerEntry, LayerEntryKind, LayersResult,
-    LinkId, LinkTarget, NewFieldKind, NewFieldProperties, OutlineItem, OutlineResult,
+    AttachmentId, AttachmentSource, BatesMark, BlankDocument, BlankPageSize, BlockedAction,
+    BookmarkId, Certification, CreateKind, DocumentFontEntry, DocumentFonts, DocumentId,
+    DocumentPermissions, EditableFormField, EditableLine, EditableLineFont, EditableLinesPage,
+    EditableLinesUnusable, EmptySignatureField, FieldBorderStyle, FieldColor, FieldColorValue,
+    FieldFont, FieldId, FieldKind, FieldMaxLen, FieldMaxLenValue, FieldOption,
+    FieldPropertiesPatch, FieldTextColorValue, FindPersonalDataQuery, FindingKind, FontRefusal,
+    FormDataRefusalReason, FormDataSkipCounts, FormEditUnusable, FormField, HeaderFooterMarks,
+    HighlightColor, HighlightMark, ImageQuality, InkColor, InkWidth, LayerEntry, LayerEntryKind,
+    LayersResult, LinkId, LinkTarget, NewFieldKind, NewFieldProperties, OutlineItem, OutlineResult,
     PageAnnotation, PageCorner, PageFieldProperties, PageLink, PageMarkPages, PageMarkPosition,
-    PageMarks, PageNumberFormat, PageNumberMark, PageSize, PageText, Password, PdfDate,
-    PersonalDataCategory, PersonalDataMatch, PersonalDataMatches, PictureView, Point, Quad,
-    RasterRegion, RecognisedWord, RecognisedWordsPage, RecognisedWordsUnusable, Rect,
+    PageMarks, PageNumberFormat, PageNumberMark, PageOrientation, PageSize, PageText, Password,
+    PdfDate, PersonalDataCategory, PersonalDataMatch, PersonalDataMatches, PictureView, Point,
+    Quad, RasterRegion, RecognisedWord, RecognisedWordsPage, RecognisedWordsUnusable, Rect,
     RedactionCheck, RedactionSummary, RequestId, Restrictions, Rgb, Rotation, SanitizeOptions,
     SanitizeReport, SearchHit, SecurityFinding, SecurityReport, Shape, SignatureFieldProblem,
     SignatureInfo, SignatureReport, SignatureStatus, StampName, SymbolKind, TextAlign, TextBoxInfo,
@@ -31,8 +31,8 @@ use ipc_contract::types::{
     WatermarkPages, WatermarkPlace, XfdfRefusalReason, XfdfSkipCounts,
 };
 use ipc_contract::worker::{
-    CreateSource, EditableLineCheck, ExistingFieldSignature, FieldWidget, FileHandle, FontData,
-    InsertedTextBox, ModelGlyph, NewSignature, OcrFinished, OcrOutcome, OcrPageState,
+    CreateFrom, CreateSource, EditableLineCheck, ExistingFieldSignature, FieldWidget, FileHandle,
+    FontData, InsertedTextBox, ModelGlyph, NewSignature, OcrFinished, OcrOutcome, OcrPageState,
     OpenedDocument, PageBlock, PageBlockSource, PageNumberParts, ParsedFormData,
     ParsedFormDataOutcome, ParsedXfdf, ParsedXfdfAnnotation, ParsedXfdfOutcome, PasswordKey,
     PreparedFieldValue, PreparedTextBoxModel, PreparedXfdfAnnotation, Raster, SignatureTarget,
@@ -2421,7 +2421,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         WorkerRequest::CreatePdf {
             request,
-            sources: vec![
+            from: CreateFrom::Files(vec![
                 CreateSource {
                     file: FileHandle(0x1f4),
                     kind: CreateKind::Image,
@@ -2430,7 +2430,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     file: FileHandle(0x1f8),
                     kind: CreateKind::Image,
                 },
-            ],
+            ]),
+            file: FileHandle(0x1fc),
+        },
+        WorkerRequest::CreatePdf {
+            request,
+            from: CreateFrom::Bytes {
+                bytes: b"\xFF\xFEh\0i\0".to_vec(),
+                kind: CreateKind::Text,
+            },
+            file: FileHandle(0x1fc),
+        },
+        WorkerRequest::CreatePdf {
+            request,
+            from: CreateFrom::Blank(BlankDocument {
+                size: BlankPageSize::Letter,
+                orientation: PageOrientation::Landscape,
+                pages: 3,
+            }),
             file: FileHandle(0x1fc),
         },
         WorkerRequest::GetAttachments { request, doc },

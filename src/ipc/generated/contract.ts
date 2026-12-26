@@ -1609,13 +1609,38 @@ export type SanitizeResult = { bytes: number, report: SanitizeReport, };
 export type CreateKind = "image" | "html" | "text" | "epub" | "xps" | "svg" | "docx" | "xlsx" | "pptx";
 
 /**
+ * The size of the pages of a blank document (B10-02, #932).
+ */
+export type BlankPageSize = "a3" | "a4" | "a5" | "letter" | "legal";
+
+/**
+ * Which way round the pages of a blank document are (B10-02, #932).
+ */
+export type PageOrientation = "portrait" | "landscape";
+
+/**
+ * A document of blank pages, all alike (B10-02, #932): 1 to `MAX_BLANK_PAGES` of them. Any other
+ * field is rejected.
+ */
+export type BlankDocument = { size: BlankPageSize, orientation: PageOrientation, pages: number, };
+
+/**
+ * Argument of `create_pdf` (B3-03, B10-02): what the PDF is made of, never which files, where
+ * it goes or what is on the clipboard: the main process asks the user in the system's dialogs,
+ * and reads the clipboard itself, once. Any other field is rejected (which serde does for a
+ * variant with braces only).
+ */
+export type CreatePdfArgs = { "from": "files", } | { "from": "blank", document: BlankDocument, } | { "from": "clipboard", };
+
+/**
  * What `create_pdf` made (B3-03).
  */
 export type CreateResult = { pages: number, 
 /**
- * What the PDF was made of (that of the first file, when there are pictures).
+ * What the PDF was made of (that of the first file, when there are pictures); null for a
+ * blank document.
  */
-kind: CreateKind, };
+kind: CreateKind | null, };
 
 /**
  * Progress of making a PDF from images passed via Explorer's context menu (`--create-pdf-from`,
@@ -2409,7 +2434,7 @@ edges: Array<number>, };
 /**
  * Error codes the frontend maps to localized messages.
  */
-export type ErrorCode = "unknownDocument" | "invalidArgument" | "cancelled" | "notPdf" | "corrupted" | "encrypted" | "unsupportedEncryption" | "notAllowed" | "unreadable" | "tooLarge" | "limitExceeded" | "workerCrashed" | "workerTimeout" | "protocolViolation" | "readOnly" | "diskFull" | "fileInUse" | "changedOnDisk" | "unwritable" | "signed" | "fontUnavailable" | "fontInvalid" | "fontNotTrueType" | "fontVariable" | "fontColour" | "fontNotEmbeddable" | "fontMissingGlyphs" | "textNotSupported" | "networkFailed" | "credentialsUnavailable" | "pictureNotCleaned" | "batesOverflow" | "noPageToMark" | "certificateUnreadable" | "certificateExpired" | "certificateNotYetValid" | "certificateNotForSigning" | "signatureTooLarge" | "signatureNotValid" | "certificateUnavailable" | "signatureImageUnavailable" | "speechNoVoices" | "speechNoAudioDevice" | "speechUnknownVoice" | "speechFailed" | "noRecognisedText" | "internal";
+export type ErrorCode = "unknownDocument" | "invalidArgument" | "cancelled" | "notPdf" | "corrupted" | "encrypted" | "unsupportedEncryption" | "notAllowed" | "unreadable" | "tooLarge" | "limitExceeded" | "workerCrashed" | "workerTimeout" | "protocolViolation" | "readOnly" | "diskFull" | "fileInUse" | "changedOnDisk" | "unwritable" | "signed" | "fontUnavailable" | "fontInvalid" | "fontNotTrueType" | "fontVariable" | "fontColour" | "fontNotEmbeddable" | "fontMissingGlyphs" | "textNotSupported" | "networkFailed" | "credentialsUnavailable" | "pictureNotCleaned" | "batesOverflow" | "noPageToMark" | "clipboardEmpty" | "clipboardInUse" | "certificateUnreadable" | "certificateExpired" | "certificateNotYetValid" | "certificateNotForSigning" | "signatureTooLarge" | "signatureNotValid" | "certificateUnavailable" | "signatureImageUnavailable" | "speechNoVoices" | "speechNoAudioDevice" | "speechUnknownVoice" | "speechFailed" | "noRecognisedText" | "internal";
 
 /**
  * Rejection value of every command. `message` is for logs and must not contain paths or
@@ -3171,6 +3196,7 @@ export const LIMITS = {
   maxSensitiveFiles: 1000,
   maxClipboardTextBytes: 16777216,
   maxExportPages: 1000,
+  maxBlankPages: 1000,
   maxBatchFiles: 500,
   maxSplitFiles: 1000,
   maxAnnotationQuads: 1000,

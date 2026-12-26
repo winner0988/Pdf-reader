@@ -17,13 +17,13 @@ use std::time::{Duration, Instant};
 
 use ipc_contract::frame::{self, FrameError};
 use ipc_contract::types::{
-    AttachmentId, CreateKind, DocumentId, ErrorCode, ImageQuality, MergeSourceId, Password,
-    RequestId, Restrictions, SanitizeOptions, Watermark,
+    AttachmentId, BlankDocument, CreateKind, DocumentId, ErrorCode, ImageQuality, MergeSourceId,
+    Password, RequestId, Restrictions, SanitizeOptions, Watermark,
 };
 use ipc_contract::validate::Validate;
 use ipc_contract::worker::{
-    CreateSource, FileHandle, InsertedTextBox, NewSignature, WorkerError, WorkerRequest,
-    WorkerResponse,
+    CreateFrom, CreateSource, FileHandle, InsertedTextBox, NewSignature, WorkerError,
+    WorkerRequest, WorkerResponse,
 };
 use sandbox::{SandboxConfig, Sandboxed};
 use thiserror::Error;
@@ -382,7 +382,53 @@ impl WorkerHost {
         );
         self.request_within(SAVE_TIMEOUT, |request| WorkerRequest::CreatePdf {
             request,
-            sources: handed,
+            from: CreateFrom::Files(handed),
+            file: output,
+        })
+    }
+
+    /// Has the worker make a PDF of `bytes`, the picture or the text that was on the clipboard
+    /// (B10-02, #932), and write it to `file`, as [`create_pdf`](Self::create_pdf) does. The bytes
+    /// go in the request: they are in no file. Returns `Created`.
+    pub fn create_pdf_of_bytes(
+        &mut self,
+        bytes: Vec<u8>,
+        kind: CreateKind,
+        file: &File,
+    ) -> Result<WorkerResponse, HostError> {
+        if bytes.len() > ipc_contract::limits::MAX_SOURCE_BYTES {
+            return Err(HostError::TooLarge);
+        }
+        self.create_pdf_from(CreateFrom::Bytes { bytes, kind }, file)
+    }
+
+    /// Has the worker make a PDF of blank pages (B10-02, #932) and write it to `file`, as
+    /// [`create_pdf`](Self::create_pdf) does. Returns `Created`.
+    pub fn create_blank_pdf(
+        &mut self,
+        blank: BlankDocument,
+        file: &File,
+    ) -> Result<WorkerResponse, HostError> {
+        self.create_pdf_from(CreateFrom::Blank(blank), file)
+    }
+
+    fn create_pdf_from(
+        &mut self,
+        from: CreateFrom,
+        file: &File,
+    ) -> Result<WorkerResponse, HostError> {
+        self.ensure_running()?;
+        let output = FileHandle(
+            self.connection
+                .as_ref()
+                .expect("running")
+                .process
+                .duplicate_write_only(file)
+                .map_err(HostError::Spawn)?,
+        );
+        self.request_within(SAVE_TIMEOUT, |request| WorkerRequest::CreatePdf {
+            request,
+            from,
             file: output,
         })
     }

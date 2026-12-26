@@ -20,24 +20,24 @@ use crate::types::{
     AccessibilityCheckItem, AccessibilityReport, AccessibilityStatus, AddSignatureImageArgs,
     AnnotationKind, AnnotationReply, AnnotationSummary, AnnotationSummaryItem,
     AnnotationSummaryKind, AttachmentInfo, AttachmentSource, BatchArgs, BatchOperation,
-    CalloutLine, CompareTextArgs, CompareTextResult, CompressArgs, CropMargins, DecryptArgs,
-    DocumentFontEntry, DocumentFonts, DocumentInfo, DocumentProperties, Edit, EditArgs,
-    EditableFormField, EmptySignatureField, EncryptArgs, ExportArgs, ExportCompareTextArgs,
-    ExportFormat, FieldId, FieldMaxLen, FieldMaxLenValue, FieldOption, FieldPropertiesPatch,
-    FindPersonalDataQuery, FindingKind, FontImport, FontInfo, FormField, IndexSearchArgs,
-    IndexSearchEvent, IndexSnippet, IpcError, LayerEntry, LayerEntryKind, LayersResult, LineEnds,
-    LinkTarget, NewFieldKind, NewFieldProperties, NewLinkTarget, OcrLanguages, OcrProgress,
-    OpenEvent, OutlineItem, OutlineResult, PageAnnotation, PageFieldProperties, PageLink,
-    PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize,
-    PageText, Password, PdfDate, PersonalDataMatch, PersonalDataMatches, Point,
-    PrepareSignatureStampArgs, PrepareTextBoxArgs, Quad, RasterRegion, RecentFile, Rect,
-    RedactionSummary, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, Restrictions, Rotation,
-    SanitizeArgs, SanitizeOptions, SanitizeReport, SanitizeResult, SaveAttachmentResult,
-    SearchArgs, SearchHit, SearchableCopyArgs, SecurityReport, SensitiveArgs, SensitiveFile,
-    Settings, Shape, SignArgs, SignatureImageArgs, SignatureInfo, SignaturePlace, SignatureReport,
-    SignatureStatus, SigningFileKey, SigningKey, SpeakArgs, StoreCertificate, TextBoxInfo,
-    TextBoxStyle, TextDiffItem, TextLine, ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockSourceArgs,
-    Watermark, WatermarkContent, WatermarkPages,
+    BlankDocument, CalloutLine, CompareTextArgs, CompareTextResult, CompressArgs, CreatePdfArgs,
+    CropMargins, DecryptArgs, DocumentFontEntry, DocumentFonts, DocumentInfo, DocumentProperties,
+    Edit, EditArgs, EditableFormField, EmptySignatureField, EncryptArgs, ExportArgs,
+    ExportCompareTextArgs, ExportFormat, FieldId, FieldMaxLen, FieldMaxLenValue, FieldOption,
+    FieldPropertiesPatch, FindPersonalDataQuery, FindingKind, FontImport, FontInfo, FormField,
+    IndexSearchArgs, IndexSearchEvent, IndexSnippet, IpcError, LayerEntry, LayerEntryKind,
+    LayersResult, LineEnds, LinkTarget, NewFieldKind, NewFieldProperties, NewLinkTarget,
+    OcrLanguages, OcrProgress, OpenEvent, OutlineItem, OutlineResult, PageAnnotation,
+    PageFieldProperties, PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs,
+    PageNumberFormat, PageSize, PageText, Password, PdfDate, PersonalDataMatch,
+    PersonalDataMatches, Point, PrepareSignatureStampArgs, PrepareTextBoxArgs, Quad, RasterRegion,
+    RecentFile, Rect, RedactionSummary, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs,
+    Restrictions, Rotation, SanitizeArgs, SanitizeOptions, SanitizeReport, SanitizeResult,
+    SaveAttachmentResult, SearchArgs, SearchHit, SearchableCopyArgs, SecurityReport, SensitiveArgs,
+    SensitiveFile, Settings, Shape, SignArgs, SignatureImageArgs, SignatureInfo, SignaturePlace,
+    SignatureReport, SignatureStatus, SigningFileKey, SigningKey, SpeakArgs, StoreCertificate,
+    TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine, ToggleLayerArgs, UndoArgs, UnlockArgs,
+    UnlockSourceArgs, Watermark, WatermarkContent, WatermarkPages,
 };
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedFormData,
@@ -1796,6 +1796,26 @@ impl Validate for EncryptArgs {
 impl Validate for DecryptArgs {
     fn validate(&self) -> Result<(), ValidationError> {
         check_password(&self.password)
+    }
+}
+
+impl Validate for BlankDocument {
+    fn validate(&self) -> Result<(), ValidationError> {
+        if !(1..=MAX_BLANK_PAGES).contains(&self.pages) {
+            return Err(ValidationError::OutOfRange {
+                what: "blank page count",
+            });
+        }
+        Ok(())
+    }
+}
+
+impl Validate for CreatePdfArgs {
+    fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            Self::Files {} | Self::Clipboard {} => Ok(()),
+            Self::Blank { document } => document.validate(),
+        }
     }
 }
 
@@ -8903,6 +8923,69 @@ mod tests {
         assert!(full.as_slice().validate().is_ok());
         let more = vec![file("a.pdf"); MAX_SENSITIVE_FILES as usize + 1];
         assert!(more.as_slice().validate().is_err());
+    }
+
+    #[test]
+    fn a_pdf_is_made_of_files_the_clipboard_or_some_blank_pages_and_nothing_else() {
+        let parse = |json: &str| {
+            serde_json::from_str::<CreatePdfArgs>(json)
+                .ok()
+                .filter(|args| args.validate().is_ok())
+        };
+        assert_eq!(parse(r#"{"from":"files"}"#), Some(CreatePdfArgs::Files {}));
+        assert_eq!(
+            parse(r#"{"from":"clipboard"}"#),
+            Some(CreatePdfArgs::Clipboard {})
+        );
+        let blank = |size: &str, orientation: &str, pages: &str| {
+            parse(&format!(
+                r#"{{"from":"blank","document":{{"size":"{size}","orientation":"{orientation}","pages":{pages}}}}}"#
+            ))
+        };
+        // Every size and both ways round, from one page to the most there may be.
+        for (size, upright) in [
+            ("a3", (842.0, 1191.0)),
+            ("a4", (595.0, 842.0)),
+            ("a5", (420.0, 595.0)),
+            ("letter", (612.0, 792.0)),
+            ("legal", (612.0, 1008.0)),
+        ] {
+            for (orientation, expected) in
+                [("portrait", upright), ("landscape", (upright.1, upright.0))]
+            {
+                let Some(CreatePdfArgs::Blank { document }) = blank(size, orientation, "1") else {
+                    panic!("{size} {orientation}");
+                };
+                assert_eq!(document.page_size_pt(), expected, "{size} {orientation}");
+            }
+        }
+        assert!(blank("a4", "portrait", &MAX_BLANK_PAGES.to_string()).is_some());
+        for pages in [
+            "0",
+            &(MAX_BLANK_PAGES + 1).to_string(),
+            "4294967295",
+            "4294967296",
+            "-1",
+            "1.5",
+            "\"3\"",
+            "null",
+        ] {
+            assert!(blank("a4", "portrait", pages).is_none(), "{pages}");
+        }
+        assert!(blank("a2", "portrait", "1").is_none());
+        assert!(blank("a4", "sideways", "1").is_none());
+        // No path, no text and nothing else comes along, whatever it is made of.
+        for json in [
+            r#"{}"#,
+            r#"{"from":"file"}"#,
+            r#"{"from":"files","path":"C:\\a.png"}"#,
+            r#"{"from":"clipboard","text":"words"}"#,
+            r#"{"from":"blank"}"#,
+            r#"{"from":"blank","document":{"size":"a4","orientation":"portrait","pages":1},"path":"x"}"#,
+            r#"{"from":"blank","document":{"size":"a4","orientation":"portrait","pages":1,"title":"x"}}"#,
+        ] {
+            assert!(parse(json).is_none(), "{json}");
+        }
     }
 
     #[test]
