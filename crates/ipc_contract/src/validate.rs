@@ -2287,6 +2287,23 @@ fn check_jpeg(jpeg: &[u8]) -> Result<(), ValidationError> {
 
 impl Validate for ExportArgs {
     fn validate(&self) -> Result<(), ValidationError> {
+        // These take the whole document: the pages are not the WebView's to choose.
+        if let ExportFormat::PdfByBookmark | ExportFormat::PdfBySize { .. } = self.format {
+            if !self.pages.is_empty() {
+                return Err(ValidationError::Invalid {
+                    what: "export pages",
+                    reason: "given for a format that takes the whole document",
+                });
+            }
+            if let ExportFormat::PdfBySize { max_bytes } = self.format
+                && !(MIN_SPLIT_FILE_BYTES..=MAX_SPLIT_FILE_BYTES).contains(&max_bytes)
+            {
+                return Err(ValidationError::OutOfRange {
+                    what: "bytes per file",
+                });
+            }
+            return Ok(());
+        }
         if self.pages.is_empty() {
             return Err(ValidationError::Invalid {
                 what: "export pages",
@@ -7152,6 +7169,52 @@ mod tests {
         assert!(args(more.clone(), every(1)).validate().is_err());
         assert!(args(more, every(2)).validate().is_ok());
         assert!(args(all, every(100)).validate().is_ok());
+    }
+
+    #[test]
+    fn a_split_by_bookmarks_or_size_names_no_pages_and_a_size_in_range() {
+        let args = |pages: Vec<u32>, format: ExportFormat| ExportArgs {
+            request: RequestId(1),
+            doc: DocumentId(1),
+            pages,
+            format,
+        };
+        let by_size = |max_bytes: u32| ExportFormat::PdfBySize { max_bytes };
+        assert!(args(vec![], ExportFormat::PdfByBookmark).validate().is_ok());
+        assert!(
+            args(vec![0], ExportFormat::PdfByBookmark)
+                .validate()
+                .is_err()
+        );
+        for ok in [MIN_SPLIT_FILE_BYTES, 10 << 20, MAX_SPLIT_FILE_BYTES] {
+            assert!(args(vec![], by_size(ok)).validate().is_ok(), "{ok}");
+            assert!(args(vec![0], by_size(ok)).validate().is_err(), "{ok}");
+        }
+        for wrong in [
+            0,
+            MIN_SPLIT_FILE_BYTES - 1,
+            MAX_SPLIT_FILE_BYTES + 1,
+            u32::MAX,
+        ] {
+            assert!(args(vec![], by_size(wrong)).validate().is_err(), "{wrong}");
+        }
+        assert_eq!(u64::from(MAX_SPLIT_FILE_BYTES), MAX_DOCUMENT_BYTES);
+        // What the WebView sends, exactly: no field for a file name or a bookmark.
+        let sent = |format: &str| {
+            serde_json::from_str::<ExportArgs>(&format!(
+                r#"{{"request":1,"doc":1,"pages":[],"format":{format}}}"#
+            ))
+        };
+        assert_eq!(
+            sent(r#"{"kind":"pdfByBookmark"}"#).unwrap().format,
+            ExportFormat::PdfByBookmark
+        );
+        assert_eq!(
+            sent(r#"{"kind":"pdfBySize","maxBytes":1048576}"#)
+                .unwrap()
+                .format,
+            by_size(1 << 20)
+        );
     }
 
     #[test]

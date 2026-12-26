@@ -1676,50 +1676,23 @@ impl Documents {
         destination: &Path,
     ) -> Result<(), IpcError> {
         self.with_document(doc, |document| {
-            if document.info.encrypted {
-                return Err(IpcError {
-                    code: ErrorCode::InvalidArgument,
-                    message: "an encrypted document cannot be split: its pages would lose the protection its author asked for"
-                        .to_owned(),
-                });
-            }
-            // Pages are copied out of the document: the author's permission to copy covers it.
-            if !document.info.permissions.copy {
-                return Err(IpcError {
-                    code: ErrorCode::InvalidArgument,
-                    message: "the document's author does not allow copying its content"
-                        .to_owned(),
-                });
-            }
-            if same_file(&document.path, destination) {
-                return Err(IpcError {
-                    code: ErrorCode::InvalidArgument,
-                    message: "some pages never replace the document's own file".to_owned(),
-                });
-            }
-            let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
-            let mut seen = std::collections::HashSet::new();
-            for &page in pages {
-                check_page_index(page, page_count).map_err(invalid_argument)?;
-                if !seen.insert(page) {
-                    return Err(invalid_argument("a page appears twice"));
-                }
-            }
-            if pages.is_empty() {
-                return Err(invalid_argument("no pages to save"));
-            }
+            check_pages_to_save(document, pages, destination)?;
             saving::check_writable(destination)?;
-            let mut temporary = Temporary::new(destination)?;
-            let worker_doc = live_worker(document)?;
-            let response = document
-                .host
-                .save_pages(worker_doc, pages, temporary.file())
-                .map_err(|error| lost_on(document, &error))?;
-            let WorkerResponse::Saved { bytes, .. } = response else {
-                return Err(unexpected_on(document, "SavePages"));
-            };
-            temporary.check(bytes)?;
-            temporary.replace(destination)
+            write_pages(document, pages, destination)?.place()
+        })
+    }
+
+    /// As [`save_pages`](Self::save_pages), but the file does not take the name `destination` until
+    /// [`PagesFile::place`]: a split by size (B11-01) measures it first, and may drop it.
+    pub fn pages_file(
+        &self,
+        doc: DocumentId,
+        pages: &[u32],
+        destination: &Path,
+    ) -> Result<PagesFile, IpcError> {
+        self.with_document(doc, |document| {
+            check_pages_to_save(document, pages, destination)?;
+            write_pages(document, pages, destination)
         })
     }
 
@@ -4127,6 +4100,104 @@ fn takes_long(edit: &WorkerEdit) -> bool {
             | WorkerEdit::ReplacePages { .. }
             | WorkerEdit::ImportFormData { .. }
     )
+}
+
+/// Some pages of a document, written whole to a temporary file next to where they are to go
+/// (B2-06, B11-01). The file is removed when this is dropped before [`place`](Self::place).
+pub struct PagesFile {
+    temporary: Temporary,
+    destination: PathBuf,
+    bytes: u64,
+}
+
+impl PagesFile {
+    /// How large the file is, on disk.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Checks the file and gives it the name it was made for, in the place of a file that has it.
+    pub fn place(mut self) -> Result<(), IpcError> {
+        saving::check_writable(&self.destination)?;
+        self.temporary.check(self.bytes)?;
+        self.temporary.replace(&self.destination)
+    }
+}
+
+/// Whether the pages `pages` of `document` may be written to `destination` as a document of their
+/// own (B2-06).
+fn check_pages_to_save(
+    document: &OpenDocument,
+    pages: &[u32],
+    destination: &Path,
+) -> Result<(), IpcError> {
+    if document.info.encrypted {
+        return Err(IpcError {
+            code: ErrorCode::InvalidArgument,
+            message: "an encrypted document cannot be split: its pages would lose the protection its author asked for"
+                .to_owned(),
+        });
+    }
+    // Pages are copied out of the document: the author's permission to copy covers it.
+    if !document.info.permissions.copy {
+        return Err(IpcError {
+            code: ErrorCode::InvalidArgument,
+            message: "the document's author does not allow copying its content".to_owned(),
+        });
+    }
+    if same_file(&document.path, destination) {
+        return Err(IpcError {
+            code: ErrorCode::InvalidArgument,
+            message: "some pages never replace the document's own file".to_owned(),
+        });
+    }
+    let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+    let mut seen = std::collections::HashSet::new();
+    for &page in pages {
+        check_page_index(page, page_count).map_err(invalid_argument)?;
+        if !seen.insert(page) {
+            return Err(invalid_argument("a page appears twice"));
+        }
+    }
+    if pages.is_empty() {
+        return Err(invalid_argument("no pages to save"));
+    }
+    Ok(())
+}
+
+/// Has the document's worker write `pages` to a new temporary file next to `destination`, and
+/// measures it.
+fn write_pages(
+    document: &mut OpenDocument,
+    pages: &[u32],
+    destination: &Path,
+) -> Result<PagesFile, IpcError> {
+    let temporary = Temporary::new(destination)?;
+    let worker_doc = live_worker(document)?;
+    let response = document
+        .host
+        .save_pages(worker_doc, pages, temporary.file())
+        .map_err(|error| lost_on(document, &error))?;
+    let WorkerResponse::Saved { bytes, .. } = response else {
+        return Err(unexpected_on(document, "SavePages"));
+    };
+    // The size is the file's own, not only what the worker says it wrote.
+    let written = temporary
+        .file()
+        .metadata()
+        .map_err(|error| saving::write_error(&error))?
+        .len();
+    if written != bytes {
+        return Err(IpcError {
+            code: ErrorCode::Unwritable,
+            message: "the written file is not a complete PDF".to_owned(),
+        });
+    }
+    Ok(PagesFile {
+        temporary,
+        destination: destination.to_owned(),
+        bytes,
+    })
 }
 
 /// The document's id in its worker. If the worker that had the document died, the file is
@@ -10547,6 +10618,118 @@ mod with_worker {
                 })
                 .unwrap(),
         )
+    }
+
+    #[test]
+    fn some_pages_written_to_be_measured_have_no_name_until_they_are_placed() {
+        let (documents, info, path) = open("split-measured", 6);
+        let folder = std::env::temp_dir().join(format!("b1101-measured-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let destination = folder.join("part.pdf");
+        let files = || std::fs::read_dir(&folder).unwrap().count();
+        // Dropped: nothing is left of it, and a file with the name is as it was.
+        std::fs::write(&destination, "the user's").unwrap();
+        drop(
+            documents
+                .pages_file(info.doc, &[0, 1], &destination)
+                .unwrap(),
+        );
+        assert_eq!(files(), 1);
+        assert_eq!(std::fs::read(&destination).unwrap(), b"the user's");
+        // Placed: the size it said is the file's.
+        let written = documents
+            .pages_file(info.doc, &[0, 1], &destination)
+            .unwrap();
+        let bytes = written.bytes();
+        written.place().unwrap();
+        assert_eq!(files(), 1);
+        assert_eq!(std::fs::metadata(&destination).unwrap().len(), bytes);
+        assert_eq!(
+            open_in(&Documents::new(worker()), &destination).pages.len(),
+            2
+        );
+        // The rules are those of the pages saved at once.
+        let refused = documents.pages_file(info.doc, &[0, 0], &destination);
+        assert_eq!(refused.err().unwrap().code, ErrorCode::InvalidArgument);
+        let own = documents.pages_file(info.doc, &[0], &path);
+        assert_eq!(own.err().unwrap().code, ErrorCode::InvalidArgument);
+        std::fs::remove_dir_all(&folder).ok();
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Splits the corpus file `name` by size, through the worker, into `folder`; gives the pages
+    /// and the size of each file, as they are on the disk.
+    fn split_corpus_by_size(name: &str, max_bytes: u64, folder: &Path) -> Vec<(usize, u64)> {
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign");
+        let documents = Documents::new(worker());
+        let info = open_in(&documents, &corpus.join(name));
+        let page_count = u32::try_from(info.pages.len()).unwrap();
+        let mut paths = Vec::new();
+        let done = crate::export::split_by_size(
+            page_count,
+            max_bytes,
+            |pages| {
+                let path = folder.join(format!("p{}-{}.pdf", pages[0], pages.len()));
+                let file = documents.pages_file(info.doc, pages, &path)?;
+                Ok((file.bytes(), (file, path)))
+            },
+            |(file, path), _| {
+                paths.push(path);
+                file.place()
+            },
+        )
+        .unwrap();
+        assert_eq!(done.split_files as usize, paths.len());
+        // Trial writes that were not kept leave nothing.
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), paths.len());
+        let written: Vec<(usize, u64)> = paths
+            .iter()
+            .map(|path| {
+                check_qpdf(path);
+                (
+                    open_in(&Documents::new(worker()), path).pages.len(),
+                    std::fs::metadata(path).unwrap().len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            written.iter().map(|(pages, _)| pages).sum::<usize>(),
+            page_count as usize
+        );
+        let over = written
+            .iter()
+            .filter(|(_, bytes)| *bytes > max_bytes)
+            .count();
+        assert_eq!(done.split_files_over_size as usize, over);
+        written
+    }
+
+    #[test]
+    fn a_document_split_by_size_has_files_no_larger_on_the_disk_than_asked() {
+        let folder = std::env::temp_dir().join(format!("b1101-by-size-{}", std::process::id()));
+        let fresh = || {
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+        };
+        // The ten pages share their font. What one file with all of them takes, and with one.
+        fresh();
+        let whole = split_corpus_by_size("multi-page-10.pdf", u64::MAX, &folder);
+        assert_eq!(whole.len(), 1);
+        fresh();
+        let single = split_corpus_by_size("multi-page-10.pdf", 1, &folder);
+        assert_eq!(single.len(), 10, "no page fits in a byte: each is alone");
+        let largest = single.iter().map(|(_, bytes)| *bytes).max().unwrap();
+        // In between: several files, all within the size, and more than a page in some.
+        let max = (largest + whole[0].1) / 2;
+        fresh();
+        let files = split_corpus_by_size("multi-page-10.pdf", max, &folder);
+        assert!(files.len() > 1 && files.len() < 10, "{files:?}");
+        assert!(
+            files.iter().all(|(_, bytes)| *bytes <= max),
+            "{files:?} {max}"
+        );
+        std::fs::remove_dir_all(&folder).ok();
     }
 
     #[test]

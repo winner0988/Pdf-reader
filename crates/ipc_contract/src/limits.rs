@@ -202,6 +202,15 @@ pub const MAX_BATCH_FILES: u32 = 500;
 /// one, so a split may take as many pages as a document has, but not make a thousand and one files.
 pub const MAX_SPLIT_FILES: u32 = 1_000;
 
+/// Smallest and largest size, in bytes, that can be asked for as the most each file of a split by
+/// size has (B11-01): 100 KiB, and as large as a document can be (`MAX_DOCUMENT_BYTES`).
+pub const MIN_SPLIT_FILE_BYTES: u32 = 100 * 1024;
+pub const MAX_SPLIT_FILE_BYTES: u32 = 512 * 1024 * 1024;
+
+/// Longest part of a file name made of a bookmark's title (B11-01), in bytes of UTF-8: 40 Chinese
+/// characters or 120 Latin ones.
+pub const MAX_SPLIT_TITLE_BYTES: usize = 120;
+
 /// Most quadrilaterals one highlighter mark covers (B2-07), on all its pages: one per line of
 /// selected text.
 pub const MAX_ANNOTATION_QUADS: u32 = 1_000;

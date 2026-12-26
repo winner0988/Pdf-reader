@@ -3978,6 +3978,7 @@ export function ReaderShell({
           currentPage={currentPage}
           encrypted={document_.encrypted === true}
           preset={exportPreset}
+          outline={outline ?? document_.outline ?? { status: "none" }}
           api={exportApi}
           onFinished={showHint}
           ocrProgress={ocrView.progress}

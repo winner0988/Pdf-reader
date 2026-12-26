@@ -104,6 +104,7 @@ export const strings: Strings = {
       speechUnknownVoice: "The selected voice is no longer available. Please choose another voice.",
       speechFailed: "Could not read aloud. Please try again.",
       noRecognisedText: "No recognized text to write (no scanned pages, or recognition produced no text).",
+      tooManyFiles: "Splitting would make too many files.",
       internal: "An unexpected error occurred.",
     } satisfies Record<ErrorCode, string>,
   },
@@ -1556,9 +1557,26 @@ export const strings: Strings = {
     pdf: "PDF document (save selected pages as a new file)",
     pdfEvery: "PDF document (split every N pages into a file)",
     perFile: "Pages per file",
+    pdfByBookmark: "PDF document (one file for each top-level bookmark)",
+    pdfByBookmarkNote:
+      "Files are named by a number and the bookmark's title; pages before the first bookmark become a file of their own.",
+    bookmarksLoading: "Reading bookmarks…",
+    bookmarksFailed: "The bookmarks of this document could not be read, so it cannot be split by bookmarks.",
+    noBookmarks: "This document has no top-level bookmark that goes to a page, so it cannot be split by bookmarks.",
+    tooManyBookmarks: "This document has too many bookmarks to read them all, so it cannot be split by bookmarks.",
+    pdfBySize: "PDF document (split by file size)",
+    maxSize: "Largest file size (MB)",
+    pdfBySizeNote:
+      "Each file takes as many consecutive pages as fit. A page that is larger on its own becomes a file of its own.",
+    wholeDocument: "Splitting by bookmarks or file size always uses the whole document.",
     encryptedNote: "Encrypted documents cannot be exported as PDF files: split files would lose author protections.",
     perFileInvalid: "Please enter a valid page count per file (integer 1 or greater).",
     tooManyFiles: (limit: number) => `Cannot split into more than ${limit} files at once. Please increase pages per file.`,
+    maxSizeInvalid: (min: string, max: number) => `Please enter the largest file size (${min} to ${max} MB).`,
+    tooManyParts: (limit: number) =>
+      `Stopped: there would be more than ${limit} files. The files already saved stay in the folder. Please allow a larger file size.`,
+    tooManyChapters: (limit: number) =>
+      `Nothing was split: the bookmarks would make more than ${limit} files, the most at once. Please split the document another way.`,
     resolution: "Resolution",
     dpi: (dpi: number) => `${dpi} dpi`,
     range: "Pages",
@@ -1574,6 +1592,10 @@ export const strings: Strings = {
       } with no recognised text.`,
     splitDone: (files: number, pages: number) =>
       `Saved ${pages === 1 ? "1 page" : `${pages} pages`} into ${files === 1 ? "1 file" : `${files} files`}.`,
+    splitDoneOverSize: (files: number, pages: number, over: number) =>
+      `Saved ${pages === 1 ? "1 page" : `${pages} pages`} into ${files === 1 ? "1 file" : `${files} files`}; ${
+        over === 1 ? "1 of them is a single page" : `${over} of them are single pages`
+      } larger than the size you set.`,
     stopped: (pages: number) => `Stopped. Exported ${pages === 1 ? "1 page" : `${pages} pages`}.`,
     failed: "Export failed. Please try again.",
   },

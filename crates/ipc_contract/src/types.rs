@@ -669,6 +669,13 @@ pub enum ExportFormat {
     /// PDF files of `count` pages each (the last one of what is left), one after the other in a
     /// folder: the pages split into pieces (B2-06).
     PdfEvery { count: u32 },
+    /// The whole document as PDF files, one for each top-level bookmark that goes to a page: from
+    /// its page to the one before the next bookmark's (B11-01). `ExportArgs::pages` is empty.
+    PdfByBookmark,
+    /// The whole document as PDF files of as many pages as fit in `max_bytes` bytes each; a page
+    /// that is larger on its own is a file of its own (B11-01). `ExportArgs::pages` is empty.
+    #[serde(rename_all = "camelCase")]
+    PdfBySize { max_bytes: u32 },
     /// One Word document (`.docx`) of the pages (B3-02, ADR 0041, #877): their text, with the
     /// font, size, weight, slant and colour of each run, and their pictures. When `keep_layout`
     /// is true, the worker reconstructs editable Word paragraphs (alignment, indents, spacing,
@@ -693,7 +700,8 @@ pub struct ExportArgs {
     /// Stops the export with `cancel`.
     pub request: RequestId,
     pub doc: DocumentId,
-    /// Zero-based, in the order they are exported; at most `MAX_EXPORT_PAGES`, no repeats.
+    /// Zero-based, in the order they are exported; at most `MAX_EXPORT_PAGES`, no repeats. Empty
+    /// for the formats that take the whole document (B11-01), and for no other.
     pub pages: Vec<u32>,
     pub format: ExportFormat,
 }
@@ -706,6 +714,10 @@ pub struct ExportDone {
     /// Pages of a Markdown export that are scans in which no text was recognised (ADR 0040,
     /// #855): the file has a line saying so for each. Always 0 for the other formats.
     pub scans_not_recognised: u32,
+    /// Files a split by bookmarks or by size wrote (B11-01). 0 for the other formats.
+    pub split_files: u32,
+    /// How many of them are one page that is larger than the size asked for (B11-01).
+    pub split_files_over_size: u32,
 }
 
 /// Progress of `export_pages` on its channel (B2-04).
@@ -4591,6 +4603,9 @@ pub enum ErrorCode {
     /// Batch searchable copy (B8-03, Issue #833): no page received an OCR text layer (no scanned
     /// pages, or recognition produced no writable horizontal text), so no copy was created.
     NoRecognisedText,
+    /// Splitting a document by its bookmarks or by size (B11-01): it would make more than
+    /// `MAX_SPLIT_FILES` files. By size this is known on the way: the files already written stay.
+    TooManyFiles,
     Internal,
 }
 

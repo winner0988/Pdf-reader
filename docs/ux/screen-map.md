@@ -212,14 +212,15 @@
 ### 匯出（B2-04）
 
 - 「⋯」→「匯出…」開啟匯出對話框（沒有開啟文件時停用；作者禁止複製時停用並標示 permissions.notAllowed）。
-- **格式**：純文字（.txt，預設）、Word 文件（export.docx，B3-02；選了之後下面多一行說明 export.docxNote 與「Word 版面選項」：export.docxKeepLayout（預設）或 export.docxTextOnly，各有一行說明）、或頁面圖片：PNG 或 JPG（#111），每頁一個檔案；解析度 72／150（預設）／300 dpi，兩種圖片共用，只有選圖片時可用。還有兩種 PDF 格式（B2-06，見 [split.md](../architecture/split.md)）：export.pdf（選的頁面存成一個新檔案）與 export.pdfEvery（每幾頁存成一個檔案，旁邊的輸入框填頁數，預設 10；在輸入框打字就選了這一種）。加密的文件停用兩種 PDF 格式並顯示 export.encryptedNote。
-- **頁面**：與列印相同的範圍（全部、目前頁、頁碼）；文字與圖片一次最多 1,000 頁，超過時顯示 export.tooMany；PDF 格式可以是整份文件的頁數。每個檔案的頁數不是 1 以上的整數時顯示 export.perFileInvalid，拆出的檔案超過 1,000 個時顯示 export.tooManyFiles。
+- **格式**：純文字（.txt，預設）、Word 文件（export.docx，B3-02；選了之後下面多一行說明 export.docxNote 與「Word 版面選項」：export.docxKeepLayout（預設）或 export.docxTextOnly，各有一行說明）、或頁面圖片：PNG 或 JPG（#111），每頁一個檔案；解析度 72／150（預設）／300 dpi，兩種圖片共用，只有選圖片時可用。還有兩種 PDF 格式（B2-06，見 [split.md](../architecture/split.md)）：export.pdf（選的頁面存成一個新檔案）與 export.pdfEvery（每幾頁存成一個檔案，旁邊的輸入框填頁數，預設 10；在輸入框打字就選了這一種）。再兩種使用整份文件（B11-01）：export.pdfByBookmark（最上層書籤；不能用時停用，下面以 export.bookmarksLoading、export.bookmarksFailed、export.noBookmarks 或 export.tooManyBookmarks 說明原因）與 export.pdfBySize（旁邊的輸入框填每個檔案的上限，預設 10 MB；在輸入框打字就選了這一種）；選了其中一種時下面多一行說明，「頁面」停用、顯示「全部」並說明 export.wholeDocument。加密的文件停用四種 PDF 格式並顯示 export.encryptedNote。
+- **頁面**：與列印相同的範圍（全部、目前頁、頁碼）；文字與圖片一次最多 1,000 頁，超過時顯示 export.tooMany；PDF 格式可以是整份文件的頁數。每個檔案的頁數不是 1 以上的整數時顯示 export.perFileInvalid，拆出的檔案超過 1,000 個時顯示 export.tooManyFiles。每個檔案的上限不在 0.1 到 512 MB 時顯示 export.maxSizeInvalid；依大小拆分途中超過 1,000 個檔案時停止並顯示 export.tooManyParts；依書籤會超過時不拆分，顯示 export.tooManyChapters。視窗很矮時只有這些選項會捲動，錯誤訊息、進度與按鈕一直看得到。
 - **匯出…**：主行程顯示系統的對話框：
   - 純文字：另存新檔，建議檔名 `<原檔名>.txt`，已存在時由對話框詢問是否取代；
   - Word 文件：另存新檔（標題 EXPORT_DOCX_DIALOG_TITLE），建議檔名 `<原檔名>.docx`；選到文件自己的檔案時以訊息方塊說明、可以再選；
   - 圖片：選擇資料夾，檔名是 `<原檔名>-p<頁碼>.png` 或 `.jpg`，已有同名檔案時以訊息方塊詢問是否覆寫；
   - 一個 PDF 檔案：另存新檔（標題「將選取的頁面另存為新檔」），建議檔名 `<原檔名>-p2-4.pdf`（頁面不連續時 `<原檔名>（選取的頁面）.pdf`）；選到文件自己的檔案時以訊息方塊說明、可以再選；
-  - 每幾頁一個檔案：選擇資料夾，檔名 `<原檔名>-p1-10.pdf`…（頁面不連續時 `<原檔名>-01.pdf`…），已有同名檔案時詢問是否覆寫。
+  - 每幾頁一個檔案：選擇資料夾，檔名 `<原檔名>-p1-10.pdf`…（頁面不連續時 `<原檔名>-01.pdf`…），已有同名檔案時詢問是否覆寫；
+  - 依書籤：選擇資料夾，檔名 `1-<書籤的標題>.pdf`…（沒有標題時 `1-<原檔名>-p1-2.pdf`）；依大小：檔名同每幾頁一個檔案。都先詢問是否覆寫（依大小時問的是所有可能用到的檔名）。
 
   關閉系統的對話框時回到匯出對話框，可以再試。
 - 匯出時顯示 export.progress，按「停止」在下一頁之前停止。
@@ -1114,9 +1115,22 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | export.pdf | PDF 檔案（選的頁面存成一個新檔案） |
 | export.pdfEvery | PDF 檔案（每幾頁存成一個檔案） |
 | export.perFile | 每個檔案的頁數（輸入框的可讀名稱） |
+| export.pdfByBookmark | PDF 檔案（每個最上層書籤存成一個檔案） |
+| export.pdfByBookmarkNote | 檔名是編號加書籤的標題；第一個書籤之前的頁面自成一個檔案。 |
+| export.bookmarksLoading | 正在讀取書籤… |
+| export.bookmarksFailed | 無法讀取這份文件的書籤，不能依書籤拆分。 |
+| export.noBookmarks | 這份文件沒有指向頁面的最上層書籤，不能依書籤拆分。 |
+| export.tooManyBookmarks | 這份文件的書籤太多，無法全部讀取，不能依書籤拆分。 |
+| export.pdfBySize | PDF 檔案（依檔案大小拆分） |
+| export.maxSize | 每個檔案的上限（MB）（輸入框的可讀名稱） |
+| export.pdfBySizeNote | 每個檔案放進盡量多的連續頁面。單獨一頁就超過上限時，那一頁自成一個檔案。 |
+| export.wholeDocument | 依書籤或檔案大小拆分時，一律使用整份文件。 |
 | export.encryptedNote | 加密的文件不能存成 PDF 檔案：拆出來的檔案不會再有作者設定的保護。 |
 | export.perFileInvalid | 請輸入每個檔案的頁數（1 以上的整數）。 |
 | export.tooManyFiles | 一次最多拆成 <上限> 個檔案，請增加每個檔案的頁數。 |
+| export.maxSizeInvalid | 請輸入每個檔案的上限（<下限> 到 <上限> MB）。 |
+| export.tooManyParts | 會超過一次最多的 <上限> 個檔案，所以停止了；已經存好的檔案留在資料夾裡。請提高每個檔案的上限。 |
+| export.tooManyChapters | 依書籤拆分會超過一次最多的 <上限> 個檔案，所以沒有拆分。請改用其他方式拆分。 |
 | export.resolution | 解析度 |
 | export.dpi | <dpi> dpi |
 | export.range | 頁面 |
@@ -1128,6 +1142,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | export.done | 已匯出 <N> 頁。 |
 | export.doneWithScans | 已匯出 <N> 頁，其中 <n> 頁是掃描頁，沒有辨識出文字。 |
 | export.splitDone | 已將 <N> 頁存成 <K> 個檔案。 |
+| export.splitDoneOverSize | 已將 <N> 頁存成 <K> 個檔案，其中 <M> 個檔案只有一頁但仍超過上限。 |
 | export.stopped | 已停止，已匯出 <n> 頁。 |
 | export.failed | 匯出失敗，請再試一次。 |
 | EXPORT_TEXT_DIALOG_TITLE（主行程） | 匯出純文字 |
@@ -1396,6 +1411,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | batch.reasons.noRecognisedText | 沒有可以寫入的辨識文字（沒有掃描頁，或辨識未產出文字） |
 | error.messages.batesOverflow | 這個檔案的 Bates 編號超出位數上限。 |
 | error.messages.noPageToMark | 這個檔案沒有要加標記的頁，或指定的頁面超出檔案頁數。 |
+| error.messages.tooManyFiles | 拆分會產生太多檔案。 |
 | error.messages.noRecognisedText | 沒有可以寫入的辨識文字（沒有掃描頁，或辨識未產出文字）。 |
 | error.messages.pictureNotCleaned | 有一張圖片的儲存方式無法安全清除它的 EXIF，所以沒有建立副本。 |
 | batch.reasons.notPdf／corrupted | 不是 PDF 檔案／檔案已損毀（其他原因用一般的錯誤訊息） |

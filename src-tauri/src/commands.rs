@@ -1365,7 +1365,10 @@ pub async fn export_pages(
     if info.encrypted
         && matches!(
             args.format,
-            ExportFormat::Pdf | ExportFormat::PdfEvery { .. }
+            ExportFormat::Pdf
+                | ExportFormat::PdfEvery { .. }
+                | ExportFormat::PdfByBookmark
+                | ExportFormat::PdfBySize { .. }
         )
     {
         return Err(IpcError {
@@ -1425,6 +1428,7 @@ pub async fn export_pages(
             .await?;
             return Ok(Some(ExportDone {
                 scans_not_recognised,
+                ..ExportDone::default()
             }));
         }
         ExportFormat::Docx { keep_layout } => {
@@ -1511,8 +1515,77 @@ pub async fn export_pages(
             }
             blocking(move || export::write_pdfs(&app, request, doc, &files, &on_event)).await?;
         }
+        ExportFormat::PdfByBookmark => {
+            // Read again here: the page's list of the bookmarks may be older than the last edit.
+            let worker_app = app.clone();
+            let outline = blocking(move || worker_app.state::<Documents>().outline(doc)).await?;
+            let parts = export::parts_to_write(&outline, page_count)?;
+            let split_files = u32::try_from(parts.len()).unwrap_or(u32::MAX);
+            let Some(folder) =
+                file_dialog::pick_folder(&window, ui_strings.split_folder_dialog_title).await?
+            else {
+                return Ok(None);
+            };
+            let files = export::bookmark_targets(&folder, &stem, parts, ui_strings);
+            let taken: Vec<PathBuf> = files
+                .iter()
+                .filter(|file| file.path.exists())
+                .map(|file| file.path.clone())
+                .collect();
+            if !may_replace(&app, &window, doc, &taken).await {
+                return Ok(None);
+            }
+            blocking(move || export::write_pdfs(&app, request, doc, &files, &on_event)).await?;
+            return Ok(Some(ExportDone {
+                split_files,
+                ..ExportDone::default()
+            }));
+        }
+        ExportFormat::PdfBySize { max_bytes } => {
+            let Some(folder) =
+                file_dialog::pick_folder(&window, ui_strings.split_folder_dialog_title).await?
+            else {
+                return Ok(None);
+            };
+            let taken = {
+                let (folder, stem) = (folder.clone(), stem.clone());
+                blocking(move || {
+                    export::files_a_split_by_size_may_replace(&folder, &stem, page_count)
+                })
+                .await?
+            };
+            if !may_replace(&app, &window, doc, &taken).await {
+                return Ok(None);
+            }
+            let done = blocking(move || {
+                export::write_pdfs_by_size(
+                    &app, request, doc, page_count, max_bytes, &folder, &stem, &on_event,
+                )
+            })
+            .await?;
+            return Ok(Some(done));
+        }
     }
     Ok(Some(ExportDone::default()))
+}
+
+/// Whether a split may write over `taken`, files that are there already (B11-01): never over the
+/// document's own, which it says, and over others only if the user agrees.
+async fn may_replace(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    doc: DocumentId,
+    taken: &[PathBuf],
+) -> bool {
+    let documents = app.state::<Documents>();
+    if taken
+        .iter()
+        .any(|path| documents.is_document_file(doc, path))
+    {
+        tell_same_file(window).await;
+        return false;
+    }
+    taken.is_empty() || confirm_overwrite(window, taken.len()).await
 }
 
 /// Says, in a native message box, that the pages cannot replace the document's own file.

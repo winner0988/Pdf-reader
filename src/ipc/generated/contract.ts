@@ -621,7 +621,7 @@ export type RemoveLanguageArgs = { code: string, };
 /**
  * What an export writes (B2-04).
  */
-export type ExportFormat = { "kind": "text" } | { "kind": "png", dpi: number, } | { "kind": "jpg", dpi: number, } | { "kind": "pdf" } | { "kind": "pdfEvery", count: number, } | { "kind": "docx", keepLayout: boolean, } | { "kind": "markdown", recognise: boolean, };
+export type ExportFormat = { "kind": "text" } | { "kind": "png", dpi: number, } | { "kind": "jpg", dpi: number, } | { "kind": "pdf" } | { "kind": "pdfEvery", count: number, } | { "kind": "pdfByBookmark" } | { "kind": "pdfBySize", maxBytes: number, } | { "kind": "docx", keepLayout: boolean, } | { "kind": "markdown", recognise: boolean, };
 
 /**
  * Arguments of `export_pages` (B2-04): what to export, never where; the main process asks the
@@ -633,7 +633,8 @@ export type ExportArgs = {
  */
 request: RequestId, doc: DocumentId, 
 /**
- * Zero-based, in the order they are exported; at most `MAX_EXPORT_PAGES`, no repeats.
+ * Zero-based, in the order they are exported; at most `MAX_EXPORT_PAGES`, no repeats. Empty
+ * for the formats that take the whole document (B11-01), and for no other.
  */
 pages: Array<number>, format: ExportFormat, };
 
@@ -646,7 +647,15 @@ export type ExportDone = {
  * Pages of a Markdown export that are scans in which no text was recognised (ADR 0040,
  * #855): the file has a line saying so for each. Always 0 for the other formats.
  */
-scansNotRecognised: number, };
+scansNotRecognised: number, 
+/**
+ * Files a split by bookmarks or by size wrote (B11-01). 0 for the other formats.
+ */
+splitFiles: number, 
+/**
+ * How many of them are one page that is larger than the size asked for (B11-01).
+ */
+splitFilesOverSize: number, };
 
 /**
  * Progress of `export_pages` on its channel (B2-04).
@@ -2409,7 +2418,7 @@ edges: Array<number>, };
 /**
  * Error codes the frontend maps to localized messages.
  */
-export type ErrorCode = "unknownDocument" | "invalidArgument" | "cancelled" | "notPdf" | "corrupted" | "encrypted" | "unsupportedEncryption" | "notAllowed" | "unreadable" | "tooLarge" | "limitExceeded" | "workerCrashed" | "workerTimeout" | "protocolViolation" | "readOnly" | "diskFull" | "fileInUse" | "changedOnDisk" | "unwritable" | "signed" | "fontUnavailable" | "fontInvalid" | "fontNotTrueType" | "fontVariable" | "fontColour" | "fontNotEmbeddable" | "fontMissingGlyphs" | "textNotSupported" | "networkFailed" | "credentialsUnavailable" | "pictureNotCleaned" | "batesOverflow" | "noPageToMark" | "certificateUnreadable" | "certificateExpired" | "certificateNotYetValid" | "certificateNotForSigning" | "signatureTooLarge" | "signatureNotValid" | "certificateUnavailable" | "signatureImageUnavailable" | "speechNoVoices" | "speechNoAudioDevice" | "speechUnknownVoice" | "speechFailed" | "noRecognisedText" | "internal";
+export type ErrorCode = "unknownDocument" | "invalidArgument" | "cancelled" | "notPdf" | "corrupted" | "encrypted" | "unsupportedEncryption" | "notAllowed" | "unreadable" | "tooLarge" | "limitExceeded" | "workerCrashed" | "workerTimeout" | "protocolViolation" | "readOnly" | "diskFull" | "fileInUse" | "changedOnDisk" | "unwritable" | "signed" | "fontUnavailable" | "fontInvalid" | "fontNotTrueType" | "fontVariable" | "fontColour" | "fontNotEmbeddable" | "fontMissingGlyphs" | "textNotSupported" | "networkFailed" | "credentialsUnavailable" | "pictureNotCleaned" | "batesOverflow" | "noPageToMark" | "certificateUnreadable" | "certificateExpired" | "certificateNotYetValid" | "certificateNotForSigning" | "signatureTooLarge" | "signatureNotValid" | "certificateUnavailable" | "signatureImageUnavailable" | "speechNoVoices" | "speechNoAudioDevice" | "speechUnknownVoice" | "speechFailed" | "noRecognisedText" | "tooManyFiles" | "internal";
 
 /**
  * Rejection value of every command. `message` is for logs and must not contain paths or
@@ -3173,6 +3182,8 @@ export const LIMITS = {
   maxExportPages: 1000,
   maxBatchFiles: 500,
   maxSplitFiles: 1000,
+  minSplitFileBytes: 102400,
+  maxSplitFileBytes: 536870912,
   maxAnnotationQuads: 1000,
   maxHighlightPages: 100,
   maxNoteTextBytes: 4096,

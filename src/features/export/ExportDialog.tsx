@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { pageOf, type OutlineView } from "@/features/outline/tree";
 import type { ExportApi, ExportJob } from "@/features/export/api";
 import { formatPageList, pagesInRange, type PrintRange } from "@/features/print/range";
 import { errorCodeOf } from "@/features/viewer/renderer";
@@ -25,6 +26,8 @@ type ExportDialogProps = {
   encrypted?: boolean;
   /** Pages (0-based) to save as a PDF file, chosen in the thumbnails: the dialog opens with them. */
   preset?: number[] | null;
+  /** The document's bookmarks, as far as they are read: it can be split by them (B11-01). */
+  outline?: OutlineView;
   api: ExportApi;
   /** The export ended: what to tell the user (how many pages were written). */
   onFinished: (message: string) => void;
@@ -40,13 +43,46 @@ function knownToHaveNoScans(progress: OcrProgress | null | undefined): boolean {
   return progress != null && progress.pages > 0 && progress.checked >= progress.pages && progress.scans === 0;
 }
 
-type Problem = "invalid" | "tooMany" | "perFile" | "tooManyFiles" | "failed";
+type Problem =
+  | "invalid"
+  | "tooMany"
+  | "perFile"
+  | "tooManyFiles"
+  | "maxSize"
+  | "tooManyParts"
+  | "noBookmarks"
+  | "tooManyChapters"
+  | "failed";
+
+/** A megabyte as Windows counts file sizes. */
+const MB = 1024 * 1024;
+/** The smallest size offered, rounded up to what one decimal can say. */
+const MIN_SIZE_MB = (Math.ceil((LIMITS.minSplitFileBytes / MB) * 10) / 10).toFixed(1);
+
+/** Why the document cannot be split by its bookmarks, or null if it can (B11-01). */
+function noSplitByBookmark(outline: OutlineView): string | null {
+  const t = strings.export;
+  if (outline.status === "loading") return t.bookmarksLoading;
+  if (outline.status === "failed") return t.bookmarksFailed;
+  if (outline.status !== "ready") return t.noBookmarks;
+  if (outline.truncated) return t.tooManyBookmarks;
+  return outline.items.some((item) => item.depth === 0 && pageOf(item) !== null) ? null : t.noBookmarks;
+}
+
+/** The bytes of a size in MB as it was typed, or null if it is no size a file can have. */
+function sizeInBytes(text: string): number | null {
+  const typed = text.trim();
+  if (!/^\d+(\.\d+)?$/.test(typed)) return null;
+  const bytes = Math.floor(Number(typed) * MB);
+  return bytes >= LIMITS.minSplitFileBytes && bytes <= LIMITS.maxSplitFileBytes ? bytes : null;
+}
 
 const RESOLUTIONS = [72, 150, 300];
 
 /**
  * Chooses what to export (B2-04, #111, B2-06, B3-02): the text, a Word document, page images (PNG
- * or JPG) or PDF files (the pages as one file, or so many pages to a file), and which pages. The main process then
+ * or JPG) or PDF files (the pages as one file, so many pages to a file, or the whole document by
+ * its bookmarks or by size, B11-01), and which pages. The main process then
  * asks where, in the system's dialog, and writes the files; this dialog shows the progress.
  */
 export function ExportDialog({
@@ -57,6 +93,7 @@ export function ExportDialog({
   currentPage,
   encrypted = false,
   preset = null,
+  outline = { status: "none" },
   api,
   onFinished,
   ocrProgress = null,
@@ -71,6 +108,11 @@ export function ExportDialog({
   const [dpi, setDpi] = useState(150);
   const [perFile, setPerFile] = useState("10");
   const perFileLabelId = useId();
+  const [maxSize, setMaxSize] = useState("10");
+  const maxSizeLabelId = useId();
+  const bookmarkNoteId = useId();
+  const sizeNoteId = useId();
+  const noBookmarks = noSplitByBookmark(outline);
   const [range, setRange] = useState<PrintRange["kind"]>("all");
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -79,7 +121,9 @@ export function ExportDialog({
   const [active, setActive] = useState(false);
   const running = useRef<ExportJob | null>(null);
   const written = useRef(0);
-  const pdf = kind === "pdf" || kind === "pdfEvery";
+  /** These take the whole document, whatever pages are chosen (B11-01). */
+  const whole = kind === "pdfByBookmark" || kind === "pdfBySize";
+  const pdf = kind === "pdf" || kind === "pdfEvery" || whole;
   const formatId = useId();
   const rangeId = useId();
   const pagesId = useId();
@@ -93,6 +137,8 @@ export function ExportDialog({
       setRange(preset ? "pages" : "all");
       setText(preset ? formatPageList(preset) : "");
       if (preset) setKind("pdf");
+      // What was chosen last time may not be possible for this document.
+      else if ((pdf && encrypted) || (kind === "pdfByBookmark" && noBookmarks !== null)) setKind("text");
       setProblem(null);
       setProgress(null);
       setKeepLayout(true);
@@ -114,7 +160,11 @@ export function ExportDialog({
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (active) return;
-    const chosen: PrintRange = range === "pages" ? { kind: "pages", text } : { kind: range };
+    const chosen: PrintRange = whole
+      ? { kind: "all" }
+      : range === "pages"
+        ? { kind: "pages", text }
+        : { kind: range };
     // A PDF file takes its pages by reference: as many as a document has.
     const result = pagesInRange(chosen, pageCount, currentPage, pdf ? LIMITS.maxPageCount : LIMITS.maxExportPages);
     if ("error" in result) {
@@ -133,6 +183,20 @@ export function ExportDialog({
         return;
       }
       format = { kind: "pdfEvery", count };
+    } else if (kind === "pdfBySize") {
+      const maxBytes = sizeInBytes(maxSize);
+      if (maxBytes === null) {
+        setProblem("maxSize");
+        return;
+      }
+      format = { kind, maxBytes };
+    } else if (kind === "pdfByBookmark") {
+      // The bookmarks may have changed since they were chosen.
+      if (noBookmarks !== null) {
+        setProblem("noBookmarks");
+        return;
+      }
+      format = { kind };
     } else if (kind === "png" || kind === "jpg") {
       format = { kind, dpi };
     } else if (kind === "docx") {
@@ -145,7 +209,7 @@ export function ExportDialog({
     setProblem(null);
     written.current = 0;
     const files = format.kind === "pdfEvery" ? Math.ceil(result.pages.length / format.count) : 1;
-    const job = api.exportPages(doc, result.pages, format, (done, total) => {
+    const job = api.exportPages(doc, whole ? [] : result.pages, format, (done, total) => {
       written.current = done;
       setProgress({ done, total });
     });
@@ -164,6 +228,10 @@ export function ExportDialog({
           onFinished(
             format.kind === "pdfEvery"
               ? t.splitDone(files, pages)
+              : exported.splitFilesOverSize > 0
+                ? t.splitDoneOverSize(exported.splitFiles, pages, exported.splitFilesOverSize)
+                : exported.splitFiles > 0
+                  ? t.splitDone(exported.splitFiles, pages)
               : scans > 0
                 ? t.doneWithScans(pages, scans)
                 : t.done(pages),
@@ -180,12 +248,20 @@ export function ExportDialog({
           const oneFile = kind === "text" || kind === "docx" || kind === "markdown";
           onFinished(t.stopped(oneFile ? 0 : written.current));
         } else {
-          setProblem("failed");
+          setProblem(
+            errorCodeOf(error) !== "tooManyFiles"
+              ? "failed"
+              : kind === "pdfByBookmark"
+                ? "tooManyChapters"
+                : "tooManyParts",
+          );
         }
       },
     );
   };
 
+  /** Below the choice to split by bookmarks: why it cannot be made, or what the files are. */
+  const bookmarkNote = encrypted ? null : (noBookmarks ?? (kind === "pdfByBookmark" ? t.pdfByBookmarkNote : null));
   const message =
     problem === "invalid"
       ? strings.print.invalid(pageCount)
@@ -195,183 +271,250 @@ export function ExportDialog({
           ? t.perFileInvalid
           : problem === "tooManyFiles"
             ? t.tooManyFiles(LIMITS.maxSplitFiles)
-            : problem === "failed"
-              ? t.failed
-              : null;
+            : problem === "maxSize"
+              ? t.maxSizeInvalid(MIN_SIZE_MB, LIMITS.maxSplitFileBytes / MB)
+              : problem === "tooManyParts"
+                ? t.tooManyParts(LIMITS.maxSplitFiles)
+                : problem === "tooManyChapters"
+                  ? t.tooManyChapters(LIMITS.maxSplitFiles)
+                  : problem === "noBookmarks"
+                    ? noBookmarks
+                    : problem === "failed"
+                      ? t.failed
+                      : null;
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
-      <DialogContent>
+      <DialogContent className="flex max-h-[90vh] flex-col">
         <DialogHeader>
           <DialogTitle>{t.title}</DialogTitle>
           <DialogDescription>{t.note}</DialogDescription>
         </DialogHeader>
-        <form onSubmit={submit} className="space-y-4">
-          <fieldset disabled={active} className="space-y-2 text-sm">
-            <legend id={formatId} className="font-medium">
-              {t.format}
-            </legend>
-            <label className="flex items-center gap-2">
-              <input type="radio" name="format" checked={kind === "text"} onChange={() => setKind("text")} />
-              {t.text}
-            </label>
-            <label className="flex items-center gap-2">
-              <input type="radio" name="format" checked={kind === "docx"} onChange={() => setKind("docx")} />
-              {t.docx}
-            </label>
-            {kind === "docx" && (
-              <div className="space-y-1.5 pl-6" role="radiogroup" aria-label={t.docxLayoutLabel}>
-                <p className="text-xs text-muted-foreground">{t.docxNote}</p>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="radio"
-                    name="docxLayout"
-                    aria-describedby={keepLayoutNoteId}
-                    checked={keepLayout}
-                    onChange={() => setKeepLayout(true)}
-                  />
-                  {t.docxKeepLayout}
-                </label>
-                <p id={keepLayoutNoteId} className="pl-6 text-xs text-muted-foreground">
-                  {t.docxKeepLayoutNote}
-                </p>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="radio"
-                    name="docxLayout"
-                    aria-describedby={textOnlyNoteId}
-                    checked={!keepLayout}
-                    onChange={() => setKeepLayout(false)}
-                  />
-                  {t.docxTextOnly}
-                </label>
-                <p id={textOnlyNoteId} className="pl-6 text-xs text-muted-foreground">
-                  {t.docxTextOnlyNote}
-                </p>
+        <form onSubmit={submit} className="flex min-h-0 flex-col gap-4">
+          {/* Only the choices scroll in a low window: what went wrong and the buttons stay in sight. */}
+          <div
+            data-export-choices
+            // Nothing in it can have the focus while an export runs, and it may still have to be scrolled.
+            tabIndex={active ? 0 : undefined}
+            className="-mx-1 min-h-0 space-y-4 overflow-y-auto px-1">
+            <fieldset disabled={active} className="space-y-2 text-sm">
+              <legend id={formatId} className="font-medium">
+                {t.format}
+              </legend>
+              <label className="flex items-center gap-2">
+                <input type="radio" name="format" checked={kind === "text"} onChange={() => setKind("text")} />
+                {t.text}
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="radio" name="format" checked={kind === "docx"} onChange={() => setKind("docx")} />
+                {t.docx}
+              </label>
+              {kind === "docx" && (
+                <div className="space-y-1.5 pl-6" role="radiogroup" aria-label={t.docxLayoutLabel}>
+                  <p className="text-xs text-muted-foreground">{t.docxNote}</p>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name="docxLayout"
+                      aria-describedby={keepLayoutNoteId}
+                      checked={keepLayout}
+                      onChange={() => setKeepLayout(true)}
+                    />
+                    {t.docxKeepLayout}
+                  </label>
+                  <p id={keepLayoutNoteId} className="pl-6 text-xs text-muted-foreground">
+                    {t.docxKeepLayoutNote}
+                  </p>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name="docxLayout"
+                      aria-describedby={textOnlyNoteId}
+                      checked={!keepLayout}
+                      onChange={() => setKeepLayout(false)}
+                    />
+                    {t.docxTextOnly}
+                  </label>
+                  <p id={textOnlyNoteId} className="pl-6 text-xs text-muted-foreground">
+                    {t.docxTextOnlyNote}
+                  </p>
+                </div>
+              )}
+              <label className="flex items-center gap-2">
+                <input type="radio" name="format" checked={kind === "markdown"} onChange={() => setKind("markdown")} />
+                {t.markdown}
+              </label>
+              {kind === "markdown" && (
+                <>
+                  <p className="pl-6 text-xs text-muted-foreground">{t.markdownNote}</p>
+                  <label className="flex items-center gap-2 pl-6">
+                    <input
+                      type="checkbox"
+                      aria-describedby={recogniseId}
+                      checked={recognise}
+                      onChange={(event) => setRecognise(event.target.checked)}
+                    />
+                    {t.recogniseScans}
+                  </label>
+                  <p id={recogniseId} className="pl-12 text-xs text-muted-foreground">
+                    {t.recogniseScansNote}
+                  </p>
+                </>
+              )}
+              <label className="flex items-center gap-2">
+                <input type="radio" name="format" checked={kind === "png"} onChange={() => setKind("png")} />
+                {t.png}
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="radio" name="format" checked={kind === "jpg"} onChange={() => setKind("jpg")} />
+                {t.jpg}
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="format"
+                  disabled={encrypted}
+                  checked={kind === "pdf"}
+                  onChange={() => setKind("pdf")}
+                />
+                {t.pdf}
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="format"
+                  aria-labelledby={perFileLabelId}
+                  disabled={encrypted}
+                  checked={kind === "pdfEvery"}
+                  onChange={() => setKind("pdfEvery")}
+                />
+                <span id={perFileLabelId}>{t.pdfEvery}</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  aria-label={t.perFile}
+                  aria-invalid={problem === "perFile" || problem === "tooManyFiles"}
+                  aria-describedby={message ? problemId : undefined}
+                  disabled={encrypted}
+                  className="h-8 w-16 rounded-md border border-input bg-background px-2 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 disabled:opacity-50"
+                  value={perFile}
+                  // Not on focus: the focus comes here by itself when the dialog opens, and with Tab.
+                  onClick={() => setKind("pdfEvery")}
+                  onChange={(event) => {
+                    setKind("pdfEvery");
+                    setPerFile(event.target.value);
+                    setProblem(null);
+                  }}
+                />
               </div>
-            )}
-            <label className="flex items-center gap-2">
-              <input type="radio" name="format" checked={kind === "markdown"} onChange={() => setKind("markdown")} />
-              {t.markdown}
-            </label>
-            {kind === "markdown" && (
-              <>
-                <p className="pl-6 text-xs text-muted-foreground">{t.markdownNote}</p>
-                <label className="flex items-center gap-2 pl-6">
-                  <input
-                    type="checkbox"
-                    aria-describedby={recogniseId}
-                    checked={recognise}
-                    onChange={(event) => setRecognise(event.target.checked)}
-                  />
-                  {t.recogniseScans}
-                </label>
-                <p id={recogniseId} className="pl-12 text-xs text-muted-foreground">
-                  {t.recogniseScansNote}
+              <label className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="format"
+                  aria-describedby={bookmarkNote ? bookmarkNoteId : undefined}
+                  disabled={encrypted || noBookmarks !== null}
+                  checked={kind === "pdfByBookmark"}
+                  onChange={() => setKind("pdfByBookmark")}
+                />
+                {t.pdfByBookmark}
+              </label>
+              {bookmarkNote && (
+                <p id={bookmarkNoteId} className="pl-6 text-xs text-muted-foreground">
+                  {bookmarkNote}
                 </p>
-              </>
-            )}
-            <label className="flex items-center gap-2">
-              <input type="radio" name="format" checked={kind === "png"} onChange={() => setKind("png")} />
-              {t.png}
-            </label>
-            <label className="flex items-center gap-2">
-              <input type="radio" name="format" checked={kind === "jpg"} onChange={() => setKind("jpg")} />
-              {t.jpg}
-            </label>
-            <label className="flex items-center gap-2">
-              <input
-                type="radio"
-                name="format"
-                disabled={encrypted}
-                checked={kind === "pdf"}
-                onChange={() => setKind("pdf")}
-              />
-              {t.pdf}
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                type="radio"
-                name="format"
-                aria-labelledby={perFileLabelId}
-                disabled={encrypted}
-                checked={kind === "pdfEvery"}
-                onChange={() => setKind("pdfEvery")}
-              />
-              <span id={perFileLabelId}>{t.pdfEvery}</span>
-              <input
-                type="text"
-                inputMode="numeric"
-                aria-label={t.perFile}
-                aria-invalid={problem === "perFile" || problem === "tooManyFiles"}
-                aria-describedby={message ? problemId : undefined}
-                disabled={encrypted}
-                className="h-8 w-16 rounded-md border border-input bg-background px-2 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 disabled:opacity-50"
-                value={perFile}
-                onFocus={() => setKind("pdfEvery")}
-                onChange={(event) => {
-                  setKind("pdfEvery");
-                  setPerFile(event.target.value);
-                  setProblem(null);
-                }}
-              />
-            </div>
-            {encrypted && <p className="pl-6 text-xs text-muted-foreground">{t.encryptedNote}</p>}
-            {/* The images' resolution, PNG or JPG alike. */}
-            <div className="flex items-center gap-2 pl-6">
-              <select
-                aria-label={t.resolution}
-                className="h-8 rounded-md border border-input bg-background px-2 disabled:opacity-50"
-                disabled={kind !== "png" && kind !== "jpg"}
-                value={dpi}
-                onChange={(event) => setDpi(Number(event.target.value))}
-              >
-                {RESOLUTIONS.map((value) => (
-                  <option key={value} value={value}>
-                    {t.dpi(value)}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </fieldset>
-          <fieldset disabled={active} className="space-y-2 text-sm">
-            <legend id={rangeId} className="font-medium">
-              {t.range}
-            </legend>
-            <label className="flex items-center gap-2">
-              <input type="radio" name="range" checked={range === "all"} onChange={() => setRange("all")} />
-              {strings.print.all(pageCount)}
-            </label>
-            <label className="flex items-center gap-2">
-              <input type="radio" name="range" checked={range === "current"} onChange={() => setRange("current")} />
-              {strings.print.current(currentPage)}
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                type="radio"
-                name="range"
-                aria-labelledby={pagesId}
-                checked={range === "pages"}
-                onChange={() => setRange("pages")}
-              />
-              <span id={pagesId}>{strings.print.pages}</span>
-              <input
-                type="text"
-                aria-labelledby={pagesId}
-                aria-invalid={problem === "invalid"}
-                aria-describedby={message ? problemId : undefined}
-                placeholder={strings.print.pagesPlaceholder}
-                className="h-8 w-44 rounded-md border border-input bg-background px-2 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20"
-                value={text}
-                onFocus={() => setRange("pages")}
-                onChange={(event) => {
-                  setRange("pages");
-                  setText(event.target.value);
-                  setProblem(null);
-                }}
-              />
-            </div>
-          </fieldset>
+              )}
+              <div className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="format"
+                  aria-labelledby={maxSizeLabelId}
+                  aria-describedby={kind === "pdfBySize" ? sizeNoteId : undefined}
+                  disabled={encrypted}
+                  checked={kind === "pdfBySize"}
+                  onChange={() => setKind("pdfBySize")}
+                />
+                <span id={maxSizeLabelId}>{t.pdfBySize}</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  aria-label={t.maxSize}
+                  aria-invalid={problem === "maxSize" || problem === "tooManyParts"}
+                  aria-describedby={message ? problemId : undefined}
+                  disabled={encrypted}
+                  className="h-8 w-16 rounded-md border border-input bg-background px-2 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 disabled:opacity-50"
+                  value={maxSize}
+                  onClick={() => setKind("pdfBySize")}
+                  onChange={(event) => {
+                    setKind("pdfBySize");
+                    setMaxSize(event.target.value);
+                    setProblem(null);
+                  }}
+                />
+                <span aria-hidden="true">MB</span>
+              </div>
+              {kind === "pdfBySize" && (
+                <p id={sizeNoteId} className="pl-6 text-xs text-muted-foreground">
+                  {t.pdfBySizeNote}
+                </p>
+              )}
+              {encrypted && <p className="pl-6 text-xs text-muted-foreground">{t.encryptedNote}</p>}
+              {/* The images' resolution, PNG or JPG alike. */}
+              <div className="flex items-center gap-2 pl-6">
+                <select
+                  aria-label={t.resolution}
+                  className="h-8 rounded-md border border-input bg-background px-2 disabled:opacity-50"
+                  disabled={kind !== "png" && kind !== "jpg"}
+                  value={dpi}
+                  onChange={(event) => setDpi(Number(event.target.value))}
+                >
+                  {RESOLUTIONS.map((value) => (
+                    <option key={value} value={value}>
+                      {t.dpi(value)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </fieldset>
+            <fieldset disabled={active || whole} className="space-y-2 text-sm">
+              <legend id={rangeId} className="font-medium">
+                {t.range}
+              </legend>
+              <label className="flex items-center gap-2">
+                <input type="radio" name="range" checked={whole || range === "all"} onChange={() => setRange("all")} />
+                {strings.print.all(pageCount)}
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="radio" name="range" checked={!whole && range === "current"} onChange={() => setRange("current")} />
+                {strings.print.current(currentPage)}
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="range"
+                  aria-labelledby={pagesId}
+                  checked={!whole && range === "pages"}
+                  onChange={() => setRange("pages")}
+                />
+                <span id={pagesId}>{strings.print.pages}</span>
+                <input
+                  type="text"
+                  aria-labelledby={pagesId}
+                  aria-invalid={problem === "invalid"}
+                  aria-describedby={message ? problemId : undefined}
+                  placeholder={strings.print.pagesPlaceholder}
+                  className="h-8 w-44 rounded-md border border-input bg-background px-2 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20"
+                  value={text}
+                  onClick={() => setRange("pages")}
+                  onChange={(event) => {
+                    setRange("pages");
+                    setText(event.target.value);
+                    setProblem(null);
+                  }}
+                />
+              </div>
+              {whole && <p className="text-xs text-muted-foreground">{t.wholeDocument}</p>}
+            </fieldset>
+          </div>
           {message && (
             <p id={problemId} role="alert" className="text-sm text-destructive">
               {message}
