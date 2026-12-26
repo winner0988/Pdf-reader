@@ -55,7 +55,7 @@ use crate::export::ImageKind;
 use crate::history::History;
 use crate::imports::{AnnotationImports, FormDataImports, Full as ImportsFull};
 use crate::ocr::{OcrLink, PAGE_MILLIS, Tabs};
-use crate::pictures::{Full, Pictures};
+use crate::pictures::{Full, MAX_PICTURES, Pictures};
 use crate::recovery::{Found, JournalId, Journals, Named, TooLarge};
 use crate::saving::{self, FileIdentity, Temporary};
 use crate::signing::{self, Signer};
@@ -808,6 +808,14 @@ impl Documents {
             edits.push(recorded_edit.clone());
             let (kept, lost) = journalled(&edits);
             let pictures = document.pictures.used_by(kept);
+            // A picture chosen before a recovery comes on top of the journal's (#938), and a
+            // journal with more is not read again.
+            if pictures.len() > MAX_PICTURES {
+                return Err(IpcError {
+                    code: ErrorCode::LimitExceeded,
+                    message: format!("at most {MAX_PICTURES} pictures between saves"),
+                });
+            }
             let text_boxes = document.text_boxes.used_by(kept);
             let imports = document.imports.used_by(kept);
             let form_imports = document.form_imports.used_by(kept);
@@ -15858,6 +15866,43 @@ mod with_worker {
         assert_eq!(png(&last, recovered.doc, lost), lost_png);
         assert_eq!(png(&last, recovered.doc, chosen), chosen_png);
         assert_eq!(words(&last, recovered.doc), "before");
+        drop(last);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_picture_chosen_before_a_full_recovery_does_not_make_its_journal_unreadable() {
+        let data = DataFolder::new("full-pictures");
+        let path = write_pdf("b938-full-pictures", &letter_pdf(1));
+        let pick = |documents: &Documents, doc| {
+            let images = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/images");
+            let file = std::fs::File::open(images.join("stamp-metadata.png")).unwrap();
+            documents.prepare_stamp_image(doc, &file).unwrap().image
+        };
+        let earlier = data.documents();
+        let mut doc = open_in(&earlier, &path).doc;
+        for _ in 0..MAX_PICTURES {
+            let image = pick(&earlier, doc);
+            edited_pages(&earlier, &mut doc, picture_stamp(0, image));
+        }
+        drop(earlier);
+
+        let later = data.documents();
+        let reopened = open_in(&later, &path);
+        assert_eq!(reopened.recovery, Recovery::Available);
+        let chosen = pick(&later, reopened.doc);
+        let recovered = opened_info(later.recover(reopened.doc).unwrap());
+        // Saving makes room for it.
+        let one_more = EditArgs {
+            doc: recovered.doc,
+            edit: picture_stamp(0, chosen),
+        };
+        let error = later.apply_edit(&one_more).unwrap_err();
+        assert_eq!(error.code, ErrorCode::LimitExceeded);
+        drop(later);
+
+        let last = data.documents();
+        assert_eq!(open_in(&last, &path).recovery, Recovery::Available);
         drop(last);
         std::fs::remove_file(path).ok();
     }
