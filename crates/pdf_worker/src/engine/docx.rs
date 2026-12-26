@@ -4506,15 +4506,55 @@ two-column layout band / borderless table row instead of sequential inline block
                 count
             }
 
+            /// The column of the table that `cell`, a part of `row`, begins at.
+            fn column_of(row: &str, cell: &str) -> usize {
+                let at = cell.as_ptr() as usize - row.as_ptr() as usize;
+                row[..at]
+                    .split("<w:tc>")
+                    .skip(1)
+                    .filter(|before| !before.is_empty())
+                    .map(|before| number(before, "w:gridSpan w:val").max(1.0) as usize)
+                    .sum()
+            }
+
             /// Checks that Word shows every letter of the vertical text in cells: it hides the lines a cell has
             /// no room for. The number of such cells.
             fn assert_all_in_sight(xml: &str) -> usize {
                 let mut cells = 0;
-                for row in vertical_rows(xml) {
-                    let height = number(row, "w:trHeight w:val") / 20.0;
-                    assert!(height > 0.0, "a row with vertical text has a height: {row}");
+                for (row, below) in xml.split("<w:tbl>").skip(1).flat_map(|table| {
+                    let rows = vertical_rows(table);
+                    let below = |at: usize| rows[at + 1..].to_vec();
+                    (0..rows.len())
+                        .map(|at| (rows[at], below(at)))
+                        .collect::<Vec<_>>()
+                }) {
+                    let height_of = |row: &str| {
+                        let height = number(row, "w:trHeight w:val") / 20.0;
+                        assert!(height > 0.0, "a row with vertical text has a height: {row}");
+                        height
+                    };
                     for cell in vertical_cells(row) {
+                        if cell.contains("<w:vMerge/>") {
+                            continue;
+                        }
                         cells += 1;
+                        let mut height = height_of(row);
+                        if cell.contains("<w:vMerge w:val=\"restart\"/>") {
+                            // The rows it goes on in; none may begin another page.
+                            let column = column_of(row, cell);
+                            let mut kept = row;
+                            for row in below.iter().take_while(|row| {
+                                vertical_cells(row).any(|cell| {
+                                    cell.contains("<w:vMerge/>") && column_of(row, cell) == column
+                                })
+                            }) {
+                                height += height_of(row);
+                                for cell in kept.split("<w:tc>").skip(1) {
+                                    assert!(cell.contains("<w:keepNext/>"), "{cell}");
+                                }
+                                kept = row;
+                            }
+                        }
                         // The cells of a table with borders have margins.
                         let margins =
                             if xml.contains("<w:insideV") || cell.contains("<w:left w:val") {
@@ -4812,18 +4852,128 @@ two-column layout band / borderless table row instead of sequential inline block
                 assert!((3..19).contains(&standing_pages), "{standing_pages}");
             }
 
-            #[test]
-            fn vertical_text_in_a_cell_over_more_than_one_row_stays_horizontal() {
-                let mut content = String::from("1 w\n72 700 m 540 700 l S\n72 500 m 540 500 l S\n");
-                content.push_str("120 600 m 540 600 l S\n");
-                for x in [72, 120, 540] {
-                    content.push_str(&format!("{x} 700 m {x} 500 l S\n"));
+            /// A form whose first column, 48 points wide, is one cell with `label` over the rows
+            /// between `rows`; the others have a name each.
+            fn form(rows: &[u32], label: &str) -> String {
+                let (top, foot) = (rows[0], rows[rows.len() - 1]);
+                let mut content =
+                    format!("1 w\n72 {top} m 540 {top} l S\n72 {foot} m 540 {foot} l S\n");
+                for y in &rows[1..rows.len() - 1] {
+                    content.push_str(&format!("120 {y} m 540 {y} l S\n"));
                 }
-                content.push_str(&standing(14, 96, 680, 0, "申請人基本資料"));
-                content.push_str(&(chinese(2, 140, 660, "姓名") + &chinese(2, 140, 560, "地址")));
+                for x in [72, 120, 540] {
+                    content.push_str(&format!("{x} {top} m {x} {foot} l S\n"));
+                }
+                for (y, name) in rows
+                    .iter()
+                    .zip(["姓名", "地址", "電話"].iter().cycle())
+                    .take(rows.len() - 1)
+                {
+                    content.push_str(&chinese(2, 140, y - 22, name));
+                }
+                content + label
+            }
+
+            fn heights(xml: &str) -> Vec<f64> {
+                vertical_rows(xml)
+                    .iter()
+                    .map(|row| number(row, "w:trHeight w:val") / 20.0)
+                    .collect()
+            }
+
+            #[test]
+            fn vertical_text_in_a_cell_over_more_than_one_row_is_vertical_there() {
+                let label = standing(14, 96, 690, 0, "申請人基本資料");
+                let xml = part(
+                    &export(&chinese_page(&form(&[700, 660, 610, 560], &label))),
+                    "word/document.xml",
+                );
+                assert_eq!(assert_all_in_sight(&xml), 1);
+                // As high as on the page; the cell goes over all of them, and they stay together.
+                assert_eq!(heights(&xml), [40.0, 50.0, 50.0]);
+                assert_eq!(xml.matches("<w:vMerge w:val=\"restart\"/>").count(), 1);
+                assert_eq!(xml.matches("<w:vMerge/>").count(), 2);
+                assert_eq!(xml.matches("<w:cantSplit/>").count(), 3);
+                assert_eq!(xml.matches("<w:keepNext/>").count(), 4, "{xml}");
+            }
+
+            #[test]
+            fn rows_that_are_too_low_for_a_merged_vertical_cell_become_higher() {
+                // 11 letters close together in 154 points, which Word needs more for in one line.
+                let label = standing(14, 86, 692, 2, "申請人及代理人基本資料");
+                let mut content = form(&[700, 660, 610, 560], &label);
+                // A narrow column: there is room for one line only.
+                content = content.replace("120 ", "100 ");
                 let xml = part(&export(&chinese_page(&content)), "word/document.xml");
-                assert!(xml.contains("w:vMerge"), "{xml}");
-                assert!(!xml.contains("textDirection"), "{xml}");
+                assert_eq!(assert_all_in_sight(&xml), 1);
+                let heights = heights(&xml);
+                assert!(heights.iter().sum::<f64>() > 150.0, "{heights:?}");
+                // In proportion to the page.
+                assert!((heights[1] / heights[0] - 1.25).abs() < 0.01, "{heights:?}");
+            }
+
+            #[test]
+            fn merged_vertical_cells_that_do_not_fit_on_a_page_together_stay_horizontal() {
+                let label = |y: u32| standing(14, 96, y, 0, "申請人基本資料");
+                let xml = |rows: &[u32]| {
+                    let content = form(rows, &label(rows[0] - 10));
+                    part(&export(&chinese_page(&content)), "word/document.xml")
+                };
+                assert_eq!(assert_all_in_sight(&xml(&[740, 500, 250, 110])), 1);
+                let over = xml(&[784, 500, 250, 6]);
+                assert!(
+                    over.contains("w:vMerge") && !over.contains("textDirection"),
+                    "{over}"
+                );
+                assert!(!over.contains("keepNext"), "{over}");
+            }
+
+            /// A form with two columns of merged cells, 60 points wide each, and one of names.
+            fn form_with_two(rows: &[u32], first: &str, second: &str) -> String {
+                let (top, foot) = (rows[0], rows[rows.len() - 1]);
+                let mut content =
+                    format!("1 w\n72 {top} m 540 {top} l S\n72 {foot} m 540 {foot} l S\n");
+                for y in &rows[1..rows.len() - 1] {
+                    content.push_str(&format!("192 {y} m 540 {y} l S\n"));
+                }
+                for x in [72, 132, 192, 540] {
+                    content.push_str(&format!("{x} {top} m {x} {foot} l S\n"));
+                }
+                for y in &rows[..rows.len() - 1] {
+                    content.push_str(&chinese(2, 210, y - 22, "姓名"));
+                }
+                content + first + second
+            }
+
+            #[test]
+            fn merged_vertical_cells_beside_one_another_are_all_vertical() {
+                let xml = |rows: &[u32], first: &str, second: &str| {
+                    let content = form_with_two(rows, first, second);
+                    part(&export(&chinese_page(&content)), "word/document.xml")
+                };
+                // Three paragraphs, which would be higher than the page if they were horizontal.
+                let label = standing(14, 102, 690, 0, "申請人基本資料");
+                let paragraphs: String = [172, 156, 140]
+                    .iter()
+                    .map(|x| standing(14, *x, 690, 1, &letters(18)))
+                    .collect();
+                let three = xml(&[700, 600, 500, 400], &label, &paragraphs);
+                assert_eq!(assert_all_in_sight(&three), 2, "{three}");
+                // Two labels nearly as high as the page.
+                let long = |x: u32| standing(14, x, 720, 0, &letters(38));
+                let two = xml(&[740, 550, 360, 170], &long(102), &long(162));
+                assert_eq!(assert_all_in_sight(&two), 2, "{two}");
+                assert_on_one_page(&two);
+                // Lines too close together for Word stay horizontal and are higher than the page so:
+                // the label cannot keep the rows on one page then.
+                let close: String = [46, 20, 46, 20, 46]
+                    .iter()
+                    .zip([180, 169, 158, 147, 136])
+                    .map(|(count, x)| standing(10, x, 690, 1, &letters(*count)))
+                    .collect();
+                let refused = xml(&[700, 520, 340, 160], &label, &close);
+                assert!(!refused.contains("textDirection"), "{refused}");
+                assert!(!refused.contains("keepNext"), "{refused}");
             }
 
             #[test]
