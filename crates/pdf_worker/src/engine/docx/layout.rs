@@ -11,6 +11,7 @@
 
 mod vertical;
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -307,6 +308,8 @@ struct ParaDoc {
     clear_after: bool,
     /// The list it is an item of. `spans` still has the bullet or number.
     list: Option<ListItem>,
+    /// It stays on the page of what comes next.
+    keep_next: bool,
     /// From one line to the next, exactly; Word's own for the letters without it.
     line_twips: Option<i64>,
     /// Its lines on the page if they are vertical, until it is decided whether they are in Word.
@@ -329,6 +332,7 @@ impl ParaDoc {
             col_break_after: false,
             clear_after: false,
             list: None,
+            keep_next: false,
             line_twips: None,
             standing: None,
             spans: Vec::new(),
@@ -355,15 +359,19 @@ struct TableCell {
     bottom: BorderEdge,
     left: BorderEdge,
     right: BorderEdge,
-    /// How high the row must be for the text, which is vertical, in points.
-    standing_height: Option<f32>,
+    /// Whether the text is vertical, in every row that the cell goes over.
+    standing: bool,
     paras: Vec<ParaDoc>,
 }
 
 struct TableDoc {
     bounds: Rect,
     col_widths_pt: Vec<f32>,
+    /// How high the rows are on the page; empty if that is not known.
+    row_heights_pt: Vec<f32>,
     rows: Vec<Vec<TableCell>>,
+    /// The rows that must have a height because of vertical text, by their number.
+    least_heights: BTreeMap<usize, f32>,
     borderless: bool,
 }
 
@@ -1226,7 +1234,7 @@ fn detect_bordered_tables(page: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLim
                     bottom,
                     left,
                     right,
-                    standing_height: None,
+                    standing: false,
                     paras,
                 });
                 c += span;
@@ -1245,7 +1253,9 @@ fn detect_bordered_tables(page: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLim
         tables.push(TableDoc {
             bounds,
             col_widths_pt,
+            row_heights_pt: ys.windows(2).map(|y| y[1] - y[0]).collect(),
             rows: table_rows,
+            least_heights: BTreeMap::new(),
             borderless: false,
         });
     }
@@ -1481,7 +1491,7 @@ fn try_detect_borderless_table(
                     bottom: BorderEdge::NONE,
                     left: BorderEdge::NONE,
                     right: BorderEdge::NONE,
-                    standing_height: None,
+                    standing: false,
                     paras,
                 }
             })
@@ -1497,7 +1507,9 @@ fn try_detect_borderless_table(
             y1: gy1,
         },
         col_widths_pt,
+        row_heights_pt: Vec::new(),
         rows: rows_out,
+        least_heights: BTreeMap::new(),
         borderless: true,
     }))
 }
@@ -1784,6 +1796,7 @@ fn build_flow_paragraphs(
             col_break_after: false,
             clear_after: false,
             list,
+            keep_next: false,
             line_twips: None,
             standing: vertical::Standing::of(g, &spans),
             spans,
@@ -2414,6 +2427,7 @@ fn write_para(
         .and_then(|item| Some((item, numbering.id(item)?)));
     out.push_str("<w:p>");
     let has_ppr = sect_pr.is_some()
+        || para.keep_next
         || list.is_some()
         || para.border_top.is_some()
         || para.border_bottom.is_some()
@@ -2426,7 +2440,10 @@ fn write_para(
 
     if has_ppr {
         out.push_str("<w:pPr>");
-        // OOXML CT_PPr child order: numPr, pBdr, autoSpaceDE, autoSpaceDN, spacing, ind, jc, sectPr.
+        // OOXML CT_PPr child order: keepNext, numPr, pBdr, autoSpaceDE, autoSpaceDN, spacing, ind, jc, sectPr.
+        if para.keep_next {
+            out.push_str("<w:keepNext/>");
+        }
         if let Some((item, num_id)) = list {
             let _ = write!(
                 out,
@@ -2547,11 +2564,10 @@ fn write_table(tbl: &TableDoc, numbering: &mut Numbering, out: &mut String) {
     }
     out.push_str("</w:tblGrid>");
 
-    for row in &tbl.rows {
+    for (number, row) in tbl.rows.iter().enumerate() {
         out.push_str("<w:tr>");
-        let standing_height = row.iter().filter_map(|cell| cell.standing_height);
-        if let Some(height) = standing_height.max_by(f32::total_cmp) {
-            vertical::write_row_height(height, out);
+        if let Some(height) = tbl.least_heights.get(&number) {
+            vertical::write_row_height(*height, out);
         }
         for cell in row {
             out.push_str("<w:tc><w:tcPr>");
@@ -2584,7 +2600,7 @@ fn write_table(tbl: &TableDoc, numbering: &mut Numbering, out: &mut String) {
                     "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill:06X}\"/>"
                 );
             }
-            if cell.standing_height.is_some() {
+            if cell.standing {
                 out.push_str(vertical::CELL_DIRECTION);
             }
             out.push_str("</w:tcPr>");
