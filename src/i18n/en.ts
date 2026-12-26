@@ -1548,7 +1548,7 @@ export const strings: Strings = {
       "Same as before: exports only text (font family, size, bold, italic, and color) and images in reading order as plain paragraphs.",
     xlsx: "Excel workbook (.xlsx, tables only)",
     xlsxNote:
-      "Each table on the selected pages becomes a worksheet, with its merged cells and column widths. Text and images outside tables are not exported, and tables on scanned pages are not found. Only clearly written numbers are saved as numbers; codes, dates, percentages, amounts of money and anything that starts like a formula are saved as text.",
+      "Each table on the selected pages becomes a worksheet, with its merged cells and column widths. Text outside tables, all images (including those inside cells) and tables on scanned pages are not exported. Tables without borders are recognized from the position of their text, so they may be found only in part or not at all: check the workbook against the pages. Only clearly written numbers are saved as numbers; codes, dates, percentages, amounts of money and anything that starts like a formula are saved as text.",
     noTables:
       "No tables were found on the selected pages, so no file was written. Tables on scanned pages cannot be found yet; to export other text, choose another format.",
     tablesTooLarge:

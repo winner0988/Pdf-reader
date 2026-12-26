@@ -820,6 +820,7 @@ mod tests {
             plain: text.to_owned(),
             first_gap: None,
             limit: f32::INFINITY,
+            doubtful: false,
         };
         let style = Style {
             family: Family::Sans,

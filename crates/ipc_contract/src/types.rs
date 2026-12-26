@@ -683,9 +683,9 @@ pub enum ExportFormat {
     /// recognised yet are recognised first (OCR, ADR 0015), whatever the OCR setting says, and
     /// their text is written; without it, a scan is a line saying no text was recognised in it.
     Markdown { recognise: bool },
-    /// One Excel workbook (`.xlsx`) of the tables of the pages (#964): a sheet for each table the
-    /// Word export would find, with its merged cells and the widths of its columns. Nothing else
-    /// of the pages is in it, and never a formula. Fails with `NoTables` if they have none.
+    /// One Excel workbook (`.xlsx`) of the tables of the pages (#964): a sheet for each table that is
+    /// found, with its merged cells and the widths of its columns. Nothing else of the pages is in
+    /// it, and never a formula. Tables without borders may be found in part only, or not at all. Fails with `NoTables` if they have none.
     Xlsx,
 }
 

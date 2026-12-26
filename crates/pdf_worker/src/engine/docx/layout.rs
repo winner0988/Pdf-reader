@@ -10,6 +10,7 @@
 //! plain paragraph-and-picture path without failing, panicking, or dropping text.
 
 pub(super) mod grid;
+mod rows;
 mod vertical;
 
 use std::fmt::Write as _;
@@ -17,7 +18,7 @@ use std::ops::Range;
 
 use mupdf::drawing::{DrawingItem, DrawingType};
 use mupdf::text_page::TextBlockType;
-use mupdf::{ImageFormat, Page, Point, Quad, Rect, TextPageFlags, WriteMode};
+use mupdf::{ImageFormat, Page, Point, Quad, Rect, TextLine, TextPageFlags, WriteMode};
 
 use super::list::{LineRole, ListItem, Numbering, follows, is_item, join_markers, line_roles};
 use super::{
@@ -112,6 +113,9 @@ pub(super) struct TextSeg {
     pub(super) first_gap: Option<(f32, f32)>,
     /// Where the nearest picture or drawing on the right of the line begins; infinite without one.
     pub(super) limit: f32,
+    /// Whether something about its letters makes a number of them doubtful: see `Doubts`. Only
+    /// looked for in the tables for Excel.
+    pub(super) doubtful: bool,
 }
 
 impl TextSeg {
@@ -142,6 +146,7 @@ impl TextSeg {
         self.y0 = self.y0.min(next.y0);
         self.y1 = self.y1.max(next.y1);
         self.limit = next.limit;
+        self.doubtful |= next.doubtful;
     }
 
     pub(super) fn is_bold(&self) -> bool {
@@ -358,6 +363,9 @@ struct TableCell {
     right: BorderEdge,
     /// How high the row must be for the text, which is vertical, in points.
     standing_height: Option<f32>,
+    /// Whether its text is one piece that is within the cell and has nothing doubtful, so that it
+    /// may be read as a number.
+    one_piece: bool,
     paras: Vec<ParaDoc>,
 }
 
@@ -478,6 +486,7 @@ pub(super) struct SegAccum {
     first_gap: Option<(f32, f32)>,
     /// Where the last letter that shows ended.
     ink_x1: Option<f32>,
+    doubtful: bool,
 }
 
 impl SegAccum {
@@ -494,6 +503,7 @@ impl SegAccum {
             vertical,
             first_gap: None,
             ink_x1: None,
+            doubtful: false,
         }
     }
 
@@ -506,6 +516,7 @@ impl SegAccum {
         self.glyph_count = 0;
         self.first_gap = None;
         self.ink_x1 = None;
+        self.doubtful = false;
     }
 
     /// Notes where the first space is, before the letter `c` from `x0` to `x1` is added.
@@ -523,6 +534,13 @@ impl SegAccum {
             self.first_gap = Some((ink_x1, x0));
         }
         self.ink_x1 = Some(x1);
+    }
+
+    /// Leaves the spaces behind the last letter out of the bounds, as `flush` does out of the text.
+    fn end_at_ink(&mut self) {
+        if let Some(x1) = self.ink_x1 {
+            self.x1 = x1;
+        }
     }
 
     pub(super) fn flush(&mut self, out: &mut Vec<TextSeg>) {
@@ -589,18 +607,100 @@ impl SegAccum {
             plain,
             first_gap: self.first_gap,
             limit: f32::INFINITY,
+            doubtful: self.doubtful,
         });
     }
 }
 
-/// What becomes of a soft hyphen (U+00AD) in the text of a page.
+/// What a page is read for.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SoftHyphens {
-    /// Left out, as in the text everywhere else.
-    Dropped,
-    /// Written as a hyphen (U+2010). Whatever a PDF draws is seen, and some fonts draw the minus
-    /// of a number with this letter: without it the number would be another.
-    Shown,
+enum Purpose {
+    /// The Word export: what is not taken for part of a table stays a paragraph, and letters that
+    /// are nothing in the text everywhere else (`is_kept`) are left out.
+    Word,
+    /// The tables for Excel (#964), where what is not in a table is lost, and a letter less can make
+    /// another number: every row is kept that can be told, and every letter that is seen.
+    Tables,
+}
+
+/// Looks for what makes a number of some letters doubtful, letter by letter.
+#[derive(Default)]
+struct Doubts {
+    last: Option<Glyph>,
+}
+
+/// A letter that shows: where it is and how large, in points.
+#[derive(Clone, Copy)]
+struct Glyph {
+    x0: f32,
+    x1: f32,
+    baseline_y: f32,
+    size: f32,
+}
+
+impl Doubts {
+    /// Whether `next` does not go on with the number the letters before it may be: it is of another
+    /// size or raised (as the number of a footnote is), or away from them or over them (as the
+    /// number of the next column is).
+    fn between(&mut self, next: Glyph) -> bool {
+        self.last.replace(next).is_some_and(|last| {
+            let size = last.size.max(next.size);
+            let gap = next.x0 - last.x1;
+            (last.size - next.size).abs() > size * 0.01
+                || (last.baseline_y - next.baseline_y).abs() > size * 0.05
+                || gap > size * 0.1
+                || gap < -size * 0.3
+        })
+    }
+}
+
+/// The least space at the border between two cells, in parts of the size of the letters.
+const MIN_CELL_GAP: f32 = 0.04;
+
+/// Which letters of `line` begin what is in another cell: the ones with one of `vlines` before
+/// them, in a space wider than the ones on both sides of it. Without such a space the letters are
+/// one word or number that goes over the border.
+fn cell_starts(line: &TextLine<'_>, vlines: &[VSeg], (ox, oy): (f32, f32)) -> Vec<usize> {
+    let glyphs: Vec<(usize, Glyph)> = line
+        .chars()
+        .enumerate()
+        .filter(|(_, ch)| !ch.char().is_some_and(char::is_whitespace))
+        .filter_map(|(at, ch)| {
+            let (x0, _, x1, _) = finite_quad_bounds(&ch.quad(), ox, oy)?;
+            let glyph = Glyph {
+                x0,
+                x1,
+                baseline_y: ch.origin().y - oy,
+                size: ch.size(),
+            };
+            Some((at, glyph))
+        })
+        .collect();
+    let gaps: Vec<(f32, bool)> = glyphs
+        .windows(2)
+        .map(|two| {
+            let (last, next) = (two[0].1, two[1].1);
+            let slack = next.size * 0.1;
+            let y = next.baseline_y - next.size * 0.3;
+            let border = vlines.iter().any(|line| {
+                (last.x1 - slack..=next.x0 + slack).contains(&line.x)
+                    && (line.y0..=line.y1).contains(&y)
+            });
+            (next.x0 - last.x1, border)
+        })
+        .collect();
+    let within = |at: Option<usize>| match at.and_then(|at| gaps.get(at)) {
+        Some(&(gap, false)) => gap.max(0.0),
+        _ => 0.0,
+    };
+    (0..gaps.len())
+        .filter(|&at| {
+            let (gap, border) = gaps[at];
+            let least = glyphs[at + 1].1.size * MIN_CELL_GAP;
+            border && gap >= least + within(at.checked_sub(1)).max(within(Some(at + 1)))
+        })
+        .map(|at| glyphs[at + 1].0)
+        .collect()
 }
 
 fn extract_page_raw(
@@ -608,7 +708,7 @@ fn extract_page_raw(
     width_pt: f32,
     height_pt: f32,
     pictures_so_far: &Pictures,
-    soft_hyphens: SoftHyphens,
+    purpose: Purpose,
 ) -> Result<Option<RawPage>, EngineError> {
     let bounds = page.bounds()?;
     let (ox, oy) = if bounds.x0.is_finite() && bounds.y0.is_finite() {
@@ -619,6 +719,8 @@ fn extract_page_raw(
 
     let flags = TextPageFlags::PRESERVE_IMAGES | TextPageFlags::COLLECT_STYLES;
     let tp = page.to_text_page(flags)?;
+
+    let lines = extract_lines(page, (ox, oy), (width_pt, height_pt));
 
     let mut segs = Vec::new();
     let mut imgs = Vec::new();
@@ -632,16 +734,30 @@ fn extract_page_raw(
                     let vertical = line.wmode() == WriteMode::Vertical;
                     let mut acc = SegAccum::new(vertical);
                     let mut prev_char: Option<(char, f32)> = None;
+                    let mut doubts = Doubts::default();
+                    let starts = match &lines {
+                        Some(lines) if purpose == Purpose::Tables && !vertical => {
+                            cell_starts(&line, &lines.vlines, (ox, oy))
+                        }
+                        _ => Vec::new(),
+                    };
 
-                    for ch in line.chars() {
-                        let c = match ch.char() {
-                            Some('\u{00AD}') if soft_hyphens == SoftHyphens::Shown => {
-                                Some('\u{2010}')
+                    for (at, ch) in line.chars().enumerate() {
+                        let c = match (ch.char(), purpose) {
+                            (Some(c), _) if is_kept(c) => c,
+                            (_, Purpose::Word) => continue,
+                            // Some fonts draw the minus of a number with a soft hyphen.
+                            (Some('\u{00AD}'), Purpose::Tables) => '\u{2010}',
+                            // Something is seen there, and the file does not say what.
+                            (_, Purpose::Tables) => {
+                                let wide = finite_quad_bounds(&ch.quad(), ox, oy)
+                                    .is_some_and(|(x0, _, x1, _)| x1 - x0 > ch.size() * 0.05);
+                                if !wide {
+                                    acc.doubtful = true;
+                                    continue;
+                                }
+                                char::REPLACEMENT_CHARACTER
                             }
-                            c => c,
-                        };
-                        let Some(c) = c.filter(|c| is_kept(*c)) else {
-                            continue;
                         };
                         let Some((gx0, mut gy0, gx1, mut gy1)) =
                             finite_quad_bounds(&ch.quad(), ox, oy)
@@ -662,12 +778,29 @@ fn extract_page_raw(
                             gy1 -= char_size * VERTICAL_ORIGIN;
                         }
 
+                        if purpose == Purpose::Tables && c.is_whitespace() && acc.spans.is_empty() {
+                            continue;
+                        }
+                        if starts.contains(&at) {
+                            acc.end_at_ink();
+                            acc.flush(&mut segs);
+                            acc.reset_bounds();
+                            if segs.len() > MAX_LAYOUT_TEXT_SEGMENTS {
+                                return Ok(None);
+                            }
+                            prev_char = None;
+                            doubts = Doubts::default();
+                        }
                         if !vertical && let Some((pc, px1)) = prev_char {
                             let gap = gx0 - px1;
                             let split_thresh = (char_size * 1.65).max(14.0);
                             if gap > split_thresh && !acc.spans.is_empty() {
+                                if purpose == Purpose::Tables {
+                                    acc.end_at_ink();
+                                }
                                 acc.flush(&mut segs);
                                 acc.reset_bounds();
+                                doubts = Doubts::default();
                                 if segs.len() > MAX_LAYOUT_TEXT_SEGMENTS {
                                     return Ok(None);
                                 }
@@ -679,6 +812,14 @@ fn extract_page_raw(
                             }
                         }
 
+                        if purpose == Purpose::Tables && !c.is_whitespace() {
+                            acc.doubtful |= doubts.between(Glyph {
+                                x0: gx0,
+                                x1: gx1,
+                                baseline_y: cur_y,
+                                size: raw_size,
+                            });
+                        }
                         acc.note_gap(c, gx0, gx1);
                         acc.x0 = acc.x0.min(gx0);
                         acc.y0 = acc.y0.min(gy0);
@@ -701,6 +842,9 @@ fn extract_page_raw(
                         prev_char = Some((c, gx1));
                     }
 
+                    if purpose == Purpose::Tables {
+                        acc.end_at_ink();
+                    }
                     acc.flush(&mut segs);
                     if segs.len() > MAX_LAYOUT_TEXT_SEGMENTS {
                         return Ok(None);
@@ -708,7 +852,7 @@ fn extract_page_raw(
                 }
             }
             TextBlockType::Image => {
-                if local_pic_count >= MAX_PICTURES {
+                if purpose == Purpose::Word && local_pic_count >= MAX_PICTURES {
                     continue;
                 }
                 let b = block.bounds();
@@ -723,6 +867,20 @@ fn extract_page_raw(
                     continue;
                 };
                 if u64::from(img.width()) * u64::from(img.height()) > MAX_PICTURE_PIXELS {
+                    continue;
+                }
+                if purpose == Purpose::Tables {
+                    // Only where it is matters, so it is not decoded. A mask, and a picture in the
+                    // colours of a printer, are none for the Word export either.
+                    if (img.color_space()).is_some_and(|colors| !colors.is_cmyk()) {
+                        imgs.push(ImgItem {
+                            x0,
+                            y0,
+                            x1,
+                            y1,
+                            png_bytes: Vec::new(),
+                        });
+                    }
                     continue;
                 }
                 let Ok(pix) = img.to_pixmap() else {
@@ -755,8 +913,42 @@ fn extract_page_raw(
         }
     }
 
-    let Ok(drawings) = page.drawings() else {
+    let Some(Lines {
+        hlines,
+        vlines,
+        bg_rects,
+    }) = lines
+    else {
         return Ok(None);
+    };
+
+    Ok(Some(RawPage {
+        width_pt,
+        height_pt,
+        segs,
+        imgs,
+        hlines,
+        vlines,
+        bg_rects,
+    }))
+}
+
+/// The lines and coloured areas a page draws that borders and backgrounds of tables can be.
+struct Lines {
+    hlines: Vec<HSeg>,
+    vlines: Vec<VSeg>,
+    bg_rects: Vec<BgRect>,
+}
+
+/// The lines of `page`, `width_pt` by `height_pt` with its corner at `(ox, oy)`. Nothing if it draws
+/// more than is looked at.
+fn extract_lines(
+    page: &Page,
+    (ox, oy): (f32, f32),
+    (width_pt, height_pt): (f32, f32),
+) -> Option<Lines> {
+    let Ok(drawings) = page.drawings() else {
+        return None;
     };
 
     let mut hlines = Vec::new();
@@ -780,7 +972,7 @@ fn extract_page_raw(
         for item in &d.items {
             item_count += 1;
             if item_count > MAX_LAYOUT_DRAWING_ITEMS {
-                return Ok(None);
+                return None;
             }
 
             if is_stroked && d.stroke_opacity.unwrap_or(1.0) > 0.05 {
@@ -895,20 +1087,16 @@ fn extract_page_raw(
             }
 
             if hlines.len() + vlines.len() + bg_rects.len() > MAX_LAYOUT_DRAWING_SEGMENTS {
-                return Ok(None);
+                return None;
             }
         }
     }
 
-    Ok(Some(RawPage {
-        width_pt,
-        height_pt,
-        segs,
-        imgs,
+    Some(Lines {
         hlines,
         vlines,
         bg_rects,
-    }))
+    })
 }
 
 fn cluster_coords(vals: &[f32], tol: f32) -> Vec<f32> {
@@ -1014,12 +1202,73 @@ fn union_roots(parent: &mut [usize], a: usize, b: usize) {
     }
 }
 
+/// Which grids of lines are taken for tables.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Grids {
+    /// For Word: at least two rows and two columns, with lines on all sides.
+    Word,
+    /// For Excel, as are the ones below: at least two rows and two columns. The outer sides may be
+    /// open: the text beyond the last line is in the table if its lines go on there.
+    Full,
+    /// One row or one column, unless a table without lines could be in one of the cells.
+    Narrow,
+    /// One row or one column.
+    Framed,
+}
+
+/// Adds the sides of a table that have no line of their own to the `edges` of its columns (or
+/// rows): where at least two of the lines across them, which go from and to `ends`, begin or end
+/// together, with text in between.
+fn add_open_sides(edges: &mut Vec<f32>, ends: &[(f32, f32)], has_text: impl Fn(f32, f32) -> bool) {
+    let (Some(&first), Some(&last)) = (edges.first(), edges.last()) else {
+        return;
+    };
+    let shared = |at: f32, end: fn(&(f32, f32)) -> f32| {
+        ends.iter()
+            .filter(|two| (end(two) - at).abs() <= 2.5)
+            .count()
+            >= 2
+    };
+    let start = (ends.iter().map(|two| two.0))
+        .filter(|&at| at < first - 10.0 && shared(at, |two| two.0))
+        .fold(f32::INFINITY, f32::min);
+    let end = (ends.iter().map(|two| two.1))
+        .filter(|&at| at > last + 10.0 && shared(at, |two| two.1))
+        .fold(f32::NEG_INFINITY, f32::max);
+    if start.is_finite() && has_text(start, first) {
+        edges.insert(0, start);
+    }
+    if end.is_finite() && has_text(last, end) {
+        edges.push(end);
+    }
+}
+
+/// Whether a table without lines could be among `segs`, the text of a cell: three lines of it are
+/// in pieces.
+fn may_hold_a_table(segs: &[&TextSeg]) -> bool {
+    let mut lines: Vec<(f32, usize)> = Vec::new();
+    for seg in segs {
+        match (lines.iter_mut()).find(|line| (line.0 - seg.baseline_y).abs() <= seg.size_pt * 0.55)
+        {
+            Some(line) => line.1 += 1,
+            None => lines.push((seg.baseline_y, 1)),
+        }
+    }
+    lines.iter().filter(|line| line.1 >= 2).count() >= 3
+}
+
 /// Detects bordered tables from intersecting horizontal and vertical line segments, supporting
-/// multiple separate tables per page as well as `gridSpan` and `vMerge` merged cells.
-fn detect_bordered_tables(page: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLimitExceeded> {
+/// multiple separate tables per page as well as `gridSpan` and `vMerge` merged cells. The page has
+/// `existing_tables` already.
+fn detect_bordered_tables(
+    page: &mut RawPage,
+    grids: Grids,
+    existing_tables: usize,
+) -> Result<Vec<TableDoc>, LayoutLimitExceeded> {
+    let least = if grids == Grids::Word { 3 } else { 2 };
     let nh = page.hlines.len();
     let nv = page.vlines.len();
-    if nh < 3 || nv < 3 {
+    if nh < least || nv < least {
         return Ok(Vec::new());
     }
 
@@ -1053,7 +1302,7 @@ fn detect_bordered_tables(page: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLim
         let Some(v_indices) = comp_v.get(&root) else {
             continue;
         };
-        if h_indices.len() < 3 || v_indices.len() < 3 {
+        if h_indices.len() < least || v_indices.len() < least {
             continue;
         }
         let hs: Vec<HSeg> = h_indices.iter().map(|&i| page.hlines[i]).collect();
@@ -1072,11 +1321,11 @@ fn detect_bordered_tables(page: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLim
         let xs_raw: Vec<f32> = vs.iter().map(|v| v.x).collect();
         let row_ys = cluster_coords(&ys_raw, 2.5);
         let col_xs = cluster_coords(&xs_raw, 2.5);
-        if row_ys.len() < 3 || col_xs.len() < 3 {
+        if row_ys.len() < least || col_xs.len() < least {
             continue;
         }
 
-        let ys: Vec<f32> = row_ys
+        let mut ys: Vec<f32> = row_ys
             .into_iter()
             .filter(|&y| {
                 vs.iter()
@@ -1091,7 +1340,7 @@ fn detect_bordered_tables(page: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLim
                     >= 2
             })
             .collect();
-        let xs: Vec<f32> = col_xs
+        let mut xs: Vec<f32> = col_xs
             .into_iter()
             .filter(|&x| {
                 hs.iter()
@@ -1107,12 +1356,53 @@ fn detect_bordered_tables(page: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLim
             })
             .collect();
 
-        if ys.len() < 3 || xs.len() < 3 {
+        if ys.len() < least || xs.len() < least {
             continue;
+        }
+        if grids != Grids::Word {
+            let has_text = |x0: f32, x1: f32, y0: f32, y1: f32| {
+                (page.segs.iter().enumerate()).any(|(si, seg)| {
+                    !consumed_segs[si]
+                        && (x0..=x1).contains(&seg.center_x())
+                        && (y0..=y1).contains(&seg.center_y())
+                })
+            };
+            let across: Vec<(f32, f32)> = hs.iter().map(|h| (h.x0, h.x1)).collect();
+            let (top, bottom) = (ys[0], ys[ys.len() - 1]);
+            add_open_sides(&mut xs, &across, |x0, x1| has_text(x0, x1, top, bottom));
+            let down: Vec<(f32, f32)> = vs.iter().map(|v| (v.y0, v.y1)).collect();
+            let (left, right) = (xs[0], xs[xs.len() - 1]);
+            add_open_sides(&mut ys, &down, |y0, y1| has_text(left, right, y0, y1));
         }
 
         let rows_n = ys.len() - 1;
         let cols_n = xs.len() - 1;
+        let full = rows_n >= 2 && cols_n >= 2;
+        match grids {
+            Grids::Word | Grids::Full if !full => continue,
+            Grids::Narrow | Grids::Framed => {
+                // One box is no table, and a high one is a frame round part of the page.
+                let high = |two: &[f32]| two[1] - two[0] > page.height_pt / 3.0;
+                if full || (rows_n, cols_n) == (1, 1) || ys.windows(2).any(high) {
+                    continue;
+                }
+                let holds_a_table = |x: &[f32], y: &[f32]| {
+                    let inside: Vec<&TextSeg> = (page.segs.iter())
+                        .filter(|seg| {
+                            (x[0]..=x[1]).contains(&seg.center_x())
+                                && (y[0]..=y[1]).contains(&seg.center_y())
+                        })
+                        .collect();
+                    may_hold_a_table(&inside)
+                };
+                if grids == Grids::Narrow
+                    && (ys.windows(2)).any(|y| xs.windows(2).any(|x| holds_a_table(x, y)))
+                {
+                    continue;
+                }
+            }
+            _ => {}
+        }
         if rows_n > MAX_TABLE_ROWS
             || cols_n > MAX_TABLE_COLS
             || rows_n.saturating_mul(cols_n) > MAX_TABLE_CELLS
@@ -1137,7 +1427,7 @@ fn detect_bordered_tables(page: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLim
             continue;
         }
 
-        if tables.len() >= MAX_TABLES_PER_PAGE {
+        if existing_tables + tables.len() >= MAX_TABLES_PER_PAGE {
             return Err(LayoutLimitExceeded);
         }
 
@@ -1204,9 +1494,9 @@ fn detect_bordered_tables(page: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLim
                     }
                 });
 
-                let (v_merge, paras) = if merged_above {
+                let (v_merge, one_piece, paras) = if merged_above {
                     // Continuation cell of a vertical merge: content lives in the restart cell.
-                    (Some(false), vec![ParaDoc::empty()])
+                    (Some(false), false, vec![ParaDoc::empty()])
                 } else {
                     let merge_y1 = ys[r_end + 1];
                     let mut cell_segs = Vec::new();
@@ -1225,6 +1515,13 @@ fn detect_bordered_tables(page: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLim
                             cell_segs.push(seg.clone());
                         }
                     }
+                    let one_piece = match cell_segs.as_slice() {
+                        [seg] => {
+                            let slack = seg.size_pt * 0.1;
+                            !seg.doubtful && seg.x0 >= cx0 - slack && seg.x1 <= cx1 + slack
+                        }
+                        _ => false,
+                    };
                     let paras = build_flow_paragraphs(
                         &cell_segs,
                         cx0 + 4.0,
@@ -1232,7 +1529,7 @@ fn detect_bordered_tables(page: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLim
                         page.width_pt,
                         true,
                     );
-                    (merged_below.then_some(true), paras)
+                    (merged_below.then_some(true), one_piece, paras)
                 };
 
                 row_cells.push(TableCell {
@@ -1245,6 +1542,7 @@ fn detect_bordered_tables(page: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLim
                     left,
                     right,
                     standing_height: None,
+                    one_piece,
                     paras,
                 });
                 c += span;
@@ -1291,13 +1589,18 @@ fn detect_bordered_tables(page: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLim
     Ok(tables)
 }
 
+/// A piece of a row, after the column it begins in and how many it goes over.
+type Piece<'a> = (usize, usize, &'a TextSeg);
+
 /// Conservatively checks whether a consecutive run of multi-segment rows forms a borderless table.
 /// Prefers returning `Ok(None)` (leave as paragraphs) whenever the structure looks like two-column
-/// prose or lacks clean column alignment.
+/// prose or lacks clean column alignment. `singles` are lines of one piece among or next to the rows
+/// (none for Word): they take no part in the decision, and are a row each of the table.
 fn try_detect_borderless_table(
     segs: &[TextSeg],
+    singles: &[&TextSeg],
     page_w: f32,
-) -> Result<Option<TableDoc>, LayoutLimitExceeded> {
+) -> Result<Option<(TableDoc, rows::Columns)>, LayoutLimitExceeded> {
     if segs.len() < 6 {
         return Ok(None);
     }
@@ -1321,7 +1624,8 @@ fn try_detect_borderless_table(
     if y_rows.len() < 3 {
         return Ok(None);
     }
-    if y_rows.len() > MAX_TABLE_ROWS {
+    let rows_n = y_rows.len() + singles.len();
+    if rows_n > MAX_TABLE_ROWS {
         return Err(LayoutLimitExceeded);
     }
     let multi_cell_rows = y_rows.iter().filter(|r| r.len() >= 2).count();
@@ -1336,7 +1640,7 @@ fn try_detect_borderless_table(
         return Ok(None);
     }
     let cols_n = col_starts.len();
-    if cols_n > MAX_TABLE_COLS || y_rows.len().saturating_mul(cols_n) > MAX_TABLE_CELLS {
+    if cols_n > MAX_TABLE_COLS || rows_n.saturating_mul(cols_n) > MAX_TABLE_CELLS {
         return Err(LayoutLimitExceeded);
     }
 
@@ -1431,7 +1735,8 @@ fn try_detect_borderless_table(
     let mut aligned_count = 0usize;
     let mut col_max_x1 = vec![f32::NEG_INFINITY; cols_n];
     let mut col_min_x0 = vec![f32::INFINITY; cols_n];
-    let mut row_assignments: Vec<Vec<(usize, &TextSeg)>> = Vec::with_capacity(y_rows.len());
+    // Where each row is, and its pieces.
+    let mut row_assignments: Vec<(f32, Vec<Piece<'_>>)> = Vec::with_capacity(rows_n);
 
     for y_row in &y_rows {
         let mut assigned = Vec::with_capacity(y_row.len());
@@ -1444,13 +1749,13 @@ fn try_detect_borderless_table(
             }
             col_max_x1[ci] = col_max_x1[ci].max(seg.x1);
             col_min_x0[ci] = col_min_x0[ci].min(seg.x0);
-            assigned.push((ci, seg));
+            assigned.push((ci, 1, seg));
         }
         if assigned.len() != y_row.len() {
             // A segment did not fit any column cleanly: reject rather than misplacing text.
             return Ok(None);
         }
-        row_assignments.push(assigned);
+        row_assignments.push((y_row[0].baseline_y, assigned));
     }
 
     if aligned_count * 100 < segs.len() * 85 {
@@ -1465,10 +1770,25 @@ fn try_detect_borderless_table(
         }
     }
 
-    let gx0 = segs.iter().map(|s| s.x0).fold(f32::INFINITY, f32::min);
-    let gx1 = segs.iter().map(|s| s.x1).fold(f32::NEG_INFINITY, f32::max);
-    let gy0 = segs.iter().map(|s| s.y0).fold(f32::INFINITY, f32::min);
-    let gy1 = segs.iter().map(|s| s.y1).fold(f32::NEG_INFINITY, f32::max);
+    let columns = rows::Columns {
+        starts: col_starts,
+        taken: col_min_x0.into_iter().zip(col_max_x1).collect(),
+    };
+    let col_starts = &columns.starts;
+    if !singles.is_empty() {
+        for &seg in singles {
+            let over = columns.under(seg);
+            let piece = (over.start, over.len(), seg);
+            row_assignments.push((seg.baseline_y, vec![piece]));
+        }
+        row_assignments.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+
+    let all = || segs.iter().chain(singles.iter().copied());
+    let gx0 = all().map(|s| s.x0).fold(f32::INFINITY, f32::min);
+    let gx1 = all().map(|s| s.x1).fold(f32::NEG_INFINITY, f32::max);
+    let gy0 = all().map(|s| s.y0).fold(f32::INFINITY, f32::min);
+    let gy1 = all().map(|s| s.y1).fold(f32::NEG_INFINITY, f32::max);
 
     let mut bounds_x = Vec::with_capacity(cols_n + 1);
     bounds_x.push(col_starts[0].min(gx0));
@@ -1478,28 +1798,37 @@ fn try_detect_borderless_table(
         .map(|c| (bounds_x[c + 1] - bounds_x[c]).max(24.0))
         .collect();
 
-    let mut rows_out = Vec::with_capacity(y_rows.len());
-    for assigned in row_assignments {
-        let mut buckets: Vec<Vec<TextSeg>> = vec![Vec::new(); cols_n];
-        for (ci, seg) in assigned {
-            buckets[ci].push(seg.clone());
+    let mut rows_out = Vec::with_capacity(rows_n);
+    for (_, assigned) in row_assignments {
+        // The columns a cell goes over are its own, and have none.
+        let mut buckets: Vec<Option<(usize, Vec<TextSeg>)>> = vec![Some((1, Vec::new())); cols_n];
+        for (ci, span, seg) in assigned {
+            if span > 1 {
+                buckets[ci..ci + span].fill(None);
+                buckets[ci] = Some((span, Vec::new()));
+            }
+            if let Some((_, csegs)) = &mut buckets[ci] {
+                csegs.push(seg.clone());
+            }
         }
         let cells: Vec<TableCell> = buckets
             .into_iter()
             .enumerate()
-            .map(|(ci, csegs)| {
+            .filter_map(|(ci, bucket)| bucket.map(|(span, csegs)| (ci, span, csegs)))
+            .map(|(ci, span, csegs)| {
                 let paras =
-                    build_flow_paragraphs(&csegs, bounds_x[ci], bounds_x[ci + 1], page_w, true);
+                    build_flow_paragraphs(&csegs, bounds_x[ci], bounds_x[ci + span], page_w, true);
                 TableCell {
-                    col_span: 1,
+                    col_span: span,
                     v_merge: None,
-                    width_pt: col_widths_pt[ci],
+                    width_pt: col_widths_pt[ci..ci + span].iter().sum(),
                     fill_rgb: None,
                     top: BorderEdge::NONE,
                     bottom: BorderEdge::NONE,
                     left: BorderEdge::NONE,
                     right: BorderEdge::NONE,
                     standing_height: None,
+                    one_piece: matches!(csegs.as_slice(), [seg] if !seg.doubtful),
                     paras,
                 }
             })
@@ -1507,7 +1836,7 @@ fn try_detect_borderless_table(
         rows_out.push(cells);
     }
 
-    Ok(Some(TableDoc {
+    let table = TableDoc {
         bounds: Rect {
             x0: gx0,
             y0: gy0,
@@ -1517,17 +1846,14 @@ fn try_detect_borderless_table(
         col_widths_pt,
         rows: rows_out,
         borderless: true,
-    }))
+    };
+    Ok(Some((table, columns)))
 }
 
-fn detect_borderless_tables(
-    page: &mut RawPage,
-    existing_tables: usize,
-) -> Result<Vec<TableDoc>, LayoutLimitExceeded> {
-    if page.segs.len() < 6 {
-        return Ok(Vec::new());
-    }
-    let mut indexed: Vec<(usize, &TextSeg)> = page.segs.iter().enumerate().collect();
+/// The horizontal lines of text of `segs`, from the top down: the pieces of each, with their places
+/// in `segs`.
+fn lines_of_text(segs: &[TextSeg]) -> Vec<Vec<(usize, &TextSeg)>> {
+    let mut indexed: Vec<(usize, &TextSeg)> = segs.iter().enumerate().collect();
     indexed.sort_by(|a, b| {
         a.1.baseline_y
             .total_cmp(&b.1.baseline_y)
@@ -1547,15 +1873,31 @@ fn detect_borderless_tables(
             y_rows.push(vec![(idx, seg)]);
         }
     }
+    y_rows
+}
 
-    let overlaps_image = |row: &[(usize, &TextSeg)]| {
-        let ry0 = row.iter().map(|(_, s)| s.y0).fold(f32::INFINITY, f32::min);
-        let ry1 = row
-            .iter()
-            .map(|(_, s)| s.y1)
-            .fold(f32::NEG_INFINITY, f32::max);
-        page.imgs.iter().any(|im| im.y0 < ry1 && ry0 < im.y1)
-    };
+/// Whether one of the pictures `imgs` is at the height of the line `row`.
+fn overlaps_image(row: &[(usize, &TextSeg)], imgs: &[ImgItem]) -> bool {
+    let ry0 = row.iter().map(|(_, s)| s.y0).fold(f32::INFINITY, f32::min);
+    let ry1 = row
+        .iter()
+        .map(|(_, s)| s.y1)
+        .fold(f32::NEG_INFINITY, f32::max);
+    imgs.iter().any(|im| im.y0 < ry1 && ry0 < im.y1)
+}
+
+/// The most between the baselines of two rows of a table without lines, in points.
+const MAX_ROW_PITCH: f32 = 42.0;
+
+fn detect_borderless_tables(
+    page: &mut RawPage,
+    existing_tables: usize,
+) -> Result<Vec<TableDoc>, LayoutLimitExceeded> {
+    if page.segs.len() < 6 {
+        return Ok(Vec::new());
+    }
+    let y_rows = lines_of_text(&page.segs);
+    let overlaps_image = |row: &[(usize, &TextSeg)]| overlaps_image(row, &page.imgs);
 
     let mut consumed = vec![false; page.segs.len()];
     let mut tables = Vec::new();
@@ -1570,7 +1912,7 @@ fn detect_borderless_tables(
         while end < y_rows.len()
             && y_rows[end].len() >= 2
             && !overlaps_image(&y_rows[end])
-            && (y_rows[end][0].1.baseline_y - y_rows[end - 1][0].1.baseline_y) <= 42.0
+            && (y_rows[end][0].1.baseline_y - y_rows[end - 1][0].1.baseline_y) <= MAX_ROW_PITCH
         {
             end += 1;
         }
@@ -1579,7 +1921,7 @@ fn detect_borderless_tables(
                 .iter()
                 .flat_map(|row| row.iter().map(|(_, s)| (*s).clone()))
                 .collect();
-            if let Some(tbl) = try_detect_borderless_table(&run_segs, page.width_pt)? {
+            if let Some((tbl, _)) = try_detect_borderless_table(&run_segs, &[], page.width_pt)? {
                 if existing_tables + tables.len() >= MAX_TABLES_PER_PAGE {
                     return Err(LayoutLimitExceeded);
                 }
@@ -1607,16 +1949,29 @@ fn detect_borderless_tables(
 }
 
 /// Takes the tables of the page out of it: the ones with borders, then the ones without, each from
-/// top to bottom.
-fn find_tables(raw: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLimitExceeded> {
-    let mut tables = detect_bordered_tables(raw)?;
+/// top to bottom. For Excel, also the ones with one row or column, and the lines of a table without
+/// borders that have only one piece.
+fn find_tables(raw: &mut RawPage, purpose: Purpose) -> Result<Vec<TableDoc>, LayoutLimitExceeded> {
+    let mut tables = match purpose {
+        Purpose::Word => detect_bordered_tables(raw, Grids::Word, 0)?,
+        Purpose::Tables => {
+            let mut tables = detect_bordered_tables(raw, Grids::Full, 0)?;
+            tables.extend(detect_bordered_tables(raw, Grids::Narrow, tables.len())?);
+            tables
+        }
+    };
     // After the tables with borders, whose cells hold their text together, and before the ones
     // without, which would take a column of numbers or of Chinese letters for a cell each.
     stack_vertical_letters(&mut raw.segs);
     join_vertical_lines(&mut raw.segs);
     join_markers(&mut raw.segs);
-    let borderless = detect_borderless_tables(raw, tables.len())?;
-    tables.extend(borderless);
+    match purpose {
+        Purpose::Word => tables.extend(detect_borderless_tables(raw, tables.len())?),
+        Purpose::Tables => {
+            tables.extend(rows::detect_borderless_tables(raw, tables.len())?);
+            tables.extend(detect_bordered_tables(raw, Grids::Framed, tables.len())?);
+        }
+    }
     Ok(tables)
 }
 
@@ -3355,7 +3710,7 @@ pub(super) fn render_page(
     body_bytes_so_far: usize,
     meta: &PageSectionMeta<'_>,
 ) -> Result<Option<String>, EngineError> {
-    let raw = extract_page_raw(page, width_pt, height_pt, pictures, SoftHyphens::Dropped)?;
+    let raw = extract_page_raw(page, width_pt, height_pt, pictures, Purpose::Word)?;
     let Some(mut raw) = raw else {
         return Ok(None);
     };
@@ -3389,7 +3744,7 @@ pub(super) fn render_page(
     }
 
     limit_lines(&mut raw);
-    let tables = match find_tables(&mut raw) {
+    let tables = match find_tables(&mut raw, Purpose::Word) {
         Ok(tables) => tables,
         Err(LayoutLimitExceeded) => return Ok(None),
     };
@@ -3688,6 +4043,7 @@ mod tests {
                 (end, end + 5.0)
             }),
             limit: f32::INFINITY,
+            doubtful: false,
         }
     }
 

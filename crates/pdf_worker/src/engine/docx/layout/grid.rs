@@ -1,12 +1,12 @@
 //! The tables of a page as plain grids (#964): the ones the Word export finds (`find_tables`), with
-//! the place, the merge and the text of each cell and without how it looks. The Excel export
-//! writes them (`engine/xlsx.rs`).
+//! the place, the merge and the text of each cell and without how it looks, and rows and narrow
+//! tables that stay paragraphs there (`Purpose::Tables`). The Excel export writes them
+//! (`engine/xlsx.rs`).
 
 use mupdf::Page;
 
 use super::{
-    LayoutLimitExceeded, SoftHyphens, TableCell, TableDoc, extract_page_raw, find_tables,
-    limit_lines,
+    LayoutLimitExceeded, Purpose, TableCell, TableDoc, extract_page_raw, find_tables, limit_lines,
 };
 use crate::engine::EngineError;
 use crate::engine::docx::Pictures;
@@ -26,9 +26,10 @@ pub(in crate::engine) struct GridCell {
     pub(in crate::engine) col_span: usize,
     /// The paragraphs of the cell, a line each; empty for an empty cell.
     pub(in crate::engine) text: String,
-    /// Whether all its letters are of one size. In `123` with a small `4` behind it, the last digit
-    /// may be the number of a footnote.
-    pub(in crate::engine) one_size: bool,
+    /// Whether the text is one piece of letters of one size on one line, close together and within the
+    /// cell. In `123` with a small or raised `4` behind it, the last digit may be the number of a
+    /// footnote, and what goes over the border may be two numbers.
+    pub(in crate::engine) one_piece: bool,
 }
 
 /// The tables of `page`, `width_pt` by `height_pt`, from top to bottom. The page is refused if it
@@ -45,14 +46,14 @@ pub(in crate::engine) fn page_tables(
         width_pt,
         height_pt,
         &Pictures::default(),
-        SoftHyphens::Shown,
+        Purpose::Tables,
     )?;
     let Some(mut raw) = raw else {
         return Err(EngineError::TablesTooComplex);
     };
     limit_lines(&mut raw);
-    let mut tables =
-        find_tables(&mut raw).map_err(|LayoutLimitExceeded| EngineError::TablesTooComplex)?;
+    let mut tables = find_tables(&mut raw, Purpose::Tables)
+        .map_err(|LayoutLimitExceeded| EngineError::TablesTooComplex)?;
     tables.sort_by(|a, b| {
         (a.bounds.y0.total_cmp(&b.bounds.y0)).then(a.bounds.x0.total_cmp(&b.bounds.x0))
     });
@@ -74,14 +75,13 @@ fn grid_of(table: &TableDoc) -> TableGrid {
                 } else {
                     1
                 };
-                let (text, one_size) = text_of(cell);
                 cells.push(GridCell {
                     row,
                     col,
                     row_span,
                     col_span: cell.col_span,
-                    text,
-                    one_size,
+                    text: text_of(cell),
+                    one_piece: cell.one_piece,
                 });
             }
             col += cell.col_span;
@@ -106,24 +106,46 @@ fn goes_on(row: &[TableCell], col: usize, span: usize) -> bool {
     false
 }
 
-fn text_of(cell: &TableCell) -> (String, bool) {
+fn text_of(cell: &TableCell) -> String {
     let mut lines: Vec<String> = Vec::new();
-    let mut size = None;
-    let mut one_size = true;
     for para in &cell.paras {
         let line: String = para.spans.iter().map(|span| span.text.as_str()).collect();
-        for span in para
-            .spans
-            .iter()
-            .filter(|span| !span.text.trim().is_empty())
-        {
-            let half_points = span.style.half_points;
-            one_size &= *size.get_or_insert(half_points) == half_points;
-        }
         let line = line.trim();
         if !line.is_empty() {
             lines.push(line.to_owned());
         }
     }
-    (lines.join("\n"), one_size)
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::PdfDocument;
+
+    #[test]
+    fn pictures_are_where_they_are_for_word_and_not_decoded() {
+        let folder =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/benign");
+        for name in ["image-only.pdf", "docx-picture-beside-text.pdf"] {
+            let pdf = std::fs::read(folder.join(name)).unwrap();
+            let page = PdfDocument::from_bytes(&pdf).unwrap().load_page(0).unwrap();
+            let read = |purpose| {
+                extract_page_raw(&page, 612.0, 792.0, &Pictures::default(), purpose)
+                    .unwrap()
+                    .unwrap()
+                    .imgs
+            };
+            let (word, tables) = (read(Purpose::Word), read(Purpose::Tables));
+            assert!(!word.is_empty());
+            assert_eq!(word.len(), tables.len());
+            for (word, table) in word.iter().zip(&tables) {
+                assert_eq!(
+                    (word.x0, word.y0, word.x1, word.y1),
+                    (table.x0, table.y0, table.x1, table.y1)
+                );
+                assert!(!word.png_bytes.is_empty() && table.png_bytes.is_empty());
+            }
+        }
+    }
 }

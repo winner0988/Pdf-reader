@@ -1950,7 +1950,8 @@ pub enum WorkerRequest {
     /// (write-only, as for `Save`) as an Excel workbook, a sheet each (#964,
     /// docs/architecture/xlsx-export.md). The document does not change. Answered by `Saved`
     /// (`incremental` is false), by `NoTables` if the pages have none, or by `LimitExceeded` if a
-    /// page or a table is beyond what is written: nothing is ever left out.
+    /// page or a table is beyond what is written: nothing of a table that was found is left out.
+    /// Tables without borders may be found in part only, or not at all.
     ExportXlsx {
         request: RequestId,
         doc: DocumentId,

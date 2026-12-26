@@ -8,7 +8,10 @@
 //! can be nothing but a number is one ([`number`]). As in the Word export, nothing says who made
 //! the file, with what, or when, and the same pages give the same bytes.
 //!
-//! Every limit is an error: a workbook never has less in it than the tables of its pages.
+//! Every limit is an error: nothing of a table that was found is left out. What is found is another
+//! matter. A table without borders is told by how its text stands, so all or some of its rows may be
+//! missed, and the text around tables and the pictures in them are not written. The export dialog
+//! says so.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -47,7 +50,12 @@ const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006";
 const STYLE_TEXT: u32 = 1;
 /// Text that would be a formula if it were typed: Excel keeps it text when the cell is edited too.
 const STYLE_QUOTED: u32 = 2;
+/// A number as Excel shows it itself, and with two decimals (`1.10`), commas (`1,234`) or both, in
+/// the formats 2, 3 and 4 that every spreadsheet has.
 const STYLE_NUMBER: u32 = 3;
+const STYLE_DECIMALS: u32 = 4;
+const STYLE_COMMAS: u32 = 5;
+const STYLE_COMMAS_DECIMALS: u32 = 6;
 
 /// The standard font of Excel, and lines that wrap and begin at the top of the cell.
 const STYLES: &str = "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\
@@ -55,19 +63,24 @@ const STYLES: &str = "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spre
 <fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>\
 <borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>\
 <cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>\
-<cellXfs count=\"4\">\
+<cellXfs count=\"7\">\
 <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>\
 <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyAlignment=\"1\"><alignment vertical=\"top\" wrapText=\"1\"/></xf>\
 <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" quotePrefix=\"1\" applyAlignment=\"1\"><alignment vertical=\"top\" wrapText=\"1\"/></xf>\
 <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyAlignment=\"1\"><alignment vertical=\"top\"/></xf>\
+<xf numFmtId=\"2\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyAlignment=\"1\"><alignment vertical=\"top\"/></xf>\
+<xf numFmtId=\"3\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyAlignment=\"1\"><alignment vertical=\"top\"/></xf>\
+<xf numFmtId=\"4\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyAlignment=\"1\"><alignment vertical=\"top\"/></xf>\
 </cellXfs>\
 <cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>\
 </styleSheet>";
 
 /// `text` as the number it is, the way XML writes one, or nothing if it could be anything else.
 /// `1234.5`, `1,234` and `-12` are numbers. A leading zero (a phone or article number), a sign other
-/// than `-`, a percentage, a currency, a date, or more digits than Excel keeps is text.
-fn number(text: &str) -> Option<String> {
+/// than `-`, a percentage, a currency, a date, or more digits than Excel keeps is text. So is a
+/// number that ends in 0 behind the point, unless it has two decimals: its style, which is given
+/// too, shows these, and Excel would leave out the 0 of `1.5000`, which says how exact it is.
+fn number(text: &str) -> Option<(String, u32)> {
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
     let (sign, rest) = match text.strip_prefix('-') {
         Some(rest) => ("-", rest),
@@ -98,10 +111,17 @@ fn number(text: &str) -> Option<String> {
     if significant > MAX_DIGITS || (significant == 0 && !sign.is_empty()) {
         return None;
     }
+    let style = match (whole.contains(','), fraction) {
+        (false, Some(fraction)) if fraction.len() == 2 => STYLE_DECIMALS,
+        (true, Some(fraction)) if fraction.len() == 2 => STYLE_COMMAS_DECIMALS,
+        (_, Some(fraction)) if fraction.ends_with('0') => return None,
+        (true, None) => STYLE_COMMAS,
+        _ => STYLE_NUMBER,
+    };
     if let Some(fraction) = fraction {
         let _ = write!(value, ".{fraction}");
     }
-    Some(format!("{sign}{value}"))
+    Some((format!("{sign}{value}"), style))
 }
 
 /// Whether Excel would take `text` for a formula if it were typed.
@@ -240,11 +260,8 @@ impl Workbook {
                 if cell.text.is_empty() {
                     continue;
                 }
-                if let Some(value) = number(&cell.text).filter(|_| cell.one_size) {
-                    let _ = write!(
-                        xml,
-                        "<c r=\"{name}\" s=\"{STYLE_NUMBER}\"><v>{value}</v></c>"
-                    );
+                if let Some((value, style)) = number(&cell.text).filter(|_| cell.one_piece) {
+                    let _ = write!(xml, "<c r=\"{name}\" s=\"{style}\"><v>{value}</v></c>");
                 } else {
                     let style = if looks_like_a_formula(&cell.text) {
                         STYLE_QUOTED
@@ -811,18 +828,23 @@ mod tests {
     #[test]
     fn only_what_can_be_nothing_else_is_a_number() {
         for (shown, value) in [
-            ("0", "0"),
-            ("7", "7"),
-            ("1234.5", "1234.5"),
-            ("1,234", "1234"),
-            ("-12", "-12"),
-            ("-1,234,567.80", "-1234567.80"),
-            ("0.05", "0.05"),
-            ("0.0", "0.0"),
-            ("123456789012345", "123456789012345"),
-            ("0.000000000000012", "0.000000000000012"),
+            ("0", ("0", STYLE_NUMBER)),
+            ("7", ("7", STYLE_NUMBER)),
+            ("1234.5", ("1234.5", STYLE_NUMBER)),
+            ("1,234", ("1234", STYLE_COMMAS)),
+            ("-12", ("-12", STYLE_NUMBER)),
+            ("1.10", ("1.10", STYLE_DECIMALS)),
+            ("-1,234,567.80", ("-1234567.80", STYLE_COMMAS_DECIMALS)),
+            ("0.05", ("0.05", STYLE_DECIMALS)),
+            ("1.005", ("1.005", STYLE_NUMBER)),
+            ("123456789012345", ("123456789012345", STYLE_NUMBER)),
+            ("0.000000000000012", ("0.000000000000012", STYLE_NUMBER)),
         ] {
-            assert_eq!(number(shown).as_deref(), Some(value), "{shown}");
+            let found = number(shown);
+            let found = found
+                .as_ref()
+                .map(|(value, style)| (value.as_str(), *style));
+            assert_eq!(found, Some(value), "{shown}");
         }
         for shown in [
             // Leading zeros: phone and article numbers.
@@ -835,6 +857,11 @@ mod tests {
             "1234567890123456",
             "1234567890.123456",
             "0.0000000000000001",
+            // Zeros that say how exact the number is.
+            "0.0",
+            "5.0",
+            "1.500",
+            "1,234.0",
             // Dates, times, percentages, currencies, units.
             "2026-12-26",
             "12/26",
@@ -942,11 +969,23 @@ mod tests {
     /// A PDF of one page, `content`, whose font F1 says of its letters A, B and C that they are a
     /// soft hyphen, a control character and U+FFFF.
     fn pdf_with_odd_letters(content: &str) -> Vec<u8> {
-        let map = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
+        pdf_with_letters(content, &["00AD", "0001", "FFFF"])
+    }
+
+    /// A PDF of one page, `content`, whose font F1 says of its letters from A on that they are
+    /// `letters`, in UTF-16.
+    fn pdf_with_letters(content: &str, letters: &[&str]) -> Vec<u8> {
+        let pairs: String = (letters.iter().zip(0x41..))
+            .map(|(letter, code)| format!(" <{code:02X}> <{letter}>"))
+            .collect();
+        let map = format!(
+            "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
 /CMapName /Odd def /CMapType 2 def\n\
 1 begincodespacerange <00> <FF> endcodespacerange\n\
-3 beginbfchar <41> <00AD> <42> <0001> <43> <FFFF> endbfchar\n\
-endcmap end end";
+{} beginbfchar{pairs} endbfchar\n\
+endcmap end end",
+            letters.len()
+        );
         let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
         pdf_with_fonts(
             &[
@@ -964,9 +1003,9 @@ endcmap end end";
         let texts = [(0, 0, "(xByCz) Tj"), (1, 1, "(17) Tj")];
         let content = grid(&[72, 320, 560], &[700, 670, 640], &texts);
         let bytes = export(&pdf_with_odd_letters(&content), &[0], &chinese()).unwrap();
-        // MuPDF takes the font's own letter for the control character. U+FFFF is left out, and the
-        // place it had is wide enough for a space.
-        assert_eq!(read_back(&bytes)[0].text("A1"), "xBy z");
+        // MuPDF takes the font's own letter for the control character. For U+FFFF there is a letter
+        // on the page that the file does not tell.
+        assert_eq!(read_back(&bytes)[0].text("A1"), "xBy\u{FFFD}z");
 
         // Were one to get here all the same, it is written the way Excel writes it.
         let odd = "a\u{1}b\u{B}\r\u{FFFF}c";
@@ -982,6 +1021,338 @@ endcmap end end";
         let sheet = &read_back(&bytes)[0];
         assert_eq!(sheet.text("A1"), "\u{2010}12");
         assert_eq!(sheet.cells["B2"], Value::Number(17.0));
+    }
+
+    #[test]
+    fn a_letter_the_file_does_not_tell_never_leaves_a_number_behind() {
+        let letters = [
+            "FFFF", "FFFE", "FEFF", "200B", "200E", "202E", "2063", "D83D",
+        ];
+        for (n, letter) in letters.iter().enumerate() {
+            let odd = char::from(b'A' + n as u8);
+            let last = format!("(12{odd}) Tj");
+            let first = format!("({odd}12) Tj");
+            // Drawn almost without a width: it is not shown, and still the number is none.
+            let narrow = format!("(1) Tj 0.01 Tz ({odd}) Tj 100 Tz (2) Tj");
+            let texts = [
+                (0, 0, last.as_str()),
+                (1, 0, first.as_str()),
+                (0, 1, narrow.as_str()),
+                (1, 1, "(12) Tj"),
+            ];
+            let content = grid(&[72, 320, 560], &[700, 670, 640], &texts);
+            let pdf = pdf_with_letters(&content, &letters);
+            let sheet = &read_back(&export(&pdf, &[0], &chinese()).unwrap())[0];
+            assert_eq!(sheet.cells["A1"], text("12\u{FFFD}"), "{letter}");
+            assert_eq!(sheet.cells["B1"], text("\u{FFFD}12"), "{letter}");
+            assert_eq!(sheet.cells["A2"], text("12"), "{letter}");
+            assert_eq!(sheet.cells["B2"], Value::Number(12.0));
+        }
+    }
+
+    #[test]
+    fn a_number_with_a_raised_or_nearly_as_large_one_behind_it_is_text() {
+        for show in [
+            "(123) Tj 4 Ts (4) Tj",
+            "(123) Tj -2 Ts (4) Tj",
+            "(123) Tj 1 Ts (4) Tj",
+            "(123) Tj /F1 9.8 Tf (4) Tj",
+        ] {
+            let texts = [(0, 0, show), (1, 1, "(1234) Tj")];
+            let content = grid(&[72, 320, 560], &[700, 670, 640], &texts);
+            let pdf = pdf_of(&[(612, 792, &content)]);
+            let sheet = &read_back(&export(&pdf, &[0], &chinese()).unwrap())[0];
+            assert!(
+                matches!(sheet.cells["A1"], Value::Text(..)),
+                "{show}: {:?}",
+                sheet.cells
+            );
+            assert_eq!(sheet.cells["B2"], Value::Number(1234.0));
+        }
+    }
+
+    /// A grid with borders at 60, 120, 180 and 240, and `show` in its first row from `x` on.
+    fn over_a_border(x: f32, show: &str) -> ReadSheet {
+        let mut content = grid(&[60, 120, 180, 240], &[720, 700, 680], &[(2, 1, "(z) Tj")]);
+        let _ = writeln!(content, "BT /F1 10 Tf {x} 706 Td {show} ET");
+        let pdf = pdf_of(&[(612, 792, &content)]);
+        read_back(&export(&pdf, &[0], &chinese()).unwrap()).remove(0)
+    }
+
+    #[test]
+    fn numbers_close_to_a_border_on_both_sides_are_two() {
+        // A digit is 5.56 points wide.
+        for gap in [0.5, 1.0, 1.5, 2.0, 3.0, 6.0, 10.0, 16.0] {
+            let show = format!("[(1234) {} (567)] TJ", -gap * 100.0);
+            let sheet = over_a_border(120.0 - gap / 2.0 - 4.0 * 5.56, &show);
+            assert_eq!(sheet.cells["A1"], Value::Number(1234.0), "{gap}");
+            assert_eq!(sheet.cells["B1"], Value::Number(567.0), "{gap}");
+        }
+    }
+
+    #[test]
+    fn a_number_that_goes_over_a_border_is_whole_and_text() {
+        for (x, show) in [
+            // No space at the border, which is in a digit or between two.
+            (100.0, "(1234567) Tj"),
+            (120.0 - 4.0 * 5.56, "(1234567) Tj"),
+            // As much of it as between the other digits.
+            (120.0 - 4.0 * 6.36 + 0.4, "0.8 Tc (1234567) Tj"),
+        ] {
+            let sheet = over_a_border(x, show);
+            let whole: Vec<_> = sheet.cells.values().collect();
+            assert_eq!(whole, [&text("1234567"), &text("z")], "{show}");
+        }
+    }
+
+    #[test]
+    fn the_zeros_behind_the_point_are_kept() {
+        let texts = [
+            (0, 0, "(1.10) Tj"),
+            (1, 0, "(1,234.50) Tj"),
+            (0, 1, "(1,234) Tj"),
+            (1, 1, "(1.500) Tj"),
+        ];
+        let content = grid(&[72, 320, 560], &[700, 670, 640], &texts);
+        let bytes = export(&pdf_of(&[(612, 792, &content)]), &[0], &chinese()).unwrap();
+        let sheet = &read_back(&bytes)[0];
+        assert_eq!(sheet.cells["A1"], Value::Number(1.1));
+        assert_eq!(sheet.cells["B1"], Value::Number(1234.5));
+        assert_eq!(sheet.text("B2"), "1.500");
+        let xml = String::from_utf8_lossy(&bytes);
+        for cell in [
+            "<c r=\"A1\" s=\"4\"><v>1.10</v>",
+            "<c r=\"B1\" s=\"6\"><v>1234.50</v>",
+            "<c r=\"A2\" s=\"5\"><v>1234</v>",
+        ] {
+            assert!(xml.contains(cell), "{cell}");
+        }
+        // The formats `0.00`, `#,##0` and `#,##0.00`, which have these numbers everywhere.
+        let formats: Vec<String> = elements(format!("{XML_HEADER}{STYLES}").as_bytes())
+            .into_iter()
+            .filter(|(name, attributes, _)| name == "xf" && attributes.contains_key("xfId"))
+            .map(|(_, attributes, _)| attributes["numFmtId"].clone())
+            .collect();
+        assert_eq!(formats, ["0", "0", "0", "0", "2", "3", "4"]);
+    }
+
+    /// Text at `(x, y, text)`, 10 points high.
+    fn lines(texts: &[(f32, f32, &str)]) -> String {
+        let mut content = String::new();
+        for (x, y, text) in texts {
+            let _ = writeln!(content, "BT /F1 10 Tf {x} {y} Td ({text}) Tj ET");
+        }
+        content
+    }
+
+    /// Rows of a table without borders, 16 points apart from `y` down, at 60, 200 and 400.
+    fn rows(y: f32, rows: &[[&str; 3]]) -> String {
+        let mut texts = Vec::new();
+        for (n, row) in rows.iter().enumerate() {
+            for (x, text) in [60.0, 200.0, 400.0].into_iter().zip(row) {
+                if !text.is_empty() {
+                    texts.push((x, y - 16.0 * n as f32, *text));
+                }
+            }
+        }
+        lines(&texts)
+    }
+
+    fn sheets_of(content: &str) -> Vec<ReadSheet> {
+        read_back(&export(&pdf_of(&[(612, 792, content)]), &[0], &chinese()).unwrap())
+    }
+
+    const PLACES: [[&str; 3]; 4] = [
+        ["Region", "City", "Sales"],
+        ["Asia", "Tokyo", "5"],
+        ["Asia", "Taipei", "6"],
+        ["EU", "Paris", "7"],
+    ];
+
+    #[test]
+    fn lines_with_one_piece_are_rows_of_a_table_without_borders() {
+        let sheets = sheets_of(&rows(
+            700.0,
+            &[
+                ["Item", "Description", "Qty"],
+                ["Bolt", "Steel bolt long", "5"],
+                ["Nut", "Steel nut size", "6"],
+                ["Gear", "Large gear with a", "7"],
+                ["", "very long name", ""],
+                ["Cog", "Small cog", "8"],
+                ["Pin", "Small pin", "9"],
+                ["SECTION TWO", "", ""],
+                ["Rod", "Thin rod", "10"],
+                ["", "", "45"],
+                ["SUBTOTAL", "", ""],
+            ],
+        ));
+        assert_eq!(sheets.len(), 1);
+        let sheet = &sheets[0];
+        assert_eq!((sheet.rows, sheet.widths.len()), (11, 3));
+        assert_eq!(sheet.text("B5"), "very long name");
+        assert_eq!(sheet.text("A8"), "SECTION TWO");
+        assert_eq!(sheet.cells["C10"], Value::Number(45.0));
+        assert_eq!(sheet.text("A11"), "SUBTOTAL");
+        assert_eq!(sheet.cells.len(), 7 * 3 + 4);
+        assert_eq!(sheet.merges, [""; 0]);
+    }
+
+    #[test]
+    fn a_line_over_several_columns_is_a_merged_cell() {
+        let mut table = PLACES.to_vec();
+        table.push(["All the other places of the region", "", ""]);
+        table.push(["EU", "Rome", "8"]);
+        table.push(["EU", "Bonn", "9"]);
+        table.push(["The sum of all places of the region", "", ""]);
+        let sheets = sheets_of(&rows(700.0, &table));
+        assert_eq!(sheets.len(), 1);
+        assert_eq!(sheets[0].merges, ["A5:B5", "A8:B8"]);
+        assert_eq!(sheets[0].text("A8"), "The sum of all places of the region");
+        assert_eq!(sheets[0].cells["C7"], Value::Number(9.0));
+    }
+
+    #[test]
+    fn the_text_around_a_table_without_borders_is_not_in_it() {
+        let long = "This paragraph is next to the table and goes on over all of its columns, so it is text.";
+        for around in [
+            // Below, as near as a row: one line, two, and two that end before the last column.
+            vec![(60.0, 636.0, long)],
+            vec![(60.0, 636.0, long), (60.0, 624.0, "It ends here.")],
+            vec![
+                (60.0, 636.0, "A narrow paragraph that ends before the last"),
+                (60.0, 624.0, "column begins has several lines of text."),
+            ],
+            // A line that stands in the first column, but too far away.
+            vec![(60.0, 626.0, "A note.")],
+            // Near, but not at a column.
+            vec![(40.0, 636.0, "A note.")],
+            // Above, the end of a paragraph.
+            vec![(60.0, 728.0, long), (60.0, 716.0, "It ends here.")],
+        ] {
+            let content = rows(700.0, &PLACES) + &lines(&around);
+            let sheets = sheets_of(&content);
+            assert_eq!(sheets.len(), 1, "{around:?}");
+            assert_eq!(sheets[0].rows, 4, "{around:?}");
+            assert_eq!(sheets[0].cells.len(), 12, "{around:?}");
+        }
+        // The other side of these: a word in a column, as near as a row.
+        for (text, cell) in [((60.0, 636.0), "A5"), ((200.0, 636.0), "B5")] {
+            let content = rows(700.0, &PLACES) + &lines(&[(text.0, text.1, "Note")]);
+            assert_eq!(sheets_of(&content)[0].text(cell), "Note");
+        }
+        // A second line of the head, above the first.
+        let content = rows(700.0, &PLACES) + &lines(&[(400.0, 712.0, "Net")]);
+        let sheet = &sheets_of(&content)[0];
+        assert_eq!((sheet.text("C1"), sheet.text("A2")), ("Net", "Region"));
+    }
+
+    #[test]
+    fn tables_with_other_columns_or_a_paragraph_between_them_stay_apart() {
+        let other = lines(&[
+            (110.0, 620.0, "Name"),
+            (300.0, 620.0, "Age"),
+            (110.0, 604.0, "Ann"),
+            (300.0, 604.0, "31"),
+            (110.0, 588.0, "Bob"),
+            (300.0, 588.0, "42"),
+        ]);
+        let sheets =
+            sheets_of(&(rows(700.0, &PLACES) + &lines(&[(60.0, 636.0, "Total")]) + &other));
+        assert_eq!(sheets.len(), 2);
+        assert_eq!((sheets[0].rows, sheets[1].rows), (5, 3));
+
+        let paragraph =
+            "A paragraph between two tables with the same columns, over all of the columns.";
+        let between = lines(&[(60.0, 636.0, paragraph), (60.0, 622.0, paragraph)]);
+        let sheets = sheets_of(&(rows(700.0, &PLACES) + &between + &rows(606.0, &PLACES)));
+        assert_eq!(sheets.len(), 2);
+        assert_eq!((sheets[0].rows, sheets[1].rows), (4, 4));
+    }
+
+    #[test]
+    fn a_table_with_borders_and_one_row_or_column_is_a_sheet() {
+        let content = grid(&[72, 172, 272], &[720, 696, 672], &[(0, 0, "(Full) Tj")])
+            + &grid(
+                &[72, 172, 272],
+                &[600, 576],
+                &[(0, 0, "(Left) Tj"), (1, 0, "(5) Tj")],
+            )
+            + &grid(
+                &[72, 272],
+                &[500, 476, 452],
+                &[(0, 0, "(Upper) Tj"), (0, 1, "(Lower) Tj")],
+            )
+            // One box is no table, and neither is a frame round the page.
+            + &grid(&[400, 500], &[500, 476], &[(0, 0, "(Box) Tj")])
+            + &grid(&[20, 590], &[780, 740, 20], &[(0, 0, "(Frame) Tj")]);
+        let sheets = sheets_of(&content);
+        assert_eq!(sheets.len(), 3);
+        assert_eq!(sheets[1].text("A1"), "Left");
+        assert_eq!(sheets[1].cells["B1"], Value::Number(5.0));
+        assert_eq!((sheets[1].rows, sheets[1].widths.len()), (1, 2));
+        assert_eq!(
+            (sheets[2].text("A1"), sheets[2].text("A2")),
+            ("Upper", "Lower")
+        );
+    }
+
+    #[test]
+    fn a_table_without_borders_in_a_box_is_not_one_cell() {
+        let content =
+            grid(&[40, 560], &[760, 730, 620], &[(0, 0, "(Title) Tj")]) + &rows(700.0, &PLACES);
+        let sheets = sheets_of(&content);
+        assert_eq!(sheets.len(), 2);
+        assert_eq!(sheets[0].text("A1"), "Title");
+        assert_eq!(sheets[1].text("B3"), "Taipei");
+    }
+
+    #[test]
+    fn columns_without_an_outer_border_are_in_the_table() {
+        // Lines across from 72 to 522, and only two down, between the columns.
+        let mut content = String::from("0.75 w 0 0 0 RG\n");
+        for y in [700, 670, 640] {
+            let _ = writeln!(content, "72 {y} m 522 {y} l S");
+        }
+        for x in [222, 372] {
+            let _ = writeln!(content, "{x} 700 m {x} 640 l S");
+        }
+        content += &lines(&[
+            (78.0, 684.0, "First"),
+            (228.0, 684.0, "Second"),
+            (378.0, 684.0, "Third"),
+            (78.0, 654.0, "1"),
+            (228.0, 654.0, "2"),
+            (378.0, 654.0, "3"),
+        ]);
+        let sheet = &sheets_of(&content)[0];
+        assert_eq!((sheet.rows, sheet.widths.len()), (2, 3));
+        assert_eq!((sheet.text("A1"), sheet.text("C1")), ("First", "Third"));
+        assert_eq!(sheet.cells["C2"], Value::Number(3.0));
+    }
+
+    #[test]
+    fn tables_beside_each_other_go_from_left_to_right() {
+        let right = grid(&[320, 420, 520], &[720, 696, 672], &[(0, 0, "(Right) Tj")]);
+        let left = grid(&[72, 172, 272], &[720, 696, 672], &[(0, 0, "(Left) Tj")]);
+        let sheets = sheets_of(&(right + &left));
+        assert_eq!(
+            (sheets[0].text("A1"), sheets[1].text("A1")),
+            ("Left", "Right")
+        );
+    }
+
+    #[test]
+    fn a_page_with_more_text_than_is_looked_at_is_an_error() {
+        let mut content = grid(&[72, 222, 372], &[780, 760, 740], &[(0, 0, "(T) Tj")]);
+        for n in 0..4_100 {
+            let (x, y) = (5 + 20 * (n % 30), 700.0 - 3.2 * (n / 30) as f32);
+            let _ = writeln!(content, "BT /F1 2 Tf {x} {y} Td (k) Tj ET");
+        }
+        assert!(matches!(
+            export(&pdf_of(&[(612, 792, &content)]), &[0], &chinese()),
+            Err(EngineError::TablesTooComplex)
+        ));
     }
 
     #[test]
@@ -1095,7 +1466,7 @@ endcmap end end";
                     row_span: 1,
                     col_span: 1,
                     text: (*text).to_owned(),
-                    one_size: true,
+                    one_piece: true,
                 })
                 .collect(),
         }
