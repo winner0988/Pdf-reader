@@ -4779,8 +4779,17 @@ two-column layout band / borderless table row instead of sequential inline block
                 assert_eq!(assert_all_in_sight(&vertical), 1);
                 assert_eq!(vertical.matches("<w:tbl>").count(), 2);
                 assert!(!vertical.contains("</w:tbl><w:tbl>"), "{vertical}");
-                // Two others are as they were.
-                assert!(xml("").contains("</w:tbl><w:tbl>"));
+                // Two without any do too, 20 points from each other as on the page (#951).
+                let horizontal = xml("");
+                assert_eq!(horizontal.matches("<w:tbl>").count(), 2);
+                let (_, between) = horizontal.split_once("</w:tbl>").expect("a table");
+                assert!(
+                    between.starts_with(
+                        "<w:p><w:pPr><w:autoSpaceDE w:val=\"0\"/><w:autoSpaceDN w:val=\"0\"/>\
+<w:spacing w:before=\"400\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/></w:pPr></w:p><w:tbl>"
+                    ),
+                    "{between}"
+                );
 
                 // The room between the two is not there for the lines below them.
                 let table = |rows: [u32; 3]| {
