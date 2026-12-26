@@ -89,7 +89,7 @@ pub fn check_page_index(page_index: u32, page_count: u32) -> Result<(), Validati
     Ok(())
 }
 
-fn check_count(what: &'static str, len: usize, max: u32) -> Result<(), ValidationError> {
+pub(crate) fn check_count(what: &'static str, len: usize, max: u32) -> Result<(), ValidationError> {
     if len > max as usize {
         return Err(ValidationError::TooMany {
             what,
@@ -800,6 +800,9 @@ impl Validate for WorkerResponse {
             WorkerResponse::AnnotationSummary { summary, .. } => summary.validate(),
             WorkerResponse::AnnotationExport { annotations, .. } => annotations.validate(),
             WorkerResponse::FormDataExport { data, .. } => data.validate(),
+            WorkerResponse::FormScripts { found, .. } => found.validate(),
+            WorkerResponse::FormScriptsPrepared { .. } => Ok(()),
+            WorkerResponse::FormScriptsRan { result, .. } => result.validate(),
             WorkerResponse::PersonalDataMatches { matches, .. } => matches.validate(),
             WorkerResponse::TextBoxPrepared { model, .. } => model.validate(),
             WorkerResponse::TextBoxesPrepared { models, .. } => {
@@ -3208,6 +3211,7 @@ impl Validate for Edit {
                 check_annotated_page(*page)?;
                 check_field_value(value)
             }
+            Edit::SetFieldValues { changes } => crate::form_scripts::check_changed_fields(changes),
             Edit::FlattenForm | Edit::ResetForm => Ok(()),
             Edit::AddInk {
                 page,
@@ -4569,6 +4573,9 @@ impl Validate for FormField {
             check_clean("field label", label)?;
         }
         check_field_value(&self.value)?;
+        if let Some(shown) = &self.shown {
+            check_field_value(shown)?;
+        }
         if let Some(on_value) = &self.on_value {
             check_text("field on value", on_value, MAX_TEXT_BYTES)?;
             check_field_text_line("field on value", on_value)?;
@@ -8715,6 +8722,7 @@ mod tests {
             multi_select: false,
             max_len: None,
             has_script: false,
+            shown: None,
         };
         let response = |fields: Vec<FormField>| WorkerResponse::PageFields {
             request: RequestId(1),

@@ -146,3 +146,10 @@ path = "fuzz_targets/form_data_csv.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "field_events"
+path = "fuzz_targets/field_events.rs"
+test = false
+doc = false
+bench = false

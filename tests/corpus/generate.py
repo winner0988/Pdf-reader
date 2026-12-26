@@ -1726,6 +1726,57 @@ def benign_form_fields() -> bytes:
     return doc.build()
 
 
+def calculation_form(name: str, title: str, fields: list[tuple[str, str, str]]) -> bytes:
+    """One page of an AcroForm with `fields` (name, tooltip, dictionary entries) below each other; the last one is
+    calculated, and is the only one in the calculation order."""
+    doc = Document(name)
+    doc.reserve_pages(1)
+    page = doc.page_nums[0]
+    helv = doc.pdf.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    widgets, lines = [], [(72, 740, 16, title)]
+    for index, (field, label, entries) in enumerate(fields):
+        bottom = 650 - 50 * index
+        widgets.append(doc.pdf.add(
+            f"<< /Type /Annot /Subtype /Widget /Rect [150 {bottom} 300 {bottom + 24}] /F 4 /P {page} 0 R"
+            f" /MK << /BC [0] /BG [1] >> /FT /Tx /T ({field}) /TU ({label}) {entries} >>"
+        ))
+        lines.append((72, bottom + 8, 10, label))
+    doc.set_page(0, Page(lines=lines, annots=widgets))
+    doc.catalog_extra = (
+        f" /AcroForm << /Fields [{' '.join(f'{number} 0 R' for number in widgets)}] /CO [{widgets[-1]} 0 R]"
+        f" /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv {helv} 0 R >> >> >>"
+    )
+    return doc.build()
+
+
+def script_action(event: str, script: str) -> str:
+    return f"/{event} << /S /JavaScript /JS {pdf_string(script)} >>"
+
+
+NUMBER_KEYSTROKE = script_action("K", 'AFNumber_Keystroke(2, 0, 0, 0, "", false);')
+NUMBER_FORMAT = script_action("F", 'AFNumber_Format(2, 0, 0, 0, "", false);')
+SUM_OF_TWO = script_action("C", 'AFSimple_Calculate("SUM", new Array("first", "second"));')
+
+
+def benign_form_calculation() -> bytes:
+    """The usual calculated form (#238, ADR 0021): numbers that are checked and formatted, and their sum."""
+    number = f"/AA << {NUMBER_KEYSTROKE} {NUMBER_FORMAT} >>"
+    return calculation_form("form-calculation", "Form with a calculated total", [
+        ("first", "First number", number),
+        ("second", "Second number", number),
+        ("total", "Total", f"/Ff 1 /AA << {SUM_OF_TWO} {NUMBER_FORMAT} >>"),
+    ])
+
+
+def benign_form_calculation_total_only() -> bytes:
+    """As above, but only the total has scripts: the fields the user types in have none (#238)."""
+    return calculation_form("form-calculation-total-only", "Form where only the total has a script", [
+        ("first", "First number", ""),
+        ("second", "Second number", ""),
+        ("total", "Total", f"/Ff 1 /AA << {SUM_OF_TWO} {NUMBER_FORMAT} >>"),
+    ])
+
+
 def benign_form_detection() -> bytes:
     """A printed form without fields, to look for them on (B9-09, #929): what a form is made of, the
     same on a turned page, a page with a field already, and a page of plain text with rules."""
@@ -2134,6 +2185,16 @@ def malicious_field_aa() -> bytes:
         "field-aa", "Text field with /AA keystroke and format scripts",
         f"/FT /Tx /T (amount) /AA << /K << /S /JavaScript /JS {JS} >> /F << /S /JavaScript /JS {JS} >> >>",
     )
+
+
+def malicious_form_script_runaway() -> bytes:
+    """A calculate script that never ends (#238, ADR 0021): MuPDF's limit on the number of steps does not count what
+    a regular expression does, so only the time limit stops it."""
+    endless = script_action("C", 'while (true) { /(a+)+b/.test("aaaaaaaaaaaaaaaa!"); }')
+    return calculation_form("form-script-runaway", "Form whose calculation never ends", [
+        ("first", "First number", ""),
+        ("total", "Total", f"/Ff 1 /AA << {endless} >>"),
+    ])
 
 
 def malicious_submitform() -> bytes:
@@ -5044,6 +5105,17 @@ SAMPLES = [
            "and a required one, a check box, a radio group of three, a combo box and a list box; no script.",
            "Opens; 1 page; the fields can be filled in, saved, and flattened (B2-09).", 1,
            text=["Form with every kind of field"]),
+    Sample("benign/form-calculation.pdf", benign_form_calculation,
+           "One page with two number fields (AFNumber_Keystroke, AFNumber_Format) and a read-only total "
+           "(AFSimple_Calculate SUM, AFNumber_Format) in the calculation order (#238, ADR 0021).",
+           "No script runs on opening; findings reported; once the user enables them, 12.5 and 30 make 42.50.", 1,
+           ["javaScript", "additionalActions"],
+           text=["Form with a calculated total"]),
+    Sample("benign/form-calculation-total-only.pdf", benign_form_calculation_total_only,
+           "As form-calculation.pdf, but only the total has scripts: the two number fields have none (#238).",
+           "No script runs on opening; findings reported; once enabled, filling in either number changes the total.", 1,
+           ["javaScript", "additionalActions"],
+           text=["Form where only the total has a script"]),
     Sample("benign/form-detection.pdf", benign_form_detection,
            "A printed form without fields: lines after labels, one line below two Chinese labels, a box, check "
            "boxes, boxes of single digits, a table, a tall box and a row of underscores; the same on a page with "
@@ -5316,8 +5388,14 @@ SAMPLES = [
     Sample("malicious/page-aa.pdf", malicious_page_aa, "Page open/close additional actions with JavaScript.",
            "No script runs when the page is shown or hidden; findings reported.", 1,
            ["javaScript", "additionalActions"]),
+    Sample("malicious/form-script-runaway.pdf", malicious_form_script_runaway,
+           "Form whose calculate script never ends (#238, ADR 0021).",
+           "No script runs on opening; findings reported; enabling scripts is stopped after 2 seconds, the document "
+           "opens again with the edits it had, and scripts stay off.", 1,
+           ["javaScript", "additionalActions"]),
     Sample("malicious/field-aa.pdf", malicious_field_aa, "Form field keystroke/format scripts.",
-           "No script runs; findings reported.", 1, ["javaScript", "additionalActions"]),
+           "No script runs on opening; once the user enables them they run on input only, and app.alert does nothing; "
+           "findings reported.", 1, ["javaScript", "additionalActions"]),
     Sample("malicious/submitform.pdf", malicious_submitform, "Button submitting the form to a remote URL.",
            "Nothing is sent; finding reported.", 1, ["submitForm"]),
     Sample("malicious/importdata.pdf", malicious_importdata, "Button importing form data from a file.",

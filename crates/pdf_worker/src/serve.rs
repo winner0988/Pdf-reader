@@ -8,6 +8,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::time::Duration;
 
+use ipc_contract::form_scripts::{FormScriptResult, FoundFormScripts};
 use ipc_contract::frame::{self, FrameError};
 use ipc_contract::limits::{
     MAX_CREATE_SOURCES, MAX_DOCUMENT_BYTES, MAX_ERROR_MESSAGE_BYTES, MAX_LINKS_PER_PAGE,
@@ -31,9 +32,9 @@ use ipc_contract::worker::{
 };
 
 use crate::engine::{
-    DocumentOutline, EngineError, OcrKnown, PdfBuilder, PdfDocument, ScanPdfAssembler,
-    SourceOutlineInput, TextBoxFont, build_merged_outline, build_scan_page, inspect_font,
-    prepare_stamp_picture, prepare_text_box, prepare_text_boxes,
+    DocumentOutline, EngineError, FormScriptSession, MAX_SCRIPT_COPY_BYTES, OcrKnown, PdfBuilder,
+    PdfDocument, ScanPdfAssembler, SourceOutlineInput, TextBoxFont, build_merged_outline,
+    build_scan_page, inspect_font, prepare_stamp_picture, prepare_text_box, prepare_text_boxes,
 };
 use crate::handle;
 use crate::ocr::OcrError;
@@ -50,6 +51,9 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
     // (ADR 0013). For a document opened with a password they are still encrypted; the password
     // itself is not kept: undo asks for it again (#94).
     let mut originals: HashMap<DocumentId, Vec<u8>> = HashMap::new();
+    // The copies form scripts run in, of the documents whose user agreed (#238, ADR 0021). One is
+    // dropped as soon as its document changes in any way but the values of its fields.
+    let mut scripts: HashMap<DocumentId, FormScriptSession> = HashMap::new();
     // Recognises the text of scanned pages on a thread of its own (B2-10).
     let mut ocr = OcrWorker::default();
     // Clean source copies and in-progress document for multi-file merge (B5-03, ADR 0032).
@@ -300,6 +304,68 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
                 },
             }),
+            WorkerRequest::GetFormScripts { request, doc } => Some(match documents.get(&doc) {
+                None => error(
+                    request,
+                    WorkerErrorCode::UnknownDocument,
+                    "unknown document",
+                ),
+                // Too large for a second copy: say so before the user is asked.
+                Some(_)
+                    if originals
+                        .get(&doc)
+                        .is_some_and(|bytes| bytes.len() as u64 > MAX_SCRIPT_COPY_BYTES) =>
+                {
+                    WorkerResponse::FormScripts {
+                        request,
+                        found: FoundFormScripts {
+                            too_large: true,
+                            ..FoundFormScripts::default()
+                        },
+                    }
+                }
+                Some(document) => match document.form_scripts() {
+                    Ok(found) => WorkerResponse::FormScripts { request, found },
+                    Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                },
+            }),
+            WorkerRequest::PrepareFormScripts { request, doc } => {
+                scripts.remove(&doc);
+                Some(match documents.get(&doc) {
+                    None => error(
+                        request,
+                        WorkerErrorCode::UnknownDocument,
+                        "unknown document",
+                    ),
+                    Some(document) => match document.prepare_form_scripts() {
+                        Ok(session) => {
+                            scripts.insert(doc, session);
+                            WorkerResponse::FormScriptsPrepared { request }
+                        }
+                        Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                    },
+                })
+            }
+            WorkerRequest::EnableFormScripts { request, doc } => Some(with_scripts(
+                &documents,
+                &mut scripts,
+                request,
+                doc,
+                |live, session| session.enable(live),
+            )),
+            WorkerRequest::RunFieldEvent {
+                request,
+                doc,
+                page,
+                field,
+                event,
+            } => Some(with_scripts(
+                &documents,
+                &mut scripts,
+                request,
+                doc,
+                |live, session| session.run(live, page, field, &event),
+            )),
             WorkerRequest::GetPageBlocks {
                 request,
                 doc,
@@ -533,34 +599,42 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     WorkerErrorCode::UnknownDocument,
                     "unknown document",
                 ),
-                Some(document) => match apply(document, &edit) {
-                    Ok(()) => match page_sizes(document) {
-                        Ok(pages) => {
-                            let page_labels = document.page_labels().unwrap_or(None);
-                            WorkerResponse::Edited {
-                                request,
-                                pages,
-                                page_labels,
+                Some(document) => {
+                    if !only_field_values(&edit) {
+                        scripts.remove(&doc);
+                    }
+                    match apply(document, &edit) {
+                        Ok(()) => match page_sizes(document) {
+                            Ok(pages) => {
+                                let page_labels = document.page_labels().unwrap_or(None);
+                                WorkerResponse::Edited {
+                                    request,
+                                    pages,
+                                    page_labels,
+                                }
                             }
-                        }
-                        Err(err) => err.into_response(request, WorkerErrorCode::Internal),
-                    },
-                    Err(engine) => engine_error(request, &engine, WorkerErrorCode::Internal),
-                },
+                            Err(err) => err.into_response(request, WorkerErrorCode::Internal),
+                        },
+                        Err(engine) => engine_error(request, &engine, WorkerErrorCode::Internal),
+                    }
+                }
             }),
             WorkerRequest::Revert {
                 request,
                 doc,
                 edits,
                 password,
-            } => Some(revert(
-                &mut documents,
-                &originals,
-                request,
-                doc,
-                &edits,
-                password.as_ref(),
-            )),
+            } => {
+                scripts.remove(&doc);
+                Some(revert(
+                    &mut documents,
+                    &originals,
+                    request,
+                    doc,
+                    &edits,
+                    password.as_ref(),
+                ))
+            }
             WorkerRequest::Rebase { request, doc, file } => Some(if documents.contains_key(&doc) {
                 match read_limited(handle::take_file(file), MAX_DOCUMENT_BYTES) {
                     Ok(bytes) => {
@@ -968,6 +1042,7 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
             WorkerRequest::Close { doc } => {
                 documents.remove(&doc);
                 originals.remove(&doc);
+                scripts.remove(&doc);
                 None
             }
             WorkerRequest::MergeAddSource {
@@ -1201,6 +1276,43 @@ fn revert(
     }
 }
 
+/// Whether `edit` changes nothing but the values of form fields: the copy form scripts run in
+/// (#238) then still has the same fields, and is given the new values before the next event.
+fn only_field_values(edit: &WorkerEdit) -> bool {
+    matches!(
+        edit,
+        WorkerEdit::SetFieldValue { .. }
+            | WorkerEdit::SetFieldValues { .. }
+            | WorkerEdit::ResetForm
+    )
+}
+
+/// Runs scripts in the copy of document `doc` made for them (#238, ADR 0021).
+fn with_scripts(
+    documents: &HashMap<DocumentId, PdfDocument>,
+    scripts: &mut HashMap<DocumentId, FormScriptSession>,
+    request: RequestId,
+    doc: DocumentId,
+    run: impl FnOnce(&PdfDocument, &mut FormScriptSession) -> Result<FormScriptResult, EngineError>,
+) -> WorkerResponse {
+    match (documents.get(&doc), scripts.get_mut(&doc)) {
+        (None, _) => error(
+            request,
+            WorkerErrorCode::UnknownDocument,
+            "unknown document",
+        ),
+        (Some(_), None) => error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "no copy was made for scripts",
+        ),
+        (Some(live), Some(session)) => match run(live, session) {
+            Ok(result) => WorkerResponse::FormScriptsRan { request, result },
+            Err(engine) => engine_error(request, &engine, WorkerErrorCode::Internal),
+        },
+    }
+}
+
 /// Applies an edit to the document in memory (ADR 0013).
 pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), EngineError> {
     match edit {
@@ -1255,6 +1367,7 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
         WorkerEdit::SetFieldValue { page, field, value } => {
             document.set_field_value(*page, *field, value)?;
         }
+        WorkerEdit::SetFieldValues { changes } => document.set_field_values(changes)?,
         WorkerEdit::FlattenForm => document.flatten_form()?,
         WorkerEdit::ResetForm => document.reset_form()?,
         WorkerEdit::AddRedaction { page, rect } => document.add_redaction(*page, *rect)?,

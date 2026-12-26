@@ -37,6 +37,10 @@ pub const MAX_DOCUMENT_BYTES: u64 = ipc_contract::limits::MAX_DOCUMENT_BYTES;
 /// How long saving a document may take (ADR 0013): a large document is rewritten whole.
 pub const SAVE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
+/// How long the scripts of one form event may run (#238, ADR 0021).
+pub const FORM_SCRIPT_TIMEOUT: Duration =
+    Duration::from_millis(ipc_contract::limits::FORM_SCRIPT_TIMEOUT_MILLIS as u64);
+
 /// File name of the worker executable. The installer puts it next to the app
 /// (`bundle.externalBin`); in development cargo builds it into the same `target/<profile>/`.
 pub const WORKER_FILE_NAME: &str = "pdf_worker.exe";
@@ -853,6 +857,15 @@ impl WorkerHost {
         self.request_within(SAVE_TIMEOUT, make)
     }
 
+    /// As [`request`](Self::request), for what runs the scripts of a form (#238, ADR 0021): the
+    /// worker is stopped when they take longer than [`FORM_SCRIPT_TIMEOUT`].
+    pub fn request_scripts(
+        &mut self,
+        make: impl FnOnce(RequestId) -> WorkerRequest,
+    ) -> Result<WorkerResponse, HostError> {
+        self.request_within(FORM_SCRIPT_TIMEOUT, make)
+    }
+
     /// How many requests have been sent to the worker so far.
     ///
     /// Used in tests to assert the exact number of IPC requests sent across batching operations.
@@ -1051,6 +1064,9 @@ fn response_request(response: &WorkerResponse) -> Option<RequestId> {
         | WorkerResponse::OcrPageText { request, .. }
         | WorkerResponse::AnnotationExport { request, .. }
         | WorkerResponse::FormDataExport { request, .. }
+        | WorkerResponse::FormScripts { request, .. }
+        | WorkerResponse::FormScriptsPrepared { request }
+        | WorkerResponse::FormScriptsRan { request, .. }
         | WorkerResponse::MergeSourceAdded { request, .. }
         | WorkerResponse::MergeSourceRemoved { request, .. }
         | WorkerResponse::MergeAppended { request, .. }
@@ -1178,6 +1194,15 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         }
         WorkerRequest::FormDataExport { .. } => {
             matches!(response, WorkerResponse::FormDataExport { .. })
+        }
+        WorkerRequest::GetFormScripts { .. } => {
+            matches!(response, WorkerResponse::FormScripts { .. })
+        }
+        WorkerRequest::PrepareFormScripts { .. } => {
+            matches!(response, WorkerResponse::FormScriptsPrepared { .. })
+        }
+        WorkerRequest::EnableFormScripts { .. } | WorkerRequest::RunFieldEvent { .. } => {
+            matches!(response, WorkerResponse::FormScriptsRan { .. })
         }
         WorkerRequest::GetDocumentProperties { .. } => {
             matches!(response, WorkerResponse::DocumentProperties { .. })

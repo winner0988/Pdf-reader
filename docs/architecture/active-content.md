@@ -4,7 +4,14 @@
 
 ## 原則
 
-- **什麼都不執行。** worker 的 MuPDF 編譯時就不含 JavaScript 引擎（`FZ_ENABLE_JS=0`，見 [mupdf-binding.md](mupdf-binding.md)；`javascript_is_compiled_out` 測試）。viewer 除了文件內的跳頁，不執行任何 PDF 動作。
+- **開啟文件時什麼都不執行。** worker 的 MuPDF 有 JavaScript 引擎（#238），但開啟、閱讀、編輯、存檔都不會打開它。viewer 除了文件內的跳頁，不執行任何 PDF 動作。
+- **唯一的例外是表單欄位的腳本，而且要使用者先同意**（ADR 0021，見 [forms.md](forms.md#表單腳本b3-07238)）：
+  - 只有 `/AcroForm /Fields` 走得到的欄位的 `K`（按鍵）、`F`（格式）、`V`（檢查）、`C`（計算），加上啟用時執行一次的文件層級腳本（`/Names /JavaScript`，定義前四種用到的函式）；
+  - 在沙盒 worker 裡的一份副本執行，只有欄位的值會帶回文件；
+  - `/OpenAction`、文件與頁面的 `/AA`、欄位的其他事件（`E`、`X`、`D`、`U`、`Fo`、`Bl` 等）、按鈕的 `/A` 永遠不執行，啟用之後也一樣；
+  - 腳本要求的 `app.alert`、列印、開啟網址、寄信、送出表單、選單命令都不做，只回報「擋下了哪一種」；
+  - 沒有「信任這份文件」：同意只到這份文件關閉為止，不記住。
+  - 目前只有 worker 與 IPC（#238）；問使用者的畫面是 #908。在那之前，app 裡沒有東西會啟用腳本。
 - **掃描只是告知。** 開啟文件時，worker 掃描文件，回報擋下了哪些內容（`SecurityReport`）。前端顯示橫幅與明細；**沒有「允許執行」或「信任」按鈕**（ADR 0022：沒有東西會因為信任而載入）。
 - **遠端資源永遠不由 app 載入**（ADR 0022）。有 `http`、`https` 網址的遠端引用，明細面板列出網址，使用者可以一個一個交給瀏覽器開啟（下方〈遠端引用的網址〉）。
 - **掃描也在解析不可信資料**，所以在 worker 內、沙盒中執行，並有時間與數量上限。
@@ -70,6 +77,7 @@
   - 惡意樣本另外經由沙盒中的 worker 開啟，確認報告通過 IPC 驗證；
   - 各條規則的正反例：目的地型 `/OpenAction`、計數、共用物件與循環、UNC、送出網址、XFA／多媒體／附件、深層巢狀、數量與時間上限；
   - 網址（B3-08）：影像與 `GoToR` 的網址各收一次、本機檔名與 `mailto:`／`file:` 不收、送出位址不收、UTF-16 與隱藏字元原樣保留、最多 32 個；`remote-filespec.pdf` 經由沙盒中的 worker 列出它的網址。
+- `crates/pdf_worker/tests/form_scripts.rs`：開啟、列出、畫頁面、存檔都不執行腳本；啟用之後只有四種欄位事件執行（每一種不該執行的動作都放一段會留下痕跡的腳本）；惡意樣本啟用之後，要求的動作只回報、不做；整個 worker 只有 `form_scripts.rs` 一處呼叫 `enable_js`。
 - `scan.rs` 單元測試：網路路徑判斷。
 - 前端：`src/features/security-banner/`（摘要、排序、是否顯示）與 `ReaderShell.test.tsx`（橫幅、明細面板、掃描未完成、網址確認後才開啟）。
 - E2E：`tests/e2e/remote-references.spec.ts`（真的 app：網址列在明細、確認對話框顯示主機與完整網址；不按「開啟」）。
