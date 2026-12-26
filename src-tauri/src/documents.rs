@@ -3718,8 +3718,8 @@ impl Documents {
             })
     }
 
-    /// A page as a PNG (B2-04), JPEG (#111) or TIFF (#930) file at `dpi`, unturned, for exporting. Pages too
-    /// large for the raster limits come out at a lower resolution, as renders do.
+    /// A page as a PNG (B2-04), JPEG (#111) or TIFF (#930) file at `dpi`, unturned, for exporting.
+    /// Pages too large for the raster limits come out at a lower resolution, as renders do.
     pub fn render_image(
         &self,
         doc: DocumentId,

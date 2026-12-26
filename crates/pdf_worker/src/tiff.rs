@@ -42,8 +42,9 @@ pub struct Picture<'a> {
     pub dots_per_inch: f64,
 }
 
-/// The TIFF file of `picture`, of at most `limit` bytes. What is kept in memory while it is made
-/// stays within the limit too, but for one row.
+/// The TIFF file of `picture`, of at most `limit` bytes. The size is checked after every row, so
+/// what is written while it is made is never more than the limit, one packed row and the tables
+/// (eight bytes a strip); the vector it is in may reserve up to twice that, as vectors do.
 pub fn encode(picture: &Picture, limit: usize) -> Result<Vec<u8>, Error> {
     let (width, height) = (to_usize(picture.width)?, to_usize(picture.height)?);
     let row_bytes = width.checked_mul(RGB).ok_or(Error::Invalid)?;

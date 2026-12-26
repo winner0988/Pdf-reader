@@ -3097,6 +3097,9 @@ mod tests {
             ("benign/mixed-text-zh-en.pdf", 1.0, [72, 1]),
             ("benign/photo-exif.pdf", 150.0 / 72.0, [150, 1]),
             ("benign/scanned-text.pdf", 300.0 / 72.0, [300, 1]),
+            // A page with /Rotate, and one that is all colour.
+            ("benign/rotated-page.pdf", 150.0 / 72.0, [150, 1]),
+            ("benign/image-only.pdf", 150.0 / 72.0, [150, 1]),
             // A resolution a page too large for the limits may come down to, and an odd width.
             ("benign/mixed-text-zh-en.pdf", 0.7513, [54_094, 1000]),
         ] {

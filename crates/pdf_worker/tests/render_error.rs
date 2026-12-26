@@ -158,6 +158,55 @@ fn render_region_png_jpeg_on_malformed_predictor_colors_report_corrupted() {
     assert!(host.is_running());
 }
 
+/// The whole way through the sandboxed worker (#930): a page of noise-like colour as large as a
+/// raster may be comes back within the message limits, a larger one is refused, and neither
+/// costs the worker its life.
+#[test]
+fn a_tiff_as_large_as_a_raster_may_be_comes_back_from_the_sandboxed_worker() {
+    use ipc_contract::raster::{fit_scale, raster_dimensions};
+
+    let mut host = host();
+    let (doc, opened) = host
+        .open(&corpus("benign/image-only.pdf"))
+        .expect("open image-only.pdf");
+    let WorkerResponse::Opened { document, .. } = opened else {
+        panic!("expected Opened, got: {opened:?}");
+    };
+    let page = document.pages[0];
+    // Far more than fits: this is the largest scale the page can have.
+    let scale = fit_scale(page, 20.0).expect("a scale");
+    let (width, height) = raster_dimensions(page, scale, Rotation::None).expect("a size");
+    let mut tiff_at = |page_index, scale| {
+        host.request(|request| WorkerRequest::RenderTiff {
+            request,
+            doc,
+            page_index,
+            scale,
+        })
+    };
+    let WorkerResponse::Tiff { tiff, .. } = tiff_at(0, scale).expect("a TIFF file") else {
+        panic!("expected Tiff");
+    };
+    let long = |at: usize| u32::from_le_bytes(tiff[at..at + 4].try_into().unwrap());
+    let directory = long(4) as usize;
+    // ImageWidth and ImageLength are the first two tags.
+    assert_eq!(
+        (long(directory + 10), long(directory + 22)),
+        (width, height)
+    );
+
+    for (page_index, scale, code) in [
+        (0, scale * 1.1, WorkerErrorCode::LimitExceeded),
+        (1, 1.0, WorkerErrorCode::PageOutOfRange),
+    ] {
+        match tiff_at(page_index, scale) {
+            Err(HostError::Worker(ref error)) => assert_eq!(error.code, code),
+            ref other => panic!("expected {code:?}, got: {other:?}"),
+        }
+    }
+    assert!(host.is_running());
+}
+
 /// The fork's build-time limits refuse these patterns before painting (#550): a tile as large as
 /// the page repeated every 0.1 point, and a pattern with a blend mode, whose content MuPDF runs
 /// once per repeat. Without them each render runs into the host's 10 s timeout.
