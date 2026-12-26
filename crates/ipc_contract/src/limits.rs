@@ -428,6 +428,10 @@ pub const MAX_PNG_BYTES: usize = 64 * 1024 * 1024;
 /// raster the worker makes stays well under it at the export quality.
 pub const MAX_JPEG_BYTES: usize = 64 * 1024 * 1024;
 
+/// Maximum size of one exported TIFF page (#930); below the frame limit. The largest raster the
+/// worker makes (`MAX_RASTER_PIXELS`, three bytes each) fits even when none of it can be packed.
+pub const MAX_TIFF_BYTES: usize = 64 * 1024 * 1024;
+
 /// Largest language data (a Tesseract `.traineddata` file) the app takes or the worker is sent
 /// (B2-10, ADR 0015). The biggest of Tesseract's own files (the "best" models of Chinese and
 /// Japanese) are under 60 MB.

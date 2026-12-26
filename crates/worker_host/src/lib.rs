@@ -1026,6 +1026,7 @@ fn response_request(response: &WorkerResponse) -> Option<RequestId> {
         | WorkerResponse::FontInspected { request, .. }
         | WorkerResponse::TextBox { request, .. }
         | WorkerResponse::Jpeg { request, .. }
+        | WorkerResponse::Tiff { request, .. }
         | WorkerResponse::PageSearched { request, .. }
         | WorkerResponse::Edited { request, .. }
         | WorkerResponse::Rebased { request }
@@ -1113,6 +1114,7 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         }
         WorkerRequest::RenderPng { .. } => matches!(response, WorkerResponse::Png { .. }),
         WorkerRequest::RenderJpeg { .. } => matches!(response, WorkerResponse::Jpeg { .. }),
+        WorkerRequest::RenderTiff { .. } => matches!(response, WorkerResponse::Tiff { .. }),
         WorkerRequest::GetPageText { .. } => matches!(response, WorkerResponse::PageText { .. }),
         WorkerRequest::SearchPage { .. } => {
             matches!(response, WorkerResponse::PageSearched { .. })

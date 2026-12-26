@@ -1697,6 +1697,13 @@ pub enum WorkerRequest {
         page_index: u32,
         scale: f32,
     },
+    /// One page as a TIFF file, unturned, for exporting (#930).
+    RenderTiff {
+        request: RequestId,
+        doc: DocumentId,
+        page_index: u32,
+        scale: f32,
+    },
     /// One page's text for selecting and copying (MVP-15).
     GetPageText {
         request: RequestId,
@@ -2288,6 +2295,11 @@ pub enum WorkerResponse {
     Jpeg {
         request: RequestId,
         jpeg: Vec<u8>,
+    },
+    /// The TIFF file of `RenderTiff`.
+    Tiff {
+        request: RequestId,
+        tiff: Vec<u8>,
     },
     PageSearched {
         request: RequestId,

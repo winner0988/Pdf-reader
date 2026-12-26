@@ -3718,8 +3718,8 @@ impl Documents {
             })
     }
 
-    /// A page as a PNG (B2-04) or JPEG (#111) file at `dpi`, unturned, for exporting. Pages too
-    /// large for the raster limits come out at a lower resolution, as renders do.
+    /// A page as a PNG (B2-04), JPEG (#111) or TIFF (#930) file at `dpi`, unturned, for exporting.
+    /// Pages too large for the raster limits come out at a lower resolution, as renders do.
     pub fn render_image(
         &self,
         doc: DocumentId,
@@ -3756,6 +3756,17 @@ impl Documents {
                     })? {
                         WorkerResponse::Jpeg { jpeg, .. } => Ok(jpeg),
                         _ => Err(unexpected_on(document, "RenderJpeg")),
+                    }
+                }
+                ImageKind::Tiff => {
+                    match request(document, |request, doc| WorkerRequest::RenderTiff {
+                        request,
+                        doc,
+                        page_index,
+                        scale,
+                    })? {
+                        WorkerResponse::Tiff { tiff, .. } => Ok(tiff),
+                        _ => Err(unexpected_on(document, "RenderTiff")),
                     }
                 }
             }

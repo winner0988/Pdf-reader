@@ -1,4 +1,4 @@
-//! Exporting pages as text, Markdown, PNG or JPEG files (B2-04, #111, ADR 0040, docs/architecture/export.md). The
+//! Exporting pages as text, Markdown, PNG, JPEG or TIFF files (B2-04, #111, #930, ADR 0040, docs/architecture/export.md). The
 //! WebView only says what to export. The main process asks the user where, in the system's
 //! dialogs (`file_dialog`), gets each page's text or image file from the document's worker, and
 //! writes the files; no file content passes through the WebView.
@@ -178,6 +178,8 @@ pub enum ImageKind {
     Png,
     /// #111.
     Jpeg,
+    /// #930.
+    Tiff,
 }
 
 impl ImageKind {
@@ -185,11 +187,12 @@ impl ImageKind {
         match self {
             ImageKind::Png => "png",
             ImageKind::Jpeg => "jpg",
+            ImageKind::Tiff => "tif",
         }
     }
 }
 
-/// Where each exported page image goes: `<stem>-p<page number>.png` (or `.jpg`) in `folder`.
+/// Where each exported page image goes: `<stem>-p<page number>.png` (or `.jpg`, `.tif`) in `folder`.
 pub fn image_targets(folder: &Path, stem: &str, pages: &[u32], kind: ImageKind) -> Vec<PathBuf> {
     pages
         .iter()
@@ -853,6 +856,8 @@ mod tests {
         );
         let targets = image_targets(Path::new(r"C:\out"), "報告", &[2], ImageKind::Jpeg);
         assert_eq!(targets, [PathBuf::from(r"C:\out\報告-p3.jpg")]);
+        let targets = image_targets(Path::new(r"C:\out"), "報告", &[2], ImageKind::Tiff);
+        assert_eq!(targets, [PathBuf::from(r"C:\out\報告-p3.tif")]);
     }
 
     #[test]

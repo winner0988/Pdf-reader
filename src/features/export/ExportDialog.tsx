@@ -45,8 +45,8 @@ type Problem = "invalid" | "tooMany" | "perFile" | "tooManyFiles" | "failed";
 const RESOLUTIONS = [72, 150, 300];
 
 /**
- * Chooses what to export (B2-04, #111, B2-06, B3-02): the text, a Word document, page images (PNG
- * or JPG) or PDF files (the pages as one file, or so many pages to a file), and which pages. The main process then
+ * Chooses what to export (B2-04, #111, B2-06, B3-02, #930): the text, a Word document, page images
+ * (PNG, JPG or TIFF) or PDF files (the pages as one file, or so many pages to a file), and which pages. The main process then
  * asks where, in the system's dialog, and writes the files; this dialog shows the progress.
  */
 export function ExportDialog({
@@ -133,7 +133,7 @@ export function ExportDialog({
         return;
       }
       format = { kind: "pdfEvery", count };
-    } else if (kind === "png" || kind === "jpg") {
+    } else if (kind === "png" || kind === "jpg" || kind === "tiff") {
       format = { kind, dpi };
     } else if (kind === "docx") {
       format = { kind, keepLayout };
@@ -280,6 +280,10 @@ export function ExportDialog({
               {t.jpg}
             </label>
             <label className="flex items-center gap-2">
+              <input type="radio" name="format" checked={kind === "tiff"} onChange={() => setKind("tiff")} />
+              {t.tiff}
+            </label>
+            <label className="flex items-center gap-2">
               <input
                 type="radio"
                 name="format"
@@ -317,12 +321,12 @@ export function ExportDialog({
               />
             </div>
             {encrypted && <p className="pl-6 text-xs text-muted-foreground">{t.encryptedNote}</p>}
-            {/* The images' resolution, PNG or JPG alike. */}
+            {/* The images' resolution, whichever format. */}
             <div className="flex items-center gap-2 pl-6">
               <select
                 aria-label={t.resolution}
                 className="h-8 rounded-md border border-input bg-background px-2 disabled:opacity-50"
-                disabled={kind !== "png" && kind !== "jpg"}
+                disabled={kind !== "png" && kind !== "jpg" && kind !== "tiff"}
                 value={dpi}
                 onChange={(event) => setDpi(Number(event.target.value))}
               >

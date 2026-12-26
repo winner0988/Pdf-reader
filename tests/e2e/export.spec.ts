@@ -1,4 +1,4 @@
-// Exporting (B2-04, #111) in the real app. The page only says what to export; the main process
+// Exporting (B2-04, #111, #930) in the real app. The page only says what to export; the main process
 // shows the system's save or folder dialog (answered here through UI Automation) and writes the
 // files.
 import { createHash } from "node:crypto";
@@ -256,6 +256,38 @@ the folder holds: ${readdirSync(folder).join(", ")}`).toBe(true);
     }, jpeg.toString("base64"));
     expect(size).toEqual([1275, 1650]);
     expect(readdirSync(folder)).toEqual(["multi-page-10-p1.jpg"]);
+  });
+
+  test("page images can be TIFF files instead (#930)", async ({ launch }) => {
+    const page = await launch(corpus("benign/multi-page-10.pdf"));
+    const dialog = await openExport(page);
+    await dialog.getByRole("radio", { name: t.tiff }).check();
+    await dialog.getByRole("combobox", { name: t.resolution }).selectOption("150");
+    await dialog.getByRole("textbox", { name: strings.print.pages }).fill("2-3");
+    await dialog.getByRole("button", { name: t.start }).click();
+
+    await answerFileDialog(page, { path: folder });
+    await expect(page.getByRole("contentinfo")).toContainText(t.done(2));
+    // Only the chosen pages, and no temporary files.
+    expect(readdirSync(folder).sort()).toEqual(["multi-page-10-p2.tif", "multi-page-10-p3.tif"]);
+    for (const pageNumber of [2, 3]) {
+      const tiff = readFileSync(path.join(folder, `multi-page-10-p${pageNumber}.tif`));
+      expect([...tiff.subarray(0, 4)]).toEqual([0x49, 0x49, 42, 0]);
+      const directory = tiff.readUInt32LE(4);
+      const tags = new Map<number, number>();
+      for (let entry = 0; entry < tiff.readUInt16LE(directory); entry += 1) {
+        const at = directory + 2 + entry * 12;
+        tags.set(tiff.readUInt16LE(at), tiff.readUInt32LE(at + 8));
+      }
+      // Only what a baseline RGB picture must have: no program, time or author.
+      expect([...tags.keys()]).toEqual([256, 257, 258, 259, 262, 273, 277, 278, 279, 282, 283, 296]);
+      // A Letter page at 150 dpi is 1275 by 1650 pixels, and says it is at 150 dpi.
+      expect([tags.get(256), tags.get(257)]).toEqual([1275, 1650]);
+      for (const tag of [282, 283]) {
+        const at = tags.get(tag) ?? 0;
+        expect([tiff.readUInt32LE(at), tiff.readUInt32LE(at + 4)]).toEqual([150, 1]);
+      }
+    }
   });
 
   test("nothing is written when the save dialog is cancelled", async ({ launch }) => {

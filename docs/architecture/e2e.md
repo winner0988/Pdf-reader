@@ -85,7 +85,7 @@ app 本身沒有測試專用的建置選項，也沒有開放遠端偵錯。遠�
 | 開啟 `malformed/page-tree-cycle.pdf` | 錯誤狀態：「這個 PDF 檔案已損毀，無法開啟。」與「開啟其他檔案」 |
 | 開啟 `malformed/not-a-pdf.pdf` | 錯誤狀態：「這不是 PDF 檔案。」 |
 | 以開啟對話框開啟（#86） | `Ctrl+O` 後取消：沒有分頁；再按「選擇檔案…」，輸入 `benign/single-page.pdf` 並開啟：分頁出現、第 1 頁已渲染。對話框是系統的，由 `answerFileDialog`（`file-dialog.ps1`）以 UI Automation 找到後回答 |
-| 匯出（B2-04，`export.spec.ts`） | 純文字寫到另存的檔案；兩頁 PNG 寫到選的資料夾（簽名、72 dpi 的寬度）；取消另存時什麼都不寫 |
+| 匯出（B2-04，`export.spec.ts`） | 純文字寫到另存的檔案；兩頁 PNG 寫到選的資料夾（簽名、72 dpi 的寬度）；兩頁 TIFF（檔名、大小、解析度與標籤，#930）；取消另存時什麼都不寫 |
 | 不自行連網（#121，`network.spec.ts`） | WebView2 瀏覽器行程的命令列帶有 app 的每個參數；啟動、顯示文件並停留到啟動後 25 秒（以 `--component-updater=fast-update` 讓元件更新程式提早到約 10 秒詢問，預設約 60 秒；app 的 `--disable-component-update` 照樣停用它），WebView2 的 net log 除了 app 自己的內容，沒有任何請求 |
 | CSP 擋下對外連線（#613，`csp.spec.ts`） | 在頁面中依序嘗試 11 種對外連線（`fetch`、`XMLHttpRequest`、`WebSocket`、`EventSource`、`navigator.sendBeacon`、`<img>`、`<script>`、`<link rel="stylesheet">`、`FontFace`、CSS 的 `url()`、`<iframe>`），確認每一種都被 CSP 擋下並產生 `securitypolicyviolation` 事件（`fetch` 失敗），且 net log 沒有外部位址（`<iframe>` 的三筆預先連線除外，#664） |
 | 頁面管理（B2-05，`pages.spec.ts`） | 在縮圖上以右鍵刪除第 3 頁、以「移到…」把第 5 頁移到最前面、右鍵把第 2 頁向右轉；另存後重新開啟：9 頁，搜尋定位各頁、第 3 頁是橫的。另以滑鼠拖曳縮圖移動頁面 |

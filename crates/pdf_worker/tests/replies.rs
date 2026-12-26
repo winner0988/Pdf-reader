@@ -172,6 +172,7 @@ fn replies_and_review_states_stay_hidden_on_every_render_path_and_do_not_alter_s
         .expect("base region");
     let base_png = base.render_png(0, 1.0).expect("base png");
     let base_jpeg = base.render_jpeg(0, 1.0).expect("base jpeg");
+    let base_tiff = base.render_tiff(0, 1.0).expect("base tiff");
 
     // Add app replies to both the highlight and the note.
     let annots = base.page_annotations(0).expect("annots");
@@ -195,6 +196,7 @@ fn replies_and_review_states_stay_hidden_on_every_render_path_and_do_not_alter_s
     );
     assert_eq!(base.render_png(0, 1.0).unwrap(), base_png);
     assert_eq!(base.render_jpeg(0, 1.0).unwrap(), base_jpeg);
+    assert_eq!(base.render_tiff(0, 1.0).unwrap(), base_tiff);
 
     // Save an untouched reopened copy vs one that went through every render path (calling
     // `set_hidden_for_editing`): bytes (without /ID) must match, proving the flag stays in memory
@@ -217,6 +219,7 @@ fn replies_and_review_states_stay_hidden_on_every_render_path_and_do_not_alter_s
     );
     assert_eq!(reopened.render_png(0, 1.0).unwrap(), base_png);
     assert_eq!(reopened.render_jpeg(0, 1.0).unwrap(), base_jpeg);
+    assert_eq!(reopened.render_tiff(0, 1.0).unwrap(), base_tiff);
 
     let saved_after_render = saved(&reopened);
     assert_eq!(
