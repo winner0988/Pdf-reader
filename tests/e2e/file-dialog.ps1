@@ -91,8 +91,9 @@ function Describe($when) {
         ForEach-Object { $_.Current.Name } | Where-Object { $_ }
     Write-Output "$when`: dialog '$($dialog.Current.Name)'; edits $($edits -join ', '); bars $($bars -join ' | ')"
     if (-not $edits) {
-        $isText = Property $Element::ControlTypeProperty ([System.Windows.Automation.ControlType]::Text)
-        $dialog.FindAll($Scope::Descendants, $isText) | ForEach-Object { Write-Output "says: $($_.Current.Name)" }
+        # By its class: UI Automation calls it text on some computers and a pane on others.
+        $dialog.FindAll($Scope::Descendants, (Property $Element::ClassNameProperty "Static")) |
+            ForEach-Object { $_.Current.Name } | Where-Object { $_ } | ForEach-Object { Write-Output "says: $_" }
     }
 }
 Describe "found"
