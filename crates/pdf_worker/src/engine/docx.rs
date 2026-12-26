@@ -16,6 +16,7 @@
 mod hf;
 mod layout;
 mod list;
+mod page_text;
 
 use std::fmt::Write as _;
 use std::io::Write;
@@ -127,7 +128,11 @@ struct Style {
 impl Style {
     /// The look of the letter `c`, which is `ch`.
     fn of(ch: &TextChar, c: char) -> Self {
-        let flags = ch.flags();
+        Self::with_flags(ch, c, ch.flags())
+    }
+
+    /// The same, with the `flags` found for it otherwise.
+    fn with_flags(ch: &TextChar, c: char, flags: TextCharFlags) -> Self {
         let (bold, italic, family) = match ch.font() {
             Some(font) => (
                 font.is_bold(),
@@ -1956,12 +1961,25 @@ BT /F1 10.5 Tf 72 446 Td (Conclusion: This closing paragraph spans the full page
         let mut expected = std::collections::BTreeMap::new();
         for &p in pages {
             let page = src_doc.load_page(p).expect("load source page");
+            // Without the styles: MuPDF leaves letters out when it collects them (#943).
             let tp = page
-                .to_text_page(TextPageFlags::PRESERVE_IMAGES | TextPageFlags::COLLECT_STYLES)
+                .to_text_page(TextPageFlags::PRESERVE_IMAGES)
                 .expect("stext");
+            let mut lines: Vec<(String, mupdf::Point)> = Vec::new();
             for block in tp.blocks() {
                 if block.r#type() == TextBlockType::Text {
                     for line in block.lines() {
+                        // A line printed again in its place, to look bold, counts once.
+                        let text: String = line.chars().filter_map(|ch| ch.char()).collect();
+                        let Some(at) = line.chars().next().map(|ch| ch.origin()) else {
+                            continue;
+                        };
+                        if lines.iter().any(|(other, there)| {
+                            *other == text && (there.x - at.x).hypot(there.y - at.y) < 1.0
+                        }) {
+                            continue;
+                        }
+                        lines.push((text, at));
                         for ch in line.chars() {
                             if let Some(c) = ch.char().filter(|c| is_kept(*c) && !c.is_whitespace())
                             {
@@ -4319,20 +4337,91 @@ two-column layout band / borderless table row instead of sequential inline block
             );
         }
 
+        /// `words` in 12 points at `x`, `y`.
+        fn at(x: f32, y: f32, words: &str) -> String {
+            format!("BT /F1 12 Tf {x} {y} Td ({words}) Tj ET\n")
+        }
+
+        #[test]
+        fn texts_over_one_another_keep_all_their_letters() {
+            let over = |more: &str| {
+                texts(&export(&page(
+                    &(at(72.0, 700.0, "VisibleKeep") + &at(72.0, 700.0, "AlphaZeroKeep") + more),
+                )))
+            };
+            // The third and the last letters are the same ones at the same places.
+            assert_eq!(over(""), ["VisibleKeep AlphaZeroKeep"]);
+            // The start is the same, and is not taken for the same words printed twice.
+            let same_start = at(72.0, 700.0, "Page 12") + &at(72.0, 700.0, "Page 34");
+            assert_eq!(texts(&export(&page(&same_start))), ["Page 12 Page 34"]);
+            // A line printed twice on such a page is still written once, and is bold.
+            let twice = at(72.0, 600.0, "Heading") + &at(72.4, 600.0, "Heading");
+            assert_eq!(over(&twice), ["VisibleKeep AlphaZeroKeep", "Heading"]);
+            // The letters that are over one another are not bold for that; what is underlined is.
+            let content = at(72.0, 700.0, "VisibleKeep")
+                + &at(72.0, 700.0, "AlphaZeroKeep")
+                + &twice
+                + &at(72.0, 500.0, "Under")
+                + "0 g 72 498 34 0.8 re f\n";
+            let xml = part(&export(&page(&content)), "word/document.xml");
+            let run = |words: &str| {
+                let end = xml.find(&format!(">{words}<")).expect(words);
+                &xml[xml[..end].rfind("<w:r>").expect("a run")..end]
+            };
+            let over = run("VisibleKeep AlphaZeroKeep");
+            assert!(!over.contains("<w:b/>") && !over.contains("<w:u "), "{xml}");
+            assert!(run("Heading").contains("<w:b/>"), "{xml}");
+            assert!(run("Under").contains("<w:u "), "{xml}");
+            assert!(!run("Heading").contains("<w:u "), "{xml}");
+        }
+
+        #[test]
+        fn words_printed_twice_to_look_bold_are_written_once() {
+            let written = |pdf: &[u8]| texts(&docx_with_layout(pdf, &[0], true));
+            let twice = |parts: &[(f32, &str)], off: f32| -> String {
+                parts
+                    .iter()
+                    .map(|(x, words)| at(*x, 700.0, words) + &at(x + off, 700.0, words))
+                    .collect()
+            };
+            for (content, words) in [
+                (
+                    twice(&[(72.0, "Bold heading here")], 0.4),
+                    "Bold heading here",
+                ),
+                (
+                    twice(&[(72.0, "Bold heading here")], 0.0),
+                    "Bold heading here",
+                ),
+                (
+                    twice(&[(72.0, "Bold"), (102.0, "heading"), (150.0, "here")], 0.4),
+                    "Bold heading here",
+                ),
+                (twice(&[(72.0, "1."), (90.0, "ab")], 0.4), "1. ab"),
+                (
+                    at(72.0, 700.0, "Plain and bold") + &at(126.4, 700.0, "bold"),
+                    "Plain and bold",
+                ),
+            ] {
+                assert_eq!(written(&page(&content)), [words]);
+            }
+            // Chinese, where nothing is between two words, each printed twice.
+            let content: String = [(72, "重要"), (108, "事項")]
+                .iter()
+                .map(|(x, words)| chinese(2, *x, 700, words) + &chinese(2, x + 1, 700, words))
+                .collect();
+            assert_eq!(written(&chinese_page(&content)), ["重要事項"]);
+        }
+
         #[test]
         fn every_document_of_the_corpus_keeps_its_letters_and_their_order() {
             // The text alone has these in another way.
             const REORDERED: &[&str] = &[
-                // Text drawn over other text, which MuPDF reads otherwise when it collects the styles.
-                "alt-text-nested-forms.pdf",
-                "alt-text-shared-form.pdf",
                 // What repeats on every page is in a header or footer, not in the body.
                 "docx-header-footer-zh.pdf",
                 "docx-header-footer.pdf",
                 "docx-mixed-orientation.pdf",
                 "docx-vertical-pages-zh.pdf",
-                // Text over other text again.
-                "recognised-text-layer.pdf",
             ];
             let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/corpus/benign");
             let mut names: Vec<String> = std::fs::read_dir(folder)

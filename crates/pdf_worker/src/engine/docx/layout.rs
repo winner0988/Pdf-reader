@@ -16,9 +16,10 @@ use std::ops::Range;
 
 use mupdf::drawing::{DrawingItem, DrawingType};
 use mupdf::text_page::TextBlockType;
-use mupdf::{ImageFormat, Page, Point, Quad, Rect, TextPageFlags, WriteMode};
+use mupdf::{ImageFormat, Page, Point, Quad, Rect, WriteMode};
 
 use super::list::{LineRole, ListItem, Numbering, follows, is_item, join_markers, line_roles};
+use super::page_text;
 use super::{
     EngineError, MAX_DOCX_BYTES, MAX_PICTURE_BYTES, MAX_PICTURE_PIXELS, MAX_PICTURES, Pictures,
     Style, emu, is_kept, is_wide, margin, space_between, twips, write_run_xml,
@@ -605,8 +606,8 @@ fn extract_page_raw(
         (0.0, 0.0)
     };
 
-    let flags = TextPageFlags::PRESERVE_IMAGES | TextPageFlags::COLLECT_STYLES;
-    let tp = page.to_text_page(flags)?;
+    let (tp, looks) = page_text::read(page)?;
+    let mut looks = looks.into_iter();
 
     let mut segs = Vec::new();
     let mut imgs = Vec::new();
@@ -622,7 +623,8 @@ fn extract_page_raw(
                     let mut prev_char: Option<(char, f32)> = None;
 
                     for ch in line.chars() {
-                        let Some(c) = ch.char().filter(|c| is_kept(*c)) else {
+                        let look = looks.next().flatten();
+                        let Some((c, flags)) = ch.char().filter(|c| is_kept(*c)).zip(look) else {
                             continue;
                         };
                         let Some((gx0, mut gy0, gx1, mut gy1)) =
@@ -630,7 +632,7 @@ fn extract_page_raw(
                         else {
                             return Ok(None);
                         };
-                        let style = Style::of(&ch, c);
+                        let style = Style::with_flags(&ch, c, flags);
                         let raw_size = ch.size();
                         let char_size = if raw_size.is_finite() {
                             raw_size.clamp(4.0, 200.0)
