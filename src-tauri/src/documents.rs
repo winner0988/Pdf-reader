@@ -6714,10 +6714,51 @@ mod with_worker {
         let bytes = corpus_bytes("malformed/late-repair.pdf");
         let (documents, info, path) = open_bytes("late-repair", &bytes);
         let edited = opened_info(documents.apply_edit(&rotate(info.doc, vec![0])).unwrap());
+        // Showing a page is what makes MuPDF repair the file, when nothing did before.
+        for page in 0..2 {
+            let _ = documents.render(&args(edited.doc, page, 1.0, Rotation::None));
+        }
         documents.save(edited.doc, None).unwrap();
         let again = open_in(&Documents::new(worker()), &path);
         assert_eq!(again.pages.len(), 2);
         assert_eq!(again.pages[0], LANDSCAPE);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// `signed.pdf` with a wrong place in its cross-reference table for the content of its page.
+    #[test]
+    fn a_signed_file_that_could_not_be_saved_is_not_edited() {
+        let mut bytes = corpus_bytes("benign/signed.pdf");
+        let find = |from: usize, what: &str| {
+            let found = bytes[from..]
+                .windows(what.len())
+                .position(|window| window == what.as_bytes());
+            from + found.unwrap()
+        };
+        // The page's comes first; the signature has a /Contents of its own, which is a string.
+        let number = find(0, "/Contents ") + "/Contents ".len();
+        let end = find(number, " ");
+        let number: usize = std::str::from_utf8(&bytes[number..end])
+            .unwrap()
+            .parse()
+            .unwrap();
+        let entry = find(find(0, "\nxref\n0 "), "0000000000 65535 f") + number * 20;
+        let offset = std::str::from_utf8(&bytes[entry..entry + 10]).unwrap();
+        let wrong = format!("{:010}", offset.parse::<usize>().unwrap() + 7);
+        bytes[entry..entry + 10].copy_from_slice(wrong.as_bytes());
+
+        let (documents, info, path) = open_bytes("late-repair-signed", &bytes);
+        let _ = documents.render(&args(info.doc, 0, 1.0, Rotation::None));
+        for _ in 0..2 {
+            let error = documents
+                .apply_edit(&rotate(info.doc, vec![0]))
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::Damaged);
+            assert!(documents.unsaved_tabs().is_empty());
+        }
+        // It is still there to be read, and as it was.
+        let _ = documents.render(&args(info.doc, 0, 1.0, Rotation::None));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
         std::fs::remove_file(path).ok();
     }
 

@@ -23,6 +23,10 @@ use super::{EngineError, PdfDocument};
 /// The most nodes of the page tree and of the field tree that are looked at, each.
 const MAX_TREE_NODES: usize = 200_000;
 
+/// The most bytes of them. A node written inside an array that many others share is read again
+/// for each of those.
+const MAX_TREE_BYTES: usize = 64 * 1024 * 1024;
+
 /// What is known of the damage in a document.
 #[derive(Debug)]
 pub(super) struct Damage {
@@ -69,9 +73,15 @@ impl Damage {
 
 impl PdfDocument {
     /// Before an edit. A signed document is only ever appended to, which does not need every
-    /// object, and appending is not possible once it was repaired: it is not provoked there.
+    /// object, and appending is not possible once it was repaired: it is not provoked there. When
+    /// something else has provoked it, the edit is refused, as [`Self::before_save`] would refuse
+    /// to save it.
     pub fn before_edit(&self) -> Result<(), EngineError> {
-        self.refuse_lost(!self.is_signed())?;
+        let signed = self.is_signed();
+        self.refuse_lost(!signed)?;
+        if signed && self.repaired_since_open() {
+            return Err(EngineError::Damaged);
+        }
         self.damage.edited.set(true);
         Ok(())
     }
@@ -88,21 +98,26 @@ impl PdfDocument {
 
     /// Before the document is saved; `Ok(true)` when the changes are to be appended. A signed
     /// document that was repaired after it was opened is refused: written whole, its signatures
-    /// would not hold, and opened again its changes can still be appended.
+    /// would not hold.
     pub(super) fn before_save(&self) -> Result<bool, EngineError> {
         if !self.is_signed() {
             self.before_rewrite()?;
             return Ok(false);
         }
         self.refuse_lost(false)?;
+        if self.repaired_since_open() {
+            return Err(EngineError::Damaged);
+        }
         let append = self.doc.can_be_saved_incrementally();
         if !append {
-            if !self.damage.repaired_at_open {
-                return Err(EngineError::Damaged);
-            }
             self.before_rewrite()?;
         }
         Ok(append)
+    }
+
+    /// Of a signed document, which cannot be redacted.
+    fn repaired_since_open(&self) -> bool {
+        !self.damage.repaired_at_open && was_repaired(&self.doc)
     }
 
     fn refuse_lost(&self, read_everything: bool) -> Result<(), EngineError> {
@@ -174,12 +189,36 @@ fn hash_tree(
     hasher: &mut DefaultHasher,
     text: impl Fn(&PdfObject) -> Vec<u8>,
 ) {
-    let mut pending: Vec<PdfObject> = root.into_iter().collect();
+    let mut next = root;
     let mut seen: HashSet<i32> = HashSet::new();
-    let mut nodes = 0usize;
-    while let Some(node) = pending.pop() {
+    let (mut nodes, mut bytes) = (0usize, 0usize);
+    // The arrays being gone through, and how far: never all the nodes in them at once.
+    let mut open: Vec<(PdfObject, usize, usize)> = Vec::new();
+    loop {
+        let node = match next.take() {
+            Some(node) => node,
+            None => {
+                let Some((kids, index, count)) = open.last_mut() else {
+                    break;
+                };
+                if index == count {
+                    open.pop();
+                    continue;
+                }
+                let kid = kids.get_array(i32::try_from(*index).unwrap_or(i32::MAX));
+                *index += 1;
+                // One that is not there counts too, or an array of those would take long.
+                match kid.ok().flatten() {
+                    Some(kid) => kid,
+                    None => {
+                        nodes += 1;
+                        continue;
+                    }
+                }
+            }
+        };
         nodes += 1;
-        if nodes > MAX_TREE_NODES {
+        if nodes > MAX_TREE_NODES || bytes > MAX_TREE_BYTES {
             break;
         }
         let number = node.as_indirect().unwrap_or(0);
@@ -192,15 +231,14 @@ fn hash_tree(
         let kids = if node.is_array().unwrap_or(false) {
             Some(node)
         } else {
-            text(&node).hash(hasher);
+            let text = text(&node);
+            bytes += text.len();
+            text.hash(hasher);
             node.get_dict("Kids").ok().flatten()
         };
         let Some(kids) = kids else { continue };
         let count = kids.len().unwrap_or(0).min(MAX_TREE_NODES);
         count.hash(hasher);
-        for index in (0..count).rev() {
-            let kid = kids.get_array(i32::try_from(index).unwrap_or(i32::MAX));
-            pending.extend(kid.ok().flatten());
-        }
+        open.push((kids, 0, count));
     }
 }

@@ -193,10 +193,12 @@ fn a_signed_file_is_appended_to_and_never_written_whole() {
     assert!(matches!(next, Err(EngineError::Damaged)), "{next:?}");
     assert!(matches!(saved(&document), Err(EngineError::Damaged)));
 
-    // Repaired before any edit: nothing can be appended until it is opened again.
+    // Repaired before any edit: nothing can be appended, so there is no edit that could not be
+    // saved.
     let mut document = open(&bytes);
     let _ = document.render(0, 1.0, 0);
-    apply(&mut document, &rotate(0)).expect("rotated");
+    let edit = apply(&mut document, &rotate(0));
+    assert!(matches!(edit, Err(EngineError::Damaged)), "{edit:?}");
     assert!(matches!(saved(&document), Err(EngineError::Damaged)));
 }
 
