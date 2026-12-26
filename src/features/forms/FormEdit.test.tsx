@@ -228,6 +228,7 @@ async function setupShell(options: ShellSetupOptions = {}) {
             },
           ],
           truncated: false,
+          hasDocMdp: false,
         },
       }
     : undefined;

@@ -210,6 +210,7 @@ pub fn bindings() -> String {
         SignatureStatus,
         UnverifiableReason,
         Certification,
+        CertifyRefusal,
         SignatureFieldProblem,
         EmptySignatureField,
         SignCheck,

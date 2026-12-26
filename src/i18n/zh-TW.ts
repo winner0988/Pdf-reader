@@ -1175,6 +1175,27 @@ export const strings = {
     createPictureDescription: "手繪、輸入或匯入簽名圖片，儲存後會加入已存的簽名並自動選用。",
     createPictureCancel: "取消",
     invisible: "不顯示在頁面上",
+    certifyLabel: "認證文件",
+    certifyLevelTitle: "認證後允許的變更",
+    certifyLevels: {
+      noChanges: {
+        label: "不允許任何變更",
+        description: "之後不能修改、填寫表單、加註解或再加上簽章，任何改動都會讓認證失效。",
+      },
+      fillForms: {
+        label: "允許填寫表單與簽署",
+        description: "之後的人仍可填寫表單與加上簽章，但不能修改頁面內容或加註解。",
+      },
+      fillFormsAndAnnotate: {
+        label: "允許填寫表單、簽署與註解",
+        description: "之後的人仍可填寫表單、加上簽章與註解，但不能修改頁面內容。",
+      },
+    },
+    cannotCertify: {
+      alreadySigned: "這份文件已經有簽章，不能認證（認證簽章必須是第一個簽章）。",
+      alreadyCertified: "這份文件已經認證過，不能再認證。",
+      tooManyFields: "這份文件的表單欄位太多，無法全部檢查有沒有簽章，所以不能認證。",
+    },
     reasonLabel: "原因（選填）",
     reasonTooLong: "原因太長了，請縮短。",
     note: "簽署時間是這台電腦的時間，沒有時間戳記。簽好的副本會先由另一個程序驗證，有效才存檔，並在新分頁開啟。app 不會記住憑證檔或密碼。",

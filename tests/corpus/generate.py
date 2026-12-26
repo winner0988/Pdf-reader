@@ -1917,6 +1917,21 @@ def benign_signed_docmdp() -> bytes:
     return signed_sample("signed-docmdp-p1", CERTIFIED_TEXT, certify=True)
 
 
+PERMS_UR3_TEXT = "Catalog with existing /Perms /UR3 entry (no /DocMDP)"
+
+
+def benign_perms_ur3() -> bytes:
+    """One page whose Catalog already has `/Perms << /UR3 ... >>` without `/DocMDP` (B9-03)."""
+    doc = single_page_doc("perms-ur3", [(72, 720, 20, PERMS_UR3_TEXT)])
+    ur3 = doc.pdf.add(
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached"
+        " /Reference [<< /Type /SigRef /TransformMethod /UR3"
+        " /TransformParams << /Type /TransformParams /V /2.2 /Document [/FullSave] >> >>] >>"
+    )
+    doc.catalog_extra = f" /Perms << /UR3 {ur3} 0 R >>"
+    return doc.build()
+
+
 def benign_signature_field_unsigned() -> bytes:
     """One page with one visible empty signature field (#902)."""
     doc = Document("signature-field-unsigned")
@@ -5053,6 +5068,10 @@ SAMPLES = [
            "Certification signature with DocMDP P=1 (no changes allowed), same test certificate.",
            "Opens; the app must never write to it: a document identifier would break the certification "
            "(ADR 0010).", 1, text=[CERTIFIED_TEXT]),
+    Sample("benign/perms-ur3.pdf", benign_perms_ur3,
+           "Catalog already carries /Perms << /UR3 ... >> without /DocMDP or any signed signature field (B9-03).",
+           "Opens; can be certified with DocMDP, which adds /DocMDP to /Perms while preserving /UR3.", 1,
+           text=[PERMS_UR3_TEXT]),
     Sample("benign/signature-field-unsigned.pdf", benign_signature_field_unsigned,
            "One page with one visible empty signature field 'ApplicantSig' (#902).",
            "Opens; signing lists 'ApplicantSig' on page 1 as usable and signs into it without adding Signature1.",
