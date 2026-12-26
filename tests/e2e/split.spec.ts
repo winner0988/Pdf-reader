@@ -170,6 +170,12 @@ test.describe("split", () => {
     const pages = dialog.getByRole("textbox", { name: strings.print.pages });
     await pages.scrollIntoViewIfNeeded();
     await expect(pages).toBeInViewport({ ratio: 1 });
+    // Opened again, it has the format chosen last, wherever the focus goes at first.
+    await dialog.getByRole("radio", { name: t.pdfByBookmark }).check();
+    await dialog.getByRole("button", { name: t.cancel }).click();
+    await expect(dialog).toBeHidden();
+    await openExport(page);
+    await expect(dialog.getByRole("radio", { name: t.pdfByBookmark })).toBeChecked();
   });
 
   test("files split by size are no larger on the disk than asked (B11-01)", async ({ launch }) => {

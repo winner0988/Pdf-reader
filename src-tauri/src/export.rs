@@ -451,14 +451,17 @@ pub fn bookmark_targets(
 /// `name` as Windows compares file names: letter by letter, without what a letter becomes only at
 /// the end of a word (`to_lowercase` of a Greek sigma) or as two letters.
 fn without_case(name: &str) -> String {
-    let upper = |letter: char| {
-        let mut upper = letter.to_uppercase();
-        match (upper.next(), upper.next()) {
-            (Some(one), None) => one,
-            _ => letter,
-        }
-    };
-    name.chars().map(upper).collect()
+    fn single(mut letters: impl Iterator<Item = char>) -> Option<char> {
+        letters.next().filter(|_| letters.next().is_none())
+    }
+    name.chars()
+        .map(|letter| {
+            // Greek letters with an iota below them have one lower case letter and no upper case one.
+            single(letter.to_uppercase())
+                .or_else(|| single(letter.to_lowercase()))
+                .unwrap_or(letter)
+        })
+        .collect()
 }
 
 /// The files in `folder` with a name that a split by size of a document of `page_count` pages may
@@ -1555,6 +1558,8 @@ mod tests {
         assert_eq!(count("ΑΣ"), 2);
         assert_eq!(count("STRAßE"), 1);
         assert_eq!(count("STRASSE"), 0);
+        fs::write(dir.join("ᾀ-p1.pdf"), "x").unwrap();
+        assert_eq!(count("ᾈ"), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 

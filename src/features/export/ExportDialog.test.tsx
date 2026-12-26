@@ -417,6 +417,39 @@ describe("export (B2-04)", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(t.tooManyChapters(1000));
   });
 
+  it("keeps the format chosen when it is opened again and when Tab goes through it (B11-01)", async () => {
+    const fake = fakeExportApi();
+    const { user } = renderShell(fake.api, undefined, {
+      outline: { status: "ready", items: [bookmark(0, 0)], truncated: false },
+    });
+    for (const name of [t.pdfByBookmark, t.pdfBySize, t.text]) {
+      let dialog = await openExport(user);
+      await user.click(within(dialog).getByRole("radio", { name }));
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+      dialog = await openExport(user);
+      const boxes = [t.perFile, t.maxSize].map((label) => within(dialog).getByRole("textbox", { name: label }));
+      for (const box of boxes) act(() => box.focus());
+      expect(within(dialog).getByRole("radio", { name })).toBeChecked();
+      // A click in a box chooses what it is for.
+      if (name === t.text) {
+        const start = within(dialog).getByRole("button", { name: t.start });
+        act(() => within(dialog).getByRole("radio", { name }).focus());
+        for (let stops = 0; document.activeElement !== start; stops++) {
+          expect(stops).toBeLessThan(12);
+          await user.tab();
+        }
+        expect(within(dialog).getByRole("radio", { name })).toBeChecked();
+        expect(within(dialog).getByRole("radio", { name: strings.print.all(demoDocument.pages.length) })).toBeChecked();
+        await user.click(boxes[1]!);
+        expect(within(dialog).getByRole("radio", { name: t.pdfBySize })).toBeChecked();
+      }
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    }
+  });
+
   it("does not keep a choice that the document no longer allows (B11-01)", async () => {
     const fake = fakeExportApi();
     const props = {

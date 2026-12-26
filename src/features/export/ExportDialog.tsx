@@ -292,7 +292,11 @@ export function ExportDialog({
         </DialogHeader>
         <form onSubmit={submit} className="flex min-h-0 flex-col gap-4">
           {/* Only the choices scroll in a low window: what went wrong and the buttons stay in sight. */}
-          <div data-export-choices className="-mx-1 min-h-0 space-y-4 overflow-y-auto px-1">
+          <div
+            data-export-choices
+            // Nothing in it can have the focus while an export runs, and it may still have to be scrolled.
+            tabIndex={active ? 0 : undefined}
+            className="-mx-1 min-h-0 space-y-4 overflow-y-auto px-1">
             <fieldset disabled={active} className="space-y-2 text-sm">
               <legend id={formatId} className="font-medium">
                 {t.format}
@@ -394,7 +398,8 @@ export function ExportDialog({
                   disabled={encrypted}
                   className="h-8 w-16 rounded-md border border-input bg-background px-2 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 disabled:opacity-50"
                   value={perFile}
-                  onFocus={() => setKind("pdfEvery")}
+                  // Not on focus: the focus comes here by itself when the dialog opens, and with Tab.
+                  onClick={() => setKind("pdfEvery")}
                   onChange={(event) => {
                     setKind("pdfEvery");
                     setPerFile(event.target.value);
@@ -438,7 +443,7 @@ export function ExportDialog({
                   disabled={encrypted}
                   className="h-8 w-16 rounded-md border border-input bg-background px-2 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 disabled:opacity-50"
                   value={maxSize}
-                  onFocus={() => setKind("pdfBySize")}
+                  onClick={() => setKind("pdfBySize")}
                   onChange={(event) => {
                     setKind("pdfBySize");
                     setMaxSize(event.target.value);
@@ -499,7 +504,7 @@ export function ExportDialog({
                   placeholder={strings.print.pagesPlaceholder}
                   className="h-8 w-44 rounded-md border border-input bg-background px-2 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20"
                   value={text}
-                  onFocus={() => setRange("pages")}
+                  onClick={() => setRange("pages")}
                   onChange={(event) => {
                     setRange("pages");
                     setText(event.target.value);
