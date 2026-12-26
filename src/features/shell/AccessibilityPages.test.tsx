@@ -278,7 +278,7 @@ describe("the digital signatures of a document", () => {
   });
   const view = (...signatures: SignatureInfo[]): SignatureView => ({
     status: "ready",
-    report: { signatures, truncated: false },
+    report: { signatures, truncated: false, hasDocMdp: false },
   });
 
   it.each([

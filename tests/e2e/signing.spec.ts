@@ -339,4 +339,103 @@ test.describe("signing a document", () => {
     await expect(item).toBeDisabled();
     await expect(item).toContainText(t.encryptedShort);
   });
+
+  test("certifying a document opens the copy showing certification and permitted changes (#903)", async ({
+    launch,
+  }) => {
+    test.skip(!MAY_IMPORT, WHY_NOT);
+    const file = path.join(folder, "certified.pdf");
+    copyFileSync(corpus("benign/single-page.pdf"), file);
+    const before = sha256(file);
+    const original = readFileSync(file);
+    const page = await launch(file);
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+
+    const dialog = await openDialog(page);
+    await chooseCertificate(page, "signer.pfx");
+    await dialog.getByLabel(t.passwordLabel, { exact: true }).fill(PASSWORD);
+
+    const certify = dialog.getByRole("checkbox", { name: t.certifyLabel });
+    await expect(certify).toBeEnabled();
+    await expect(certify).not.toBeChecked();
+    await certify.check();
+    await expect(dialog.getByRole("radio", { name: t.certifyLevels.fillForms.label })).toBeChecked();
+
+    await dialog.getByRole("button", { name: t.start }).click();
+    const copy = path.join(folder, "certified（已簽署）.pdf");
+    await answerFileDialog(page, { path: copy });
+
+    const done = page.getByRole("dialog", { name: t.resultTitle });
+    await expect(done.getByRole("status")).toContainText(t.result("certified（已簽署）.pdf"));
+    await done.getByRole("button", { name: t.done }).click();
+
+    await expect(page.getByRole("tab", { name: /certified（已簽署）\.pdf/ })).toHaveAttribute("aria-selected", "true");
+    const banner = page.getByRole("region", { name: strings.signatures.label });
+    await expect(banner).toHaveAttribute("data-signatures", "unconfirmed");
+    await banner.getByRole("button", { name: strings.signatures.details }).click();
+    const panel = page.getByRole("complementary", { name: strings.signatures.detailsTitle });
+    await expect(panel).toContainText(strings.signatures.status.unconfirmed);
+    await expect(panel).toContainText(SIGNER);
+    await expect(panel).toContainText(strings.signatures.certification);
+    await expect(panel).toContainText(strings.signatures.certificationLevel.fillForms);
+
+    // Reopening the signing dialog on the /P 2 certified copy disables certification with its reason.
+    const secondDialog = await openDialog(page);
+    const secondCertify = secondDialog.getByRole("checkbox", { name: t.certifyLabel });
+    await expect(secondCertify).toBeDisabled();
+    await expect(secondDialog).toContainText(t.cannotCertify.alreadyCertified);
+    await secondDialog.getByRole("button", { name: t.cancel }).click();
+
+    expect(sha256(file)).toBe(before);
+    const signed = readFileSync(copy);
+    expect(signed.subarray(0, original.length).equals(original)).toBe(true);
+    expect(signed.includes(PASSWORD)).toBe(false);
+    expect(await page.content()).not.toContain(PASSWORD);
+  });
+
+  test("certifies in an existing empty field, and the document's other field can still be signed (#903)", async ({
+    launch,
+  }) => {
+    test.skip(!MAY_IMPORT, WHY_NOT);
+    const file = path.join(folder, "contract.pdf");
+    copyFileSync(corpus("benign/signature-fields-two-pages.pdf"), file);
+    const before = sha256(file);
+    const original = readFileSync(file);
+    const page = await launch(file);
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+
+    const dialog = await openDialog(page);
+    await expect(dialog.getByRole("radio", { name: t.fieldLabel("Page1Sig", 1) })).toBeChecked();
+    await chooseCertificate(page, "signer.pfx");
+    await dialog.getByLabel(t.passwordLabel, { exact: true }).fill(PASSWORD);
+    await dialog.getByRole("checkbox", { name: t.certifyLabel }).check();
+    await dialog.getByRole("button", { name: t.start }).click();
+
+    const copy = path.join(folder, "contract（已簽署）.pdf");
+    await answerFileDialog(page, { path: copy });
+    const done = page.getByRole("dialog", { name: t.resultTitle });
+    await expect(done.getByRole("status")).toContainText(t.result("contract（已簽署）.pdf"));
+    await done.getByRole("button", { name: t.done }).click();
+
+    await expect(page.getByRole("tab", { name: /contract（已簽署）\.pdf/ })).toHaveAttribute("aria-selected", "true");
+    const banner = page.getByRole("region", { name: strings.signatures.label });
+    await expect(banner).toHaveAttribute("data-signatures", "unconfirmed");
+    await banner.getByRole("button", { name: strings.signatures.details }).click();
+    const panel = page.getByRole("complementary", { name: strings.signatures.detailsTitle });
+    await expect(panel).toContainText("Page1Sig");
+    await expect(panel).toContainText(strings.signatures.certificationLevel.fillForms);
+
+    // The certified copy cannot be certified again; the field left is offered for a signature.
+    const second = await openDialog(page);
+    await expect(second.getByRole("radio", { name: t.fieldLabel("Page2Sig", 2) })).toBeChecked();
+    await expect(second.getByRole("radio", { name: t.fieldLabel("Page1Sig", 1) })).toHaveCount(0);
+    await expect(second.getByRole("checkbox", { name: t.certifyLabel })).toBeDisabled();
+    await expect(second).toContainText(t.cannotCertify.alreadyCertified);
+    await second.getByRole("button", { name: t.cancel }).click();
+
+    expect(sha256(file)).toBe(before);
+    const signed = readFileSync(copy);
+    expect(signed.subarray(0, original.length).equals(original)).toBe(true);
+    expect(signed.includes("Signature1")).toBe(false);
+  });
 });

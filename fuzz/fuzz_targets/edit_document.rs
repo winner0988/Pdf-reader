@@ -10,7 +10,7 @@ use std::io::sink;
 use std::sync::OnceLock;
 
 use ipc_contract::types::{
-    AnnotationId, AnnotationImportId, BookmarkId, CalloutLine, CropMargins, Edit,
+    AnnotationId, AnnotationImportId, BookmarkId, CalloutLine, Certification, CropMargins, Edit,
     EditableLinesPage, FieldBorderStyle, FieldColor, FieldFont, FieldId, FieldKind, FieldMaxLen,
     FieldOption, FieldPropertiesPatch, FormDataImportId, HighlightColor, HighlightMark, InkColor,
     InkWidth, LinkId, NewFieldKind, NewFieldProperties, NewLinkTarget, PageCorner, PageMarkPages,
@@ -1097,6 +1097,12 @@ fuzz_target!(|data: &[u8]| {
                     utc_offset_minutes: 0,
                 },
                 target,
+                certify: match (header[1] >> 1) & 3 {
+                    1 => Some(Certification::NoChanges),
+                    2 => Some(Certification::FillForms),
+                    3 => Some(Certification::FillFormsAndAnnotate),
+                    _ => None,
+                },
             };
             let _ = prepare_signature(pdf_bytes, &signature, &mut sink());
         }

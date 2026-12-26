@@ -22,7 +22,7 @@
 
 每個簽章只是**讀出來**：`/T`（欄位名稱）、`/SubFilter`、`/ByteRange`、`/M`（簽署時間）、`/Contents`，以及認證簽章的 DocMDP。每一項各自讀、讀不到就是沒有，一個壞掉的欄位不會讓別的簽章也看不到。`/Contents` 最後才複製（見下方第 3、5 步）。
 
-DocMDP 只認 `/Perms /DocMDP` 指到的那個簽章（規格規定只有它能認證文件），它的 `/Reference` 裡的 `/TransformParams /P`（沒寫是 2）：1＝不允許任何變更、2＝只允許填表單與簽署、3＝再加註解。
+DocMDP 只認 `/Perms /DocMDP` 指到的那個簽章（規格規定只有它能認證文件），它的 `/Reference` 裡的 `/TransformParams /P`（沒寫是 2）：1＝不允許任何變更、2＝只允許填表單與簽署、3＝再加註解。`SignatureReport` 同時回報 Catalog 是否已有 `/Perms /DocMDP`（`hasDocMdp`；指到的物件不存在或是 `null` 時不算，即使 `/AcroForm` 沒有欄位指到它），供 `check_signing` 與認證簽署驗證使用（#903）。
 
 ### 檢查一個簽章（`signatures.rs`），依序
 
