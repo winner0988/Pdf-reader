@@ -56,16 +56,14 @@ impl fmt::Debug for Copied {
 /// picture, "PNG" is the one that is a file of its own; else the bitmap the program put there
 /// itself, not the one Windows makes of it.
 pub fn copied_from(source: &impl Source) -> Result<Copied, IpcError> {
-    let formats: Vec<(Format, usize)> = source
-        .formats()
-        .into_iter()
-        .filter_map(|format| Some((format, source.size(format).filter(|size| *size > 0)?)))
-        .collect();
+    let formats = source.formats();
+    // Asks for the size of no more formats than it needs to: a program may put a format on the
+    // clipboard only when it is asked for, and has to make it then.
     let first = |wanted: &[Format]| {
         formats
             .iter()
-            .find(|(format, _)| wanted.contains(format))
-            .copied()
+            .filter(|format| wanted.contains(format))
+            .find_map(|format| Some((*format, source.size(*format).filter(|size| *size > 0)?)))
     };
     if let Some((format, size)) = first(&[Format::Png]) {
         return Ok(Copied {
@@ -89,6 +87,7 @@ pub fn copied_from(source: &impl Source) -> Result<Copied, IpcError> {
         let mut bytes = copy(source, format, size, &UTF16_MARK)?;
         if let Some(end) = end_of_text(&bytes[UTF16_MARK.len()..]) {
             bytes.truncate(UTF16_MARK.len() + end);
+            replace_half_pairs(&mut bytes[UTF16_MARK.len()..]);
             return Ok(Copied {
                 kind: CreateKind::Text,
                 bytes,
@@ -140,6 +139,23 @@ fn end_of_text(utf16: &[u8]) -> Option<usize> {
         !char::from_u32(u32::from(u16::from_le_bytes(*unit))).is_some_and(char::is_whitespace)
     });
     words.then_some(end * 2)
+}
+
+/// Puts U+FFFD where `utf16` has half of a surrogate pair, as Windows does when it turns text into
+/// UTF-8: the worker takes no text with one, and the rest of what was copied is all right.
+fn replace_half_pairs(utf16: &mut [u8]) {
+    let units = utf16.as_chunks_mut::<2>().0;
+    let mut at = 0;
+    while at < units.len() {
+        let unit = u16::from_le_bytes(units[at]);
+        let next = units.get(at + 1).map(|unit| u16::from_le_bytes(*unit));
+        match (unit, next) {
+            (0xD800..=0xDBFF, Some(0xDC00..=0xDFFF)) => at += 1,
+            (0xD800..=0xDFFF, _) => units[at] = 0xFFFD_u16.to_le_bytes(),
+            _ => {}
+        }
+        at += 1;
+    }
 }
 
 /// The length of a BMP file's first header, which a bitmap on the clipboard comes without.
@@ -226,6 +242,8 @@ pub mod tests {
     pub struct Fake {
         formats: Vec<(Format, Vec<u8>)>,
         copied: RefCell<Vec<Format>>,
+        /// Whose size was asked for, which a program may have to make the format for.
+        asked: RefCell<Vec<Format>>,
     }
 
     impl Fake {
@@ -236,6 +254,7 @@ pub mod tests {
                     .map(|(format, bytes)| (*format, bytes.to_vec()))
                     .collect(),
                 copied: RefCell::default(),
+                asked: RefCell::default(),
             }
         }
 
@@ -254,6 +273,7 @@ pub mod tests {
             self.formats.iter().map(|(format, _)| *format).collect()
         }
         fn size(&self, format: Format) -> Option<usize> {
+            self.asked.borrow_mut().push(format);
             Some(self.bytes(format).len())
         }
         fn append(&self, format: Format, size: usize, bytes: &mut Vec<u8>) -> Result<(), IpcError> {
@@ -333,8 +353,9 @@ pub mod tests {
             (copied.kind, &copied.bytes[..]),
             (CreateKind::Image, &png[..])
         );
-        // Only what is used leaves the clipboard.
+        // Only what is used leaves the clipboard, and no other format has to be made for it.
         assert_eq!(*everything.copied.borrow(), [Format::Png]);
+        assert_eq!(*everything.asked.borrow(), [Format::Png]);
 
         let copied = copied_from(&Fake::with(&[
             (Format::Text, &words),
@@ -385,6 +406,35 @@ pub mod tests {
             format!("{:?}", copied("secret\0").unwrap()),
             "Copied { kind: Text, bytes: 14 }"
         );
+    }
+
+    #[test]
+    fn half_of_a_surrogate_pair_does_not_cost_the_rest_of_the_text() {
+        let text = |units: &[u16]| {
+            let bytes: Vec<u8> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+            let copied = copied_from(&Fake::with(&[(Format::Text, &bytes)])).unwrap();
+            let units = copied.bytes[2..].as_chunks::<2>().0;
+            // As the worker reads it: strictly.
+            String::from_utf16(
+                &units
+                    .iter()
+                    .map(|b| u16::from_le_bytes(*b))
+                    .collect::<Vec<_>>(),
+            )
+            .expect("text the worker takes")
+        };
+        let (high, low) = (0xD83D, 0xDE00);
+        for (units, expected) in [
+            (vec![0x61, high, low, 0x62], "a😀b"),
+            (vec![0x61, high, 0x62], "a\u{FFFD}b"),
+            (vec![0x61, low, 0x62], "a\u{FFFD}b"),
+            (vec![high, high, low], "\u{FFFD}😀"),
+            (vec![low, high], "\u{FFFD}\u{FFFD}"),
+            // The pair is cut by the end of the text.
+            (vec![0x61, high, 0, low], "a\u{FFFD}"),
+        ] {
+            assert_eq!(text(&units), expected, "{units:04X?}");
+        }
     }
 
     #[test]

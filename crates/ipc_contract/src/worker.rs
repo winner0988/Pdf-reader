@@ -879,7 +879,7 @@ pub struct CreateSource {
 }
 
 /// What `CreatePdf` makes a PDF of.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CreateFrom {
     /// Files (B3-03), 1 to `MAX_CREATE_SOURCES`: pictures are a page each and go together, any
     /// other source is the whole document, alone.
@@ -889,6 +889,21 @@ pub enum CreateFrom {
     Bytes { bytes: Vec<u8>, kind: CreateKind },
     /// Blank pages (B10-02, #932).
     Blank(BlankDocument),
+}
+
+impl std::fmt::Debug for CreateFrom {
+    /// Of what was copied, only how much it is: a request can be in the message of an error.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Files(files) => f.debug_tuple("Files").field(files).finish(),
+            Self::Bytes { bytes, kind } => f
+                .debug_struct("Bytes")
+                .field("bytes", &bytes.len())
+                .field("kind", kind)
+                .finish(),
+            Self::Blank(document) => f.debug_tuple("Blank").field(document).finish(),
+        }
+    }
 }
 
 /// An edit as the worker applies it (ADR 0013). The frontend's form is [`Edit`], which postcard
@@ -2740,6 +2755,15 @@ impl From<WorkerErrorCode> for ErrorCode {
 mod tests {
     use super::*;
     use crate::types::{BlockedAction, BookmarkId, LinkTarget, OutlineItem};
+
+    #[test]
+    fn what_was_copied_is_not_in_the_debug_output() {
+        let from = CreateFrom::Bytes {
+            bytes: b"secret".to_vec(),
+            kind: CreateKind::Text,
+        };
+        assert_eq!(format!("{from:?}"), "Bytes { bytes: 6, kind: Text }");
+    }
 
     fn targets() -> Vec<LinkTarget> {
         vec![
