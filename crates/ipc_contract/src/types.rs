@@ -683,6 +683,10 @@ pub enum ExportFormat {
     /// recognised yet are recognised first (OCR, ADR 0015), whatever the OCR setting says, and
     /// their text is written; without it, a scan is a line saying no text was recognised in it.
     Markdown { recognise: bool },
+    /// One Excel workbook (`.xlsx`) of the tables of the pages (#964): a sheet for each table that is
+    /// found, with its merged cells and the widths of its columns. Nothing else of the pages is in
+    /// it, and never a formula. Tables without borders may be found in part only, or not at all. Fails with `NoTables` if they have none.
+    Xlsx,
 }
 
 /// Arguments of `export_pages` (B2-04): what to export, never where; the main process asks the
@@ -4591,6 +4595,8 @@ pub enum ErrorCode {
     /// Batch searchable copy (B8-03, Issue #833): no page received an OCR text layer (no scanned
     /// pages, or recognition produced no writable horizontal text), so no copy was created.
     NoRecognisedText,
+    /// Exporting tables (#964): the pages have none, so no file was written.
+    NoTables,
     Internal,
 }
 

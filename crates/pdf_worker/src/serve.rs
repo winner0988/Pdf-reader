@@ -26,8 +26,8 @@ use ipc_contract::types::{
 use ipc_contract::validate::{Validate, check_prepare_text_boxes_request, stamp_png_size};
 use ipc_contract::worker::{
     CreateSource, FileHandle, FontData, InsertedTextBox, NewSignature, OcrFinished, OcrOutcome,
-    OcrPageState, OpenedDocument, Raster, WorkerEdit, WorkerError, WorkerErrorCode, WorkerRequest,
-    WorkerResponse,
+    OcrPageState, OpenedDocument, Raster, SheetNames, WorkerEdit, WorkerError, WorkerErrorCode,
+    WorkerRequest, WorkerResponse,
 };
 
 use crate::engine::{
@@ -800,6 +800,20 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     "unknown document",
                 ),
                 Some(document) => export_docx(document, request, &pages, keep_layout, file),
+            }),
+            WorkerRequest::ExportXlsx {
+                request,
+                doc,
+                pages,
+                file,
+                names,
+            } => Some(match documents.get(&doc) {
+                None => error(
+                    request,
+                    WorkerErrorCode::UnknownDocument,
+                    "unknown document",
+                ),
+                Some(document) => export_xlsx(document, request, &pages, &names, file),
             }),
             WorkerRequest::CreatePdf {
                 request,
@@ -1877,6 +1891,40 @@ fn export_docx(
     }
 }
 
+/// Writes the tables of the pages `pages` of `document` as an Excel workbook (#964) to `file`, a
+/// handle like `save`'s.
+fn export_xlsx(
+    document: &PdfDocument,
+    request: RequestId,
+    pages: &[u32],
+    names: &SheetNames,
+    file: FileHandle,
+) -> WorkerResponse {
+    if names.validate().is_err() {
+        return error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "invalid sheet names",
+        );
+    }
+    let Some(mut file) = handle::take_file(file) else {
+        return error(
+            request,
+            WorkerErrorCode::InvalidRequest,
+            "invalid file handle",
+        );
+    };
+    match document.xlsx(pages, names, &mut file) {
+        Ok(bytes) => WorkerResponse::Saved {
+            request,
+            bytes,
+            incremental: false,
+            redaction: None,
+        },
+        Err(engine) => engine_error(request, &engine, WorkerErrorCode::Internal),
+    }
+}
+
 /// Makes a PDF of the files `sources` are handles to (B3-03) and writes it to `file`, a handle like
 /// `save`'s. One source is in memory at a time.
 fn create_pdf(request: RequestId, sources: &[CreateSource], file: FileHandle) -> WorkerResponse {
@@ -2480,6 +2528,7 @@ fn engine_error_code(engine: &EngineError, other: WorkerErrorCode) -> WorkerErro
         EngineError::Font(refusal) => WorkerErrorCode::Font(*refusal),
         EngineError::UnsupportedText => WorkerErrorCode::UnsupportedText,
         EngineError::PictureNotCleaned => WorkerErrorCode::PictureNotCleaned,
+        EngineError::NoTables => WorkerErrorCode::NoTables,
         EngineError::InvalidScale
         | EngineError::InvalidRotation
         | EngineError::InvalidRegion
@@ -2499,6 +2548,7 @@ fn engine_error_code(engine: &EngineError, other: WorkerErrorCode) -> WorkerErro
         | EngineError::TooManyPages
         | EngineError::SubsetTooLarge
         | EngineError::PictureTooLarge
+        | EngineError::TablesTooComplex
         | EngineError::OutputTooLarge => WorkerErrorCode::LimitExceeded,
         EngineError::Write(error) => match error.kind() {
             std::io::ErrorKind::StorageFull => WorkerErrorCode::DiskFull,

@@ -157,7 +157,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 
 | 命令 | 做什麼 | 主行程的檢查與上限 | 對話框、寫入、行程 | 測試 |
 |---|---|---|---|---|
-| `export_pages` | 匯出頁面：純文字、Markdown、Word、PNG、JPEG、PDF（拆分） | `ExportArgs`：頁面不得為空、不重複、≤ 1000（PDF ≤ 100,000）；dpi 只能是 72、150、300；每 N 頁一個檔時 N > 0、≤ 1000 個檔；作者禁止複製時拒絕；加密文件不能拆成 PDF | 純文字、Markdown、Word、PDF：另存對話框，擋文件自己的檔案（#423）。圖片、每 N 頁一個檔：選資料夾，已有的檔案要確認取代。`GetPageBlocks`、`RenderPng`、`RenderJpeg`、`ExportDocx`、`SavePages`。Markdown 由主行程寫出，文件的每個字（包括 OCR 辨識的字）都跳脫（ADR 0040，`markdown.rs`）；勾選 `recognise` 時先以 `OcrPage`、`OcrLoad`、`OcrPoll` 辨識掃描頁（與 OCR 排程相同的語言、資料與限制），結果交給分頁的 OCR 工作階段；回傳沒有辨識出文字的掃描頁數 | `export.spec.ts`（含純文字不能取代原檔、掃描頁辨識與不辨識）、`split.spec.ts`；`export.rs` 9 個；`markdown.rs`（以 CommonMark／GFM 解析器讀回）；`ocr.rs`（`recognise_for_export`、`deliver`）；worker `docx.rs`、`blocks.rs` |
+| `export_pages` | 匯出頁面：純文字、Markdown、Word、Excel、PNG、JPEG、PDF（拆分） | `ExportArgs`：頁面不得為空、不重複、≤ 1000（PDF ≤ 100,000）；dpi 只能是 72、150、300；每 N 頁一個檔時 N > 0、≤ 1000 個檔；作者禁止複製時拒絕；加密文件不能拆成 PDF | 純文字、Markdown、Word、Excel、PDF：另存對話框，擋文件自己的檔案（#423）。圖片、每 N 頁一個檔：選資料夾，已有的檔案要確認取代。`GetPageBlocks`、`RenderPng`、`RenderJpeg`、`ExportDocx`、`ExportXlsx`、`SavePages`。Excel 只寫文字與數字，沒有公式、連結與外部參照（[xlsx-export.md](../architecture/xlsx-export.md)）。Markdown 由主行程寫出，文件的每個字（包括 OCR 辨識的字）都跳脫（ADR 0040，`markdown.rs`）；勾選 `recognise` 時先以 `OcrPage`、`OcrLoad`、`OcrPoll` 辨識掃描頁（與 OCR 排程相同的語言、資料與限制），結果交給分頁的 OCR 工作階段；回傳沒有辨識出文字的掃描頁數 | `export.spec.ts`（含純文字不能取代原檔、掃描頁辨識與不辨識）、`split.spec.ts`；`export.rs` 9 個；`markdown.rs`（以 CommonMark／GFM 解析器讀回）；`ocr.rs`（`recognise_for_export`、`deliver`）；worker `docx.rs`、`xlsx.rs`、`blocks.rs` |
 | `export_annotation_summary` | 註解摘要寫成純文字或 Markdown | 作者禁止複製時拒絕 | 另存對話框，擋文件自己的檔案；`AnnotationSummary` | `annotation-summary.spec.ts`；`export.rs` |
 | `export_annotations_xfdf` | 註解匯出成 ISO 19444-1 XFDF 檔（B5-09） | 作者禁止複製時拒絕 | 另存對話框，擋文件自己的檔案；`AnnotationExport`；不含路徑、作者、時間、ID | `annotation-summary.spec.ts`；`xfdf.rs` |
 | `export_form_data` | 匯出目前文件已列出的非密碼表單欄位資料為 FDF、XFDF、XML 或 CSV（B9-05、#905、ADR 0042） | 作者禁止複製時拒絕；worker 回應經 `ExportedFormData::validate` 檢查（≤ 10,000 個欄位、名稱不重複且無空層級、值 ≤ `MAX_FIELD_VALUE_BYTES`、合計 ≤ 16 MiB） | 另存對話框（`.fdf`、`.xfdf`、`.xml`、`.csv`，建議 `<原檔名>.fdf`），擋文件自己的檔案；`FormDataExport`；主行程產生內容並原子化寫檔；不含密碼／隱藏／按鈕／簽章欄位，不含路徑、`/ID`、`<ids>`、作者、時間、動作與腳本；CSV 擋公式（ADR 0043） | `forms.spec.ts`；`Forms.test.tsx`；`documents.rs`；`ipc_contract` `form_data.rs`；worker `form_data_export.rs` |
@@ -297,7 +297,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | Windows CryptoAPI（`crypt.rs`） | 簽章的 CMS 與憑證；憑證鏈只用本機的快取 | Windows | 沒有：Linux 的 fuzz 跑不到（#426 只 fuzz 讀簽章欄位） |
 | jpeg-encoder 0.7.1 | 只編碼 worker 自己渲染的像素，不解析輸入 | 純 Rust（不開 `simd`） | 不需要 |
 
-### 2.4 worker 的請求（73 個）
+### 2.4 worker 的請求（74 個）
 
 除了另外註明的，請求都送到那個分頁自己的 worker（ADR 0012）。用新的 worker 的有：驗證剛簽好的副本、批次的每個檔案、`CreatePdf`、`InspectFont`、批次的浮水印圖片、多份合併專用 worker（`MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite`），以及掃描專用 worker（`ScanAddPage`、`ScanAppendPage`、`ScanWritePdf`、`ScanBuildSource`）。
 
@@ -337,6 +337,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `GetTextBox` | 文字方塊註解 | `engine/text_box.rs` | worker `text_box_worker.rs` | `read_document`（前兩頁，#426） |
 | `Edit` | 51 種編輯（§2.5） | `engine.rs`、`engine/form_edits.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs`、`replies.rs`、`xfdf_import.rs`、`form_data_import.rs`、`form_field_edits.rs`、`form_detection.rs` | `edit_document`（51 種） |
 | `ExportDocx` | 頁面的文字、圖片與（`keep_layout = true` 時）段落、表格、多欄、頁首頁尾、清單、圖文並排與直書的版面，寫成 .docx（#877、#878、#879） | `engine/docx.rs`、`engine/docx/layout.rs`、`engine/docx/layout/vertical.rs`、`engine/docx/hf.rs`、`engine/docx/list.rs` | worker `docx.rs` | `open_document`（兩種 `keep_layout` 值） |
+| `ExportXlsx` | 頁面的表格（與 `ExportDocx` 相同的偵測），寫成 .xlsx（#964）：文字一律是共用字串，不寫公式、連結、巨集與外部參照 | `engine/xlsx.rs`、`engine/docx/layout.rs`、`engine/docx/layout/grid.rs` | worker `xlsx.rs` | `open_document`（前兩頁） |
 | `Revert` | 從保留的位元組重新開啟，再做一次編輯 | `engine.rs` | worker `saving.rs`、`merge.rs` | `edit_document` |
 | `Rebase` | 把剛存的檔案當成 undo 的起點；只保留位元組，不解析 | `serve.rs` | worker `saving.rs` | 不需要 |
 | `Save` | 寫出整份文件；已簽章的文件以增量更新 | `engine.rs` | worker `saving.rs`、`save_poc.rs` | `text_box_font`、`edit_document` |

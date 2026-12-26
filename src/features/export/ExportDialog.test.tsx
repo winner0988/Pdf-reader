@@ -408,6 +408,50 @@ describe("export (B2-04)", () => {
     expect(within(again).getByRole("radio", { name: strings.print.all(demoDocument.pages.length) })).toBeChecked();
   });
 
+  it("exports the tables of the pages chosen as an Excel workbook, and says what is left out (#964)", async () => {
+    const fake = fakeExportApi();
+    const { user } = renderShell(fake.api);
+    const dialog = await openExport(user);
+    expect(within(dialog).queryByText(t.xlsxNote)).toBeNull();
+
+    const xlsx = within(dialog).getByRole("radio", { name: t.xlsx });
+    await user.click(xlsx);
+    expect(xlsx).toHaveAccessibleDescription(t.xlsxNote);
+    expect(within(dialog).getByRole("combobox", { name: t.resolution })).toBeDisabled();
+    await user.type(within(dialog).getByRole("textbox", { name: strings.print.pages }), "2-3");
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(fake.api.exportPages).toHaveBeenCalledWith(5, [1, 2], { kind: "xlsx" }, expect.any(Function));
+
+    // One file, whole or not at all: stopped, it has no page.
+    await fake.progress(1, 2);
+    await fake.fail({ code: "cancelled", message: "cancelled" });
+    await waitFor(() => expect(statusText()).toContain(t.stopped(0)));
+  });
+
+  it("says why there is no workbook, and stays open for another try (#964)", async () => {
+    const fake = fakeExportApi();
+    const { user } = renderShell(fake.api);
+    const dialog = await openExport(user);
+    const start = () => user.click(within(dialog).getByRole("button", { name: t.start }));
+
+    await user.click(within(dialog).getByRole("radio", { name: t.xlsx }));
+    for (const [code, message] of [
+      ["noTables", t.noTables],
+      ["limitExceeded", t.tablesTooLarge],
+      ["unwritable", t.failed],
+    ] as const) {
+      await start();
+      await fake.fail({ code, message: "" });
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(message);
+    }
+
+    // The limit of another format is not about tables.
+    await user.click(within(dialog).getByRole("radio", { name: t.docx }));
+    await start();
+    await fake.fail({ code: "limitExceeded", message: "" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(t.failed);
+  });
+
   it("stays open when the user closes the system's dialog, and explains failures", async () => {
     const fake = fakeExportApi();
     const { user } = renderShell(fake.api);

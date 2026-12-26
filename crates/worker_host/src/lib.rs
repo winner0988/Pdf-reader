@@ -22,8 +22,8 @@ use ipc_contract::types::{
 };
 use ipc_contract::validate::Validate;
 use ipc_contract::worker::{
-    CreateSource, FileHandle, InsertedTextBox, NewSignature, WorkerError, WorkerRequest,
-    WorkerResponse,
+    CreateSource, FileHandle, InsertedTextBox, NewSignature, SheetNames, WorkerError,
+    WorkerRequest, WorkerResponse,
 };
 use sandbox::{SandboxConfig, Sandboxed};
 use thiserror::Error;
@@ -351,6 +351,33 @@ impl WorkerHost {
             pages: pages.to_vec(),
             file: FileHandle(handle),
             keep_layout,
+        })
+    }
+
+    /// Writes the tables of the pages `pages` of the open document `doc` to `file` as an Excel
+    /// workbook whose sheets have `names` (#964), as [`export_docx`](Self::export_docx) writes a
+    /// Word document. Returns `Saved`.
+    pub fn export_xlsx(
+        &mut self,
+        doc: DocumentId,
+        pages: &[u32],
+        names: &SheetNames,
+        file: &File,
+    ) -> Result<WorkerResponse, HostError> {
+        self.ensure_running()?;
+        let handle = self
+            .connection
+            .as_ref()
+            .expect("running")
+            .process
+            .duplicate_write_only(file)
+            .map_err(HostError::Spawn)?;
+        self.request_within(SAVE_TIMEOUT, |request| WorkerRequest::ExportXlsx {
+            request,
+            doc,
+            pages: pages.to_vec(),
+            file: FileHandle(handle),
+            names: names.clone(),
         })
     }
 
@@ -1128,7 +1155,8 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         | WorkerRequest::PageMarksCopy { .. }
         | WorkerRequest::WriteIdentifier { .. }
         | WorkerRequest::SavePages { .. }
-        | WorkerRequest::ExportDocx { .. } => matches!(response, WorkerResponse::Saved { .. }),
+        | WorkerRequest::ExportDocx { .. }
+        | WorkerRequest::ExportXlsx { .. } => matches!(response, WorkerResponse::Saved { .. }),
         WorkerRequest::CompressedCopy { .. } => {
             matches!(response, WorkerResponse::Compressed { .. })
         }

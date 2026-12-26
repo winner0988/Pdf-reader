@@ -179,6 +179,8 @@ pub struct Strings {
 
     pub export_docx_dialog_title: &'static str,
     pub docx_filter_name: &'static str,
+    pub export_xlsx_dialog_title: &'static str,
+    pub xlsx_filter_name: &'static str,
     pub text_filter_name: &'static str,
     pub export_images_dialog_title: &'static str,
     pub stamp_image_dialog_title: &'static str,
@@ -863,6 +865,8 @@ pub static ZH_TW: Strings = Strings {
 
     export_docx_dialog_title: "匯出 Word 文件",
     docx_filter_name: "Word 文件（.docx）",
+    export_xlsx_dialog_title: "匯出 Excel 活頁簿",
+    xlsx_filter_name: "Excel 活頁簿（.xlsx）",
     text_filter_name: "純文字檔",
     export_images_dialog_title: "選擇匯出頁面圖片的資料夾",
     stamp_image_dialog_title: "選擇印章要用的圖片",
@@ -1115,6 +1119,8 @@ pub static EN: Strings = Strings {
 
     export_docx_dialog_title: "Export Word Document",
     docx_filter_name: "Word documents (.docx)",
+    export_xlsx_dialog_title: "Export Excel Workbook",
+    xlsx_filter_name: "Excel workbooks (.xlsx)",
     text_filter_name: "Plain text files",
     export_images_dialog_title: "Choose Folder for Exported Page Images",
     stamp_image_dialog_title: "Choose Image for Stamp",
@@ -1492,6 +1498,8 @@ mod tests {
             ("compare_recognised_note", s.compare_recognised_note),
             ("export_docx_dialog_title", s.export_docx_dialog_title),
             ("docx_filter_name", s.docx_filter_name),
+            ("export_xlsx_dialog_title", s.export_xlsx_dialog_title),
+            ("xlsx_filter_name", s.xlsx_filter_name),
             ("text_filter_name", s.text_filter_name),
             ("export_images_dialog_title", s.export_images_dialog_title),
             ("stamp_image_dialog_title", s.stamp_image_dialog_title),

@@ -17,6 +17,11 @@ mod hf;
 mod layout;
 mod list;
 
+#[cfg(test)]
+pub(super) use layout::grid::GridCell;
+pub(super) use layout::grid::{TableGrid, page_tables};
+pub(super) use layout::{MAX_TABLE_CELLS, MAX_TABLE_COLS, MAX_TABLE_ROWS};
+
 use std::fmt::Write as _;
 use std::io::Write;
 
@@ -47,7 +52,8 @@ fn margin(width: f32, height: f32) -> f32 {
 /// The largest size of a letter Word has: 819 points, in half points.
 const MAX_HALF_POINTS: u32 = 1_638;
 
-const XML_HEADER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
+pub(super) const XML_HEADER: &str =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 const NAMESPACES: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
 xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
 xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" \
@@ -201,7 +207,7 @@ pub(super) fn space_between(last: char, next: char) -> bool {
         || (last == '-' && next.is_lowercase()))
 }
 
-fn escape(text: &str, into: &mut String) {
+pub(super) fn escape(text: &str, into: &mut String) {
     for c in text.chars() {
         match c {
             '&' => into.push_str("&amp;"),
@@ -469,19 +475,21 @@ fn render_page_plain(
     Ok(())
 }
 
+/// The width and height of a page, in points; Letter if it has none.
+pub(super) fn page_size(page: &Page) -> Result<(f32, f32), EngineError> {
+    let bounds = page.bounds()?;
+    let (width, height) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+    if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
+        Ok((width, height))
+    } else {
+        Ok((612.0, 792.0))
+    }
+}
+
 impl PdfDocument {
-    /// Writes to `out` a Word document of `pages` (0-based, no repeats), in the order given: each
-    /// page is a section of its own, the size the page has. When `keep_layout` is true, paragraphs
-    /// (alignment, indents, spacing, horizontal divider rules), tables, multi-column sections, and
-    /// repeating headers/footers with page numbers are reconstructed on a best-effort basis; when
-    /// false, plain paragraphs and inline pictures are emitted as before.
-    /// Returns the bytes written. The worker never writes a file but the one it is handed.
-    pub fn docx(
-        &self,
-        pages: &[u32],
-        keep_layout: bool,
-        out: &mut impl Write,
-    ) -> Result<u64, EngineError> {
+    /// Checks the pages of an export: at least one, all there, and none twice. Returns how many
+    /// the document has.
+    pub(super) fn check_exported_pages(&self, pages: &[u32]) -> Result<u32, EngineError> {
         if pages.is_empty() {
             return Err(EngineError::InvalidEdit("no pages to export"));
         }
@@ -495,6 +503,22 @@ impl PdfDocument {
                 return Err(EngineError::InvalidEdit("a page appears twice"));
             }
         }
+        Ok(count)
+    }
+
+    /// Writes to `out` a Word document of `pages` (0-based, no repeats), in the order given: each
+    /// page is a section of its own, the size the page has. When `keep_layout` is true, paragraphs
+    /// (alignment, indents, spacing, horizontal divider rules), tables, multi-column sections, and
+    /// repeating headers/footers with page numbers are reconstructed on a best-effort basis; when
+    /// false, plain paragraphs and inline pictures are emitted as before.
+    /// Returns the bytes written. The worker never writes a file but the one it is handed.
+    pub fn docx(
+        &self,
+        pages: &[u32],
+        keep_layout: bool,
+        out: &mut impl Write,
+    ) -> Result<u64, EngineError> {
+        let count = self.check_exported_pages(pages)?;
 
         let hf_plan = if keep_layout {
             hf::analyze_headers_footers(self, pages, count)?
@@ -514,14 +538,7 @@ impl PdfDocument {
         let mut numbering = list::Numbering::default();
         for (position, &index) in pages.iter().enumerate() {
             let page = self.load_page(index)?;
-            let bounds = page.bounds()?;
-            let (width, height) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
-            let (width, height) =
-                if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
-                    (width, height)
-                } else {
-                    (612.0, 792.0)
-                };
+            let (width, height) = page_size(&page)?;
             let last_page = position + 1 == pages.len();
             let dir = &hf_plan.pages[position];
 
@@ -817,7 +834,10 @@ pub(super) mod tests {
     }
 
     /// The same with the four fonts `fonts`, objects 3 to 6 of the file.
-    fn pdf_with_fonts(fonts: &[String; 4], pages: &[(u32, u32, &str)]) -> Vec<u8> {
+    pub(in crate::engine) fn pdf_with_fonts(
+        fonts: &[String; 4],
+        pages: &[(u32, u32, &str)],
+    ) -> Vec<u8> {
         let kids: Vec<String> = (0..pages.len())
             .map(|k| format!("{} 0 R", 7 + 2 * k))
             .collect();

@@ -104,6 +104,7 @@ export const strings: Strings = {
       speechUnknownVoice: "The selected voice is no longer available. Please choose another voice.",
       speechFailed: "Could not read aloud. Please try again.",
       noRecognisedText: "No recognized text to write (no scanned pages, or recognition produced no text).",
+      noTables: "No tables were found on the selected pages.",
       internal: "An unexpected error occurred.",
     } satisfies Record<ErrorCode, string>,
   },
@@ -1545,6 +1546,13 @@ export const strings: Strings = {
     docxTextOnly: "Text only",
     docxTextOnlyNote:
       "Same as before: exports only text (font family, size, bold, italic, and color) and images in reading order as plain paragraphs.",
+    xlsx: "Excel workbook (.xlsx, tables only)",
+    xlsxNote:
+      "Each table on the selected pages becomes a worksheet, with its merged cells and column widths. Text outside tables, all images (including those inside cells) and tables on scanned pages are not exported. Tables without borders are recognized from the position of their text, so they may be found only in part or not at all: check the workbook against the pages. Only clearly written numbers are saved as numbers; codes, dates, percentages, amounts of money and anything that starts like a formula are saved as text.",
+    noTables:
+      "No tables were found on the selected pages, so no file was written. Tables on scanned pages cannot be found yet; to export other text, choose another format.",
+    tablesTooLarge:
+      "The selected pages are too complex, or a table is over the export limits, so no file was written. Select fewer pages, or leave out pages with many lines, and try again.",
     markdown: "Markdown (.md, headings, paragraphs and lists)",
     markdownNote:
       "Writes each page's text in reading order as headings, paragraphs and bulleted lists, and each picture as a \"(Picture)\" line; tables, columns and layout are not kept. Symbols in the document stay plain text and never become pictures, web code or links that lead somewhere else (only text that looks like a web or email address may be shown as a clickable link by some viewers; nothing loads automatically). A page without text gets a line saying so.",

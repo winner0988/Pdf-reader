@@ -212,11 +212,12 @@
 ### 匯出（B2-04）
 
 - 「⋯」→「匯出…」開啟匯出對話框（沒有開啟文件時停用；作者禁止複製時停用並標示 permissions.notAllowed）。
-- **格式**：純文字（.txt，預設）、Word 文件（export.docx，B3-02；選了之後下面多一行說明 export.docxNote 與「Word 版面選項」：export.docxKeepLayout（預設）或 export.docxTextOnly，各有一行說明）、或頁面圖片：PNG 或 JPG（#111），每頁一個檔案；解析度 72／150（預設）／300 dpi，兩種圖片共用，只有選圖片時可用。還有兩種 PDF 格式（B2-06，見 [split.md](../architecture/split.md)）：export.pdf（選的頁面存成一個新檔案）與 export.pdfEvery（每幾頁存成一個檔案，旁邊的輸入框填頁數，預設 10；在輸入框打字就選了這一種）。加密的文件停用兩種 PDF 格式並顯示 export.encryptedNote。
+- **格式**：純文字（.txt，預設）、Word 文件（export.docx，B3-02；選了之後下面多一行說明 export.docxNote 與「Word 版面選項」：export.docxKeepLayout（預設）或 export.docxTextOnly，各有一行說明）、Excel 活頁簿（export.xlsx，#964；選了之後下面多一行說明 export.xlsxNote）、或頁面圖片：PNG 或 JPG（#111），每頁一個檔案；解析度 72／150（預設）／300 dpi，兩種圖片共用，只有選圖片時可用。還有兩種 PDF 格式（B2-06，見 [split.md](../architecture/split.md)）：export.pdf（選的頁面存成一個新檔案）與 export.pdfEvery（每幾頁存成一個檔案，旁邊的輸入框填頁數，預設 10；在輸入框打字就選了這一種）。加密的文件停用兩種 PDF 格式並顯示 export.encryptedNote。
 - **頁面**：與列印相同的範圍（全部、目前頁、頁碼）；文字與圖片一次最多 1,000 頁，超過時顯示 export.tooMany；PDF 格式可以是整份文件的頁數。每個檔案的頁數不是 1 以上的整數時顯示 export.perFileInvalid，拆出的檔案超過 1,000 個時顯示 export.tooManyFiles。
 - **匯出…**：主行程顯示系統的對話框：
   - 純文字：另存新檔，建議檔名 `<原檔名>.txt`，已存在時由對話框詢問是否取代；
   - Word 文件：另存新檔（標題 EXPORT_DOCX_DIALOG_TITLE），建議檔名 `<原檔名>.docx`；選到文件自己的檔案時以訊息方塊說明、可以再選；
+  - Excel 活頁簿：另存新檔（標題 EXPORT_XLSX_DIALOG_TITLE），建議檔名 `<原檔名>.xlsx`，其他同 Word 文件；選的頁面沒有表格時不寫檔，匯出對話框留著並顯示 export.noTables，頁面太複雜或表格太大時顯示 export.tablesTooLarge；
   - 圖片：選擇資料夾，檔名是 `<原檔名>-p<頁碼>.png` 或 `.jpg`，已有同名檔案時以訊息方塊詢問是否覆寫；
   - 一個 PDF 檔案：另存新檔（標題「將選取的頁面另存為新檔」），建議檔名 `<原檔名>-p2-4.pdf`（頁面不連續時 `<原檔名>（選取的頁面）.pdf`）；選到文件自己的檔案時以訊息方塊說明、可以再選；
   - 每幾頁一個檔案：選擇資料夾，檔名 `<原檔名>-p1-10.pdf`…（頁面不連續時 `<原檔名>-01.pdf`…），已有同名檔案時詢問是否覆寫。
@@ -1109,6 +1110,10 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | export.markdownNote | 依閱讀順序把每一頁的文字寫成標題、段落與項目清單，圖片寫成「（圖片）」一行；表格、欄位與版面不會保留。文件裡的符號一律當成文字，不會變成圖片、網頁程式碼或另有目標的連結（只有看起來像網址或電子郵件地址的文字，有些檢視器會顯示成可以點的連結，不會自動載入）。沒有文字的頁面會寫一行說明。 |
 | export.recogniseScans | 辨識掃描頁的文字（核取方塊，只在選 Markdown 時出現；預設勾選，除非 OCR 已檢查過每一頁而且沒有掃描頁） |
 | export.recogniseScansNote | 掃描頁會先用 OCR 辨識（在這台電腦上，可能要一點時間），辨識出的字可能有誤，檔案中會註明。不勾選時，掃描頁只寫一行說明。 |
+| export.xlsx | Excel 活頁簿（.xlsx，只有表格） |
+| export.xlsxNote | 選的頁面上每個表格各成一張工作表，保留合併儲存格與欄寬；表格以外的文字、所有圖片（包含儲存格裡的）與掃描頁的表格不會匯出。沒有框線的表格靠文字的位置判斷，可能只認出一部分或完全認不出來，匯出後請對照原本的頁面檢查。只有寫法明確的數字會存成數字；編號、日期、百分比、金額與開頭像公式的內容都存成文字。 |
+| export.noTables | 選的頁面上沒有找到表格，沒有寫出檔案。掃描頁的表格目前認不出來；要匯出其他文字請選別的格式。 |
+| export.tablesTooLarge | 選的頁面太複雜，或表格超過可以匯出的上限，沒有寫出檔案。請減少頁面，或略過線條很多的頁面再試一次。 |
 | export.png | 頁面圖片（PNG，每頁一個檔案） |
 | export.jpg | 頁面圖片（JPG，每頁一個檔案，檔案較小） |
 | export.pdf | PDF 檔案（選的頁面存成一個新檔案） |
@@ -1132,6 +1137,8 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | export.failed | 匯出失敗，請再試一次。 |
 | EXPORT_TEXT_DIALOG_TITLE（主行程） | 匯出純文字 |
 | EXPORT_DOCX_DIALOG_TITLE／DOCX_FILTER_NAME（主行程） | 匯出 Word 文件／Word 文件（.docx） |
+| EXPORT_XLSX_DIALOG_TITLE／XLSX_FILTER_NAME（主行程） | 匯出 Excel 活頁簿／Excel 活頁簿（.xlsx） |
+| 工作表名稱（worker 寫進 .xlsx；語言跟著介面） | 第 <n> 頁；同一頁有好幾個表格時：第 <n> 頁 (<k>) |
 | EXPORT_MARKDOWN_DIALOG_TITLE／MARKDOWN_FILTER_NAME（主行程） | 匯出 Markdown／Markdown 文件（.md） |
 | MARKDOWN_PICTURE、MARKDOWN_NO_TEXT_PAGE、MARKDOWN_PAGE_COMMENT、MARKDOWN_PAGE_TRUNCATED（主行程，寫進 .md） | （圖片）／（第 <n> 頁沒有文字層）／`<!-- 第 <n> 頁 -->`／（這一頁的文字太多，其餘沒有匯出。） |
 | MARKDOWN_SCAN_PAGE、MARKDOWN_RECOGNISED_PAGE_COMMENT（主行程，寫進 .md） | （第 <n> 頁是掃描頁，沒有辨識出文字）／`<!-- 第 <n> 頁：OCR 辨識，可能有誤 -->` |
@@ -1397,6 +1404,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | error.messages.batesOverflow | 這個檔案的 Bates 編號超出位數上限。 |
 | error.messages.noPageToMark | 這個檔案沒有要加標記的頁，或指定的頁面超出檔案頁數。 |
 | error.messages.noRecognisedText | 沒有可以寫入的辨識文字（沒有掃描頁，或辨識未產出文字）。 |
+| error.messages.noTables | 選的頁面上沒有找到表格。 |
 | error.messages.pictureNotCleaned | 有一張圖片的儲存方式無法安全清除它的 EXIF，所以沒有建立副本。 |
 | batch.reasons.notPdf／corrupted | 不是 PDF 檔案／檔案已損毀（其他原因用一般的錯誤訊息） |
 | batch.reasons.signed | 有數位簽章的檔案，這樣處理會讓簽章失效 |

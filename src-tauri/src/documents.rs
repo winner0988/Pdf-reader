@@ -44,8 +44,8 @@ use ipc_contract::worker::{
     ExportedAnnotations, ExportedFormData, FontData, InsertedTextBox, InspectedFont, NewSignature,
     OcrFinished, OcrOutcome, OcrPageState, PageBlock, PageBlockSource, ParsedFormData,
     ParsedFormDataOutcome, ParsedXfdfAnnotation, ParsedXfdfOutcome, PasswordKey,
-    PreparedFieldValue, PreparedTextBoxModel, PreparedXfdfAnnotation, SourceTextBox, TextBoxModel,
-    UnknownFile, WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse,
+    PreparedFieldValue, PreparedTextBoxModel, PreparedXfdfAnnotation, SheetNames, SourceTextBox,
+    TextBoxModel, UnknownFile, WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse,
 };
 use worker_host::{HostConfig, HostError, MAX_DOCUMENT_BYTES, WorkerHost};
 
@@ -1735,6 +1735,50 @@ impl Documents {
         keep_layout: bool,
         destination: &Path,
     ) -> Result<(), IpcError> {
+        self.office_export(
+            doc,
+            pages,
+            destination,
+            "ExportDocx",
+            |host, doc, pages, file| host.export_docx(doc, pages, keep_layout, file),
+        )
+    }
+
+    /// Writes the tables of the pages `pages` of `doc` to `destination` as an Excel workbook whose
+    /// sheets have `names` (#964, docs/architecture/xlsx-export.md), with the same rules as
+    /// [`docx_export`](Self::docx_export). Fails with `NoTables` if the pages have none, and then,
+    /// as with any error, `destination` is as it was.
+    pub fn xlsx_export(
+        &self,
+        doc: DocumentId,
+        pages: &[u32],
+        names: &SheetNames,
+        destination: &Path,
+    ) -> Result<(), IpcError> {
+        self.office_export(
+            doc,
+            pages,
+            destination,
+            "ExportXlsx",
+            |host, doc, pages, file| host.export_xlsx(doc, pages, names, file),
+        )
+    }
+
+    /// Has the worker of `doc` write a file of Office (a ZIP package) of `pages` with `export`, the
+    /// request called `name`, and puts it at `destination` once it is whole.
+    fn office_export(
+        &self,
+        doc: DocumentId,
+        pages: &[u32],
+        destination: &Path,
+        name: &'static str,
+        export: impl FnOnce(
+            &mut WorkerHost,
+            DocumentId,
+            &[u32],
+            &std::fs::File,
+        ) -> Result<WorkerResponse, HostError>,
+    ) -> Result<(), IpcError> {
         self.with_document(doc, |document| {
             if !document.info.permissions.copy {
                 return Err(IpcError {
@@ -1745,7 +1789,7 @@ impl Documents {
             if same_file(&document.path, destination) {
                 return Err(IpcError {
                     code: ErrorCode::InvalidArgument,
-                    message: "a Word document never replaces the document's own file".to_owned(),
+                    message: "an export never replaces the document's own file".to_owned(),
                 });
             }
             let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
@@ -1762,12 +1806,10 @@ impl Documents {
             saving::check_writable(destination)?;
             let mut temporary = Temporary::new(destination)?;
             let worker_doc = live_worker(document)?;
-            let response = document
-                .host
-                .export_docx(worker_doc, pages, keep_layout, temporary.file())
+            let response = export(&mut document.host, worker_doc, pages, temporary.file())
                 .map_err(|error| lost_on(document, &error))?;
             let WorkerResponse::Saved { bytes, .. } = response else {
-                return Err(unexpected_on(document, "ExportDocx"));
+                return Err(unexpected_on(document, name));
             };
             temporary.check_zip(bytes)?;
             temporary.replace(destination)
@@ -8408,6 +8450,93 @@ mod with_worker {
         documents.docx_export(info.doc, &[0], true, &word).unwrap();
         assert!(docx_files(&word).contains(&"word/document.xml".to_owned()));
         std::fs::remove_file(word).ok();
+    }
+
+    #[test]
+    fn a_workbook_has_the_tables_of_the_pages_and_leaves_no_file_without_one() {
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign");
+        let (documents, info, path) = open_bytes(
+            "xlsx-export",
+            &std::fs::read(corpus.join("docx-bordered-table.pdf")).unwrap(),
+        );
+        let before = std::fs::read(&path).unwrap();
+        let names = SheetNames::from(crate::strings::ZH_TW.page_number_parts);
+        let workbook = path.with_file_name("xlsx-export-copy.xlsx");
+        std::fs::remove_file(&workbook).ok();
+
+        documents
+            .xlsx_export(
+                info.doc,
+                &[1, 0],
+                &SheetNames::from(crate::strings::EN.page_number_parts),
+                &workbook,
+            )
+            .unwrap();
+        let parts = docx_files(&workbook);
+        assert!(
+            parts.contains(&"xl/worksheets/sheet2.xml".to_owned()),
+            "{parts:?}"
+        );
+        let written = std::fs::read(&workbook).unwrap();
+        let text = String::from_utf8_lossy(&written);
+        let (first, second) = (text.find("Page 2"), text.find("Page 1"));
+        assert!(first.is_some() && first < second, "in the order asked");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // Never over the document's own file, nor with pages that are not a request.
+        for (pages, destination) in [
+            (&[0][..], &path),
+            (&[][..], &workbook),
+            (&[2][..], &workbook),
+            (&[0, 0][..], &workbook),
+        ] {
+            assert_eq!(
+                documents
+                    .xlsx_export(info.doc, pages, &names, destination)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::InvalidArgument,
+                "{pages:?}"
+            );
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_file(path).ok();
+
+        // Without a table, the file that is there stays, and none appears where there is none.
+        let (documents, info, path) = open_bytes(
+            "xlsx-no-table",
+            &std::fs::read(corpus.join("mixed-text-zh-en.pdf")).unwrap(),
+        );
+        let absent = path.with_file_name("xlsx-no-table-copy.xlsx");
+        std::fs::remove_file(&absent).ok();
+        for destination in [&workbook, &absent] {
+            assert_eq!(
+                documents
+                    .xlsx_export(info.doc, &[0], &names, destination)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::NoTables
+            );
+        }
+        assert_eq!(std::fs::read(&workbook).unwrap(), written);
+        assert!(!absent.exists());
+        std::fs::remove_file(workbook).ok();
+        std::fs::remove_file(path).ok();
+
+        // The author forbids copying: no export.
+        let (documents, info, path) = open_bytes(
+            "xlsx-no-copy",
+            &std::fs::read(corpus.join("restricted-no-copy-no-print.pdf")).unwrap(),
+        );
+        assert_eq!(
+            documents
+                .xlsx_export(info.doc, &[0], &names, &absent)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidArgument
+        );
+        assert!(!absent.exists());
+        std::fs::remove_file(path).ok();
     }
 
     fn password(text: &str) -> Password {
