@@ -153,6 +153,9 @@ fn looks_of(line: &[Letter]) -> Vec<Look> {
         .collect()
 }
 
+/// A letter and the number of its line.
+type InLine<'a> = (usize, &'a Letter);
+
 /// Leaves out the lines that are a part of a longer one: a word that was printed before the line it
 /// is in, where the reading without the styles has both. Every letter left out is written there.
 fn leave_out_repeated(lines: &[Vec<Letter>], looks: &mut [Vec<Look>]) {
@@ -162,7 +165,7 @@ fn leave_out_repeated(lines: &[Vec<Letter>], looks: &mut [Vec<Look>]) {
         (part(at.x), part(at.y))
     };
     let letters = |line: usize| lines[line].iter().filter(|letter| !letter.space);
-    let mut there: HashMap<(char, i32, i32), Vec<(usize, &Letter)>> = HashMap::new();
+    let mut there: HashMap<(char, i32, i32), Vec<InLine>> = HashMap::new();
     for line in (0..lines.len()).filter(|line| written(&looks[*line])) {
         for letter in letters(line) {
             let (x, y) = place(letter.at);
