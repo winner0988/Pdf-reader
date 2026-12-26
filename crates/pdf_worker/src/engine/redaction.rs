@@ -174,6 +174,8 @@ impl PdfDocument {
         options: PdfRedactOptions,
     ) -> Result<(), EngineError> {
         self.refuse_signed()?;
+        // Asked now: afterwards MuPDF says of a redacted document what it says of a repaired one.
+        self.before_rewrite()?;
         self.prune_groups();
         let mut marked_pages = Vec::new();
         for index in 0..self.page_count()? {

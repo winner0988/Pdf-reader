@@ -12,9 +12,11 @@ export function saveErrorCode(failure: unknown): ErrorCode {
   return typeof code === "string" && code in strings.error.messages ? code : "internal";
 }
 
-/** The reason, then that nothing was lost, then (when it can help) to save a copy instead. */
+/** The reason, then that nothing was lost, then (when it can help) to save a copy instead. A
+ * damaged file (#958) says itself what became of the changes. */
 export function saveFailure(failure: unknown): string {
   const code = saveErrorCode(failure);
+  if (code === "damaged") return strings.error.messages.damaged;
   const advice = SAVE_AS_HELPS.includes(code) ? ` ${strings.saving.trySaveAs}` : "";
   return `${strings.error.messages[code]} ${strings.saving.keptChanges}${advice}`;
 }
@@ -22,4 +24,19 @@ export function saveFailure(failure: unknown): string {
 /** Whether "save as" is worth offering after `failure`. */
 export function saveAsHelps(failure: unknown): boolean {
   return SAVE_AS_HELPS.includes(saveErrorCode(failure));
+}
+
+/** What to say when an edit was not made: the reasons the user can do something about or has to
+ * know, or else `otherwise`. */
+export function editFailure(error: unknown, otherwise: string): string {
+  switch (saveErrorCode(error)) {
+    // Too many unsaved changes to keep (B2-05, B2-13): saving makes room.
+    case "limitExceeded":
+      return strings.pages.saveFirst;
+    // Repairing the file would take pages or fields away (#958).
+    case "damaged":
+      return strings.error.messages.damaged;
+    default:
+      return otherwise;
+  }
 }

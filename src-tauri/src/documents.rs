@@ -4156,6 +4156,14 @@ fn lost_on(document: &mut OpenDocument, error: &HostError) -> IpcError {
     ) {
         document.lost = true;
     }
+    // The worker's document is not the one the user sees any more (#958): opened again from the
+    // file, with the edits. Not one that would need its password for that; the worker refuses to
+    // change or write it until it is opened again.
+    if matches!(error, HostError::Worker(error) if error.code == WorkerErrorCode::Damaged)
+        && !document.protected
+    {
+        document.lost = true;
+    }
     ipc_error(error)
 }
 
@@ -6666,6 +6674,50 @@ mod with_worker {
                 height_pt: 792.0
             }
         );
+        std::fs::remove_file(path).ok();
+    }
+
+    fn corpus_bytes(name: &str) -> Vec<u8> {
+        std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../tests/corpus")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_file_that_would_lose_a_page_is_left_alone_and_opened_again() {
+        let bytes = corpus_bytes("malformed/late-repair-loses-page.pdf");
+        let (documents, info, path) = open_bytes("late-repair-loses-page", &bytes);
+        assert_eq!(info.pages.len(), 2);
+        let error = documents
+            .apply_edit(&rotate(info.doc, vec![0]))
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Damaged);
+        // The document was opened again, so it can still be read. (Its second page cannot be:
+        // drawing it is what makes MuPDF repair the file.)
+        documents
+            .render(&args(info.doc, 0, 1.0, Rotation::None))
+            .unwrap();
+        // Nothing to save, and no copy that lacks a page.
+        let copy = path.with_extension("copy.pdf");
+        let error = documents.save(info.doc, Some(copy.clone())).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Damaged);
+        assert!(!copy.exists());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_file_repaired_after_opening_is_saved_with_its_edits() {
+        let bytes = corpus_bytes("malformed/late-repair.pdf");
+        let (documents, info, path) = open_bytes("late-repair", &bytes);
+        let edited = opened_info(documents.apply_edit(&rotate(info.doc, vec![0])).unwrap());
+        documents.save(edited.doc, None).unwrap();
+        let again = open_in(&Documents::new(worker()), &path);
+        assert_eq!(again.pages.len(), 2);
+        assert_eq!(again.pages[0], LANDSCAPE);
         std::fs::remove_file(path).ok();
     }
 

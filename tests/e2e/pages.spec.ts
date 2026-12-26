@@ -3,7 +3,7 @@
 // the document is saved as another file and opened again. Which page is where is told by search
 // (each page's title is "Page N of 10"; "needle" is on page 7 only) and by shape (a turned page
 // is wider than tall). Dragging a thumbnail is checked on its own.
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -202,4 +202,45 @@ test("undoing an edit of a document opened with a password asks for the password
   await edited(page, before);
   expect(await shape()).toBe("upright");
   await expect(page.getByRole("tab", { name: "encrypted-aes256.pdf", exact: true })).toBeVisible();
+});
+
+// The thumbnail of page 2 reads what is misplaced in these files, or the edit does (#958).
+test("a file repaired after opening keeps its edits, and one that would lose a page is left alone", async ({ launch }) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-pages-"));
+  try {
+    const kept = path.join(folder, "kept.pdf");
+    copyFileSync(corpus("malformed/late-repair.pdf"), kept);
+    let page = await launch(kept);
+    await expect(pageSlot(page, 1)).toHaveAttribute("data-state", "ready");
+    await fromMenu(page, await openThumbnails(page), 1, strings.pages.rotateCw);
+    await page.keyboard.press("Control+S");
+    await expect(page.getByRole("tab", { name: "kept.pdf", exact: true })).toBeVisible();
+    await quit(page);
+    page = await launch(kept);
+    await expect(pageSlot(page, 1)).toHaveAttribute("data-state", "ready");
+    await hasPages(page, 2);
+    await expect
+      .poll(() =>
+        pageSlot(page, 1)
+          .locator("canvas:not([data-detail])")
+          .evaluate((canvas: HTMLCanvasElement) => canvas.width > canvas.height),
+      )
+      .toBe(true);
+    await quit(page);
+
+    const refused = path.join(folder, "refused.pdf");
+    copyFileSync(corpus("malformed/late-repair-loses-page.pdf"), refused);
+    const before = readFileSync(refused);
+    page = await launch(refused);
+    await expect(pageSlot(page, 1)).toHaveAttribute("data-state", "ready");
+    const list = await openThumbnails(page);
+    await thumb(list, 1).click({ button: "right" });
+    await page.getByRole("menuitem", { name: new RegExp(`^${strings.pages.rotateCw}`) }).click();
+    await expect(page.getByText(strings.error.messages.damaged)).toBeVisible();
+    await expect(page.getByRole("tab", { name: "refused.pdf", exact: true })).toBeVisible();
+    await expect(pageSlot(page, 1)).toHaveAttribute("data-state", "ready");
+    expect(readFileSync(refused).equals(before)).toBe(true);
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
 });

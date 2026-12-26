@@ -1594,6 +1594,39 @@
       "sha256": "e39ae7af3cf579fba0bc326314bdcc610ce41cea9d884013cc6d30481813d4bf"
     },
     {
+      "path": "malformed/late-repair.pdf",
+      "category": "malformed",
+      "purpose": "The xref gives a wrong place only for the content of page 2, which is not read when opening (#958).",
+      "expected": "Opens (2 pages); edits and saving keep every page, field and edit.",
+      "pages": 2,
+      "findings": [],
+      "text": [],
+      "bytes": 1192,
+      "sha256": "8a2a28ad3cd41429142fbe19aa1ddc94ab4b27be0ad00c1c513b2a3ff233b113"
+    },
+    {
+      "path": "malformed/late-repair-loses-page.pdf",
+      "category": "malformed",
+      "purpose": "As late-repair.pdf, with an older page tree of one page left in the file (#958).",
+      "expected": "Opens (2 pages); editing and saving are refused (damaged) and the file stays as it is.",
+      "pages": 2,
+      "findings": [],
+      "text": [],
+      "bytes": 1249,
+      "sha256": "03d01635cf1cb9606cd94b2ed7411b773839d9b111f755a6ac0f7be58837375c"
+    },
+    {
+      "path": "malformed/late-repair-loses-field.pdf",
+      "category": "malformed",
+      "purpose": "As late-repair.pdf, with an older catalog without the form left in the file (#958).",
+      "expected": "Opens (2 pages, 1 field); editing and saving are refused (damaged) and the file stays as it is.",
+      "pages": 2,
+      "findings": [],
+      "text": [],
+      "bytes": 1241,
+      "sha256": "93d32d72e9f772029cc108cb9e7218f7a0974459123df34ba4bd7e5e2b8d19c1"
+    },
+    {
       "path": "malformed/page-tree-cycle.pdf",
       "category": "malformed",
       "purpose": "The page tree lists itself as a kid.",

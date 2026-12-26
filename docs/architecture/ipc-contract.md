@@ -342,6 +342,7 @@ flowchart LR
 | `fontMissingGlyphs` | 文字方塊：字型沒有文字中某個字元的字形 |
 | `textNotSupported` | 文字方塊：文字需要字形變化（阿拉伯文、希伯來文、印度系文字、組合記號、方向控制字元） |
 | `pictureNotCleaned` | 批次處理的清除 EXIF（B3-04）：有一張圖片的儲存方式無法在不改變它的情況下拿掉資訊，沒有做副本 |
+| `damaged` | 檔案的損壞在開啟之後才被發現，修復會少掉頁面、表單欄位或已做的編輯（#958）：沒有編輯、沒有寫出，原檔不變，見 [saving.md](saving.md)「開啟之後才發現的損壞」 |
 | `certificateUnreadable` | 簽署（B3-06）：憑證檔的密碼不對，或檔案不是憑證；刻意不分辨是哪一個 |
 | `certificateExpired` | 簽署：憑證已經過期 |
 | `certificateNotYetValid` | 簽署：憑證還沒生效 |

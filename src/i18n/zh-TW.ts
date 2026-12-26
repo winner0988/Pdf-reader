@@ -88,6 +88,8 @@ export const strings = {
       textNotSupported: "文字含有目前無法排版的文字（例如阿拉伯文、希伯來文、印度系文字），請移除這些字。",
       credentialsUnavailable: "無法使用 Windows 認證管理員，請稍後再試。",
       pictureNotCleaned: "有一張圖片的儲存方式無法安全清除它的 EXIF，所以沒有建立副本。",
+      damaged:
+        "這個 PDF 檔案的內部已損壞，修復後會少掉頁面、欄位或你的修改，所以沒有做這個動作。原來的檔案沒有改變。",
       batesOverflow: "Bates 編號超出位數上限。",
       noPageToMark: "這份文件沒有要加標記的頁面，或頁面範圍超出它的頁數。",
       certificateUnreadable: "密碼不對，或檔案不是憑證。",

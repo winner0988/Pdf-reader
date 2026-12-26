@@ -1,3 +1,4 @@
+import { editFailure } from "@/features/saving/messages";
 import {
   useCallback,
   useEffect,
@@ -266,7 +267,7 @@ export function Thumbnails({
       (error: unknown) => {
         setBusy(false);
         // Too many unsaved changes to keep (B2-05, B2-13): saving makes room.
-        setMessage(errorCodeOf(error) === "limitExceeded" ? t.saveFirst : t.failed);
+        setMessage(editFailure(error, t.failed));
       },
     );
   };
