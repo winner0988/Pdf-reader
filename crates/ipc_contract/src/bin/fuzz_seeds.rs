@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use ipc_contract::form_data::FormDataFormat;
+use ipc_contract::form_detection::{DetectedField, FieldDetection, NewField};
 use ipc_contract::frame::encode;
 use ipc_contract::types::{
     AccessibilityCheckId, AccessibilityCheckItem, AccessibilityReport, AccessibilityStatus,
@@ -596,6 +597,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             result: PageFieldProperties::Unusable {
                 reason: FormEditUnusable::Xfa,
             },
+        },
+        WorkerResponse::FieldDetection {
+            request,
+            page_index: 0,
+            result: FieldDetection::Found(vec![DetectedField {
+                kind: NewFieldKind::Checkbox,
+                rect: Rect {
+                    x0: 72.0,
+                    y0: 100.0,
+                    x1: 82.0,
+                    y1: 110.0,
+                },
+                name: "同意".to_owned(),
+                label: "同意。".to_owned(),
+            }]),
         },
         WorkerResponse::PageAnnotations {
             request,
@@ -1480,6 +1496,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             page_index: 0,
         },
         WorkerRequest::GetPageFieldProperties {
+            request,
+            doc,
+            page_index: 0,
+        },
+        WorkerRequest::DetectFormFields {
             request,
             doc,
             page_index: 0,
@@ -2609,6 +2630,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             edit: WorkerEdit::SetTabOrder {
                 page: 0,
                 fields: vec![FieldId(10), FieldId(11)],
+            },
+        },
+        WorkerRequest::Edit {
+            request,
+            doc,
+            edit: WorkerEdit::AddFields {
+                page: 0,
+                fields: vec![NewField {
+                    field_kind: NewFieldKind::Text,
+                    rect: Rect {
+                        x0: 72.0,
+                        y0: 100.0,
+                        x1: 240.0,
+                        y1: 124.0,
+                    },
+                    properties: NewFieldProperties {
+                        name: Some("Name".to_owned()),
+                        ..NewFieldProperties::default()
+                    },
+                }],
             },
         },
         WorkerRequest::Shutdown,

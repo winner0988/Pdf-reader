@@ -30,6 +30,7 @@ fn main() {
         "get_annotation_summary",
         "get_page_fields",
         "get_page_field_properties",
+        "detect_form_fields",
         "get_signatures",
         "get_redaction_summary",
         "check_accessibility",

@@ -18,6 +18,7 @@ import {
   type Box,
   type Handle,
 } from "@/features/annotations/tools";
+import type { DetectedFieldsReview } from "@/features/forms/fieldDetection";
 import {
   defaultFieldRectAt,
   keyboardMoveFieldRect,
@@ -88,6 +89,12 @@ export type FormEditSession = {
   onAddField: (page: number, kind: NewFieldKind, rect: Rect) => void;
   onMoveField: (field: FieldId, rect: Rect) => void;
   onDeleteField: (field: FieldId) => void;
+  /** The suggested fields being looked at (B9-09, #929). */
+  detected?: {
+    review: DetectedFieldsReview;
+    busy: boolean;
+    onTick: (places: readonly number[], ticked: boolean) => void;
+  };
 };
 
 type PageEditableFieldsProps = {

@@ -226,6 +226,25 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
                 },
             }),
+            WorkerRequest::DetectFormFields {
+                request,
+                doc,
+                page_index,
+            } => Some(match documents.get(&doc) {
+                None => error(
+                    request,
+                    WorkerErrorCode::UnknownDocument,
+                    "unknown document",
+                ),
+                Some(document) => match document.detect_form_fields(page_index) {
+                    Ok(result) => WorkerResponse::FieldDetection {
+                        request,
+                        page_index,
+                        result,
+                    },
+                    Err(engine) => engine_error(request, &engine, WorkerErrorCode::Corrupted),
+                },
+            }),
             WorkerRequest::GetPageAnnotations {
                 request,
                 doc,
@@ -1437,6 +1456,9 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
         }
         WorkerEdit::SetTabOrder { page, fields } => {
             document.set_tab_order(*page, fields)?;
+        }
+        WorkerEdit::AddFields { page, fields } => {
+            document.add_fields(*page, fields)?;
         }
     }
     document.clear_text_cache();

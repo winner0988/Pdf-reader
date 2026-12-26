@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 use thiserror::Error;
 
+use crate::form_detection::check_new_fields;
 use crate::limits::*;
 use crate::ocr::is_language_name;
 use crate::text::{
@@ -773,6 +774,7 @@ impl Validate for WorkerResponse {
                 let _ = page_index;
                 result.validate()
             }
+            WorkerResponse::FieldDetection { result, .. } => result.validate(),
             WorkerResponse::PageText { text, .. } => text.validate(),
             WorkerResponse::Signatures { report, .. } => report.validate(),
             WorkerResponse::EmptySignatureFields { fields, .. } => {
@@ -3502,6 +3504,10 @@ impl Validate for Edit {
                 check_field_rect(rect)
             }
             Edit::DeleteField { field } => check_field_id(*field),
+            Edit::AddFields { page, fields } => {
+                check_annotated_page(*page)?;
+                check_new_fields(fields)
+            }
             Edit::SetTabOrder { page, fields } => {
                 check_annotated_page(*page)?;
                 if fields.is_empty() {
