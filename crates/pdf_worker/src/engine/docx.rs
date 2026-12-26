@@ -507,7 +507,7 @@ impl PdfDocument {
             }
         }
 
-        let hf_plan = if keep_layout {
+        let mut hf_plan = if keep_layout {
             hf::analyze_headers_footers(self, pages, count)?
         } else {
             hf::HfPlan::empty(pages.len())
@@ -570,7 +570,7 @@ impl PdfDocument {
                 strip_bot_rule_y: dir.strip_bot_rule_y,
             };
             if keep_layout
-                && let Some(page_xml) = layout::render_page(
+                && let Some(rendered) = layout::render_page(
                     &page,
                     width,
                     height,
@@ -590,7 +590,8 @@ impl PdfDocument {
                 } else if need_blank_ftr {
                     used_blank_ftr = true;
                 }
-                body.push_str(&page_xml);
+                hf_plan.note_section(position, width, rendered.side_margins);
+                body.push_str(&rendered.xml);
                 if body.len() > MAX_DOCX_BYTES {
                     return Err(EngineError::OutputTooLarge);
                 }
@@ -777,7 +778,7 @@ impl PdfDocument {
         }
         for part in &hf_plan.parts {
             archive
-                .add(&format!("word/{}", part.target), part.xml.as_bytes())
+                .add(&format!("word/{}", part.target), part.xml().as_bytes())
                 .map_err(too_large)?;
         }
         if used_blank_hdr {
@@ -1256,7 +1257,7 @@ BT /F4 10 Tf 0 0 1 rg 72 560 Td (code) Tj ET";
 
     #[test]
     fn the_text_of_a_table_without_borders_begins_where_the_text_above_it_does() {
-        // In mode 15 the edge of a table is at the margin, not the text in it.
+        // The edge of a table is at the margin, not the text in it.
         let table = |sample: &str| {
             let docx = docx_with_layout(&corpus(sample), &[0], true);
             let xml = part(&docx, "word/document.xml");
@@ -2576,6 +2577,89 @@ BT /F1 9 Tf 488 42 Td (Page 2 of 3) Tj ET\n";
         );
         let fields = assert_readback_accounting(&pdf, &[0, 1, 2, 3], &docx);
         assert_eq!(fields, vec![(1, "PAGE", 1), (2, "PAGE", 2)]);
+    }
+
+    /// Two pages with `texts` (place and words) and the rule from 72 to `rule_x1` as their header,
+    /// around a body of one line `body`: the `w:pPr` of the header, and of the section `w:pgMar`.
+    fn header_with_tabs(
+        texts: &[(u32, &str)],
+        rule_x1: Option<u32>,
+        body: (u32, &str),
+    ) -> [String; 2] {
+        let page = |n: u32| {
+            let mut content = String::new();
+            for (x, text) in texts {
+                let _ = writeln!(content, "BT /F1 9 Tf {x} 758 Td ({text}) Tj ET");
+            }
+            if let Some(x1) = rule_x1 {
+                let _ = writeln!(content, "0.5 w 72 748 m {x1} 748 l S");
+            }
+            let (x, text) = body;
+            let _ = writeln!(content, "BT /F1 11 Tf {x} 668 Td ({text} {n}.) Tj ET");
+            content
+        };
+        let (one, two) = (page(1), page(2));
+        let pdf = pdf_of(&[(612, 792, &one), (612, 792, &two)]);
+        let docx = docx_with_layout(&pdf, &[0, 1], true);
+        assert_package_invariants(&docx);
+        let header = part(&docx, "word/header1.xml");
+        let ppr = header.split("<w:pPr>").nth(1).expect("a paragraph");
+        let document = part(&docx, "word/document.xml");
+        let margins = document.split("<w:pgMar ").nth(1).expect("a section");
+        [
+            ppr.split("</w:pPr>").next().unwrap().to_owned(),
+            margins.split("/>").next().unwrap().to_owned(),
+        ]
+    }
+
+    #[test]
+    fn a_tab_of_a_header_past_the_text_is_not_past_its_paragraph() {
+        // Word moves a tab past the end of the paragraph back to it (#947). The text of the page ends
+        // at 532 points, the header and the rules at 540.
+        let hf = corpus("benign/docx-header-footer.pdf");
+        let docx = docx_with_layout(&hf, &[0, 1, 2], true);
+        assert!(part(&docx, "word/document.xml").contains(" w:right=\"1600\" "));
+        for (file, tab, indent) in [("header1", 9361, 161), ("footer1", 9241, 160)] {
+            let xml = part(&docx, &format!("word/{file}.xml"));
+            // In the order of the schema: pBdr, tabs, spacing, ind.
+            let end = format!(
+                "</w:pBdr><w:tabs><w:tab w:val=\"right\" w:pos=\"{tab}\"/></w:tabs>\
+<w:spacing w:before=\"0\" w:after=\"0\"/><w:ind w:right=\"-{indent}\"/></w:pPr>"
+            );
+            assert!(xml.contains(&end), "{end} is not in {xml}");
+        }
+
+        // A body much narrower than the header, which begins further right, too: the paragraph ends
+        // where the header does on the page, not as much further right.
+        let texts = [
+            (40, "Left words"),
+            (285, "In the middle"),
+            (530, "Right words"),
+        ];
+        let [ppr, margins] = header_with_tabs(&texts, None, (200, "Narrow body"));
+        assert!(margins.contains("w:right=\"1600\""), "{margins}");
+        assert!(
+            ppr.contains("w:val=\"center\"") && ppr.contains("w:val=\"right\""),
+            "{ppr}"
+        );
+        let indent = ppr.split("<w:ind w:right=\"-").nth(1).expect("an indent");
+        let indent: i64 = indent.split('"').next().unwrap().parse().unwrap();
+        // The last words are 47.5 points wide, so they end at 577.5: 45.5 into the margin.
+        assert_eq!(indent, 910, "{ppr}");
+    }
+
+    #[test]
+    fn a_header_that_fits_the_text_has_no_indent() {
+        let texts = [(72, "Left words"), (460, "Doc ID: SPEC-2026")];
+        let long = "A line of the body that is a little longer than the header above it, on both of the two pages it is on, as here";
+        for (texts, body) in [
+            (&texts[..], (72, long)),
+            // One text alone is aligned without a tab.
+            (&texts[1..], (72, "Short body")),
+        ] {
+            let [ppr, _] = header_with_tabs(texts, Some(540), body);
+            assert!(!ppr.contains("<w:ind"), "{ppr}");
+        }
     }
 
     #[test]

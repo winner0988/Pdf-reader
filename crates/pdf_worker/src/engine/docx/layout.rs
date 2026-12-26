@@ -399,6 +399,13 @@ enum PageSection {
     },
 }
 
+/// A page as the sections it is in the document.
+pub(super) struct RenderedPage {
+    pub(super) xml: String,
+    /// The margins of its sections on the left and on the right, in points.
+    pub(super) side_margins: (f32, f32),
+}
+
 pub(super) struct PageSectionMeta<'a> {
     pub(super) hdr_rid: Option<&'a str>,
     pub(super) ftr_rid: Option<&'a str>,
@@ -2526,7 +2533,7 @@ fn write_table(tbl: &TableDoc, numbering: &mut Numbering, out: &mut String) {
     out.push_str("<w:tbl><w:tblPr>");
     let _ = write!(out, "<w:tblW w:w=\"{total_tw}\" w:type=\"dxa\"/>");
     if tbl.borderless {
-        // Word puts the edge of a table at the margin (`SETTINGS`). Here it is the text that is
+        // Word puts the edge of a table at the margin, whatever the mode. Here it is the text that is
         // there on the page, so the edge is as far outside as the margin of the cell is wide.
         out.push_str(
             "<w:tblInd w:w=\"-100\" w:type=\"dxa\"/><w:tblBorders>\
@@ -3325,7 +3332,7 @@ pub(super) fn render_page(
     numbering: &mut Numbering,
     body_bytes_so_far: usize,
     meta: &PageSectionMeta<'_>,
-) -> Result<Option<String>, EngineError> {
+) -> Result<Option<RenderedPage>, EngineError> {
     let Some(mut raw) = extract_page_raw(page, width_pt, height_pt, pictures)? else {
         return Ok(None);
     };
@@ -3628,7 +3635,10 @@ pub(super) fn render_page(
         }
     }
 
-    Ok(Some(page_xml))
+    Ok(Some(RenderedPage {
+        xml: page_xml,
+        side_margins: (margins.0, margins.1),
+    }))
 }
 
 #[cfg(test)]
