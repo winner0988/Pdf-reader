@@ -1217,6 +1217,8 @@ impl PdfDocument {
     }
 
     pub(super) fn pdf_page(&self, index: u32) -> Result<PdfPage, EngineError> {
+        #[cfg(test)]
+        super::form_edits::count_walk();
         if index >= self.page_count()? {
             return Err(EngineError::PageOutOfRange(index));
         }

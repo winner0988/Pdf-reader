@@ -472,38 +472,41 @@ impl PdfDocument {
         widget: &mut PdfWidget,
         value: &str,
     ) -> Result<(), EngineError> {
-        let widget_obj = widget.annotation().object();
-        // When neither the field hierarchy nor the document catalog specifies `/Lang`, MuPDF
-        // defaults Han characters to Adobe-Japan1 (`/Mincho`, `UniJIS-UTF16-H`), which drops
-        // Traditional Chinese glyphs in readers such as Chrome. Temporarily set `/Lang` to
-        // `zh-Hant` during appearance synthesis so MuPDF emits Adobe-CNS1 (`/Ming`,
-        // `UniCNS-UTF16-H`), then remove it without touching the document catalog or leaving
-        // PDF 2.0 annotation `/Lang` metadata behind on fields that did not have one (#865).
-        let temp_lang = if has_explicit_language(&self.doc, &widget_obj)? {
-            None
-        } else {
-            let mut target = if widget_obj.get_dict("Lang")?.is_some() {
-                widget_obj.try_clone()?
-            } else {
-                field_head(&widget_obj)?
-            };
-            let previous = target.get_dict("Lang")?;
-            target.dict_put("Lang", PdfObject::new_string("zh-Hant")?)?;
-            Some((target, previous))
-        };
+        let lent = self.lend_language(&widget.annotation().object())?;
+        #[cfg(test)]
+        super::form_edits::count_walk();
         let update_result = widget.update();
-        if let Some((mut target, previous)) = temp_lang {
-            let restore = match previous {
-                Some(old) => target.dict_put("Lang", old),
-                None => target.dict_delete("Lang"),
-            };
-            if update_result.is_ok() {
-                restore?;
-            }
+        let returned = return_language(lent);
+        if update_result.is_ok() {
+            returned?;
         }
         update_result?;
         self.postprocess_appearance(widget, value)?;
         Ok(())
+    }
+
+    /// When neither the field hierarchy nor the document catalog specifies `/Lang`, MuPDF
+    /// defaults Han characters to Adobe-Japan1 (`/Mincho`, `UniJIS-UTF16-H`), which drops
+    /// Traditional Chinese glyphs in readers such as Chrome. Temporarily set `/Lang` to
+    /// `zh-Hant` during appearance synthesis so MuPDF emits Adobe-CNS1 (`/Ming`,
+    /// `UniCNS-UTF16-H`), then remove it ([`return_language`]) without touching the document
+    /// catalog or leaving PDF 2.0 annotation `/Lang` metadata behind on fields that did not have
+    /// one (#865).
+    pub(super) fn lend_language(
+        &self,
+        widget_obj: &PdfObject,
+    ) -> Result<Option<LentLanguage>, EngineError> {
+        if has_explicit_language(&self.doc, widget_obj)? {
+            return Ok(None);
+        }
+        let mut target = if widget_obj.get_dict("Lang")?.is_some() {
+            widget_obj.try_clone()?
+        } else {
+            field_head(widget_obj)?
+        };
+        let previous = target.get_dict("Lang")?;
+        target.dict_put("Lang", PdfObject::new_string("zh-Hant")?)?;
+        Ok(Some(LentLanguage { target, previous }))
     }
 
     /// Post-processes a widget's MuPDF-generated `/AP /N` appearance stream after `widget.update()`
@@ -512,7 +515,7 @@ impl PdfDocument {
     ///    consistent width metrics for sizing, alignment, and line wrapping; and
     /// 2. draw a selection highlight rectangle behind the selected option of a list box based on
     ///    `/TI` and font size (#865).
-    fn postprocess_appearance(
+    pub(super) fn postprocess_appearance(
         &mut self,
         widget: &PdfWidget,
         value: &str,
@@ -1536,6 +1539,26 @@ pub(super) fn push_pdf_num(out: &mut Vec<u8>, value: f32) {
 
 /// Whether `widget` (or any `/Parent` ancestor) or the document catalog has a non-empty `/Lang`
 /// string.
+/// The object that has a `/Lang` for now, and what it had before.
+pub(super) struct LentLanguage {
+    target: PdfObject,
+    previous: Option<PdfObject>,
+}
+
+pub(super) fn return_language(lent: Option<LentLanguage>) -> Result<(), EngineError> {
+    if let Some(LentLanguage {
+        mut target,
+        previous,
+    }) = lent
+    {
+        match previous {
+            Some(old) => target.dict_put("Lang", old)?,
+            None => target.dict_delete("Lang")?,
+        }
+    }
+    Ok(())
+}
+
 fn has_explicit_language(
     doc: &mupdf::pdf::PdfDocument,
     widget: &PdfObject,

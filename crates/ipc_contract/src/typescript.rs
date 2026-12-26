@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use ts_rs::{Config, TS};
 
+use crate::form_detection::{DetectedField, FieldDetection, NewField};
 use crate::form_scripts::*;
 use crate::limits::*;
 use crate::raster::{RASTER_FORMAT_RGBA8, RASTER_HEADER_BYTES, RASTER_MAGIC};
@@ -166,6 +167,9 @@ pub fn bindings() -> String {
         FormField,
         EditableFormField,
         PageFieldProperties,
+        DetectedField,
+        FieldDetection,
+        NewField,
         EditArgs,
         UndoArgs,
         SaveResult,

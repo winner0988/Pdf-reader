@@ -1025,6 +1025,7 @@ fn response_request(response: &WorkerResponse) -> Option<RequestId> {
         | WorkerResponse::AnnotationSummary { request, .. }
         | WorkerResponse::PageFields { request, .. }
         | WorkerResponse::PageFieldProperties { request, .. }
+        | WorkerResponse::FieldDetection { request, .. }
         | WorkerResponse::Signatures { request, .. }
         | WorkerResponse::EmptySignatureFields { request, .. }
         | WorkerResponse::RedactionSummary { request, .. }
@@ -1107,6 +1108,9 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         }
         WorkerRequest::GetPageFieldProperties { .. } => {
             matches!(response, WorkerResponse::PageFieldProperties { .. })
+        }
+        WorkerRequest::DetectFormFields { .. } => {
+            matches!(response, WorkerResponse::FieldDetection { .. })
         }
         WorkerRequest::VerifySignatures { .. } => {
             matches!(response, WorkerResponse::Signatures { .. })
