@@ -1,6 +1,7 @@
-// Status notice for creating a PDF from images passed via File Explorer's context menu
+// Status notice for creating a PDF from files passed via File Explorer's context menu
 // (`--create-pdf-from`, B5-13, #450): shows collecting count, creating progress, completion, or
-// failure using the same wording as CreatePdfDialog. Paths never reach the frontend (ADR 0008).
+// failure using the same wording as CreatePdfDialog. Neither paths nor the kind of the files reach
+// the frontend (ADR 0008), so the texts say "files" for pictures too.
 
 import { CheckCircle2, Loader2, TriangleAlert, X } from "lucide-react";
 import { useEffect } from "react";

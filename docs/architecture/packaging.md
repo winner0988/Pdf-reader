@@ -32,7 +32,7 @@ pnpm bundle    # 產出 target/release/bundle/nsis/PDF Reader_<版本>_x64-setup
   - 其他未列出的語言（例如日文、德文）都不相符，會用清單的第一個語言（`English`），與 ADR 0029 的 app 規則一致。
 - `windows/installer-hooks.nsh` 的文字改成英文與繁體中文的 `LangString`（Tauri 的 `installer.nsi` 在 `!insertmacro MUI_LANGUAGE` 之前便 `!include` `installerHooks`，而 NSIS 不允許在 `Section` 內宣告 `LangString`，因此以 Windows 數字語言代碼 `1033`〔English〕與 `1028`〔TradChinese〕定義在檔首）：
   - 缺少 WebView2 的提示（`PDF_READER_WEBVIEW2_MISSING`）；
-  - 圖片右鍵選單名稱（`PDF_READER_CREATE_PDF_LABEL`：`Create PDF with PDF Reader`／`用 PDF Reader 建立 PDF`）；
+  - 圖片與其他可以建立 PDF 的檔案的右鍵選單名稱（`PDF_READER_CREATE_PDF_LABEL`：`Create PDF with PDF Reader`／`用 PDF Reader 建立 PDF`）；
   - 寫進登錄的 `.pdf` ProgID 類型名稱（`PDF_READER_PROGID_DESCRIPTION`：`PDF Document`／`PDF 文件`）與 `ApplicationDescription`（`PDF_READER_APP_DESCRIPTION`：`Privacy-first, offline PDF reader`／`注重隱私、完全離線的 PDF 閱讀器`）。
 - 寫進登錄的類型名稱、程式說明與右鍵選單文字會使用**安裝當時**的語言；之後在 app 設定裡切換介面語言不會改變這些登錄文字。安裝檔也不會寫入 app 的語言設定（`settings.json`）。
 - CI（`installer.yml`）檢查產生的 `installer.nsi` 依序含 `English,TradChinese`；CI 看不到精靈的畫面，所以負責人在乾淨的 Windows 11 上裝一次時要看一眼（[release.md](../release.md)）。
@@ -115,9 +115,9 @@ REL-03（[#68](https://github.com/winner0988/Pdf-reader/issues/68)），規格 �
   - 使用者若把 PDF Reader 設為預設，Windows 會在 ProgID 消失後自行改回；
   - 更新時先解除安裝再安裝，ProgID 名稱不變，使用者的選擇會保留。
 
-### 圖片右鍵選單「用 PDF Reader 建立 PDF」（B5-13）
+### 右鍵選單「用 PDF Reader 建立 PDF」（B5-13、B10-03）
 
-工作卡 [#450](https://github.com/winner0988/Pdf-reader/issues/450)，規格 §1「作業系統關聯」、§7「格式匯入／建立 PDF」。
+工作卡 [#450](https://github.com/winner0988/Pdf-reader/issues/450)（圖片）與 [#933](https://github.com/winner0988/Pdf-reader/issues/933)（其他格式），規格 §1「作業系統關聯」、§7「格式匯入／建立 PDF」。
 
 - **安裝後**（`PDF_READER_REGISTER`，64 位元登錄檔視圖）：
   - 對七種支援的圖片副檔名（`.png`、`.jpg`、`.jpeg`、`.gif`、`.bmp`、`.tif`、`.tiff`），各自在 `HKLM\Software\Classes\SystemFileAssociations\.<副檔名>\shell\PdfReader.CreatePdf` 登錄一個動詞：
@@ -125,12 +125,15 @@ REL-03（[#68](https://github.com/winner0988/Pdf-reader/issues/68)），規格 �
     - `Icon`：`"$INSTDIR\${MAINBINARYNAME}.exe,0"`
     - `MultiSelectModel`：`Player`
     - `command`：`'"$INSTDIR\${MAINBINARYNAME}.exe" --create-pdf-from "%1"'`
+  - 對 app 能轉換的其他格式（`.html`、`.htm`、`.xhtml`、`.txt`、`.epub`、`.xps`、`.oxps`、`.svg`、`.docx`、`.xlsx`、`.pptx`）登錄同一個動詞（`PDF_READER_REGISTER_FILE_VERB`），鍵與值都相同，只有 `MultiSelectModel` 是 `Single`：這些格式一次只能轉換一個檔案，所以選取兩個以上時選單裡沒有這一項。
+  - 副檔名和 `src-tauri/src/create_pdf.rs` 的 `extensions` 是同一份清單，由那裡的測試比對：加一種格式時兩邊都要改。
   - 動詞名稱由 `PDF_READER_CREATE_PDF_VERB` 定義一次，安裝與解除安裝共用。
-  - **不改圖片的預設程式**：不寫入圖片的 ProgID、`OpenWithProgids`、`UserChoice` 或副檔名本身的預設值。
+  - **不改任何格式的預設程式**：不寫入這些檔案的 ProgID、`OpenWithProgids`、`UserChoice` 或副檔名本身的預設值。
 - **Windows 11 與多選行為**：
   - 這是傳統靜態動詞，在 Windows 11 上位於右鍵選單的「顯示更多選項」裡（第一層新式選單需要 `IExplorerCommand` 與套件身分，不在範圍內）。
   - 設定 `MultiSelectModel = Player`（而非靜態動詞預設推斷的 `Document`，預設在超過 15 個檔案時會隱藏動詞）將靜態動詞的檔案總管選取上限提升至 100 張（依 Microsoft *How to Employ the Verb Selection Model*，靜態 `Player` 上限為 100 張，超過時選單不顯示；COM 介面才有無限多選）。選取多張時 Windows 會為每張圖片各自啟動一次主程式，由單一執行個體收集成同一批（見 [create-pdf.md](create-pdf.md)）。超過 100 張圖片可改由 app 內的「從檔案建立 PDF…」選取（上限 200 張）。
-- **解除安裝**（`PDF_READER_UNREGISTER`）：只刪除上述七個副檔名底下的 `PdfReader.CreatePdf` 動詞鍵，不刪除 `SystemFileAssociations\.<副檔名>` 本身。`crates/sandbox/tests/installer_hooks.rs` 檢查七個副檔名、指令引號、配對清除與不修改預設程式的規則。
+- **解除安裝**（`PDF_READER_UNREGISTER`）：只刪除上述每個副檔名底下的 `PdfReader.CreatePdf` 動詞鍵，不刪除 `SystemFileAssociations\.<副檔名>` 本身。`crates/sandbox/tests/installer_hooks.rs` 檢查副檔名、指令引號、多選模式、配對清除與不修改預設程式的規則。
+- CI 的安裝步驟會真的安裝與解除安裝，但沒有檢查這些動詞鍵；檔案總管的選單要在安裝後的電腦上看。
 
 ## CI
 

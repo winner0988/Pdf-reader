@@ -1,6 +1,6 @@
 //! Checks `src-tauri/windows/installer-hooks.nsh` against the constants and invariants the app
-//! depends on: AppContainer profile cleanup (REL-01), Explorer image context menu verbs (B5-13),
-//! and the PDF file icon (UX-06).
+//! depends on: AppContainer profile cleanup (REL-01), Explorer context menu verbs for pictures
+//! (B5-13) and for the other formats a PDF is made of (B10-03), and the PDF file icon (UX-06).
 #![cfg(windows)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -190,8 +190,79 @@ fn image_context_menu_unregisters_exact_same_verb_keys_and_not_parent_keys() {
     }
 }
 
+/// The extensions that `body` gives the macro `name`, in order. Which ones there must be is
+/// checked against `create_pdf::extensions` in `src-tauri/src/create_pdf.rs`, which this crate
+/// cannot see.
+fn extensions_given_to<'a>(body: &'a str, name: &str) -> Vec<&'a str> {
+    let start = format!("!insertmacro {name} \"");
+    body.lines()
+        .filter_map(|line| line.trim().strip_prefix(&start)?.strip_suffix('"'))
+        .collect()
+}
+
+fn file_extensions() -> Vec<&'static str> {
+    let extensions = extensions_given_to(
+        macro_body(HOOKS, "PDF_READER_REGISTER"),
+        "PDF_READER_REGISTER_FILE_VERB",
+    );
+    assert!(!extensions.is_empty(), "no format other than pictures");
+    extensions
+}
+
+#[test]
+fn other_formats_get_the_same_verb_for_one_selected_file_only() {
+    let key = r#"WriteRegStr HKLM "Software\Classes\SystemFileAssociations\.${ext}\shell\${PDF_READER_CREATE_PDF_VERB}"#;
+    let expected = [
+        format!(r#"{key}" "MUIVerb" "$(PDF_READER_CREATE_PDF_LABEL)""#),
+        format!(r#"{key}" "Icon" "$INSTDIR\${{MAINBINARYNAME}}.exe,0""#),
+        // Explorer hides the verb when more than one file is selected.
+        format!(r#"{key}" "MultiSelectModel" "Single""#),
+        // Both the executable's path and %1 are quoted.
+        format!(r#"{key}\command" "" '"$INSTDIR\${{MAINBINARYNAME}}.exe" --create-pdf-from "%1"'"#),
+    ];
+    let lines: Vec<&str> = macro_body(HOOKS, "PDF_READER_REGISTER_FILE_VERB")
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    assert_eq!(lines, expected, "nothing else is written for a format");
+
+    let extensions = file_extensions();
+    let distinct: BTreeSet<&str> = extensions.iter().copied().collect();
+    assert_eq!(distinct.len(), extensions.len(), "each one once");
+    for ext in IMAGE_EXTENSIONS.iter().chain(&["pdf"]) {
+        assert!(!distinct.contains(ext), ".{ext} has another verb or none");
+    }
+}
+
+#[test]
+fn uninstaller_removes_the_verb_of_every_other_format_and_nothing_above_it() {
+    let lines: Vec<&str> = macro_body(HOOKS, "PDF_READER_UNREGISTER_FILE_VERB")
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            r#"DeleteRegKey HKLM "Software\Classes\SystemFileAssociations\.${ext}\shell\${PDF_READER_CREATE_PDF_VERB}""#
+        ]
+    );
+    assert_eq!(
+        extensions_given_to(
+            macro_body(HOOKS, "PDF_READER_UNREGISTER"),
+            "PDF_READER_UNREGISTER_FILE_VERB"
+        ),
+        file_extensions(),
+        "what is registered is what is removed"
+    );
+}
+
 #[test]
 fn installer_never_writes_user_choice_or_extension_default_values() {
+    let file_extensions = file_extensions();
     for line in HOOKS.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with(';') {
@@ -202,14 +273,18 @@ fn installer_never_writes_user_choice_or_extension_default_values() {
             "installer-hooks.nsh must never touch UserChoice: {trimmed}"
         );
         if trimmed.starts_with("WriteReg") {
-            for ext in IMAGE_EXTENSIONS.iter().chain(&["pdf"]) {
+            for ext in IMAGE_EXTENSIONS
+                .iter()
+                .chain(&file_extensions)
+                .chain(&["pdf"])
+            {
                 // Must not set the default value ("") of Software\Classes\.<ext>
                 let direct_ext = format!(r#"Software\Classes\.{ext}""#);
                 assert!(
                     !trimmed.contains(&direct_ext),
                     "must not write to extension key directly: {trimmed}"
                 );
-                // Must not touch OpenWithProgids for image extensions.
+                // Must not touch OpenWithProgids for the extensions a PDF is made of.
                 if *ext != "pdf" {
                     let open_with = format!(r#"Software\Classes\.{ext}\"#);
                     assert!(

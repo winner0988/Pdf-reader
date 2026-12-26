@@ -1,16 +1,17 @@
 //! Command-line handling:
 //! - `pdf-reader.exe <file.pdf>...` opens the files at start-up, and a second launch hands its
 //!   files to the running window (file associations, MVP-14).
-//! - `pdf-reader.exe --create-pdf-from <image>...` hands image paths to the PDF creation flow
-//!   (Explorer context menu, B5-13, #450) rather than opening them as PDF documents.
+//! - `pdf-reader.exe --create-pdf-from <file>...` hands the paths to the PDF creation flow
+//!   (Explorer context menu, B5-13, #450; formats other than pictures, B10-03, #933) rather than
+//!   opening them as PDF documents. Which files a PDF can be made of is not decided here.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// Command-line flag after which non-option arguments are treated as images for PDF creation.
+/// Command-line flag after which non-option arguments are treated as files to make a PDF of.
 pub const CREATE_PDF_FROM_FLAG: &str = "--create-pdf-from";
 
-/// Parsed command-line arguments separated into documents to open and images to convert.
+/// Parsed command-line arguments separated into documents to open and files to convert.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Launch {
     /// Files to open as document tabs.

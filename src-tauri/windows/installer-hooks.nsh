@@ -60,6 +60,10 @@ LangString PDF_READER_APP_DESCRIPTION 1028 "注重隱私、完全離線的 PDF �
 ; image ProgIDs, OpenWithProgids, UserChoice, and default handlers are never modified.
 ; MultiSelectModel=Player raises Windows Explorer's static-verb selection limit from 15 (Document)
 ; to 100 items; Windows invokes the command once per selected file and single-instance collects them.
+; The other formats the app makes a PDF of (B10-03, #933) are converted one file at a time, so their
+; verb has MultiSelectModel=Single: Explorer shows it only when one file is selected.
+; The extensions and their model must match create_pdf::extensions; a test in
+; src-tauri/src/create_pdf.rs compares them.
 !define PDF_READER_CREATE_PDF_VERB "PdfReader.CreatePdf"
 
 !macro PDF_READER_REGISTER_IMAGE_VERB ext
@@ -70,6 +74,17 @@ LangString PDF_READER_APP_DESCRIPTION 1028 "注重隱私、完全離線的 PDF �
 !macroend
 
 !macro PDF_READER_UNREGISTER_IMAGE_VERB ext
+  DeleteRegKey HKLM "Software\Classes\SystemFileAssociations\.${ext}\shell\${PDF_READER_CREATE_PDF_VERB}"
+!macroend
+
+!macro PDF_READER_REGISTER_FILE_VERB ext
+  WriteRegStr HKLM "Software\Classes\SystemFileAssociations\.${ext}\shell\${PDF_READER_CREATE_PDF_VERB}" "MUIVerb" "$(PDF_READER_CREATE_PDF_LABEL)"
+  WriteRegStr HKLM "Software\Classes\SystemFileAssociations\.${ext}\shell\${PDF_READER_CREATE_PDF_VERB}" "Icon" "$INSTDIR\${MAINBINARYNAME}.exe,0"
+  WriteRegStr HKLM "Software\Classes\SystemFileAssociations\.${ext}\shell\${PDF_READER_CREATE_PDF_VERB}" "MultiSelectModel" "Single"
+  WriteRegStr HKLM "Software\Classes\SystemFileAssociations\.${ext}\shell\${PDF_READER_CREATE_PDF_VERB}\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" --create-pdf-from "%1"'
+!macroend
+
+!macro PDF_READER_UNREGISTER_FILE_VERB ext
   DeleteRegKey HKLM "Software\Classes\SystemFileAssociations\.${ext}\shell\${PDF_READER_CREATE_PDF_VERB}"
 !macroend
 
@@ -95,6 +110,17 @@ LangString PDF_READER_APP_DESCRIPTION 1028 "注重隱私、完全離線的 PDF �
   !insertmacro PDF_READER_REGISTER_IMAGE_VERB "bmp"
   !insertmacro PDF_READER_REGISTER_IMAGE_VERB "tif"
   !insertmacro PDF_READER_REGISTER_IMAGE_VERB "tiff"
+  !insertmacro PDF_READER_REGISTER_FILE_VERB "html"
+  !insertmacro PDF_READER_REGISTER_FILE_VERB "htm"
+  !insertmacro PDF_READER_REGISTER_FILE_VERB "xhtml"
+  !insertmacro PDF_READER_REGISTER_FILE_VERB "txt"
+  !insertmacro PDF_READER_REGISTER_FILE_VERB "epub"
+  !insertmacro PDF_READER_REGISTER_FILE_VERB "xps"
+  !insertmacro PDF_READER_REGISTER_FILE_VERB "oxps"
+  !insertmacro PDF_READER_REGISTER_FILE_VERB "svg"
+  !insertmacro PDF_READER_REGISTER_FILE_VERB "docx"
+  !insertmacro PDF_READER_REGISTER_FILE_VERB "xlsx"
+  !insertmacro PDF_READER_REGISTER_FILE_VERB "pptx"
   SetRegView lastused
   ; SHCNE_ASSOCCHANGED, SHCNF_FLUSH: Explorer picks up the new handler without a restart.
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)'
@@ -109,6 +135,17 @@ LangString PDF_READER_APP_DESCRIPTION 1028 "注重隱私、完全離線的 PDF �
   !insertmacro PDF_READER_UNREGISTER_IMAGE_VERB "bmp"
   !insertmacro PDF_READER_UNREGISTER_IMAGE_VERB "tif"
   !insertmacro PDF_READER_UNREGISTER_IMAGE_VERB "tiff"
+  !insertmacro PDF_READER_UNREGISTER_FILE_VERB "html"
+  !insertmacro PDF_READER_UNREGISTER_FILE_VERB "htm"
+  !insertmacro PDF_READER_UNREGISTER_FILE_VERB "xhtml"
+  !insertmacro PDF_READER_UNREGISTER_FILE_VERB "txt"
+  !insertmacro PDF_READER_UNREGISTER_FILE_VERB "epub"
+  !insertmacro PDF_READER_UNREGISTER_FILE_VERB "xps"
+  !insertmacro PDF_READER_UNREGISTER_FILE_VERB "oxps"
+  !insertmacro PDF_READER_UNREGISTER_FILE_VERB "svg"
+  !insertmacro PDF_READER_UNREGISTER_FILE_VERB "docx"
+  !insertmacro PDF_READER_UNREGISTER_FILE_VERB "xlsx"
+  !insertmacro PDF_READER_UNREGISTER_FILE_VERB "pptx"
   DeleteRegValue HKLM "Software\RegisteredApplications" "${PRODUCTNAME}"
   DeleteRegKey HKLM "Software\PDF Reader"
   DeleteRegKey HKLM "Software\Classes\Applications\${MAINBINARYNAME}.exe"
