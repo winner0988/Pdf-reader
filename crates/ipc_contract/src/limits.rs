@@ -372,6 +372,27 @@ pub const MAX_FIELD_BORDER_WIDTH_PT: f32 = 12.0;
 pub const MIN_FIELD_FONT_SIZE_PT: f32 = 4.0;
 pub const MAX_FIELD_FONT_SIZE_PT: f32 = 144.0;
 
+/// Most form fields suggested for one page, and most added by one `Edit::AddFields` (B9-09, #929).
+/// More than any printed form has on a page; a page with more is `FieldDetection::TooComplex`.
+pub const MAX_DETECTED_FIELDS: u32 = 200;
+
+/// Most path segments of a page the worker looks at for form fields (B9-09, #929); the page is
+/// `TooComplex` beyond it, as a technical drawing is.
+pub const MAX_DETECTION_PATH_ITEMS: usize = 20_000;
+
+/// Most straight lines and other drawn shapes kept of those segments, and most runs of words
+/// (B9-09, #929).
+pub const MAX_DETECTION_SHAPES: usize = 4_000;
+pub const MAX_DETECTION_TEXT_RUNS: usize = 4_000;
+
+/// Most comparisons made between lines, words and suggestions (B9-09, #929): bounds the time
+/// (well under a second) whatever the page is made of.
+pub const MAX_DETECTION_STEPS: usize = 40_000_000;
+
+/// Longest field name made of a page's words, in characters, before a number that makes it
+/// unique (B9-09, #929); with four-byte characters still within `MAX_FIELD_NAME_BYTES`.
+pub const MAX_DETECTED_NAME_CHARS: usize = 40;
+
 /// Most form fields exported in one form-data export (B9-05, #905, ADR 0042).
 pub const MAX_FORM_DATA_FIELDS: u32 = 10_000;
 
@@ -382,6 +403,9 @@ pub const MAX_FORM_DATA_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 /// Most signature fields one document has verified (B2-14, ADR 0014); the rest are not looked at,
 /// and the report says so.
 pub const MAX_SIGNATURES: u32 = 100;
+
+/// Most empty signature fields listed for signing (B9-02, #902); the rest are not listed.
+pub const MAX_EMPTY_SIGNATURE_FIELDS: u32 = 100;
 
 /// Largest signature the worker verifies (B2-14): the bytes of its `/Contents` value, which the
 /// file holds as hex text twice as long. A signature is a few kilobytes; one of this size has
@@ -643,3 +667,24 @@ pub const MAX_XFDF_DEPTH: usize = 32;
 /// font subsets) accepted for a single XFDF annotation import (B5-10, #447, ADR 0033).
 /// Leaves 1 MiB headroom below the 4 MiB `MAX_JOURNAL_BYTES` limit.
 pub const MAX_XFDF_IMPORT_BYTES: usize = 3 * 1024 * 1024;
+
+/// Largest FDF, XFDF, XML or CSV file read for importing form data (B9-05, #905, ADR 0042), in
+/// bytes: the same as an XFDF file of annotations. Checked on the open file handle in the main
+/// process, and again by the worker.
+pub const MAX_FORM_DATA_BYTES: usize = MAX_XFDF_BYTES;
+
+/// Most dictionaries and arrays inside one another in an FDF file, and most fields inside one
+/// another (B9-05, #905, ADR 0042): the same as the elements of an XFDF file.
+pub const MAX_FDF_DEPTH: usize = MAX_XFDF_DEPTH;
+
+/// Most PDF objects kept from an FDF file (B9-05, #905, ADR 0042). A field takes about five (its
+/// dictionary, name, value, kids, and the reference to it); what the import does not read is not
+/// kept and does not count.
+pub const MAX_FDF_OBJECTS: usize = 200_000;
+
+/// Most places (widgets) one form data import fills in, all its fields together (B9-05, #905).
+pub const MAX_FORM_IMPORT_WIDGETS: u32 = 50_000;
+
+/// Largest crash-recovery journal size (in JSON bytes) of the values of one form data import
+/// (B9-05, #905, ADR 0042): the same as an import of annotations.
+pub const MAX_FORM_IMPORT_BYTES: usize = MAX_XFDF_IMPORT_BYTES;

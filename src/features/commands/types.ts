@@ -25,6 +25,7 @@ export type CommandId =
   | "flatten"
   | "resetForm"
   | "exportFormData"
+  | "importFormData"
   | "export"
   | "exportAnnotations"
   | "exportXfdf"

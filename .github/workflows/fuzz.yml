@@ -5,7 +5,7 @@ name: Fuzz
 # cut into a text box and drawn (B2-31), encoding its pictures again for a compressed copy (B3-01),
 # and making a PDF of any other file (B3-03).
 # Weekly for 20 minutes per target; pull requests that touch the targets or the code they test run a
-# short smoke run.
+# short smoke run. A run started by hand can choose the time and one target (#909).
 #
 # This repository is public, and so are its Actions logs and artifacts (#57). A crash sample may
 # be a working exploit, so the fuzzer's output never reaches the log: it goes to fuzz.log, the
@@ -16,6 +16,15 @@ on:
   schedule:
     - cron: "23 3 * * 1"
   workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target (60 to 3600)
+        type: string
+        default: "1200"
+      target:
+        description: One fuzz target (empty = all)
+        type: string
+        default: ""
   pull_request:
     paths:
       - "fuzz/**"
@@ -23,28 +32,72 @@ on:
       - "crates/pdf_worker/**"
       - "tests/corpus/**"
       - ".github/workflows/fuzz.yml"
+      - "scripts/ci/fuzz-plan.sh"
 
 permissions:
   contents: read
 
+# A run started by hand has a group of its own: GitHub keeps only one waiting run per group, so on
+# main it could otherwise push out a waiting scheduled run, or be pushed out itself.
 concurrency:
-  group: fuzz-${{ github.ref }}
+  group: fuzz-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Which targets to run and for how long. The inputs of a manual run are free text: they only
+  # reach the script through the environment, and it checks them before anything uses them.
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+      seconds: ${{ steps.plan.outputs.seconds }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Choose targets and time
+        id: plan
+        env:
+          INPUT_SECONDS: ${{ inputs.seconds }}
+          INPUT_TARGET: ${{ inputs.target }}
+          # The only list of targets, one per line; scripts/ci/fuzz-plan.test.mjs compares it with
+          # fuzz/fuzz_targets/. A new target usually needs seeds in "Seed corpus" below too.
+          FUZZ_TARGETS: >-
+            worker_messages
+            open_document
+            read_document
+            text_box_font
+            compress_images
+            create_pdf
+            exif_clean
+            stamp_image
+            language_data
+            ocr
+            edit_document
+            merge_pdfs
+            xfdf_import
+            form_data_fdf
+            form_data_xml
+            form_data_csv
+        run: bash scripts/ci/fuzz-plan.sh >> "$GITHUB_OUTPUT"
+
   fuzz:
     name: Fuzz (${{ matrix.target }})
+    needs: plan
     # Pinned to ubuntu-24.04 because ubuntu-26.04 image lacks libclang in standard paths required by bindgen (#498).
     # Moving to a newer runner version should be tracked in a separate issue to re-verify libclang,
     # llvm-symbolizer, and LeakSanitizer suppressions.
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # Everything but the fuzzing itself takes up to about 14 minutes. A manual run may fuzz for 60.
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
-        target: [worker_messages, open_document, read_document, text_box_font, compress_images, create_pdf, exif_clean, stamp_image, language_data, ocr, edit_document, merge_pdfs, xfdf_import]
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
     env:
-      FUZZ_SECONDS: ${{ github.event_name == 'pull_request' && '120' || '1200' }}
+      FUZZ_SECONDS: ${{ needs.plan.outputs.seconds }}
       # MuPDF and its C libraries get coverage and AddressSanitizer like the Rust code. Only
       # CFLAGS: libFuzzer itself (C++, built with CXXFLAGS) must not instrument itself. MuPDF's
       # Makefile passes its C flags to its few C++ files too, so they need clang++ as well.
@@ -111,7 +164,7 @@ jobs:
           cargo install cargo-fuzz --version 0.13.2 --locked
       - name: Seed corpus
         run: |
-          mkdir -p fuzz/corpus/worker_messages fuzz/corpus/open_document fuzz/corpus/read_document fuzz/corpus/text_box_font fuzz/corpus/compress_images fuzz/corpus/create_pdf fuzz/corpus/exif_clean fuzz/corpus/stamp_image fuzz/corpus/language_data fuzz/corpus/ocr fuzz/corpus/edit_document fuzz/corpus/merge_pdfs fuzz/corpus/xfdf_import
+          mkdir -p fuzz/corpus/worker_messages fuzz/corpus/open_document fuzz/corpus/read_document fuzz/corpus/text_box_font fuzz/corpus/compress_images fuzz/corpus/create_pdf fuzz/corpus/exif_clean fuzz/corpus/stamp_image fuzz/corpus/language_data fuzz/corpus/ocr fuzz/corpus/edit_document fuzz/corpus/merge_pdfs fuzz/corpus/xfdf_import fuzz/corpus/form_data_fdf fuzz/corpus/form_data_xml fuzz/corpus/form_data_csv
           env -u CC -u CXX -u CFLAGS cargo run --locked -q -p ipc_contract --bin fuzz_seeds -- fuzz/corpus/worker_messages
           env -u CC -u CXX -u CFLAGS cargo run --locked -q -p ipc_contract --bin fuzz_seeds -- fuzz/corpus/language_data language_data
           env -u CC -u CXX -u CFLAGS cargo run --locked -q -p ipc_contract --bin fuzz_seeds -- fuzz/corpus/xfdf_import xfdf_import
@@ -122,6 +175,9 @@ jobs:
           cp fuzz/corpus/open_document/* fuzz/corpus/compress_images/
           cp fuzz/corpus/open_document/* fuzz/corpus/exif_clean/
           cp tests/corpus/images/* fuzz/corpus/stamp_image/
+          cp tests/corpus/form-data/*.fdf fuzz/corpus/form_data_fdf/
+          cp tests/corpus/form-data/*.xfdf tests/corpus/form-data/*.xml fuzz/corpus/form_data_xml/
+          cp tests/corpus/form-data/*.csv fuzz/corpus/form_data_csv/
           # Files to make a PDF of (B3-03): the first byte is the number of the kind of file, in the
           # order of KINDS in fuzz/fuzz_targets/create_pdf.rs.
           seed() { printf "\x$1" | cat - "$2" > "fuzz/corpus/create_pdf/$(basename "$2")"; }

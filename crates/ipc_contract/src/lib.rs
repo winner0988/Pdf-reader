@@ -20,6 +20,7 @@
 pub mod attachments;
 pub mod file_names;
 pub mod form_data;
+pub mod form_detection;
 pub mod frame;
 pub mod limits;
 pub mod matching;

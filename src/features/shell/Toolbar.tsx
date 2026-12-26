@@ -266,6 +266,10 @@ export type ToolbarProps = {
   onExportFormData?: () => void;
   /** Why exporting form data cannot be used: no form, no exportable fields, or copying forbidden. */
   exportFormDataBlocked?: string;
+  /** Fills in the form with the values of an FDF, XFDF, XML or CSV file (B9-05, #905). */
+  onImportFormData?: () => void;
+  /** Why form data cannot be imported: no form, or the author forbids filling in forms. */
+  importFormDataBlocked?: string;
   /**
    * Recognises the text of the document's scanned pages now (B2-10); given only where the main
    * process can (not for demo data). `running` while it is doing so.
@@ -910,6 +914,7 @@ function MoreMenu(props: ToolbarProps) {
         {props.flatten && renderItem("flatten")}
         {renderItem("resetForm")}
         {renderItem("exportFormData")}
+        {renderItem("importFormData")}
         {renderItem("export")}
         {renderItem("exportAnnotations")}
         {renderItem("exportXfdf")}

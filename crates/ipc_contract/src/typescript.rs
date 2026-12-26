@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use ts_rs::{Config, TS};
 
+use crate::form_detection::{DetectedField, FieldDetection, NewField};
 use crate::limits::*;
 use crate::raster::{RASTER_FORMAT_RGBA8, RASTER_HEADER_BYTES, RASTER_MAGIC};
 use crate::types::*;
@@ -165,6 +166,9 @@ pub fn bindings() -> String {
         FormField,
         EditableFormField,
         PageFieldProperties,
+        DetectedField,
+        FieldDetection,
+        NewField,
         EditArgs,
         UndoArgs,
         SaveResult,
@@ -209,6 +213,9 @@ pub fn bindings() -> String {
         SignatureStatus,
         UnverifiableReason,
         Certification,
+        CertifyRefusal,
+        SignatureFieldProblem,
+        EmptySignatureField,
         SignCheck,
         PageCorner,
         SignaturePlace,
@@ -261,6 +268,11 @@ pub fn bindings() -> String {
         XfdfOutcome,
         ExportFormDataArgs,
         FormDataExportOutcome,
+        FormDataImportId,
+        ImportFormDataArgs,
+        FormDataSkipCounts,
+        FormDataRefusalReason,
+        FormDataImportOutcome,
         AnnotationImportId,
         ImportXfdfArgs,
         XfdfSkipCounts,
@@ -311,7 +323,7 @@ pub fn bindings() -> String {
         ScanCreateResult,
     );
 
-    let limits: [(&str, String); 126] = [
+    let limits: [(&str, String); 127] = [
         ("maxPageCount", MAX_PAGE_COUNT.to_string()),
         ("maxSourceBytes", MAX_SOURCE_BYTES.to_string()),
         ("maxSourcesBytes", MAX_SOURCES_BYTES.to_string()),
@@ -442,6 +454,10 @@ pub fn bindings() -> String {
         (
             "maxSigningReasonBytes",
             MAX_SIGNING_REASON_BYTES.to_string(),
+        ),
+        (
+            "maxEmptySignatureFields",
+            MAX_EMPTY_SIGNATURE_FIELDS.to_string(),
         ),
         ("maxComparePages", MAX_COMPARE_PAGES.to_string()),
         ("maxCompareTokens", MAX_COMPARE_TOKENS.to_string()),
