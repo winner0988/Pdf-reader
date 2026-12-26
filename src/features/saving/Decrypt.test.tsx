@@ -186,6 +186,7 @@ describe("saving a copy without its password (docs/architecture/decrypt-copy.md)
           },
         ],
         truncated: false,
+        hasDocMdp: false,
       },
     };
     const { user } = renderShell(api, true, signatures);

@@ -2217,6 +2217,7 @@ pub async fn sign_document(
         place,
         reason,
         utc_offset_minutes,
+        certify,
     } = args;
     let ui_strings = *app.state::<&'static crate::strings::Strings>();
     let info = app
@@ -2319,6 +2320,7 @@ pub async fn sign_document(
         reason,
         time,
         lines,
+        certify,
         &app.state::<SignatureImages>(),
     )?;
     let name = documents::display_name(&destination);

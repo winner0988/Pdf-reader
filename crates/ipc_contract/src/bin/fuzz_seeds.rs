@@ -462,6 +462,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 ],
                 truncated: true,
+                has_doc_mdp: true,
             },
         },
         WorkerResponse::EmptySignatureFields {
@@ -1986,6 +1987,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ],
                     picture: None,
                 }),
+                certify: None,
             },
         },
         WorkerRequest::PrepareSignature {
@@ -2010,6 +2012,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     lines: vec!["數位簽署：王小明 Test Signer".to_owned()],
                     picture: Some(stamp_png()),
                 }),
+                certify: None,
+            },
+        },
+        WorkerRequest::PrepareSignature {
+            request,
+            doc,
+            file: FileHandle(0x2be),
+            signature: NewSignature {
+                signer: "王小明 Test Signer".to_owned(),
+                reason: Some("認證本文件".to_owned()),
+                time: SigningTime {
+                    year: 2026,
+                    month: 12,
+                    day: 22,
+                    hour: 12,
+                    minute: 0,
+                    second: 0,
+                    utc_offset_minutes: 480,
+                },
+                target: SignatureTarget::Invisible,
+                certify: Some(Certification::FillForms),
             },
         },
         WorkerRequest::PrepareSignature {
@@ -2033,6 +2056,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     lines: vec!["數位簽署：王小明 Test Signer".to_owned()],
                     picture: Some(stamp_png()),
                 }),
+                certify: Some(Certification::FillFormsAndAnnotate),
             },
         },
         WorkerRequest::Edit {
