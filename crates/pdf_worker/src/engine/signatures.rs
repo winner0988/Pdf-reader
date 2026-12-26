@@ -383,8 +383,10 @@ impl PdfDocument {
                 .unwrap_or(0);
             let is_hidden_flag = (flags & HIDDEN_WIDGET_FLAGS) != 0;
             let pdf_rect = normalized_rect_of(&primary_widget);
-            let has_area = pdf_rect.is_some_and(|r| (r.x1 - r.x0) > 0.0 && (r.y1 - r.y0) > 0.0);
-            let visible = !is_hidden_flag && has_area;
+            let has_room = pdf_rect.is_some_and(|r| {
+                (r.x1 - r.x0).min(r.y1 - r.y0) >= super::signing::LEAST_FIELD_SIDE_PT
+            });
+            let visible = !is_hidden_flag && has_room;
 
             let (sort_y, sort_x) = match pdf_rect {
                 Some(rect) => {

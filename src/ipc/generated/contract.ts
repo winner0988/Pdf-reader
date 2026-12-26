@@ -1902,8 +1902,8 @@ name: string,
  */
 pageIndex: number, 
 /**
- * Whether the widget is visible on the page (not hidden/invisible/no-view and has positive
- * area).
+ * Whether the widget is visible on the page (not hidden/invisible/no-view, and large enough for
+ * letters that can be read).
  */
 visible: boolean, 
 /**

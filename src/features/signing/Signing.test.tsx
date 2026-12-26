@@ -802,6 +802,25 @@ describe("signing into an existing empty signature field (#902)", () => {
     expect(sent(api).place).toEqual({ kind: "field", field: 12 });
   });
 
+  it("says that the field may be what cannot be signed when signing in it is refused (#941)", async () => {
+    const api = fakeApi(
+      { kind: "ready", fields: FIELDS, cannotCertify: null },
+      () => Promise.reject({ code: "invalidArgument", message: "" }),
+      [CARD],
+    );
+    const { user } = renderShell(api);
+    const dialog = await openDialog(user);
+
+    await user.click(await within(dialog).findByRole("button", { name: t.start }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(t.chooseFieldAgain);
+
+    // A new signature is in no field of the document.
+    await user.click(within(dialog).getByRole("radio", { name: t.newSignature }));
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent(t.chooseAgain));
+    expect(api.sign).toHaveBeenCalledTimes(2);
+  });
+
   it("defaults to new signature when every empty signature field is disabled", async () => {
     const disabledOnly = [FIELDS[0]!, FIELDS[3]!, FIELDS[4]!];
     const api = fakeApi({ kind: "ready", fields: disabledOnly, cannotCertify: null }, undefined, [CARD]);

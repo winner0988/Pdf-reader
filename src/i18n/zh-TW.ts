@@ -1135,6 +1135,9 @@ export const strings = {
     certified: "這份文件的認證簽章不允許任何變更，也不允許再加上簽章。",
     repaired: "這個檔案要修復才能開啟；簽署會改到它原本的內容，所以不能簽署。",
     chooseAgain: "請確認文件已儲存，並重新選擇憑證再試一次。",
+    /** The same when an existing field was to be signed: it may be the field that does not work. */
+    chooseFieldAgain:
+      "不能簽在這個欄位：文件或欄位可能已經變更。請確認文件已儲存，關閉這個對話框再開一次，重新選擇欄位與憑證。",
     sourceTitle: "簽署用的憑證",
     sourceStore: "這台電腦的憑證（包含讀卡機裡的自然人憑證等卡片）",
     sourceFile: "憑證檔（.pfx 或 .p12）",
@@ -1161,8 +1164,8 @@ export const strings = {
     newSignature: "新的簽章",
     unnamedField: "未命名簽章欄位",
     fieldLabel: (name: string, page: number) => `${name}（第 ${page} 頁）`,
-    hiddenFieldDetail: "隱藏欄位，將簽成看不見的簽章",
-    hiddenFieldNote: "這個欄位在頁面上是隱藏的，將簽成看不見的簽章。",
+    hiddenFieldDetail: "隱藏或太小的欄位，將簽成看不見的簽章",
+    hiddenFieldNote: "這個欄位在頁面上是隱藏的，或小到放不下看得清楚的字，將簽成看不見的簽章。",
     fieldProblems: {
       fieldLock: "會鎖住其他欄位，目前不支援",
       seedValue: "有簽署條件限制，目前不支援",

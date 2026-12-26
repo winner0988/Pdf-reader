@@ -3483,8 +3483,8 @@ pub struct EmptySignatureField {
     pub name: String,
     /// 0-based page index of the field's widget.
     pub page_index: u32,
-    /// Whether the widget is visible on the page (not hidden/invisible/no-view and has positive
-    /// area).
+    /// Whether the widget is visible on the page (not hidden/invisible/no-view, and large enough for
+    /// letters that can be read).
     pub visible: bool,
     /// Why this field cannot be signed into in this version; `None` if it can be.
     pub problem: Option<SignatureFieldProblem>,
