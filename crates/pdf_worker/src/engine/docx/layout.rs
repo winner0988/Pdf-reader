@@ -302,7 +302,8 @@ struct ParaDoc {
     after_twips: i64,
     border_top: Option<BorderEdge>,
     border_bottom: Option<BorderEdge>,
-    col_break_after: bool,
+    /// It is the first of a column that is not the first.
+    col_break_before: bool,
     /// What follows starts below the picture beside this paragraph.
     clear_after: bool,
     /// The list it is an item of. `spans` still has the bullet or number.
@@ -326,7 +327,7 @@ impl ParaDoc {
             after_twips: 0,
             border_top: None,
             border_bottom: None,
-            col_break_after: false,
+            col_break_before: false,
             clear_after: false,
             list: None,
             line_twips: None,
@@ -1781,7 +1782,7 @@ fn build_flow_paragraphs(
             after_twips: if in_table { 40 } else { 80 },
             border_top: None,
             border_bottom: None,
-            col_break_after: false,
+            col_break_before: false,
             clear_after: false,
             list,
             line_twips: None,
@@ -2486,6 +2487,11 @@ fn write_para(
         out.push_str("</w:pPr>");
     }
 
+    // At the end of the column before, the mark of that paragraph would go to the next column, as
+    // an empty line at its top (#948).
+    if para.col_break_before {
+        out.push_str("<w:r><w:br w:type=\"column\"/></w:r>");
+    }
     if let Some(picture) = picture {
         out.push_str(picture);
     }
@@ -2500,9 +2506,6 @@ fn write_para(
     }
     if para.clear_after {
         out.push_str("<w:r><w:br w:type=\"textWrapping\" w:clear=\"all\"/></w:r>");
-    }
-    if para.col_break_after {
-        out.push_str("<w:r><w:br w:type=\"column\"/></w:r>");
     }
     out.push_str("</w:p>");
 }
@@ -3600,11 +3603,7 @@ pub(super) fn render_page(
                     if col_paras.is_empty() {
                         col_paras.push(ParaDoc::empty());
                     }
-                    if c_idx + 1 < col_count
-                        && let Some(last_p) = col_paras.last_mut()
-                    {
-                        last_p.col_break_after = true;
-                    }
+                    col_paras[0].col_break_before = c_idx > 0;
                 }
                 for (c_idx, col_paras) in columns.into_iter().enumerate() {
                     let is_last_col = c_idx + 1 == col_count;

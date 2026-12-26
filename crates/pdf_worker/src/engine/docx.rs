@@ -1775,7 +1775,10 @@ BT /F1 10.5 Tf 72 446 Td (Conclusion: This closing paragraph spans the full page
             2,
             "{xml}"
         );
-        assert!(xml.contains("<w:br w:type=\"column\"/>"), "{xml}");
+        assert_eq!(
+            texts_after_column_breaks(&xml),
+            ["2. Right Column Analysis"]
+        );
         assert!(!xml.contains("<w:tbl>"), "{xml}");
 
         let pos = |needle: &str| {
@@ -1797,6 +1800,33 @@ BT /F1 10.5 Tf 72 446 Td (Conclusion: This closing paragraph spans the full page
         ] {
             assert!(back.contains(phrase), "missing {phrase:?} in {back:?}");
         }
+    }
+
+    /// The text of each paragraph that starts with a column break. One anywhere else in a
+    /// paragraph makes an empty line at the top of the next column in Word (#948).
+    fn texts_after_column_breaks(xml: &str) -> Vec<String> {
+        const BREAK: &str = "<w:r><w:br w:type=\"column\"/></w:r>";
+        let mut found = Vec::new();
+        for paragraph in xml.split("<w:p>").skip(1) {
+            let runs = paragraph
+                .split_once("</w:pPr>")
+                .map_or(paragraph, |(_, runs)| runs);
+            if let Some(runs) = runs.strip_prefix(BREAK) {
+                let texts = runs.split("<w:t xml:space=\"preserve\">").skip(1);
+                found.push(
+                    texts
+                        .filter_map(|text| text.split_once("</w:t>"))
+                        .map(|(text, _)| text)
+                        .collect(),
+                );
+            }
+        }
+        assert_eq!(
+            found.len(),
+            xml.matches("w:type=\"column\"").count(),
+            "{xml}"
+        );
+        found
     }
 
     #[test]
@@ -1829,11 +1859,9 @@ BT /F1 10.5 Tf 72 446 Td (Conclusion: This closing paragraph spans the full page
         assert_package_invariants(&docx3);
         let xml3 = part(&docx3, "word/document.xml");
         assert!(xml3.contains("<w:cols w:num=\"3\""), "{xml3}");
-        assert_eq!(
-            xml3.matches("<w:br w:type=\"column\"/>").count(),
-            2,
-            "{xml3}"
-        );
+        let starts = texts_after_column_breaks(&xml3);
+        assert_eq!(starts.len(), 2, "{xml3}");
+        assert!(starts[0].starts_with("Column 1 prose") && starts[1].starts_with("Column 2 prose"));
         assert!(!xml3.contains("<w:tbl>"), "{xml3}");
 
         let pdf5 = pdf_of(&[(1191, 842, &five_col)]);
@@ -2639,7 +2667,10 @@ BT /F1 11 Tf 72 680 Td (Normal body page three.) Tj ET\n";
                 .count(),
             2
         );
-        assert!(two_col_xml.contains("<w:br w:type=\"column\"/>"));
+        assert_eq!(
+            texts_after_column_breaks(&two_col_xml),
+            ["2. Right Column Analysis"]
+        );
         assert!(!two_col_xml.contains("<w:tbl>"));
         let at = |s: &str| two_col_xml.find(s).unwrap_or_else(|| panic!("missing {s}"));
         assert!(at("Two-Column Layout Evaluation Report") < at("1. Left Column Introduction"));
@@ -3657,6 +3688,11 @@ uphold privacy guarantees."
             assert_eq!(
                 shown(&docx)[4].text,
                 "The item has a line that is full and another one below it"
+            );
+            // The break is in the first item of the second column, which keeps its number there.
+            assert_eq!(
+                texts_after_column_breaks(&part(&docx, "word/document.xml")),
+                ["The item has a line that is full and another one below it"]
             );
         }
 
