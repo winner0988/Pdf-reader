@@ -1815,7 +1815,11 @@ signatures: Array<SignatureInfo>,
 /**
  * The document has more signature fields than were looked at (`MAX_SIGNATURES`).
  */
-truncated: boolean, };
+truncated: boolean, 
+/**
+ * The document's Catalog has `/Perms /DocMDP`, even when no form field points to it (B9-03).
+ */
+hasDocMdp: boolean, };
 
 /**
  * What verifying one signature of an open document found (B2-14, ADR 0014). It is checked
@@ -1862,9 +1866,14 @@ export type SignatureStatus = "valid" | "changedAfterSigning" | "invalid" | "unv
 export type UnverifiableReason = "unsupportedFormat" | "unsupportedAlgorithm" | "tooLarge" | "notAvailable";
 
 /**
- * What a certifying signature allows to be changed after it (DocMDP, B2-14).
+ * What a certifying signature allows to be changed after it (DocMDP, B2-14, B9-03).
  */
 export type Certification = "noChanges" | "fillForms" | "fillFormsAndAnnotate";
+
+/**
+ * Why a document that can be signed cannot be certified (DocMDP, B9-03, ISO 32000-2 §12.8.2.2).
+ */
+export type CertifyRefusal = "alreadySigned" | "tooManyFields" | "alreadyCertified";
 
 /**
  * Why an empty signature field already in the document cannot be signed into in this version
@@ -1903,11 +1912,12 @@ visible: boolean,
 problem: SignatureFieldProblem | null, };
 
 /**
- * Whether the document shown can be signed (B3-06, B9-02, ADR 0020,
+ * Whether the document shown can be signed (B3-06, B9-02, B9-03, ADR 0020,
  * docs/architecture/signing.md): asked when the dialog opens. The first reason it cannot be, or
- * that it can, together with any empty signature fields already in the document.
+ * that it can, together with any empty signature fields already in the document and whether it
+ * can also be certified.
  */
-export type SignCheck = { "kind": "ready", fields: Array<EmptySignatureField>, } | { "kind": "encrypted" } | { "kind": "unsaved" } | { "kind": "certified" };
+export type SignCheck = { "kind": "ready", fields: Array<EmptySignatureField>, cannotCertify: CertifyRefusal | null, } | { "kind": "encrypted" } | { "kind": "unsaved" } | { "kind": "certified" };
 
 /**
  * A corner of a page, as the page is shown (B3-06).
@@ -1999,7 +2009,7 @@ export type SigningFileKey = { file: number, password: Password, };
 export type SigningStoreKey = { certificate: number, };
 
 /**
- * Arguments of `sign_document` (B3-06, ADR 0020).
+ * Arguments of `sign_document` (B3-06, B9-03, ADR 0020).
  */
 export type SignArgs = { doc: DocumentId, key: SigningKey, 
 /**
@@ -2013,7 +2023,12 @@ reason: string | null,
 /**
  * The computer's time zone, in minutes east of UTC, for the time the signature gives.
  */
-utcOffsetMinutes: number, };
+utcOffsetMinutes: number, 
+/**
+ * Certify the document with this DocMDP permission level (`/P` 1, 2 or 3; B9-03,
+ * ISO 32000-2 §12.8.2.2); none: an ordinary approval signature.
+ */
+certify: Certification | null, };
 
 /**
  * What `sign_document` did (B3-06): the name of the signed copy, which opens in a tab of its own.

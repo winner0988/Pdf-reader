@@ -27,6 +27,7 @@ pub fn verify(document: &PdfDocument, file: &[u8]) -> Result<SignatureReport, En
             .map(|field| judge(field, file))
             .collect(),
         truncated: found.truncated,
+        has_doc_mdp: found.has_doc_mdp,
     })
 }
 

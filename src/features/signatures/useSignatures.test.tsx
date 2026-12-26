@@ -17,7 +17,11 @@ function signature(overrides: Partial<SignatureInfo> = {}): SignatureInfo {
   };
 }
 
-const report = (...signatures: SignatureInfo[]): SignatureReport => ({ signatures, truncated: false });
+const report = (...signatures: SignatureInfo[]): SignatureReport => ({
+  signatures,
+  truncated: false,
+  hasDocMdp: false,
+});
 
 function api(answer: (doc: number) => Promise<SignatureReport>) {
   return { getSignatures: vi.fn<SignaturesApi["getSignatures"]>(answer) } satisfies SignaturesApi;

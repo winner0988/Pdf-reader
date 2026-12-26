@@ -465,6 +465,19 @@
       "sha256": "ed14d6c030f828ebc8d7a4fcc11748e56a5956f6e9a046929c983e9d4784be9f"
     },
     {
+      "path": "benign/perms-ur3.pdf",
+      "category": "benign",
+      "purpose": "Catalog already carries /Perms << /UR3 ... >> without /DocMDP or any signed signature field (B9-03).",
+      "expected": "Opens; can be certified with DocMDP, which adds /DocMDP to /Perms while preserving /UR3.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Catalog with existing /Perms /UR3 entry (no /DocMDP)"
+      ],
+      "bytes": 1002,
+      "sha256": "0896d3dff6333ae9d4198c0893fbdb53f8f1759e4fab29cc957f91bb4a854cf3"
+    },
+    {
       "path": "benign/signature-field-unsigned.pdf",
       "category": "benign",
       "purpose": "One page with one visible empty signature field 'ApplicantSig' (#902).",
