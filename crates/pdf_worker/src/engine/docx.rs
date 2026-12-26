@@ -61,6 +61,7 @@ const CONTENT_TYPES: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone
 <Default Extension=\"png\" ContentType=\"image/png\"/>\
 <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
 <Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>\
+<Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>\
 </Types>";
 
 const ROOT_RELATIONSHIPS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
@@ -82,6 +83,16 @@ const STYLES: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\
 </w:docDefaults>\
 <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>\
 </w:styles>";
+
+/// How Word lays the document out: by the rules of Word 2013 and later (mode 15). Without this part
+/// Word takes the document for one of Word 2007 (mode 12) and opens it in its compatibility mode
+/// (#947). Nothing else is in it: no revision numbers (`w:rsids`), no names, no references.
+const SETTINGS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+<w:compat>\
+<w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/>\
+</w:compat>\
+</w:settings>";
 
 /// The family of fonts Word is told to draw a run in: one of four that every Windows computer
 /// has, by what MuPDF says the font is. The font's name is not read: a PDF's fonts are mostly
@@ -648,7 +659,8 @@ impl PdfDocument {
 <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
 <Default Extension=\"png\" ContentType=\"image/png\"/>\
 <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
-<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>",
+<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>\
+<Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>",
             );
             for part in &hf_plan.parts {
                 let mime = match part.kind {
@@ -689,7 +701,8 @@ impl PdfDocument {
         let mut relationships = String::from(XML_HEADER);
         relationships.push_str(
             "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
-<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>",
+<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>\
+<Relationship Id=\"rIdSettings\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings\" Target=\"settings.xml\"/>",
         );
         for part in &hf_plan.parts {
             let rel_type = match part.kind {
@@ -750,6 +763,9 @@ impl PdfDocument {
         drop(document);
         archive
             .add("word/styles.xml", STYLES.as_bytes())
+            .map_err(too_large)?;
+        archive
+            .add("word/settings.xml", SETTINGS.as_bytes())
             .map_err(too_large)?;
         archive
             .add("word/_rels/document.xml.rels", relationships.as_bytes())
@@ -1156,6 +1172,7 @@ BT /F4 10 Tf 0 0 1 rg 72 560 Td (code) Tj ET";
                 "_rels/.rels",
                 "word/document.xml",
                 "word/styles.xml",
+                "word/settings.xml",
                 "word/_rels/document.xml.rels"
             ]
         );
@@ -1178,6 +1195,88 @@ BT /F4 10 Tf 0 0 1 rg 72 560 Td (code) Tj ET";
         assert!(types.contains("/word/document.xml") && types.contains("/word/styles.xml"));
         let rels = part(&docx, "word/_rels/document.xml.rels");
         assert!(rels.contains("Target=\"styles.xml\""));
+    }
+
+    /// Word opens a document without this part, or without one of the two mentions of it, in its
+    /// compatibility mode (#947).
+    fn assert_word_opens_it_in_its_own_mode(docx: &[u8]) {
+        assert_eq!(
+            part(docx, "word/settings.xml"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:compat>\
+<w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/>\
+</w:compat></w:settings>"
+        );
+        let types = part(docx, "[Content_Types].xml");
+        let mention = "<Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>";
+        assert_eq!(types.matches(mention).count(), 1, "{types}");
+        let rels = part(docx, "word/_rels/document.xml.rels");
+        let mention = "<Relationship Id=\"rIdSettings\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings\" Target=\"settings.xml\"/>";
+        assert_eq!(rels.matches(mention).count(), 1, "{rels}");
+        // No two of the parts are known by one name, and none is outside the file.
+        let mut ids: Vec<&str> = rels
+            .split(" Id=\"")
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap())
+            .collect();
+        let count = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "{rels}");
+        assert!(!rels.contains("TargetMode"), "{rels}");
+    }
+
+    #[test]
+    fn every_kind_of_export_opens_in_word_without_its_compatibility_mode() {
+        // Plain text, a picture, tables, columns, headers and footers, blank ones, and lists: the
+        // parts of the package are written in more than one way.
+        for sample in [
+            "mixed-text-zh-en",
+            "image-only",
+            "docx-paragraphs",
+            "docx-bordered-table",
+            "docx-borderless-table",
+            "docx-two-column",
+            "docx-header-footer",
+            "docx-mixed-orientation",
+            "docx-list",
+            "docx-picture-beside-text",
+            "docx-vertical-zh",
+        ] {
+            let pdf = corpus(&format!("benign/{sample}.pdf"));
+            let doc = PdfDocument::from_bytes(&pdf).unwrap();
+            let pages: Vec<u32> = (0..doc.page_count().unwrap()).collect();
+            for keep_layout in [true, false] {
+                let docx = docx_with_layout(&pdf, &pages, keep_layout);
+                assert_package_invariants(&docx);
+                assert_word_opens_it_in_its_own_mode(&docx);
+            }
+        }
+    }
+
+    #[test]
+    fn the_text_of_a_table_without_borders_begins_where_the_text_above_it_does() {
+        // In mode 15 the edge of a table is at the margin, not the text in it.
+        let table = |sample: &str| {
+            let docx = docx_with_layout(&corpus(sample), &[0], true);
+            let xml = part(&docx, "word/document.xml");
+            let table = xml.split("<w:tblPr>").nth(1).expect("a table");
+            table.split("</w:tblPr>").next().unwrap().to_owned()
+        };
+        let borderless = table("benign/docx-borderless-table.pdf");
+        // After the width and before the borders, where the schema has it.
+        assert!(
+            borderless
+                .contains(" w:type=\"dxa\"/><w:tblInd w:w=\"-100\" w:type=\"dxa\"/><w:tblBorders>"),
+            "{borderless}"
+        );
+        assert!(
+            borderless.contains("<w:left w:w=\"100\" w:type=\"dxa\"/>"),
+            "as far as the margin of the cell: {borderless}"
+        );
+        // The border of the other kind is where the page has it.
+        let bordered = table("benign/docx-bordered-table.pdf");
+        assert!(!bordered.contains("<w:tblInd"), "{bordered}");
     }
 
     #[test]
