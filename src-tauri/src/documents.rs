@@ -10621,6 +10621,118 @@ mod with_worker {
     }
 
     #[test]
+    fn some_pages_written_to_be_measured_have_no_name_until_they_are_placed() {
+        let (documents, info, path) = open("split-measured", 6);
+        let folder = std::env::temp_dir().join(format!("b1101-measured-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let destination = folder.join("part.pdf");
+        let files = || std::fs::read_dir(&folder).unwrap().count();
+        // Dropped: nothing is left of it, and a file with the name is as it was.
+        std::fs::write(&destination, "the user's").unwrap();
+        drop(
+            documents
+                .pages_file(info.doc, &[0, 1], &destination)
+                .unwrap(),
+        );
+        assert_eq!(files(), 1);
+        assert_eq!(std::fs::read(&destination).unwrap(), b"the user's");
+        // Placed: the size it said is the file's.
+        let written = documents
+            .pages_file(info.doc, &[0, 1], &destination)
+            .unwrap();
+        let bytes = written.bytes();
+        written.place().unwrap();
+        assert_eq!(files(), 1);
+        assert_eq!(std::fs::metadata(&destination).unwrap().len(), bytes);
+        assert_eq!(
+            open_in(&Documents::new(worker()), &destination).pages.len(),
+            2
+        );
+        // The rules are those of the pages saved at once.
+        let refused = documents.pages_file(info.doc, &[0, 0], &destination);
+        assert_eq!(refused.err().unwrap().code, ErrorCode::InvalidArgument);
+        let own = documents.pages_file(info.doc, &[0], &path);
+        assert_eq!(own.err().unwrap().code, ErrorCode::InvalidArgument);
+        std::fs::remove_dir_all(&folder).ok();
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Splits the corpus file `name` by size, through the worker, into `folder`; gives the pages
+    /// and the size of each file, as they are on the disk.
+    fn split_corpus_by_size(name: &str, max_bytes: u64, folder: &Path) -> Vec<(usize, u64)> {
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign");
+        let documents = Documents::new(worker());
+        let info = open_in(&documents, &corpus.join(name));
+        let page_count = u32::try_from(info.pages.len()).unwrap();
+        let mut paths = Vec::new();
+        let done = crate::export::split_by_size(
+            page_count,
+            max_bytes,
+            |pages| {
+                let path = folder.join(format!("p{}-{}.pdf", pages[0], pages.len()));
+                let file = documents.pages_file(info.doc, pages, &path)?;
+                Ok((file.bytes(), (file, path)))
+            },
+            |(file, path), _| {
+                paths.push(path);
+                file.place()
+            },
+        )
+        .unwrap();
+        assert_eq!(done.split_files as usize, paths.len());
+        // Trial writes that were not kept leave nothing.
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), paths.len());
+        let written: Vec<(usize, u64)> = paths
+            .iter()
+            .map(|path| {
+                check_qpdf(path);
+                (
+                    open_in(&Documents::new(worker()), path).pages.len(),
+                    std::fs::metadata(path).unwrap().len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            written.iter().map(|(pages, _)| pages).sum::<usize>(),
+            page_count as usize
+        );
+        let over = written
+            .iter()
+            .filter(|(_, bytes)| *bytes > max_bytes)
+            .count();
+        assert_eq!(done.split_files_over_size as usize, over);
+        written
+    }
+
+    #[test]
+    fn a_document_split_by_size_has_files_no_larger_on_the_disk_than_asked() {
+        let folder = std::env::temp_dir().join(format!("b1101-by-size-{}", std::process::id()));
+        let fresh = || {
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+        };
+        // The ten pages share their font. What one file with all of them takes, and with one.
+        fresh();
+        let whole = split_corpus_by_size("multi-page-10.pdf", u64::MAX, &folder);
+        assert_eq!(whole.len(), 1);
+        fresh();
+        let single = split_corpus_by_size("multi-page-10.pdf", 1, &folder);
+        assert_eq!(single.len(), 10, "no page fits in a byte: each is alone");
+        let largest = single.iter().map(|(_, bytes)| *bytes).max().unwrap();
+        // In between: several files, all within the size, and more than a page in some.
+        let max = (largest + whole[0].1) / 2;
+        fresh();
+        let files = split_corpus_by_size("multi-page-10.pdf", max, &folder);
+        assert!(files.len() > 1 && files.len() < 10, "{files:?}");
+        assert!(
+            files.iter().all(|(_, bytes)| *bytes <= max),
+            "{files:?} {max}"
+        );
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    #[test]
     fn an_encrypted_document_or_one_that_cannot_be_copied_is_not_split() {
         let documents = Documents::new(worker());
         let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign");

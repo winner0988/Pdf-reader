@@ -1,18 +1,19 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ExportApi } from "@/features/export/api";
 import { demoDocument } from "@/features/shell/demo";
+import type { OutlineView } from "@/features/outline/tree";
 import type { DocumentPermissions, ShellDocument, ShellState } from "@/features/shell/model";
 import { ExportDialog } from "@/features/export/ExportDialog";
 import { ReaderShell } from "@/features/shell/ReaderShell";
 import type { EditingApi } from "@/features/thumbnails/api";
 import { strings } from "@/i18n";
-import type { ExportDone, OcrProgress } from "@/ipc/generated/contract";
+import type { ExportDone, OcrProgress, OutlineItem } from "@/ipc/generated/contract";
 
 const t = strings.export;
-const DONE: ExportDone = { scansNotRecognised: 0 };
+const DONE: ExportDone = { scansNotRecognised: 0, splitFiles: 0, splitFilesOverSize: 0 };
 
 /** An export that finishes, fails or reports progress when the test says so. */
 function fakeExportApi() {
@@ -203,7 +204,7 @@ describe("export (B2-04)", () => {
       expect.any(Function),
     );
 
-    await fake.finish({ scansNotRecognised: 2 });
+    await fake.finish({ ...DONE, scansNotRecognised: 2 });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(statusText()).toContain(t.doneWithScans(demoDocument.pages.length, 2));
   });
@@ -352,12 +353,123 @@ describe("export (B2-04)", () => {
     );
   });
 
+  const bookmark = (depth: number, pageIndex: number | null): OutlineItem => ({
+    id: 0,
+    title: "Chapter",
+    depth,
+    target: pageIndex === null ? null : { kind: "page", pageIndex, x: null, y: null },
+  });
+
+  it("splits the whole document by its bookmarks, whatever pages were chosen (B11-01)", async () => {
+    const fake = fakeExportApi();
+    const { user } = renderShell(fake.api, undefined, {
+      outline: { status: "ready", items: [bookmark(0, 2)], truncated: false },
+    });
+    const dialog = await openExport(user);
+    const pages = within(dialog).getByRole("textbox", { name: strings.print.pages });
+    await user.type(pages, "2-3");
+    await user.click(within(dialog).getByRole("radio", { name: t.pdfByBookmark }));
+
+    expect(within(dialog).getByRole("radio", { name: t.pdfByBookmark })).toHaveAccessibleDescription(t.pdfByBookmarkNote);
+    expect(within(dialog).getByText(t.wholeDocument)).toBeInTheDocument();
+    expect(pages).toBeDisabled();
+    expect(within(dialog).getByRole("radio", { name: strings.print.all(demoDocument.pages.length) })).toBeChecked();
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(fake.api.exportPages).toHaveBeenCalledWith(5, [], { kind: "pdfByBookmark" }, expect.any(Function));
+
+    // How many files is what the main process says, not what the page would guess.
+    await fake.finish({ ...DONE, splitFiles: 2 });
+    await waitFor(() => expect(statusText()).toContain(t.splitDone(2, demoDocument.pages.length)));
+  });
+
+  it.each([
+    ["has none", { status: "none" }, t.noBookmarks],
+    ["could not be read", { status: "failed" }, t.noBookmarks],
+    ["is still being read", { status: "loading" }, t.bookmarksLoading],
+    [
+      "has no top-level one that goes to a page",
+      { status: "ready", items: [bookmark(0, null), bookmark(1, 3)], truncated: false },
+      t.noBookmarks,
+    ],
+    ["has too many", { status: "ready", items: [bookmark(0, 0)], truncated: true }, t.tooManyBookmarks],
+  ] satisfies [string, OutlineView, string][])(
+    "does not offer to split by bookmarks when the document %s, and says why (B11-01)",
+    async (_name, outline, why) => {
+      const { user } = renderShell(fakeExportApi().api, undefined, { outline });
+      const dialog = await openExport(user);
+      const radio = within(dialog).getByRole("radio", { name: t.pdfByBookmark });
+      expect(radio).toBeDisabled();
+      expect(radio).toHaveAccessibleDescription(why);
+      // By size needs no bookmarks.
+      expect(within(dialog).getByRole("radio", { name: t.pdfBySize })).toBeEnabled();
+    },
+  );
+
+  it("splits by size, and says how many files are larger than asked (B11-01)", async () => {
+    const fake = fakeExportApi();
+    const { user } = renderShell(fake.api);
+    const dialog = await openExport(user);
+    const size = within(dialog).getByRole("textbox", { name: t.maxSize });
+    const start = () => user.click(within(dialog).getByRole("button", { name: t.start }));
+    await user.click(within(dialog).getByRole("radio", { name: t.pdfBySize }));
+    for (const wrong of ["", "0", "0.05", "513", "-1", "1e2", "ten"]) {
+      await user.clear(size);
+      if (wrong) await user.type(size, wrong);
+      await start();
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(t.maxSizeInvalid("0.1", 512));
+      expect(size).toHaveAttribute("aria-invalid", "true");
+    }
+    expect(fake.api.exportPages).not.toHaveBeenCalled();
+    await user.clear(size);
+    await user.type(size, "2.5");
+    await start();
+    expect(fake.api.exportPages).toHaveBeenCalledWith(
+      5,
+      [],
+      { kind: "pdfBySize", maxBytes: 2.5 * 1024 * 1024 },
+      expect.any(Function),
+    );
+    await fake.finish({ ...DONE, splitFiles: 4, splitFilesOverSize: 1 });
+    await waitFor(() => expect(statusText()).toContain(t.splitDoneOverSize(4, demoDocument.pages.length, 1)));
+  });
+
+  it("accepts the smallest and the largest size it names (B11-01)", async () => {
+    for (const [typed, maxBytes] of [
+      ["0.1", 104_857],
+      ["512", 512 * 1024 * 1024],
+    ] as const) {
+      const fake = fakeExportApi();
+      const { user } = renderShell(fake.api);
+      const dialog = await openExport(user);
+      const size = within(dialog).getByRole("textbox", { name: t.maxSize });
+      await user.clear(size);
+      await user.type(size, typed);
+      // Typing in the box chooses what it is for.
+      expect(within(dialog).getByRole("radio", { name: t.pdfBySize })).toBeChecked();
+      await user.click(within(dialog).getByRole("button", { name: t.start }));
+      expect(fake.api.exportPages).toHaveBeenCalledWith(5, [], { kind: "pdfBySize", maxBytes }, expect.any(Function));
+      cleanup();
+    }
+  });
+
+  it("explains that a split by size would make too many files (B11-01)", async () => {
+    const fake = fakeExportApi();
+    const { user } = renderShell(fake.api);
+    const dialog = await openExport(user);
+    await user.click(within(dialog).getByRole("radio", { name: t.pdfBySize }));
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    await fake.fail({ code: "tooManyFiles", message: "" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(t.tooManyParts(1000));
+  });
+
   it("does not offer PDF files for an encrypted document, and says why (B2-06)", async () => {
     const fake = fakeExportApi();
     const { user } = renderShell(fake.api, undefined, { encrypted: true });
     const dialog = await openExport(user);
     expect(within(dialog).getByRole("radio", { name: t.pdf })).toBeDisabled();
     expect(within(dialog).getByRole("radio", { name: t.pdfEvery })).toBeDisabled();
+    expect(within(dialog).getByRole("radio", { name: t.pdfByBookmark })).toBeDisabled();
+    expect(within(dialog).getByRole("radio", { name: t.pdfBySize })).toBeDisabled();
     expect(within(dialog).getByText(t.encryptedNote)).toBeInTheDocument();
     // The other formats are as they were.
     await user.click(within(dialog).getByRole("button", { name: t.start }));

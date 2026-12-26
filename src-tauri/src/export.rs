@@ -382,6 +382,41 @@ pub fn bookmark_parts(outline: &OutlineResult, page_count: u32) -> Vec<BookmarkP
     parts
 }
 
+/// The parts to write of a document split by its bookmarks (B11-01), or why it cannot be: more
+/// bookmarks than are read, so that some would be missed in silence; none that goes to a page; or
+/// more files than one split makes.
+pub fn parts_to_write(
+    outline: &OutlineResult,
+    page_count: u32,
+) -> Result<Vec<BookmarkPart>, IpcError> {
+    let refused = |code, message: &str| {
+        Err(IpcError {
+            code,
+            message: message.to_owned(),
+        })
+    };
+    if outline.truncated {
+        return refused(
+            ErrorCode::LimitExceeded,
+            "the document has more bookmarks than are read",
+        );
+    }
+    let parts = bookmark_parts(outline, page_count);
+    if parts.is_empty() {
+        return refused(
+            ErrorCode::InvalidArgument,
+            "no top-level bookmark goes to a page",
+        );
+    }
+    if parts.len() > MAX_SPLIT_FILES as usize {
+        return refused(
+            ErrorCode::TooManyFiles,
+            "the split would make too many files",
+        );
+    }
+    Ok(parts)
+}
+
 /// Where the parts of a document split by its bookmarks go, in `folder`: named by the number of
 /// the part and the bookmark's title, made into something that can only be a file name. The number
 /// also keeps parts with the same title apart. A part without a title is named by its pages.
@@ -1063,7 +1098,8 @@ pub fn write_images(
 #[cfg(test)]
 mod tests {
     use ipc_contract::types::{
-        AnnotationId, AnnotationSummaryItem, AnnotationSummaryKind, Point, Quad, Rect, TextLine,
+        AnnotationId, AnnotationSummaryItem, AnnotationSummaryKind, BookmarkId, OutlineItem, Point,
+        Quad, Rect, TextLine,
     };
 
     use super::*;
@@ -1190,6 +1226,311 @@ mod tests {
         let skipping = split_targets(Path::new(r"C:\out"), "報告", &[0, 2, 4, 6], 2, zh);
         assert_eq!(skipping[0].path, PathBuf::from(r"C:\out\報告-1.pdf"));
         assert_eq!(skipping[1].pages, [4, 6]);
+    }
+
+    fn bookmark(depth: u16, title: &str, target: Option<LinkTarget>) -> OutlineItem {
+        OutlineItem {
+            id: BookmarkId(0),
+            title: title.to_owned(),
+            depth,
+            target,
+        }
+    }
+
+    fn to_page(page_index: u32) -> Option<LinkTarget> {
+        Some(LinkTarget::Page {
+            page_index,
+            x: None,
+            y: None,
+        })
+    }
+
+    fn outline_of(items: Vec<OutlineItem>) -> OutlineResult {
+        OutlineResult {
+            items,
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn bookmarks_split_a_document_into_parts_that_have_every_page_once() {
+        let outline = outline_of(vec![
+            // Out of order, nested, two on one page, one past the end, one outside, one nowhere.
+            bookmark(0, "Third", to_page(7)),
+            bookmark(1, "Inside the third", to_page(8)),
+            bookmark(0, "First", to_page(2)),
+            bookmark(0, "Also on page 3", to_page(2)),
+            bookmark(0, "Past the end", to_page(10)),
+            bookmark(
+                0,
+                "Web",
+                Some(LinkTarget::Uri {
+                    uri: "https://example.com/".to_owned(),
+                }),
+            ),
+            bookmark(0, "Nowhere", None),
+            bookmark(0, "Second", to_page(4)),
+        ]);
+        let parts = parts_to_write(&outline, 10).unwrap();
+        let named: Vec<(Option<&str>, &[u32])> = parts
+            .iter()
+            .map(|part| (part.title.as_deref(), part.pages.as_slice()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                (None, &[0, 1][..]),
+                (Some("First"), &[2, 3][..]),
+                (Some("Second"), &[4, 5, 6][..]),
+                (Some("Third"), &[7, 8, 9][..]),
+            ]
+        );
+        let all: Vec<u32> = parts.iter().flat_map(|part| part.pages.clone()).collect();
+        assert_eq!(all, (0..10).collect::<Vec<u32>>());
+        // A bookmark on the first page leaves nothing before it.
+        let parts = parts_to_write(&outline_of(vec![bookmark(0, "All", to_page(0))]), 3).unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].pages, [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_document_whose_bookmarks_cannot_split_it_is_refused_with_the_reason() {
+        let code =
+            |outline: &OutlineResult, pages| parts_to_write(outline, pages).unwrap_err().code;
+        let useless = outline_of(vec![
+            bookmark(0, "Heading", None),
+            bookmark(1, "Nested only", to_page(1)),
+        ]);
+        assert_eq!(code(&useless, 5), ErrorCode::InvalidArgument);
+        assert_eq!(code(&outline_of(vec![]), 5), ErrorCode::InvalidArgument);
+        let mut cut = outline_of(vec![bookmark(0, "One", to_page(0))]);
+        cut.truncated = true;
+        assert_eq!(code(&cut, 5), ErrorCode::LimitExceeded);
+        let each = |count| {
+            outline_of(
+                (0..count)
+                    .map(|page| bookmark(0, "x", to_page(page)))
+                    .collect(),
+            )
+        };
+        assert_eq!(
+            parts_to_write(&each(MAX_SPLIT_FILES), MAX_SPLIT_FILES)
+                .unwrap()
+                .len(),
+            MAX_SPLIT_FILES as usize
+        );
+        assert_eq!(
+            code(&each(MAX_SPLIT_FILES + 1), MAX_SPLIT_FILES + 1),
+            ErrorCode::TooManyFiles
+        );
+    }
+
+    #[test]
+    fn a_bookmark_s_title_only_ever_names_a_file_in_the_chosen_folder() {
+        let folder = Path::new(r"C:\out");
+        let titles = [
+            None,
+            Some(r"..\..\Windows\evil"),
+            Some("C:/Users/x"),
+            Some("CON"),
+            Some("gpj\u{202E}fdp."),
+            Some("Same"),
+            Some("Same"),
+            Some("\u{200B}..."),
+            Some("Long"),
+            Some("Last"),
+        ];
+        let parts = titles
+            .iter()
+            .enumerate()
+            .map(|(index, title)| BookmarkPart {
+                title: title.map(|title| match title {
+                    "Long" => "字".repeat(500),
+                    title => title.to_owned(),
+                }),
+                pages: vec![index as u32],
+            })
+            .collect();
+        let files = bookmark_targets(folder, "報告", parts, &strings::ZH_TW);
+        let names: Vec<String> = files
+            .iter()
+            .map(|file| {
+                assert_eq!(file.path.parent(), Some(folder), "{:?}", file.path);
+                file.path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "01-報告-p1.pdf".to_owned(),
+                "02-..-..-Windows-evil.pdf".to_owned(),
+                "03-C-Users-x.pdf".to_owned(),
+                "04-_CON.pdf".to_owned(),
+                "05-gpjfdp.pdf".to_owned(),
+                "06-Same.pdf".to_owned(),
+                "07-Same.pdf".to_owned(),
+                "08-報告-p8.pdf".to_owned(),
+                format!("09-{}.pdf", "字".repeat(MAX_SPLIT_TITLE_BYTES / 3)),
+                "10-Last.pdf".to_owned(),
+            ]
+        );
+    }
+
+    /// Splits pages of the sizes `pages`, which share `shared` bytes that every file has, and
+    /// gives the pages and size of each file and how many trial writes it took.
+    fn split_sizes(
+        pages: &[u64],
+        shared: u64,
+        max: u64,
+    ) -> (Vec<(Vec<u32>, u64)>, ExportDone, u32) {
+        let (mut files, mut trials, mut ends) = (Vec::new(), 0, Vec::new());
+        let done = split_by_size(
+            u32::try_from(pages.len()).unwrap(),
+            max,
+            |chosen| {
+                trials += 1;
+                let bytes = shared + chosen.iter().map(|&page| pages[page as usize]).sum::<u64>();
+                Ok((bytes, (chosen.to_vec(), bytes)))
+            },
+            |file, end| {
+                files.push(file);
+                ends.push(end);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(done.split_files as usize, files.len());
+        assert_eq!(ends.last().copied(), u32::try_from(pages.len()).ok());
+        let all: Vec<u32> = files.iter().flat_map(|(pages, _)| pages.clone()).collect();
+        assert_eq!(all, (0..pages.len() as u32).collect::<Vec<u32>>());
+        (files, done, trials)
+    }
+
+    #[test]
+    fn files_split_by_size_take_as_many_pages_as_fit_and_say_which_could_not() {
+        // The whole document fits: one file, one write.
+        let (files, _, trials) = split_sizes(&[10; 20], 100, 300);
+        assert_eq!((files.len(), trials), (1, 1));
+        // Uneven pages and what they share: no file is too large, and none could take one more.
+        let mut state = 7u64;
+        let uneven: Vec<u64> = (0..400)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                (state >> 33) % 900 + 1
+            })
+            .collect();
+        let (files, done, trials) = split_sizes(&uneven, 500, 5_000);
+        assert_eq!(done.split_files_over_size, 0);
+        for (pages, bytes) in &files {
+            assert!(*bytes <= 5_000);
+            if let Some(next) = uneven.get(*pages.last().unwrap() as usize + 1) {
+                assert!(bytes + next > 5_000, "{pages:?} has room for one more");
+            }
+        }
+        assert!(
+            trials <= files.len() as u32 * (ESTIMATED_TRIALS + 9),
+            "{trials}"
+        );
+        // Pages of one size: few trial writes for each file.
+        let (files, _, trials) = split_sizes(&[100; 5_000], 50, 10_050);
+        assert_eq!(files.len(), 50);
+        assert!(trials <= 200, "{trials}");
+        // A page larger than the size is alone, and counted; the pages beside it are as ever.
+        let (files, done, _) = split_sizes(&[10, 10, 900, 10, 800], 0, 100);
+        let pages: Vec<Vec<u32>> = files.into_iter().map(|(pages, _)| pages).collect();
+        assert_eq!(pages, [vec![0, 1], vec![2], vec![3], vec![4]]);
+        assert_eq!(done.split_files_over_size, 2);
+    }
+
+    #[test]
+    fn trial_writes_have_an_upper_bound_even_when_every_estimate_is_wrong() {
+        // Almost all of the size is in a few pages: what was measured says nothing of the rest.
+        let left = 4_096;
+        for boundary in [1, 2, 63, 2_047, 4_000, 4_095] {
+            let mut trials = 0;
+            let (count, bytes, ()) = fill_file(left, 1_000, left, |count| {
+                trials += 1;
+                Ok((if count <= boundary { 1 } else { 1 << 40 }, ()))
+            })
+            .unwrap();
+            assert_eq!((count, bytes), (boundary, 1));
+            assert!(trials <= ESTIMATED_TRIALS + 13, "{boundary}: {trials}");
+        }
+    }
+
+    #[test]
+    fn a_split_by_size_stops_at_too_many_files_or_an_error_and_keeps_what_it_wrote() {
+        let mut placed = 0;
+        let error = split_by_size(
+            MAX_SPLIT_FILES + 1,
+            1,
+            |pages| Ok((pages.len() as u64, ())),
+            |(), _| {
+                placed += 1;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            (error.code, placed),
+            (ErrorCode::TooManyFiles, MAX_SPLIT_FILES)
+        );
+        let mut placed = 0;
+        let error = split_by_size(
+            10,
+            1,
+            |pages| {
+                if pages[0] == 3 {
+                    Err(cancelled())
+                } else {
+                    Ok((pages.len() as u64, ()))
+                }
+            },
+            |(), _| {
+                placed += 1;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!((error.code, placed), (ErrorCode::Cancelled, 3));
+    }
+
+    #[test]
+    fn only_names_a_split_by_size_may_write_are_asked_about() {
+        let dir = std::env::temp_dir().join(format!("pdf-reader-by-size-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mine = ["Report-p1.pdf", "report-P2-10.PDF", "Report-p10.pdf"];
+        let others = [
+            "Report.pdf",
+            "Report-p0.pdf",
+            "Report-p11.pdf",
+            "Report-p01.pdf",
+            "Report-p+1.pdf",
+            "Report-p3-2.pdf",
+            "Report-p1-2-3.pdf",
+            "Report-p1.pdf.txt",
+            "Other-p1.pdf",
+        ];
+        for name in mine.iter().chain(&others) {
+            fs::write(dir.join(name), "x").unwrap();
+        }
+        let mut found: Vec<String> = files_a_split_by_size_may_replace(&dir, "Report", 10)
+            .unwrap()
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        let mut expected = mine.map(str::to_owned);
+        expected.sort();
+        assert_eq!(found, expected);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

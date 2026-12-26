@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { pageOf, type OutlineView } from "@/features/outline/tree";
 import type { ExportApi, ExportJob } from "@/features/export/api";
 import { formatPageList, pagesInRange, type PrintRange } from "@/features/print/range";
 import { errorCodeOf } from "@/features/viewer/renderer";
@@ -25,6 +26,8 @@ type ExportDialogProps = {
   encrypted?: boolean;
   /** Pages (0-based) to save as a PDF file, chosen in the thumbnails: the dialog opens with them. */
   preset?: number[] | null;
+  /** The document's bookmarks, as far as they are read: it can be split by them (B11-01). */
+  outline?: OutlineView;
   api: ExportApi;
   /** The export ended: what to tell the user (how many pages were written). */
   onFinished: (message: string) => void;
@@ -40,13 +43,36 @@ function knownToHaveNoScans(progress: OcrProgress | null | undefined): boolean {
   return progress != null && progress.pages > 0 && progress.checked >= progress.pages && progress.scans === 0;
 }
 
-type Problem = "invalid" | "tooMany" | "perFile" | "tooManyFiles" | "failed";
+type Problem = "invalid" | "tooMany" | "perFile" | "tooManyFiles" | "maxSize" | "tooManyParts" | "failed";
+
+/** A megabyte as Windows counts file sizes. */
+const MB = 1024 * 1024;
+/** The smallest size offered, rounded up to what one decimal can say. */
+const MIN_SIZE_MB = (Math.ceil((LIMITS.minSplitFileBytes / MB) * 10) / 10).toFixed(1);
+
+/** Why the document cannot be split by its bookmarks, or null if it can (B11-01). */
+function noSplitByBookmark(outline: OutlineView): string | null {
+  const t = strings.export;
+  if (outline.status === "loading") return t.bookmarksLoading;
+  if (outline.status !== "ready") return t.noBookmarks;
+  if (outline.truncated) return t.tooManyBookmarks;
+  return outline.items.some((item) => item.depth === 0 && pageOf(item) !== null) ? null : t.noBookmarks;
+}
+
+/** The bytes of a size in MB as it was typed, or null if it is no size a file can have. */
+function sizeInBytes(text: string): number | null {
+  const typed = text.trim();
+  if (!/^\d+(\.\d+)?$/.test(typed)) return null;
+  const bytes = Math.floor(Number(typed) * MB);
+  return bytes >= LIMITS.minSplitFileBytes && bytes <= LIMITS.maxSplitFileBytes ? bytes : null;
+}
 
 const RESOLUTIONS = [72, 150, 300];
 
 /**
  * Chooses what to export (B2-04, #111, B2-06, B3-02): the text, a Word document, page images (PNG
- * or JPG) or PDF files (the pages as one file, or so many pages to a file), and which pages. The main process then
+ * or JPG) or PDF files (the pages as one file, so many pages to a file, or the whole document by
+ * its bookmarks or by size, B11-01), and which pages. The main process then
  * asks where, in the system's dialog, and writes the files; this dialog shows the progress.
  */
 export function ExportDialog({
@@ -57,6 +83,7 @@ export function ExportDialog({
   currentPage,
   encrypted = false,
   preset = null,
+  outline = { status: "none" },
   api,
   onFinished,
   ocrProgress = null,
@@ -71,6 +98,11 @@ export function ExportDialog({
   const [dpi, setDpi] = useState(150);
   const [perFile, setPerFile] = useState("10");
   const perFileLabelId = useId();
+  const [maxSize, setMaxSize] = useState("10");
+  const maxSizeLabelId = useId();
+  const bookmarkNoteId = useId();
+  const sizeNoteId = useId();
+  const noBookmarks = noSplitByBookmark(outline);
   const [range, setRange] = useState<PrintRange["kind"]>("all");
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -79,7 +111,9 @@ export function ExportDialog({
   const [active, setActive] = useState(false);
   const running = useRef<ExportJob | null>(null);
   const written = useRef(0);
-  const pdf = kind === "pdf" || kind === "pdfEvery";
+  /** These take the whole document, whatever pages are chosen (B11-01). */
+  const whole = kind === "pdfByBookmark" || kind === "pdfBySize";
+  const pdf = kind === "pdf" || kind === "pdfEvery" || whole;
   const formatId = useId();
   const rangeId = useId();
   const pagesId = useId();
@@ -114,7 +148,11 @@ export function ExportDialog({
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (active) return;
-    const chosen: PrintRange = range === "pages" ? { kind: "pages", text } : { kind: range };
+    const chosen: PrintRange = whole
+      ? { kind: "all" }
+      : range === "pages"
+        ? { kind: "pages", text }
+        : { kind: range };
     // A PDF file takes its pages by reference: as many as a document has.
     const result = pagesInRange(chosen, pageCount, currentPage, pdf ? LIMITS.maxPageCount : LIMITS.maxExportPages);
     if ("error" in result) {
@@ -133,6 +171,13 @@ export function ExportDialog({
         return;
       }
       format = { kind: "pdfEvery", count };
+    } else if (kind === "pdfBySize") {
+      const maxBytes = sizeInBytes(maxSize);
+      if (maxBytes === null) {
+        setProblem("maxSize");
+        return;
+      }
+      format = { kind, maxBytes };
     } else if (kind === "png" || kind === "jpg") {
       format = { kind, dpi };
     } else if (kind === "docx") {
@@ -145,7 +190,7 @@ export function ExportDialog({
     setProblem(null);
     written.current = 0;
     const files = format.kind === "pdfEvery" ? Math.ceil(result.pages.length / format.count) : 1;
-    const job = api.exportPages(doc, result.pages, format, (done, total) => {
+    const job = api.exportPages(doc, whole ? [] : result.pages, format, (done, total) => {
       written.current = done;
       setProgress({ done, total });
     });
@@ -164,6 +209,10 @@ export function ExportDialog({
           onFinished(
             format.kind === "pdfEvery"
               ? t.splitDone(files, pages)
+              : exported.splitFilesOverSize > 0
+                ? t.splitDoneOverSize(exported.splitFiles, pages, exported.splitFilesOverSize)
+                : exported.splitFiles > 0
+                  ? t.splitDone(exported.splitFiles, pages)
               : scans > 0
                 ? t.doneWithScans(pages, scans)
                 : t.done(pages),
@@ -180,7 +229,7 @@ export function ExportDialog({
           const oneFile = kind === "text" || kind === "docx" || kind === "markdown";
           onFinished(t.stopped(oneFile ? 0 : written.current));
         } else {
-          setProblem("failed");
+          setProblem(kind === "pdfBySize" && errorCodeOf(error) === "tooManyFiles" ? "tooManyParts" : "failed");
         }
       },
     );
@@ -195,6 +244,10 @@ export function ExportDialog({
           ? t.perFileInvalid
           : problem === "tooManyFiles"
             ? t.tooManyFiles(LIMITS.maxSplitFiles)
+            : problem === "maxSize"
+              ? t.maxSizeInvalid(MIN_SIZE_MB, LIMITS.maxSplitFileBytes / MB)
+              : problem === "tooManyParts"
+                ? t.tooManyParts(LIMITS.maxSplitFiles)
             : problem === "failed"
               ? t.failed
               : null;
@@ -316,6 +369,56 @@ export function ExportDialog({
                 }}
               />
             </div>
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="format"
+                aria-describedby={encrypted ? undefined : bookmarkNoteId}
+                disabled={encrypted || noBookmarks !== null}
+                checked={kind === "pdfByBookmark"}
+                onChange={() => setKind("pdfByBookmark")}
+              />
+              {t.pdfByBookmark}
+            </label>
+            {!encrypted && (noBookmarks !== null || kind === "pdfByBookmark") && (
+              <p id={bookmarkNoteId} className="pl-6 text-xs text-muted-foreground">
+                {noBookmarks ?? t.pdfByBookmarkNote}
+              </p>
+            )}
+            <div className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="format"
+                aria-labelledby={maxSizeLabelId}
+                aria-describedby={kind === "pdfBySize" ? sizeNoteId : undefined}
+                disabled={encrypted}
+                checked={kind === "pdfBySize"}
+                onChange={() => setKind("pdfBySize")}
+              />
+              <span id={maxSizeLabelId}>{t.pdfBySize}</span>
+              <input
+                type="text"
+                inputMode="decimal"
+                aria-label={t.maxSize}
+                aria-invalid={problem === "maxSize" || problem === "tooManyParts"}
+                aria-describedby={message ? problemId : undefined}
+                disabled={encrypted}
+                className="h-8 w-16 rounded-md border border-input bg-background px-2 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 disabled:opacity-50"
+                value={maxSize}
+                onFocus={() => setKind("pdfBySize")}
+                onChange={(event) => {
+                  setKind("pdfBySize");
+                  setMaxSize(event.target.value);
+                  setProblem(null);
+                }}
+              />
+              <span aria-hidden="true">MB</span>
+            </div>
+            {kind === "pdfBySize" && (
+              <p id={sizeNoteId} className="pl-6 text-xs text-muted-foreground">
+                {t.pdfBySizeNote}
+              </p>
+            )}
             {encrypted && <p className="pl-6 text-xs text-muted-foreground">{t.encryptedNote}</p>}
             {/* The images' resolution, PNG or JPG alike. */}
             <div className="flex items-center gap-2 pl-6">
@@ -334,16 +437,16 @@ export function ExportDialog({
               </select>
             </div>
           </fieldset>
-          <fieldset disabled={active} className="space-y-2 text-sm">
+          <fieldset disabled={active || whole} className="space-y-2 text-sm">
             <legend id={rangeId} className="font-medium">
               {t.range}
             </legend>
             <label className="flex items-center gap-2">
-              <input type="radio" name="range" checked={range === "all"} onChange={() => setRange("all")} />
+              <input type="radio" name="range" checked={whole || range === "all"} onChange={() => setRange("all")} />
               {strings.print.all(pageCount)}
             </label>
             <label className="flex items-center gap-2">
-              <input type="radio" name="range" checked={range === "current"} onChange={() => setRange("current")} />
+              <input type="radio" name="range" checked={!whole && range === "current"} onChange={() => setRange("current")} />
               {strings.print.current(currentPage)}
             </label>
             <div className="flex items-center gap-2">
@@ -351,7 +454,7 @@ export function ExportDialog({
                 type="radio"
                 name="range"
                 aria-labelledby={pagesId}
-                checked={range === "pages"}
+                checked={!whole && range === "pages"}
                 onChange={() => setRange("pages")}
               />
               <span id={pagesId}>{strings.print.pages}</span>
@@ -371,6 +474,7 @@ export function ExportDialog({
                 }}
               />
             </div>
+            {whole && <p className="text-xs text-muted-foreground">{t.wholeDocument}</p>}
           </fieldset>
           {message && (
             <p id={problemId} role="alert" className="text-sm text-destructive">

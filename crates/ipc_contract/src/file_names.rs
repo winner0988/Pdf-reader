@@ -77,10 +77,7 @@ mod tests {
         assert_eq!(name(r"C:\Users"), "C-Users");
         assert_eq!(name("What? \"This\" <b>|*:"), "What This b");
         // Nothing invisible or bidirectional is left, nor what Windows drops from the end.
-        assert_eq!(
-            name("gpj\u{202E}\u{2066}a\u{200B}\u{FEFF}b\r\n\t"),
-            "gpjab"
-        );
+        assert_eq!(name("gpj\u{202E}\u{2066}a\u{200B}\u{FEFF}b\r\n\t"), "gpjab");
         assert_eq!(name("The end. . ."), "The end");
         for (title, expected) in [
             ("CON", "_CON"),
