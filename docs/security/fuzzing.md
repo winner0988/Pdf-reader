@@ -31,8 +31,9 @@
 ## 自動執行（`.github/workflows/fuzz.yml`）
 
 - **排程**：每週一，Linux runner（`ubuntu-24.04`，因 `ubuntu-26.04` 缺少 bindgen 所需的 libclang，見 #498），每個目標 20 分鐘。
-- **PR**：修改 `fuzz/`、`crates/ipc_contract/`、`crates/pdf_worker/`、`tests/corpus/` 或這個 workflow 時，每個目標跑 2 分鐘。
-- **手動**：Actions → Fuzz → Run workflow。
+- **PR**：修改 `fuzz/`、`crates/ipc_contract/`、`crates/pdf_worker/`、`tests/corpus/`、這個 workflow 或 `scripts/ci/fuzz-plan.sh` 時，每個目標跑 2 分鐘。
+- **手動**：Actions → Fuzz → Run workflow，可以選每個目標的秒數與單一目標，見下方「手動執行」。
+- **目標清單**：只有一份，在 `fuzz.yml` 的 `FUZZ_TARGETS`（一行一個）。`Plan` job 以 `scripts/ci/fuzz-plan.sh` 決定這次跑哪些目標、跑多久；`scripts/ci/fuzz-plan.test.mjs` 確認清單與 `fuzz/fuzz_targets/` 一致。
 - **編譯工具環境**：
   - runner 尋找內建的 `clang` 與 `libclang` 供 bindgen 使用；找不到 clang、libclang 或 llvm-symbolizer 時，那一步會失敗（#498）。
 - **MuPDF 也被偵測**：
@@ -49,6 +50,27 @@
 - **崩潰時**：job 失敗。樣本與完整日誌**加密後**才上傳為 `fuzz-crash-<目標>` artifact，保留 7 天；見下方「公開 repo 的保護」。
 - **權限**：只有 `contents: read`。
 - **一般 CI**：`Rust (Windows)` 以 `cargo check` 確認 fuzz 目標可以編譯；實際的 libFuzzer 建置需要 nightly，只在這個 workflow 中進行。
+
+### 手動執行
+
+| 輸入 | 預設 | 可以填 |
+|---|---|---|
+| `seconds` | `1200` | 每個目標跑幾秒：60 到 3600 的整數，只能是數字，開頭不能是 0 |
+| `target` | 空白 | 空白是全部目標；或「目標」表中的一個名稱，要完全相同 |
+
+例如在 `main` 上只跑 `open_document`，跑 1,800 秒（30 分鐘）：
+
+- 網頁：Actions → Fuzz → Run workflow，Branch 選 `main`，`seconds` 填 `1800`，`target` 填 `open_document`。
+- 指令：
+
+  ```bash
+  gh workflow run fuzz.yml --ref main -f seconds=1800 -f target=open_document
+  ```
+
+- 輸入不對時，`Plan` job 會失敗並說明可以填什麼，不會開始跑 fuzz。
+- 選了單一目標時，只會有 `Fuzz (<目標>)` 這一個 fuzz job，其他目標不會出現。
+- 時間上限是 90 分鐘：最長 60 分鐘的 fuzz，加上安裝與建置（約 10 到 14 分鐘）。排程與 PR 仍是 60 分鐘。
+- 每次手動執行各自獨立，不會取消排程或另一次手動執行，也不會被它們取消。
 
 ### 公開 repo 的保護
 
