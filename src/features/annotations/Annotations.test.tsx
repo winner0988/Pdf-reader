@@ -318,6 +318,9 @@ describe("notes (B2-07)", () => {
     await user.click(await screen.findByRole("menuitem", { name: new RegExp(t.addNote.replace("…", "")) }));
     const dialog = await screen.findByRole("dialog", { name: t.noteDialog.addTitle });
     const field = within(dialog).getByLabelText(t.noteDialog.label);
+    // The command palette does not open over it (#939).
+    await user.keyboard("{Control>}k{/Control}");
+    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
     await user.type(field, "   ");
     await user.click(within(dialog).getByRole("button", { name: t.noteDialog.save }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(t.noteDialog.empty);

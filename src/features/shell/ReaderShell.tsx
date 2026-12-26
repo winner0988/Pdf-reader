@@ -328,6 +328,11 @@ function focusRegion(shell: HTMLElement | null, direction: 1 | -1) {
   (focusable ?? next).focus();
 }
 
+/** Whether a dialog is on the screen, whichever part of the app opened it. One closing is not. */
+function dialogOnScreen(): boolean {
+  return document.querySelector('[role="dialog"]:not([data-closed]), [role="alertdialog"]:not([data-closed])') !== null;
+}
+
 export function ReaderShell({
   state,
   onOpen,
@@ -1963,19 +1968,9 @@ export function ReaderShell({
     help: () => setDialog("shortcuts"),
     searchAll: () => textIndex?.openSearchAll(),
     commandPalette: () => {
-      if (
-        dialog !== null ||
-        linkDialog !== null ||
-        printJob !== null ||
-        redactionConfirmOpen ||
-        findPersonalDataOpen ||
-        flattenOpen ||
-        resetFormTarget !== null ||
-        importFormDataOutcome !== null ||
-        formXfaDialogOpen
-      ) {
-        return false;
-      }
+      // Never over another dialog. Many have a state of their own, here or in the panels, so what
+      // is on the screen is asked, not a list of those states, which kept missing some (#939).
+      if (dialog !== null || printJob !== null || dialogOnScreen()) return false;
       setDialog("commandPalette");
     },
   }, active && presentation === null);

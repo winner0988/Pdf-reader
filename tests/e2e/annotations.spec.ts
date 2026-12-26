@@ -142,6 +142,11 @@ test("a note put on the page says what the user typed, and can be changed (B2-07
   await page.getByRole("menuitem", { name: new RegExp(t.addNote.replace("…", "")) }).click();
   const dialog = page.getByRole("dialog", { name: t.noteDialog.addTitle });
   await dialog.getByLabel(t.noteDialog.label).fill("Check this\nwith the author");
+  // The command palette does not open over a dialog, and what was typed stays (#939).
+  await page.keyboard.press("Control+k");
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await expect(page.getByRole("combobox", { name: strings.commands.palette })).toHaveCount(0);
+  await expect(dialog.getByLabel(t.noteDialog.label)).toHaveValue("Check this\nwith the author");
   await dialog.getByRole("button", { name: t.noteDialog.save }).click();
   await expect(notes).toHaveCount(1);
   await expect(notes.first()).toHaveAccessibleName(t.noteSaying("Check this with the author"));
