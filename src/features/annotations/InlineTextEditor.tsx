@@ -515,8 +515,9 @@ export function InlineTextEditor({
 
   useImperativeHandle(ref, () => ({ commit }), [commit]);
 
-  // Once the textarea is enabled again after such a commit, it takes the focus back.
-  useEffect(() => {
+  // Once the textarea is enabled again after such a commit, it takes the focus back: at the same
+  // time, not in an effect after the page is drawn, or a key pressed in between is lost (#944).
+  useLayoutEffect(() => {
     if (busy || !refocusRef.current) return;
     refocusRef.current = false;
     textareaRef.current?.focus();
