@@ -233,9 +233,9 @@ def benign_page_labels_styles() -> bytes:
 CJK_TEXT = "隱私優先的 PDF 閱讀器"
 
 
-def benign_mixed_text() -> bytes:
-    doc = Document("mixed-text-zh-en")
-    codes = sorted({ord(ch) for ch in CJK_TEXT})
+def add_cjk_font(doc: Document, text: str) -> int:
+    """A font that is not embedded, with a /ToUnicode for the letters of `text` (UTF-16BE codes)."""
+    codes = sorted({ord(ch) for ch in text})
     bfchars = "\n".join(f"<{c:04X}> <{c:04X}>" for c in codes)
     to_unicode = (
         "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
@@ -255,10 +255,15 @@ def benign_mixed_text() -> bytes:
         " /CIDSystemInfo << /Registry (Adobe) /Ordering (CNS1) /Supplement 0 >>"
         f" /FontDescriptor {descriptor} 0 R >>"
     )
-    cjk_font = doc.pdf.add(
+    return doc.pdf.add(
         "<< /Type /Font /Subtype /Type0 /BaseFont /MingLiU /Encoding /UniCNS-UCS2-H"
         f" /DescendantFonts [{cid_font} 0 R] /ToUnicode {cmap} 0 R >>"
     )
+
+
+def benign_mixed_text() -> bytes:
+    doc = Document("mixed-text-zh-en")
+    cjk_font = add_cjk_font(doc, CJK_TEXT)
     cjk_ops = f"BT /F2 20 Tf 72 660 Td <{CJK_TEXT.encode('utf-16-be').hex().upper()}> Tj ET\n"
     doc.add_pages([
         Page(
@@ -1718,6 +1723,88 @@ def benign_form_fields() -> bytes:
         f" /AcroForm << /Fields [{' '.join(f'{n} 0 R' for n in top_level)}] /NeedAppearances true"
         f" /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv {helv} 0 R >> >> >>"
     )
+    return doc.build()
+
+
+def benign_form_detection() -> bytes:
+    """A printed form without fields, to look for them on (B9-09, #929): what a form is made of, the
+    same on a turned page, a page with a field already, and a page of plain text with rules."""
+    doc = Document("form-detection")
+    doc.reserve_pages(4)
+    cjk = add_cjk_font(doc, "姓名電話：")
+
+    def words(x: int, y: int, text: str, size: int = 12) -> str:
+        if text.isascii():
+            return f"BT /F1 {size} Tf {x} {y} Td {pdf_string(text)} Tj ET\n"
+        return f"BT /F2 {size} Tf {x} {y} Td <{text.encode('utf-16-be').hex().upper()}> Tj ET\n"
+
+    def rule(x0: int, x1: int, y: int) -> str:
+        return f"{x0} {y} m {x1} {y} l S\n"
+
+    def box(x: int, y: int, width: int, height: int) -> str:
+        return f"{x} {y} {width} {height} re S\n"
+
+    form = "0.5 w\n" + words(72, 740, "Application form", 20)
+    # Lines after a label, and one line below two labels.
+    form += words(72, 700, "Name:") + rule(110, 300, 698) + words(320, 700, "Phone:") + rule(362, 540, 698)
+    form += words(72, 670, "姓名：") + words(320, 670, "電話：") + rule(72, 540, 666)
+    # A box, two check boxes, and boxes of single digits, which are not suggested.
+    form += words(72, 636, "Address") + box(130, 628, 410, 22)
+    form += box(72, 596, 10, 10) + words(88, 597, "Yes") + box(140, 596, 10, 10) + words(156, 597, "No")
+    form += words(72, 566, "ID") + "".join(box(110 + 18 * n, 560, 18, 18) for n in range(8))
+    # A table with a shaded heading; its borders are thin filled rectangles, as Word writes them.
+    form += "0.9 g 72 506 468 24 re f 0 g\n" + words(78, 514, "Item") + words(206, 514, "Amount")
+    form += "".join(f"72 {y} 468 0.5 re f\n" for y in (530, 506, 482, 458))
+    form += "".join(f"{x} 458 0.5 72.5 re f\n" for x in (72, 200, 540))
+    # A tall box below its label, a row of underscores, and a box with words in it.
+    form += words(72, 430, "Comments:") + box(72, 340, 468, 80)
+    form += words(72, 300, "Signature " + "_" * 30)
+    form += box(72, 240, 200, 24) + words(80, 248, "Office use only")
+    fonts = f"/F2 {cjk} 0 R "
+    doc.set_page(0, Page(extra_content=form.encode("latin-1"), fonts=fonts))
+
+    # As the reader sees it this page is 792 wide and 612 high, and its words are upright.
+    turned = "0 1 -1 0 612 0 cm 0.5 w\n" + words(72, 540, "Page two is turned", 20)
+    turned += words(72, 500, "Date:") + rule(110, 300, 498)
+    turned += words(72, 460, "City") + box(110, 452, 300, 22)
+    turned += box(72, 420, 10, 10) + words(88, 421, "Agree")
+    doc.set_page(1, Page(extra_content=turned.encode("latin-1"), extra=" /Rotate 90"))
+
+    helv = doc.pdf.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    name = doc.pdf.add(
+        f"<< /Type /Annot /Subtype /Widget /Rect [110 669 300 685] /F 4 /P {doc.page_nums[2]} 0 R"
+        " /FT /Tx /T (Email) /DA (/Helv 11 Tf 0 g) >>"
+    )
+    partly = "0.5 w\n" + words(72, 740, "One field is there", 20)
+    # Lower than on page one: words at the same place on several pages are a header to the Word export.
+    partly += words(72, 670, "Name:") + rule(110, 300, 668)
+    partly += words(72, 630, "Email:") + rule(110, 300, 628)
+    doc.set_page(2, Page(extra_content=partly.encode("latin-1"), annots=[name]))
+    doc.catalog_extra = (
+        f" /AcroForm << /Fields [{name} 0 R] /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv {helv} 0 R >> >> >>"
+    )
+
+    plain = "0.5 w\n" + box(36, 36, 540, 720) + words(72, 700, "Chapter one", 20) + rule(72, 540, 692)
+    for n in range(12):
+        plain += words(72, 660 - 16 * n, "Nothing on this page is to be filled in, whatever its lines look like.")
+    plain += rule(72, 200, 466)  # words of the last line underlined
+    plain += "".join(box(72 + 156 * n, 400, 156, 20) + words(80 + 156 * n, 406, f"Cell {n + 1}") for n in range(3))
+    plain += "0.2 0.3 0.6 rg 72 360 468 20 re f 0 g\n"
+    plain += rule(72, 216, 120) + words(72, 106, "1. A footnote below its rule.", 9)
+    doc.set_page(3, Page(extra_content=plain.encode("latin-1")))
+    return doc.build()
+
+
+def malformed_form_detection_grid() -> bytes:
+    """Page one is a grid with far more lines and cells than are looked at for form fields; page two
+    has one line to write on (B9-09, #929)."""
+    doc = Document("form-detection-grid")
+    grid = "0.1 w\n" + "".join(f"0 {n * 0.25:.2f} m 612 {n * 0.25:.2f} l S\n" for n in range(3000))
+    grid += "".join(f"{n * 0.25:.2f} 0 m {n * 0.25:.2f} 792 l S\n" for n in range(2400))
+    doc.add_pages([
+        Page(extra_content=grid.encode("latin-1")),
+        Page(lines=[(72, 700, 12, "Name:")], extra_content=b"110 698 m 300 698 l S\n"),
+    ])
     return doc.build()
 
 
@@ -4957,6 +5044,17 @@ SAMPLES = [
            "and a required one, a check box, a radio group of three, a combo box and a list box; no script.",
            "Opens; 1 page; the fields can be filled in, saved, and flattened (B2-09).", 1,
            text=["Form with every kind of field"]),
+    Sample("benign/form-detection.pdf", benign_form_detection,
+           "A printed form without fields: lines after labels, one line below two Chinese labels, a box, check "
+           "boxes, boxes of single digits, a table, a tall box and a row of underscores; the same on a page with "
+           "/Rotate 90; a page with one field already; a page of plain text with rules and a full table.",
+           "Opens; 4 pages. Looking for form fields (B9-09, #929) suggests 13 on page one, 3 on page two, only "
+           "the line without a field on page three, and nothing on page four.", 4,
+           text=["Application form", "姓名", "Page two is turned"]),
+    Sample("malformed/form-detection-grid.pdf", malformed_form_detection_grid,
+           "Page one is a grid of 5,400 lines; page two has a label and a line.",
+           "Opens; 2 pages. Looking for form fields says that page one is too complex, and suggests one field on "
+           "page two (B9-09, #929).", 2, text=["Name:"]),
     Sample("benign/form-data-export.pdf", benign_form_data_export,
            "One page with text, multi-line, check boxes (including special-character state name), radio group, "
            "combo box, list box, CJK and special-character dotted hierarchical names, plus excluded password, "

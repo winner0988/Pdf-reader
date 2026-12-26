@@ -97,7 +97,7 @@
 
 | 項目 | 區 | 優先 | 大小 | 卡 | 開工前 |
 |---|---|---|---|---|---|
-| 建立表單：自動偵測欄位 | D | P1 | 中 |  | 接在 [#687] 之後；只看頁面上的線條與文字，不用 AI |
+| 建立表單：自動偵測欄位 | D | P1 | 中 | [#929] | 接在 [#687] 之後；只看頁面上的線條與文字，不用 AI |
 | 填寫與簽署：勾號、叉號、圓點等符號 | D | P0 | 小 |  |  |
 | 匯出、匯入表單資料（FDF、XFDF、XML、CSV） | D | P2 | 中 |  | 匯入沿用 [#447] 的嚴格解析與上限 |
 | 簽在文件裡既有的空白簽章欄位 | L | P1 | 中 | [#902] |  |
@@ -564,6 +564,7 @@
 [#685]: https://github.com/winner0988/Pdf-reader/issues/685
 [#686]: https://github.com/winner0988/Pdf-reader/issues/686
 [#687]: https://github.com/winner0988/Pdf-reader/issues/687
+[#929]: https://github.com/winner0988/Pdf-reader/issues/929
 [#689]: https://github.com/winner0988/Pdf-reader/issues/689
 [#703]: https://github.com/winner0988/Pdf-reader/issues/703
 [#708]: https://github.com/winner0988/Pdf-reader/pull/708

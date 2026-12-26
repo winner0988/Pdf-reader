@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 use ipc_contract::attachments::{attachment_extension, clean_attachment_name};
 use ipc_contract::form_data::FormDataFormat;
+use ipc_contract::form_detection::FieldDetection;
 use ipc_contract::limits::{
     MAX_CREATE_SOURCES, MAX_DISPLAY_NAME_BYTES, MAX_FORM_IMPORT_BYTES, MAX_PAGE_COUNT,
     MAX_SCAN_PAGES, MAX_SOURCE_BYTES, MAX_STAMP_SOURCE_BYTES, MAX_TABS, MAX_TEXT_BYTES,
@@ -2484,6 +2485,45 @@ impl Documents {
         })
     }
 
+    /// Suggests form fields for one page (B9-09, #929), under the same conditions as editing them:
+    /// see `page_field_properties`. Strictly read-only.
+    pub fn detect_form_fields(
+        &self,
+        doc: DocumentId,
+        page_index: u32,
+    ) -> Result<FieldDetection, IpcError> {
+        self.with_document(doc, |document| {
+            let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+            check_page_index(page_index, page_count).map_err(invalid_argument)?;
+            let permissions = document.info.permissions;
+            if !(permissions.modify && permissions.annotate) {
+                return Ok(FieldDetection::Unusable(
+                    ipc_contract::types::FormEditUnusable::NotAllowed,
+                ));
+            }
+            let response = request(document, |request, doc| WorkerRequest::DetectFormFields {
+                request,
+                doc,
+                page_index,
+            })?;
+            let WorkerResponse::FieldDetection {
+                page_index: answered,
+                result,
+                ..
+            } = response
+            else {
+                return Err(unexpected_on(document, "DetectFormFields"));
+            };
+            if answered != page_index {
+                return Err(IpcError {
+                    code: ErrorCode::ProtocolViolation,
+                    message: "the detected form fields are of another page".to_owned(),
+                });
+            }
+            Ok(result)
+        })
+    }
+
     /// Whether pages may be put into `doc` (B2-06): its author allows changing its pages. The
     /// user is not asked for a file otherwise.
     pub fn check_can_insert_pages(&self, doc: DocumentId) -> Result<(), IpcError> {
@@ -4259,7 +4299,9 @@ fn pages_after(
     // Creating, modifying, deleting form fields and reordering Tab order (B7-05, #687, ADR 0030)
     // require both `/P` bit 4 (modify) and bit 6 (annotate); owner password grants all (#88).
     match edit {
-        Edit::AddField { page, .. } | Edit::SetTabOrder { page, .. } => {
+        Edit::AddField { page, .. }
+        | Edit::AddFields { page, .. }
+        | Edit::SetTabOrder { page, .. } => {
             if !(permissions.modify && permissions.annotate) {
                 return Err(not_allowed());
             }
@@ -4403,6 +4445,7 @@ fn pages_after(
         | Edit::EditTextLine { .. }
         | Edit::ImportAnnotations { .. }
         | Edit::AddField { .. }
+        | Edit::AddFields { .. }
         | Edit::UpdateField { .. }
         | Edit::MoveField { .. }
         | Edit::DeleteField { .. }
@@ -4600,7 +4643,7 @@ fn show_history(document: &mut OpenDocument) {
     for edit in history.applied() {
         match edit {
             Edit::FlattenForm => has_form = false,
-            Edit::AddField { .. } => has_form = true,
+            Edit::AddField { .. } | Edit::AddFields { .. } => has_form = true,
             _ => {}
         }
     }
@@ -11980,6 +12023,7 @@ mod with_worker {
                 page: 0,
                 fields: vec![FieldId(7), FieldId(8)],
             },
+            new_fields(0, &["a", "b"]),
         ];
         let refused = [
             DocumentPermissions {
@@ -12022,10 +12066,159 @@ mod with_worker {
                 page: 1,
                 fields: vec![FieldId(7)],
             },
+            new_fields(1, &["a"]),
         ];
         for edit in &elsewhere {
             assert!(pages_after(edit, 1, DocumentPermissions::ALL, &|_| None).is_err());
         }
+    }
+
+    /// A text field for each name, below each other.
+    fn new_fields(page: u32, names: &[&str]) -> Edit {
+        use ipc_contract::types::{NewFieldKind, NewFieldProperties};
+        let fields = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| ipc_contract::form_detection::NewField {
+                field_kind: NewFieldKind::Text,
+                rect: Rect {
+                    x0: 72.0,
+                    y0: 100.0 + 40.0 * i as f32,
+                    x1: 272.0,
+                    y1: 130.0 + 40.0 * i as f32,
+                },
+                properties: NewFieldProperties {
+                    name: Some((*name).to_owned()),
+                    ..NewFieldProperties::default()
+                },
+            })
+            .collect();
+        Edit::AddFields { page, fields }
+    }
+
+    /// The numbers and labels of page one's fields.
+    fn fields_of(documents: &Documents, doc: DocumentId) -> Vec<(FieldId, Option<String>)> {
+        documents
+            .page_fields(doc, 0)
+            .unwrap()
+            .into_iter()
+            .map(|field| (field.id, field.label))
+            .collect()
+    }
+
+    /// The fields accepted from the page's suggestions are one step back and one forward, and
+    /// have the same numbers after undo and redo, in a new worker and after crash recovery
+    /// (B9-09, #929).
+    #[test]
+    fn fields_added_together_are_one_step_and_keep_their_numbers() {
+        let data = DataFolder::new("form-fields-together");
+        let path = write_pdf("form-fields-together", &letter_pdf(1));
+        let earlier = data.documents();
+        let opened = open_in(&earlier, &path);
+        let mut doc = opened.doc;
+        let added = opened_info(
+            earlier
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: new_fields(0, &["a", "b", "c"]),
+                })
+                .unwrap(),
+        );
+        doc = added.doc;
+        assert!(added.has_form);
+        let fields = fields_of(&earlier, doc);
+        let labels: Vec<_> = fields.iter().filter_map(|f| f.1.as_deref()).collect();
+        assert_eq!(labels, ["a", "b", "c"]);
+
+        // A name that is taken: nothing of it is made.
+        let refused = earlier
+            .apply_edit(&EditArgs {
+                doc,
+                edit: new_fields(0, &["d", "b"]),
+            })
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidArgument);
+        assert_eq!(fields_of(&earlier, doc), fields);
+
+        stepped(&earlier, &mut doc, true);
+        assert!(fields_of(&earlier, doc).is_empty());
+        stepped(&earlier, &mut doc, false);
+        assert_eq!(fields_of(&earlier, doc), fields);
+
+        // The app ends without closing the document: the journal has the step.
+        drop(earlier);
+        let later = data.documents();
+        let reopened = open_in(&later, &path);
+        assert_eq!(reopened.recovery, Recovery::Available);
+        let recovered = opened_info(later.recover(reopened.doc).unwrap());
+        assert_eq!(fields_of(&later, recovered.doc), fields);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// The worker finds out only after it has made the fields that the form is then more than it
+    /// reads. The document is what it was before, and goes on working (B9-09, #929).
+    #[test]
+    fn fields_that_fail_after_some_were_made_leave_the_document_as_it_was() {
+        let data = DataFolder::new("form-fields-undone");
+        // One field, named in /Fields as often as the worker walks but once.
+        let many = "4 0 R ".repeat(99_999);
+        let bytes = pdf_with(
+            1,
+            "/AcroForm 5 0 R",
+            &[
+                "<< /FT /Tx /T (old) >>".to_owned(),
+                format!("<< /Fields [{many}] /DA (/Helv 0 Tf 0 g) >>"),
+            ],
+        );
+        let path = write_pdf("form-fields-undone", &bytes);
+        let documents = data.documents();
+        let mut doc = open_in(&documents, &path).doc;
+        assert!(fields_of(&documents, doc).is_empty());
+
+        let failed = documents
+            .apply_edit(&EditArgs {
+                doc,
+                edit: new_fields(0, &["a", "b"]),
+            })
+            .unwrap_err();
+        assert_eq!(failed.code, ErrorCode::Internal, "{failed:?}");
+        assert!(fields_of(&documents, doc).is_empty());
+
+        // One more is still within what is read, and is the only one there.
+        edited_pages(&documents, &mut doc, new_fields(0, &["a"]));
+        assert_eq!(fields_of(&documents, doc).len(), 1);
+        stepped(&documents, &mut doc, true);
+        assert!(fields_of(&documents, doc).is_empty());
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Looking for fields needs the permissions that adding them needs, and an existing page.
+    #[test]
+    fn form_fields_are_looked_for_on_a_page_of_a_document_that_may_be_changed() {
+        let documents = Documents::new(worker());
+        let open = |name: &str| {
+            let bytes = std::fs::read(corpus_path(name)).unwrap();
+            let path = write_pdf("form-detection", &bytes);
+            let doc = open_in(&documents, &path).doc;
+            std::fs::remove_file(path).ok();
+            doc
+        };
+        let form = open("benign/form-detection.pdf");
+        let FieldDetection::Found(fields) = documents.detect_form_fields(form, 0).unwrap() else {
+            panic!("nothing found");
+        };
+        assert_eq!(fields.len(), 13);
+        assert!(documents.detect_form_fields(form, 4).is_err());
+        let locked = open("benign/restricted-no-modify.pdf");
+        assert_eq!(
+            documents.detect_form_fields(locked, 0).unwrap(),
+            FieldDetection::Unusable(ipc_contract::types::FormEditUnusable::NotAllowed)
+        );
+        let signed = open("benign/signed.pdf");
+        assert_eq!(
+            documents.detect_form_fields(signed, 0).unwrap(),
+            FieldDetection::Unusable(ipc_contract::types::FormEditUnusable::Signed)
+        );
     }
 
     /// A new form field keeps its number (the widget's object number) through undo, redo, a

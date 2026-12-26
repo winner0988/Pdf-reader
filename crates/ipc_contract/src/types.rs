@@ -1208,6 +1208,13 @@ pub enum Edit {
     /// while leaving non-widget annotations in place (B7-05, #687, ADR 0030).
     #[serde(rename_all = "camelCase")]
     SetTabOrder { page: u32, fields: Vec<FieldId> },
+    /// Creates the form fields accepted from `detect_form_fields` on `page` (B9-09, #929), each as
+    /// `AddField` creates one. One edit however many fields, so that one undo takes them all back;
+    /// all of them are made or none.
+    AddFields {
+        page: u32,
+        fields: Vec<crate::form_detection::NewField>,
+    },
 }
 
 impl Edit {
