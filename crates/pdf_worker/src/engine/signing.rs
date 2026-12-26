@@ -5,6 +5,7 @@
 //! worker only lays out what the main process then signs.
 
 use std::io::Write;
+use std::ops::Range;
 
 use ipc_contract::limits::{
     MAX_SIGNATURE_TEXT_BYTES, MAX_SIGNING_REASON_BYTES, MAX_STAMP_SIDE_PX, SIGNATURE_RESERVE_BYTES,
@@ -41,6 +42,11 @@ const MARGIN_PT: f32 = 36.0;
 /// How large the words in the box are, and how far from its edges.
 const TEXT_SIZE_PT: f32 = 9.0;
 const PADDING_PT: f32 = 4.0;
+/// The room between two lines that stand side by side in a flat field.
+const SIDE_GAP_PT: f32 = 6.0;
+/// An existing field with a shorter side than this has no room for letters anybody can read (they
+/// would be under 4 points): the signature is seen on no page.
+pub(super) const LEAST_FIELD_SIDE_PT: f32 = 8.0;
 /// Most lines in the box (the signer, the date, the reason), and the longest one, in UTF-8 bytes.
 const MAX_LINES: usize = 3;
 const MAX_LINE_BYTES: u32 = 512;
@@ -468,8 +474,8 @@ impl PdfDocument {
         let mut turn = mupdf::Matrix::new(1.0, 0.0, 0.0, -1.0, 0.0, 0.0);
         turn.concat(inverse);
         let (content, resources) = self.build_signature_content(
-            width,
-            height,
+            (width, height),
+            width < BOX_PIC_STACKED_WIDTH_THRESHOLD_PT,
             &visible.lines,
             visible.picture.as_deref(),
         )?;
@@ -485,8 +491,8 @@ impl PdfDocument {
     }
 
     /// Builds an appearance stream Form XObject for an existing signature widget's `pdf_rect` on
-    /// `page_index`: scales the signature box proportionally into the widget's display bounds and
-    /// orients it upright according to the page's rotation (B9-02, #902).
+    /// `page_index`: a box as large as the widget is displayed (its letters larger in a field larger
+    /// than the box in a corner), upright according to the page's rotation (B9-02, #902, #941).
     fn existing_field_appearance(
         &mut self,
         page_index: u32,
@@ -502,8 +508,9 @@ impl PdfDocument {
         if !(rect_w > 0.0 && rect_h > 0.0 && rect_w.is_finite() && rect_h.is_finite()) {
             return Err(EngineError::NoArea);
         }
+        let stacked = rect_w < rect_h * 2.0;
         let (box_w, box_h) = if picture.is_some() {
-            if rect_w < rect_h * 2.0 {
+            if stacked {
                 (BOX_PIC_STACKED_WIDTH_PT, BOX_PIC_STACKED_HEIGHT_PT)
             } else {
                 (BOX_PIC_WIDTH_PT, BOX_PIC_HEIGHT_PT)
@@ -511,12 +518,14 @@ impl PdfDocument {
         } else {
             (BOX_WIDTH_PT, BOX_HEIGHT_PT)
         };
-        let (inner_content, resources) =
-            self.build_signature_content(box_w, box_h, lines, picture)?;
-        let scale = (rect_w / box_w).min(rect_h / box_h);
-        let tx = (rect_w - box_w * scale) / 2.0;
-        let ty = (rect_h - box_h * scale) / 2.0;
-        let content = format!("q {scale:.5} 0 0 {scale:.5} {tx:.3} {ty:.3} cm\n{inner_content}Q\n");
+        let scale = (rect_w / box_w).min(rect_h / box_h).max(1.0);
+        let (inner_content, resources) = self.build_signature_content(
+            (rect_w / scale, rect_h / scale),
+            stacked,
+            lines,
+            picture,
+        )?;
+        let content = format!("q {scale:.5} 0 0 {scale:.5} 0 0 cm\n{inner_content}Q\n");
         let mut turn = mupdf::Matrix::new(1.0, 0.0, 0.0, -1.0, 0.0, 0.0);
         turn.concat(inverse);
         let form = self.doc.new_object_from_str(&format!(
@@ -531,11 +540,12 @@ impl PdfDocument {
     }
 
     /// Builds the PDF content stream commands and `/XObject` resources dictionary entries for a
-    /// signature box of size `width` × `height` (in points, bottom-left origin).
+    /// signature box of size `width` × `height` (in points, bottom-left origin). A picture is
+    /// above the words if `stacked`, else left of them.
     fn build_signature_content(
         &mut self,
-        width: f32,
-        height: f32,
+        (width, height): (f32, f32),
+        stacked: bool,
         text_lines: &[String],
         picture: Option<&[u8]>,
     ) -> Result<(String, String), EngineError> {
@@ -568,25 +578,26 @@ impl PdfDocument {
             None
         };
 
-        let inner_w = (width - 2.0 * PADDING_PT).max(1.0);
-        let inner_h = (height - 2.0 * PADDING_PT).max(1.0);
+        let padding = PADDING_PT.min(width.min(height) / 10.0);
+        let inner_w = (width - 2.0 * padding).max(1.0);
+        let inner_h = (height - 2.0 * padding).max(1.0);
         let gap = PIC_GAP_PT.min((inner_w / 6.0).min(inner_h / 6.0)).max(1.0);
         let (img_draw, text_x, text_w, text_top, text_h) = match decoded_picture {
-            Some((image_obj, pw, ph)) if width < BOX_PIC_STACKED_WIDTH_THRESHOLD_PT => {
+            Some((image_obj, pw, ph)) if stacked => {
                 let pic_max_w = inner_w;
                 let pic_max_h = ((inner_h - gap) * 0.45).max(1.0);
                 let pic_scale = (pic_max_w / pw).min(pic_max_h / ph);
                 let draw_w = pw * pic_scale;
                 let draw_h = ph * pic_scale;
-                let img_x = PADDING_PT + (inner_w - draw_w) / 2.0;
-                let img_y = height - PADDING_PT - draw_h;
+                let img_x = padding + (inner_w - draw_w) / 2.0;
+                let img_y = height - padding - draw_h;
                 let text_top = img_y - gap;
                 (
                     Some((image_obj, draw_w, draw_h, img_x, img_y)),
-                    PADDING_PT,
+                    padding,
                     inner_w,
                     text_top,
-                    (text_top - PADDING_PT).max(1.0),
+                    (text_top - padding).max(1.0),
                 )
             }
             Some((image_obj, pw, ph)) => {
@@ -595,18 +606,18 @@ impl PdfDocument {
                 let pic_scale = (pic_max_w / pw).min(pic_max_h / ph);
                 let draw_w = pw * pic_scale;
                 let draw_h = ph * pic_scale;
-                let img_x = PADDING_PT;
-                let img_y = PADDING_PT + (inner_h - draw_h) / 2.0;
-                let text_x = PADDING_PT + draw_w + gap;
+                let img_x = padding;
+                let img_y = padding + (inner_h - draw_h) / 2.0;
+                let text_x = padding + draw_w + gap;
                 (
                     Some((image_obj, draw_w, draw_h, img_x, img_y)),
                     text_x,
                     (inner_w - draw_w - gap).max(1.0),
-                    height - PADDING_PT,
+                    height - padding,
                     inner_h,
                 )
             }
-            None => (None, PADDING_PT, inner_w, height - PADDING_PT, inner_h),
+            None => (None, padding, inner_w, height - padding, inner_h),
         };
 
         let font = mupdf_fonts_droid::find_by_name(FONT_NAME, false, false)
@@ -620,12 +631,10 @@ impl PdfDocument {
         for line in text_lines {
             let (form, line_width, line_height) =
                 line_form(&mut self.doc, &font, line, TEXT_SIZE_PT, BLACK)?;
-            let scale = (text_w / line_width).min(1.0);
-            lines.push((form, scale, line_height));
+            lines.push((form, line_width, line_height));
         }
-        // Lines that are too tall together are all made smaller.
-        let tall: f32 = lines.iter().map(|(_, scale, high)| scale * high).sum();
-        let fit = (text_h / tall).min(1.0);
+        let sizes: Vec<(f32, f32)> = lines.iter().map(|(_, wide, high)| (*wide, *high)).collect();
+        let rows = rows_of(&sizes, text_w, text_h);
 
         let mut content = String::from("q 0.3 G 0.75 w 0.375 0.375 ");
         content.push_str(&format!(
@@ -641,16 +650,58 @@ impl PdfDocument {
             resources.push_str(&format!(" /I {} 0 R", image_obj.as_indirect()?));
         }
         let mut top = text_top;
-        for (index, (form, scale, line_height)) in lines.iter().enumerate() {
-            let scale = scale * fit;
-            top -= line_height * scale;
-            content.push_str(&format!(
-                "q {scale:.5} 0 0 {scale:.5} {text_x:.3} {top:.3} cm /L{index} Do Q\n"
-            ));
-            resources.push_str(&format!(" /L{index} {} 0 R", form.as_indirect()?));
+        for (row, scale) in rows {
+            top -= height_of_row(&sizes[row.clone()]) * scale;
+            let mut left = text_x;
+            for index in row {
+                let (form, line_width, _) = &lines[index];
+                content.push_str(&format!(
+                    "q {scale:.5} 0 0 {scale:.5} {left:.3} {top:.3} cm /L{index} Do Q\n"
+                ));
+                resources.push_str(&format!(" /L{index} {} 0 R", form.as_indirect()?));
+                left += (line_width + SIDE_GAP_PT) * scale;
+            }
         }
         Ok((content, resources))
     }
+}
+
+fn height_of_row(lines: &[(f32, f32)]) -> f32 {
+    lines.iter().map(|(_, high)| *high).fold(0.0, f32::max)
+}
+
+/// The rows that lines of the sizes `lines` (width and height) are set in within `width` × `height`,
+/// from above, each with how much smaller it is: a row to a line, or lines side by side where the
+/// smallest letters are clearly larger that way, as in a flat field (#941). There are at most
+/// `MAX_LINES` lines.
+fn rows_of(lines: &[(f32, f32)], width: f32, height: f32) -> Vec<(Range<usize>, f32)> {
+    let mut best: (f32, Vec<(Range<usize>, f32)>) = (0.0, Vec::new());
+    // Each bit joins a line to the one before it.
+    for joined in 0..1_usize << lines.len().saturating_sub(1) {
+        let mut rows: Vec<(Range<usize>, f32)> = Vec::new();
+        for line in 0..lines.len() {
+            match rows.last_mut() {
+                Some((row, _)) if joined >> (line - 1) & 1 == 1 => row.end = line + 1,
+                _ => rows.push((line..line + 1, 1.0)),
+            }
+        }
+        for (row, scale) in &mut rows {
+            let gaps = (row.len() - 1) as f32 * SIDE_GAP_PT;
+            let wide = lines[row.clone()].iter().map(|(wide, _)| wide).sum::<f32>() + gaps;
+            *scale = (width / wide).min(1.0);
+        }
+        // Rows that are too tall together are all made smaller.
+        let tall: f32 = (rows.iter())
+            .map(|(row, scale)| height_of_row(&lines[row.clone()]) * scale)
+            .sum();
+        let fit = (height / tall).min(1.0);
+        rows.iter_mut().for_each(|(_, scale)| *scale *= fit);
+        let smallest = rows.iter().map(|(_, scale)| *scale).fold(1.0, f32::min);
+        if smallest > best.0 * 1.1 {
+            best = (smallest, rows);
+        }
+    }
+    best.1
 }
 
 /// Finds in `copy`, after the `original` bytes it starts with, the signature dictionary's room
@@ -1848,6 +1899,142 @@ mod tests {
         let before_img = before_doc.render(0, 1.0, 0).unwrap();
         let after_img = after_doc.render(0, 1.0, 0).unwrap();
         assert_eq!(before_img.rgba, after_img.rgba);
+    }
+
+    /// A page with one empty signature field of `width` × `height` points.
+    fn field_of(width: f32, height: f32) -> Vec<u8> {
+        build_minimal_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [5 0 R] >>"
+                .to_owned(),
+            "<< /Length 0 >>\nstream\n\nendstream".to_owned(),
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig) /Rect [50 100 {} {}] /F 4 /P 3 0 R >>",
+                50.0 + width,
+                100.0 + height
+            ),
+        ])
+    }
+
+    /// The lines in the signed field of `field_of`: how large the letters are, in points, and where
+    /// each line is in the field, from its bottom left corner.
+    fn lines_in(signed: &[u8]) -> Vec<(f32, mupdf::Rect)> {
+        let document = PdfDocument::from_bytes(signed).unwrap();
+        let Some(look) = first_field(&document).get_dict("AP").unwrap() else {
+            return Vec::new();
+        };
+        let form = look.get_dict("N").unwrap().unwrap();
+        let forms = form.get_dict("Resources").unwrap().unwrap();
+        let forms = forms.get_dict("XObject").unwrap().unwrap();
+        let content = String::from_utf8(form.read_stream().unwrap()).unwrap();
+        let numbers = |line: &str| -> Vec<f32> {
+            line.split_whitespace()
+                .filter_map(|word| word.parse().ok())
+                .collect()
+        };
+        // "q scale 0 0 scale x y cm", for the whole and for each line.
+        let whole = numbers(content.lines().next().unwrap())[0];
+        content
+            .lines()
+            .filter_map(|line| Some((line, line.split_once(" cm /L")?.1)))
+            .map(|(line, rest)| {
+                let [scale, _, _, _, x, y] = numbers(line)[..] else {
+                    panic!("{line}");
+                };
+                let name = format!("L{}", rest.split_whitespace().next().unwrap());
+                let size = forms.get_dict(name.as_str()).unwrap().unwrap();
+                let size = size.get_dict("BBox").unwrap().unwrap();
+                let side = |at| size.get_array(at).unwrap().unwrap().as_float().unwrap() * scale;
+                let place = mupdf::Rect {
+                    x0: x * whole,
+                    y0: y * whole,
+                    x1: (x + side(2)) * whole,
+                    y1: (y + side(3)) * whole,
+                };
+                (TEXT_SIZE_PT * scale * whole, place)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_words_in_a_flat_field_are_side_by_side_and_can_be_read() {
+        let least = |width: f32, height: f32| {
+            let original = field_of(width, height);
+            let (copy, _) = prepare(&original, &existing_field(5));
+            let lines = lines_in(&copy);
+            assert_eq!(lines.len(), 3, "{width} x {height}");
+            for (n, (_, line)) in lines.iter().enumerate() {
+                let inside =
+                    line.x0 >= 0.0 && line.y0 >= 0.0 && line.x1 <= width && line.y1 <= height;
+                assert!(inside, "{line:?} in {width} x {height}");
+                for (_, other) in &lines[n + 1..] {
+                    let apart = other.x0 >= line.x1 || other.y1 <= line.y0 + 0.01;
+                    assert!(apart, "{line:?} {other:?} in {width} x {height}");
+                }
+            }
+            // It is drawn, over the width of the field.
+            let render = |bytes: &[u8]| {
+                let document = PdfDocument::from_bytes(bytes).unwrap();
+                document.render(0, 1.0, 0).unwrap()
+            };
+            let (x0, _, x1, _) = drawn(&render(&original), &render(&copy));
+            assert!(x0 <= 52 && x1 as f32 >= 48.0 + width, "{x0} {x1}");
+            lines
+                .iter()
+                .map(|(size, _)| *size)
+                .fold(f32::INFINITY, f32::min)
+        };
+        // As large as the box in a corner.
+        let usual = least(BOX_WIDTH_PT, BOX_HEIGHT_PT);
+        assert!(usual > 8.0, "{usual}");
+        // One row, whose letters were 2.5 points.
+        assert!(least(510.0, 15.0) > 6.0);
+        // Two rows.
+        assert!(least(300.0, 30.0) > 6.5);
+        // Larger in a larger field, as before.
+        let doubled = least(2.0 * BOX_WIDTH_PT, 2.0 * BOX_HEIGHT_PT);
+        assert!((doubled / usual - 2.0).abs() < 0.01, "{doubled} {usual}");
+    }
+
+    #[test]
+    fn a_flat_field_has_its_picture_left_of_the_words() {
+        let original = field_of(510.0, 20.0);
+        let mut signature = existing_field(5);
+        *visible_picture_mut(&mut signature) = Some(two_tone_png());
+        let (copy, _) = prepare(&original, &signature);
+        let document = PdfDocument::from_bytes(&copy).unwrap();
+        let page = document.render(0, 1.0, 0).unwrap();
+        let red = page.rgba.as_chunks::<4>().0.iter().enumerate();
+        let red = red
+            .filter(|(_, [r, g, b, _])| *r > g.saturating_add(50) && *r > b.saturating_add(50))
+            .map(|(index, _)| index % page.width as usize)
+            .max()
+            .expect("the picture is drawn");
+        for (size, line) in lines_in(&copy) {
+            assert!(size > 6.0, "{size}");
+            assert!(50.0 + line.x0 > red as f32, "{line:?} {red}");
+        }
+    }
+
+    #[test]
+    fn a_field_too_small_for_letters_is_not_visible_and_has_no_appearance() {
+        for (width, height, visible) in [
+            (0.01, 0.01, false),
+            (510.0, 7.9, false),
+            (7.9, 200.0, false),
+            (510.0, 8.1, true),
+            (60.0, 20.0, true),
+        ] {
+            let original = field_of(width, height);
+            let before = PdfDocument::from_bytes(&original).unwrap();
+            let fields = before.empty_signature_fields().unwrap();
+            assert_eq!(fields[0].visible, visible, "{width} x {height}");
+            assert_eq!(fields[0].problem, None);
+            let (copy, _) = prepare(&original, &existing_field(5));
+            let lines = lines_in(&copy);
+            assert_eq!(!lines.is_empty(), visible, "{width} x {height}");
+        }
     }
 
     #[test]

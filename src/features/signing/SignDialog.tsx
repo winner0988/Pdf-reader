@@ -307,7 +307,7 @@ export function SignDialog({ open, onOpenChange, doc, page, api, signaturesApi }
         setRunning(false);
         setPassword("");
         // Nothing is said when the user closed the window that asked for the PIN.
-        setError(failure(errorCodeOf(reason)));
+        setError(failure(errorCodeOf(reason), effectiveTarget));
       },
     );
   };

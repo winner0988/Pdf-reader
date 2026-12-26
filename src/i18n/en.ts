@@ -1116,6 +1116,8 @@ export const strings: Strings = {
     certified: "The certification signature on this document does not permit modifications or additional signatures.",
     repaired: "This file required repair to open; signing would modify its original content, so it cannot be signed.",
     chooseAgain: "Please verify document is saved, choose a certificate and try again.",
+    chooseFieldAgain:
+      "Could not sign in this field: the document or the field may have changed. Please verify the document is saved, close and reopen this dialog, then choose the field and a certificate again.",
     sourceTitle: "Signing Certificate",
     sourceStore: "Certificates on this computer (including smart cards in card readers)",
     sourceFile: "Certificate file (.pfx or .p12)",
@@ -1140,8 +1142,8 @@ export const strings: Strings = {
     newSignature: "New signature",
     unnamedField: "Unnamed signature field",
     fieldLabel: (name: string, page: number) => `${name} (Page ${page})`,
-    hiddenFieldDetail: "Hidden field; will be signed invisibly",
-    hiddenFieldNote: "This field is hidden on the page and will be signed invisibly.",
+    hiddenFieldDetail: "Hidden or very small field; will be signed invisibly",
+    hiddenFieldNote: "This field is hidden on the page or too small for readable text, and will be signed invisibly.",
     fieldProblems: {
       fieldLock: "Locks other fields on signing (not supported yet)",
       seedValue: "Has signing restrictions (not supported yet)",
