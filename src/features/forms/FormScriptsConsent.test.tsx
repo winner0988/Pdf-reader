@@ -34,6 +34,7 @@ const AGREE = 8;
 const COLOUR = 9;
 const SIZE = 10;
 const SHAPE = 11;
+const UNIT = 12;
 
 const info = (doc: DocumentId, unsaved: boolean): DocumentInfo => ({
   doc,
@@ -56,7 +57,7 @@ const info = (doc: DocumentId, unsaved: boolean): DocumentInfo => ({
   hiddenLayersTruncated: false,
 });
 
-async function setup(found: Partial<FormScripts> = {}) {
+async function setup(found: Partial<FormScripts> = {}, document: Partial<DocumentInfo> = {}) {
   let emit: (event: OpenEvent) => void = () => {};
   const push = (event: OpenEvent) => act(() => emit(event));
   const values = new Map([
@@ -68,11 +69,12 @@ async function setup(found: Partial<FormScripts> = {}) {
     [COLOUR, "Off"],
     [SIZE, "s"],
     [SHAPE, "s"],
+    [UNIT, ""],
   ]);
   /** Formatted by a script, as `40.00` for `40`. */
   const shown = new Map<number, string>();
   const main = { doc: 9, unsaved: false };
-  const opened = (tab: TabId = 1) => push({ kind: "opened", tab, info: info(main.doc, main.unsaved) });
+  const opened = (tab: TabId = 1) => push({ kind: "opened", tab, info: { ...info(main.doc, main.unsaved), ...document } });
   const changed = () => {
     main.doc += 1;
     main.unsaved = true;
@@ -91,9 +93,10 @@ async function setup(found: Partial<FormScripts> = {}) {
     { id: COLOUR, label: "Colour", kind: "radio", onValue: "Red" },
     { id: SIZE, label: "Size", kind: "combo", options },
     { id: SHAPE, label: "Shape", kind: "list", options },
+    { id: UNIT, label: "Unit", kind: "combo", options, editable: true },
   ];
   const fields = (): FormField[] =>
-    described.map(({ id, label, kind = "text", onValue = null, options = [] }, index) => ({
+    described.map(({ id, label, kind = "text", onValue = null, options = [], editable = false }, index) => ({
       id,
       group: id,
       kind,
@@ -106,7 +109,7 @@ async function setup(found: Partial<FormScripts> = {}) {
       required: false,
       multiline: false,
       password: false,
-      editable: false,
+      editable,
       multiSelect: false,
       maxLen: null,
       hasScript: id < NAME,
@@ -200,7 +203,7 @@ async function setup(found: Partial<FormScripts> = {}) {
     await screen.findByLabelText("A");
   };
   await layOut();
-  await waitFor(() => expect(scripts.get).toHaveBeenCalledWith(9));
+  if (document.permissions?.fillForms !== false) await waitFor(() => expect(scripts.get).toHaveBeenCalledWith(9));
   const user = userEvent.setup();
   const box = (label: string) => screen.getByLabelText<HTMLInputElement>(label);
   const bar = () => screen.queryByRole("region", { name: t.barLabel });
@@ -211,7 +214,7 @@ async function setup(found: Partial<FormScripts> = {}) {
   };
   const sent = () => editingApi.applyEdit.mock.calls.map(([, edit]) => edit.kind === "setFieldValue" && [edit.field, edit.value]);
   const ran = () => scripts.runFieldEvent.mock.calls.map(([{ field, event }]) => [field, event.value]);
-  return { api, editingApi, savingApi, scripts, main, push, opened, changed, values, layOut, user, box, bar, turnOn, sent, ran };
+  return { api, editingApi, savingApi, formsApi, scripts, main, push, opened, changed, values, layOut, user, box, bar, turnOn, sent, ran };
 }
 
 /** Long enough for the bar to appear, had it been going to. */
@@ -270,10 +273,16 @@ describe("offering to turn a form's scripts on (#908, ADR 0045)", () => {
     ["a radio button", "Colour：Red", COLOUR, "Red"],
     ["a drop-down list", "Size", SIZE, "l"],
     ["a list box", "Shape", SHAPE, "l"],
+    ["a drop-down list that can be typed in", "Unit", UNIT, "kg"],
   ])("appears when the user changes %s", async (_what, label, id, value) => {
     const { box, bar, user, sent } = await setup();
     if (id === SIZE || id === SHAPE) await user.selectOptions(box(label), value);
+    else if (id === UNIT) await user.type(box(label), value);
     else await user.click(box(label));
+    if (id === UNIT) {
+      expect(sent()).toEqual([]);
+      act(() => box(label).blur());
+    }
     expect(bar()).toBeInTheDocument();
     await waitFor(() => expect(sent()).toEqual([[id, value]]));
   });
@@ -447,7 +456,321 @@ describe("offering to turn a form's scripts on (#908, ADR 0045)", () => {
   });
 });
 
+/** Holds the next edit back until `finish` is called; then it is made. */
+function holdEdit({ editingApi, values, changed }: Awaited<ReturnType<typeof setup>>) {
+  let finish!: () => void;
+  const held = new Promise<void>((resolve) => (finish = resolve));
+  editingApi.applyEdit.mockImplementationOnce(async (_doc, edit) => {
+    await held;
+    if (edit.kind === "setFieldValue") values.set(edit.field, edit.value);
+    changed();
+  });
+  return () => act(() => finish());
+}
+
+describe("typing on while a value is on its way (#908)", () => {
+  it.each([
+    ["啟用", 1],
+    ["保持停用", 0],
+  ])("keeps what is typed after %s, and sends it when the user leaves", async (button, enabled) => {
+    const app = await setup();
+    const { box, user, scripts, values, sent, ran } = app;
+    const finish = holdEdit(app);
+    await user.type(box("A"), "15");
+    await press(user, button);
+    expect(box("A")).toHaveFocus();
+    await user.keyboard("0");
+    finish();
+    await waitFor(() => expect(values.get(A)).toBe("15"));
+    await waitFor(() => expect(scripts.enable).toHaveBeenCalledTimes(enabled));
+    await pause();
+    expect(box("A")).toHaveValue("150");
+    await user.keyboard("7{Tab}");
+    await waitFor(() => expect(values.get(A)).toBe("1507"));
+    expect([...sent(), ...ran()]).toEqual([
+      [A, "15"],
+      [A, "1507"],
+    ]);
+    await pause();
+    expect(box("A")).toHaveValue("1507");
+  });
+
+  it("keeps it after Enter and a click back into the box, in a form without scripts", async () => {
+    const app = await setup({ state: "none", fields: [], calculates: false });
+    const { box, user, values } = app;
+    const finish = holdEdit(app);
+    await user.type(box("A"), "15{Enter}");
+    await user.click(box("A"));
+    await user.keyboard("0");
+    finish();
+    await waitFor(() => expect(values.get(A)).toBe("15"));
+    await pause();
+    expect(box("A")).toHaveValue("150");
+    await user.tab();
+    await waitFor(() => expect(values.get(A)).toBe("150"));
+  });
+
+  it("sends a second value while the first is on its way, even the one the field had before", async () => {
+    const app = await setup();
+    const { box, user, sent, values } = app;
+    const finish = holdEdit(app);
+    await user.type(box("Name"), "!{Enter}");
+    await user.type(box("Name"), "{Backspace}{Enter}");
+    expect(box("Name")).toHaveValue("Jane");
+    finish();
+    await waitFor(() => expect(sent()).toEqual([[NAME, "Jane!"], [NAME, "Jane"]]));
+    await waitFor(() => expect(values.get(NAME)).toBe("Jane"));
+    await pause();
+    expect(box("Name")).toHaveValue("Jane");
+  });
+
+  it("shows the later value all the time while an earlier one and its own are answered", async () => {
+    const app = await setup();
+    const { box, user, formsApi, values } = app;
+    const finishFirst = holdEdit(app);
+    await user.type(box("Name"), "!{Enter}");
+    const finishSecond = holdEdit(app);
+    await user.type(box("Name"), "?{Enter}");
+    finishFirst();
+    await waitFor(() => expect(values.get(NAME)).toBe("Jane!"));
+    await pause();
+    expect(box("Name")).toHaveValue("Jane!?");
+    // The list of the document that has the value takes its time.
+    const list = formsApi.getPageFields.getMockImplementation()!;
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    formsApi.getPageFields.mockImplementation((doc, page) => held.then(() => list(doc, page)));
+    finishSecond();
+    await waitFor(() => expect(values.get(NAME)).toBe("Jane!?"));
+    await pause();
+    expect(box("Name")).toHaveValue("Jane!?");
+    act(() => answer());
+    await pause();
+    expect(box("Name")).toHaveValue("Jane!?");
+  });
+
+  it.each(["is refused", "cannot be put in"])("only drops the value that %s, not what is typed since", async (how) => {
+    const { box, user, scripts, editingApi, values, turnOn } = await setup();
+    await turnOn();
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    scripts.runFieldEvent.mockImplementationOnce(async () => {
+      await held;
+      if (how === "is refused") return { kind: "done", accepted: false, keystroke: null, changedFields: [], blockedActions: [] };
+      throw { code: "internal", message: "" };
+    });
+    if (how !== "is refused") editingApi.applyEdit.mockRejectedValueOnce({ code: "internal", message: "" });
+    await user.type(box("Name"), "!{Enter}");
+    await user.click(box("Name"));
+    await user.keyboard("?");
+    act(() => answer());
+    expect(await screen.findByText(how === "is refused" ? t.refused : strings.forms.failed)).toBeInTheDocument();
+    expect(box("Name")).toHaveValue("Jane!?");
+    await user.tab();
+    await waitFor(() => expect(values.get(NAME)).toBe("Jane!?"));
+  });
+
+  it("keeps it when a script writes to the field; a field without unsent text shows the script's value", async () => {
+    const { box, user, scripts, values, changed, turnOn } = await setup();
+    await turnOn();
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    scripts.runFieldEvent.mockImplementationOnce(async ({ field, event }) => {
+      await held;
+      values.set(field, event.value);
+      values.set(B, "99");
+      values.set(NAME, "Joe");
+      changed();
+      return { kind: "done", accepted: true, keystroke: null, changedFields: [{ page: 0, field, value: event.value, shown: null }], blockedActions: [] };
+    });
+    await user.click(box("A"));
+    await user.keyboard("15{Tab}25");
+    act(() => answer());
+    await waitFor(() => expect(box("Name")).toHaveValue("Joe"));
+    expect(box("B")).toHaveValue("25");
+    await user.tab();
+    await waitFor(() => expect(box("Total")).toHaveValue("40.00"));
+    expect(values.get(B)).toBe("25");
+  });
+
+  it("shows the script's value in the field the user is in, but has not typed in", async () => {
+    const { box, user, values, changed } = await setup();
+    await user.click(box("B"));
+    values.set(B, "99");
+    changed();
+    await waitFor(() => expect(box("B")).toHaveValue("99"));
+    expect(box("B")).toHaveFocus();
+  });
+});
+
+describe("turning them on without success (#908)", () => {
+  it.each([
+    ["they want to change too many fields", t.notices.tooManyChanges],
+    ["a limit is reached", t.notices.limitExceeded],
+  ])("says so when %s, and is off", async (why, notice) => {
+    const { box, user, scripts, sent, ran } = await setup();
+    if (why === "a limit is reached") scripts.enable.mockRejectedValue({ code: "limitExceeded", message: "" });
+    else scripts.enable.mockResolvedValue({ kind: "tooManyChanges", blockedActions: ["alert"] });
+    await press(user, t.entryTurnOn);
+    expect(await screen.findByText(notice)).toBeInTheDocument();
+    expect(screen.getByText(t.entry.off)).toBeInTheDocument();
+    expect(notice).not.toMatch(/再試/);
+    await user.type(box("A"), "15{Tab}");
+    await waitFor(() => expect(sent()).toEqual([[A, "15"]]));
+    expect(ran()).toEqual([]);
+    expect(screen.queryByText(t.notices.lost)).not.toBeInTheDocument();
+  });
+});
+
 describe("with the form's scripts on (#908)", () => {
+  it("is announced, and so is that they are off again", async () => {
+    const { user, turnOn } = await setup();
+    await turnOn();
+    const said = screen.getByText(t.entry.on);
+    expect(said).toHaveAttribute("role", "status");
+    await press(user, t.entryTurnOff);
+    expect(said).toHaveTextContent(t.entry.off);
+  });
+
+  it("the details do not say of stopped scripts that they never run", async () => {
+    const { box, user, scripts, turnOn } = await setup();
+    await turnOn();
+    scripts.runFieldEvent.mockResolvedValue({ kind: "stopped", reason: "timeout" });
+    await user.type(box("A"), "15{Tab}");
+    await screen.findByText(t.notices.timedOut);
+    await press(user, strings.banner.details);
+    expect(screen.getByText(strings.banner.detailsNoteFormScriptsStopped)).toBeInTheDocument();
+    expect(screen.queryByText(strings.banner.detailsNote)).not.toBeInTheDocument();
+  });
+
+  it("puts the value in without them when they could not be asked, and says that they are off", async () => {
+    const { box, user, scripts, sent, turnOn } = await setup();
+    await turnOn();
+    scripts.runFieldEvent.mockRejectedValueOnce({ code: "workerCrashed", message: "" });
+    await user.type(box("A"), "15{Tab}");
+    expect(await screen.findByText(t.notices.notRun)).toBeInTheDocument();
+    expect(sent()).toEqual([[A, "15"]]);
+    expect(box("A")).toHaveValue("15");
+    expect(screen.getByRole("button", { name: t.entryTurnOn })).toBeInTheDocument();
+  });
+
+  it.each(["unknownDocument", "encrypted", "workerCrashed", "internal"])(
+    "keeps the value for the unlock when the call fails with %s and the file needs its password",
+    async (code) => {
+      const { box, user, scripts, main, push, opened, layOut, values, turnOn } = await setup();
+      await turnOn();
+      scripts.runFieldEvent.mockImplementation(() => {
+        main.doc = 30;
+        push({ kind: "passwordNeeded", tab: 1, displayName: "form.pdf", wrong: false, canRemember: false, rememberedFailed: false });
+        return Promise.reject({ code, message: "" });
+      });
+      await user.type(box("A"), "15{Tab}");
+      await waitFor(() => expect(screen.queryByLabelText("A")).not.toBeInTheDocument());
+      push({ kind: "opening", tab: 1, displayName: "form.pdf" });
+      opened();
+      await layOut();
+      await waitFor(() => expect(values.get(A)).toBe("15"), { timeout: 3000 });
+      expect(screen.queryByText(strings.forms.failed)).not.toBeInTheDocument();
+    },
+  );
+
+  it("warns at the password prompt that what was typed is lost on cancel, and keeps no password", async () => {
+    const { box, user, scripts, main, push, opened, layOut, values, turnOn } = await setup();
+    await turnOn();
+    const asking = { kind: "passwordNeeded", tab: 1, displayName: "form.pdf", wrong: false, canRemember: false, rememberedFailed: false } as const;
+    scripts.runFieldEvent.mockImplementation(() => {
+      main.doc = 30;
+      push(asking);
+      return Promise.resolve({ kind: "stopped", reason: "timeout" });
+    });
+    await user.type(box("A"), "15{Tab}");
+    expect(await screen.findByText(strings.password.valuesWaiting)).toBeInTheDocument();
+    const password = screen.getByLabelText(strings.password.label);
+    await user.type(password, "secret{Enter}");
+    expect(password).toHaveValue("");
+    push({ kind: "opening", tab: 1, displayName: "form.pdf" });
+    push({ ...asking, wrong: true });
+    expect(screen.getByLabelText(strings.password.label)).toHaveValue("");
+    expect(screen.getByText(strings.password.valuesWaiting)).toBeInTheDocument();
+    push({ kind: "opening", tab: 1, displayName: "form.pdf" });
+    opened();
+    await layOut();
+    await waitFor(() => expect(values.get(A)).toBe("15"));
+    // Nothing waits the next time.
+    push(asking);
+    expect(await screen.findByLabelText(strings.password.label)).toHaveValue("");
+    await waitFor(() => expect(screen.queryByText(strings.password.valuesWaiting)).not.toBeInTheDocument());
+    await user.type(screen.getByLabelText(strings.password.label), "secret");
+    await user.click(screen.getByRole("button", { name: strings.password.cancel }));
+    await waitFor(() => expect(screen.queryByLabelText(strings.password.label)).not.toBeInTheDocument());
+  });
+
+  it("waits with the kept value until the user answered whether to restore earlier changes", async () => {
+    const { box, user, scripts, main, push, opened, layOut, values, turnOn } = await setup();
+    await turnOn();
+    scripts.runFieldEvent.mockImplementation(() => {
+      main.doc = 30;
+      push({ kind: "passwordNeeded", tab: 1, displayName: "form.pdf", wrong: false, canRemember: false, rememberedFailed: false });
+      return Promise.resolve({ kind: "stopped", reason: "timeout" });
+    });
+    await user.type(box("A"), "15{Tab}");
+    await waitFor(() => expect(screen.queryByLabelText("A")).not.toBeInTheDocument());
+    push({ kind: "opening", tab: 1, displayName: "form.pdf" });
+    push({ kind: "opened", tab: 1, info: { ...info(30, false), recovery: "available" } });
+    await layOut();
+    await pause();
+    expect(values.get(A)).toBe("");
+    opened();
+    await waitFor(() => expect(values.get(A)).toBe("15"));
+  });
+
+  it("keeps the value until the file is open again when the prompt for its password comes late", async () => {
+    const { box, user, scripts, editingApi, main, push, opened, layOut, values, turnOn } = await setup();
+    await turnOn();
+    // The main process has lost the file, but the page has not heard of it yet.
+    main.doc = 30;
+    scripts.runFieldEvent.mockResolvedValue({ kind: "stopped", reason: "timeout" });
+    await user.type(box("A"), "15{Tab}");
+    await waitFor(() => expect(editingApi.applyEdit).toHaveBeenCalled());
+    await pause(1200);
+    push({ kind: "passwordNeeded", tab: 1, displayName: "form.pdf", wrong: false, canRemember: false, rememberedFailed: false });
+    expect(await screen.findByText(strings.password.valuesWaiting)).toBeInTheDocument();
+    push({ kind: "opening", tab: 1, displayName: "form.pdf" });
+    opened();
+    await layOut();
+    await waitFor(() => expect(values.get(A)).toBe("15"));
+    expect(editingApi.applyEdit.mock.calls.map(([doc]) => doc)).toEqual([9, 30]);
+  });
+
+  it("does not send what is being typed in a field that goes away while the file is open", async () => {
+    const { box, user, formsApi, changed, sent, ran, turnOn } = await setup();
+    await turnOn();
+    await user.type(box("A"), "15");
+    formsApi.getPageFields.mockResolvedValue([]);
+    changed();
+    await waitFor(() => expect(screen.queryByLabelText("A")).not.toBeInTheDocument());
+    await pause();
+    expect([...sent(), ...ran()]).toEqual([]);
+  });
+
+  it("does not send what is being typed with the scripts off when the file goes", async () => {
+    const { box, user, main, push, sent } = await setup();
+    await user.type(box("A"), "15");
+    main.doc = 30;
+    push({ kind: "passwordNeeded", tab: 1, displayName: "form.pdf", wrong: false, canRemember: false, rememberedFailed: false });
+    await waitFor(() => expect(screen.queryByLabelText("A")).not.toBeInTheDocument());
+    await pause();
+    expect(sent()).toEqual([]);
+    expect(screen.queryByText(strings.forms.failed)).not.toBeInTheDocument();
+  });
+
+  it("asks nothing about scripts when the form may not be filled in", async () => {
+    const { bar, scripts } = await setup({}, { permissions: { ...info(9, false).permissions, fillForms: false } });
+    await pause();
+    expect(scripts.get).not.toHaveBeenCalled();
+    expect(bar()).not.toBeInTheDocument();
+    expect(screen.queryByTestId("form-scripts-entry")).not.toBeInTheDocument();
+  });
   it("gives them one value after the other, each with the document the last one made", async () => {
     const { box, user, scripts, changed, ran, turnOn } = await setup();
     await turnOn();
@@ -555,6 +878,7 @@ describe("with the form's scripts on (#908)", () => {
     await user.keyboard("0");
     expect(box("A")).toHaveValue("150");
     await press(user, t.dismiss);
+    expect(box("A")).toHaveFocus();
     await user.type(box("B"), "25{Tab}");
     await waitFor(() =>
       expect(sent()).toEqual([

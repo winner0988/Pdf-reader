@@ -115,6 +115,8 @@ export const strings = {
     submit: "解鎖",
     cancel: "取消",
     wrong: "密碼不正確，請再試一次。",
+    valuesWaiting:
+      "你剛才在表單輸入的內容還沒有放進文件。解鎖後會自動填入；取消或關閉這個分頁，這些內容就會遺失。",
     /** Remembering the password (B2-26, ADR 0017). */
     remember: "記住這份文件的密碼（存在 Windows 認證管理員）",
     rememberNote:
@@ -395,6 +397,9 @@ export const strings = {
         damaged: "這份檔案有損壞，表單的腳本不能使用；欄位仍可填寫。",
         stopped: "表單的腳本先前已停止，這個分頁不能再啟用；欄位仍可填寫。",
         enableFailed: "無法啟用表單的腳本；欄位仍可填寫。可以從狀態列再試一次。",
+        limitExceeded: "超過可以執行的上限，沒有啟用表單的腳本；欄位仍可填寫。",
+        tooManyChanges: "表單的腳本要改的欄位太多，沒有啟用；欄位仍可填寫。",
+        notRun: "表單的腳本沒有處理剛才的值，已停用；值已照你輸入的填入。可以從狀態列再啟用，重新計算。",
         lost: "文件重新開啟過，表單的腳本已停用；欄位仍可填寫。可以從狀態列再啟用。",
       },
       refused: "表單的檢查不接受這個值，欄位保持原來的內容。",
@@ -1997,6 +2002,9 @@ export const strings = {
     detailsNote: "這些內容在本程式中永遠不會執行，也沒有「允許」選項。",
     detailsNoteFormScripts:
       "表單的計算、格式、驗證、按鍵與文件層級腳本只有在你啟用後才會在沙盒中執行，而且只能讀寫這份表單的欄位。其他內容在本程式中永遠不會執行，也沒有「允許」選項。",
+    /** Once the form's scripts were stopped, or cannot be turned on: so nothing is said of what ran before. */
+    detailsNoteFormScriptsStopped:
+      "這份表單的腳本在這個分頁不能啟用。其他內容在本程式中永遠不會執行，也沒有「允許」選項。",
     detailsCount: (count: number) => `${count.toLocaleString("en-US")} 項`,
     detailsClose: "關閉已封鎖的內容",
     scanIncomplete: "文件太大，掃描未完成；可能還有未列出的項目。",

@@ -78,7 +78,7 @@ export function useFormScripts(options: Options) {
   /**
    * Values typed when the worker ended with the scripts, in a file that needs its password again:
    * they are put in once it is open, which is when the page shows another document than `gone`. The count
-   * tells the effect below that there is one more.
+   * tells the effect below that there is one more, and the user that they are not in the file yet.
    */
   const carried = useRef<{ edit: FieldValueEdit; gone: DocumentId | undefined }[]>([]);
   const [carriedCount, setCarriedCount] = useState(0);
@@ -112,6 +112,9 @@ export function useFormScripts(options: Options) {
             return true;
           }
           // Stopped, or the file closed, since the user left the field: the value goes in alone.
+          // So it does when the call fails: the worker may have ended for another reason. Putting
+          // the same value in once more changes nothing if it had arrived.
+          let callFailed = false;
           const answer =
             ended() || latestDoc() === undefined
               ? null
@@ -122,7 +125,10 @@ export function useFormScripts(options: Options) {
                     field: edit.field,
                     event: { kind: "commit", value: edit.value },
                   }),
-                );
+                ).catch(() => {
+                  callFailed = true;
+                  return null;
+                });
           if (answer) tab.record(answer);
           if (answer?.kind === "done") {
             if (!answer.accepted) {
@@ -142,6 +148,7 @@ export function useFormScripts(options: Options) {
             carried.current.push({ edit, gone: now.current.doc });
             setCarriedCount((count) => count + 1);
           }
+          if (callFailed) tab.notRun();
           return true;
         })
         .catch(failed);
@@ -157,7 +164,8 @@ export function useFormScripts(options: Options) {
       edits
         .run(() => apply(edit))
         .catch(failed)
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => setCarriedCount((count) => count - 1));
     }
   }, [carriedCount, doc, recoveryPending, edits, apply, failed]);
 
@@ -180,6 +188,8 @@ export function useFormScripts(options: Options) {
 
   return {
     view,
+    /** Values wait for the file to be open again; they are lost if its tab is closed first. */
+    valuesWaiting: carriedCount > 0,
     fieldScripts,
     fill,
     turnOn: useCallback(() => void tab.turnOn(latestDoc, (work) => edits.run(work)), [tab, latestDoc, edits]),

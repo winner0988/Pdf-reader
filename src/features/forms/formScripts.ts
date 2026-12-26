@@ -65,9 +65,8 @@ export async function withLatest<T>(
 }
 
 /**
- * How a call that runs scripts ended. `damaged`: none ran, because the file is damaged and MuPDF
- * would repair it while it makes the copy that they run in. The main process opens the file again
- * without them, as after `stopped`.
+ * How a call that runs scripts ended. `damaged`: none ran, because the file is damaged. The main
+ * process opens the file again without them, as after `stopped`.
  */
 export type ScriptsOutcome = FormScriptOutcome | { kind: "damaged" };
 
@@ -107,6 +106,12 @@ export type FormScriptNotice =
   | "stopped"
   /** They could not be turned on; the user may try again. */
   | "enableFailed"
+  /** They were not turned on: a limit was reached. */
+  | "limitExceeded"
+  /** They were not turned on: they wanted to change too many fields. */
+  | "tooManyChanges"
+  /** They did not run for a value; the user may turn them on again, which calculates anew. */
+  | "notRun"
   /** They went off with the worker, which ended for another reason; the user may turn them on again. */
   | "lost";
 
@@ -253,11 +258,15 @@ export class TabFormScripts {
       try {
         const outcome = await withScripts(latestDoc, (doc) => this.api.enable(doc));
         if (outcome.kind === "notEnabled") throw new Error("the scripts were not turned on");
-        if (current()) this.update({ status: "on" });
+        // The main process has turned them off again.
+        if (outcome.kind === "tooManyChanges") {
+          if (current()) this.update({ status: "off", notice: "tooManyChanges" });
+        } else if (current()) this.update({ status: "on" });
         // Even if the file is closed: a worker stopped with its scripts may need the password again.
         this.record(outcome);
-      } catch {
-        if (current()) this.update({ status: "off", notice: "enableFailed" });
+      } catch (error) {
+        const notice = ipcErrorCode(error) === "limitExceeded" ? "limitExceeded" : "enableFailed";
+        if (current()) this.update({ status: "off", notice });
       }
     });
   }
@@ -281,6 +290,11 @@ export class TabFormScripts {
         if (blocked.length !== this.view.blocked.length) this.update({ blocked });
       }
     }
+  }
+
+  /** The scripts did not run for a value, which went in without them: what they calculated may be old. */
+  notRun() {
+    if (this.view.status === "on") this.update({ status: "off", notice: "notRun" });
   }
 
   dismissNotice() {

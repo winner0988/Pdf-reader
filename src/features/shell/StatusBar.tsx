@@ -98,7 +98,8 @@ export function StatusBar({
           )}
           {formScripts && (
             <span data-testid="form-scripts-entry" className="flex shrink-0 items-center gap-2">
-              <span>{t.entry[formScripts.status]}</span>
+              {/* The user hears that they are on, or off: turning them on takes a moment. */}
+              <span role="status">{t.entry[formScripts.status]}</span>
               {formScripts.status !== "stopped" && (
                 // Not `disabled` while they are being turned on: that would drop the focus.
                 <button

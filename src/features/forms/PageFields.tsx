@@ -24,45 +24,62 @@ import type { DocumentId, Edit, FormField } from "@/ipc/generated/contract";
 
 const t = strings.forms;
 
+/** A value on its way to the document. */
+type Sent = {
+  value: string;
+  /** The field as it was listed when the value was sent. */
+  field: FormField;
+  /** The document has the value: it is shown until the document's new list of fields is here. */
+  settled: boolean;
+};
+
 /**
- * What the user made of a field, until the document has it (or it could not be made). `leaving`
- * gets what was not sent when the field goes away under the user.
+ * What the user made of a field, until the document has it (or it could not be made). What is
+ * being typed (`typed`) is the user's until they leave the field: no answer to a value sent
+ * before, and no value that the field gets from elsewhere, takes it away. `current`: `field` is
+ * from the list of the document shown. `leaving` gets what was not sent when the field goes away
+ * under the user.
  */
-function useDraft(server: string, leaving?: (value: string) => void) {
-  const [draft, setDraft] = useState<{ value: string; basedOn: string } | null>(null);
-  // A value from the document ends the draft: it became what the draft was, or was replaced. For
-  // good: an undo that brings the old value back must not bring the draft back with it.
-  if (draft !== null && draft.basedOn !== server) setDraft(null);
-  const shown = draft !== null && draft.basedOn === server ? draft.value : server;
-  // The draft is on its way to the document: a user who comes back to the box and leaves it as it
-  // is, does not send it once more.
-  const sent = useRef(false);
+function useDraft(
+  field: FormField,
+  current: boolean,
+  commit: (value: string) => Promise<boolean | void>,
+  leaving?: (value: string) => void,
+) {
+  const [typed, setTyped] = useState<string | null>(null);
+  const [sent, setSent] = useState<Sent | null>(null);
+  // The document's own value takes over for good: an undo must not bring the sent one back.
+  if (sent?.settled && current && (field !== sent.field || field.value === sent.value)) setSent(null);
+  /** What the document has, or is about to have. */
+  const known = sent?.value ?? field.value;
   const leave = useRef(() => {});
   useLayoutEffect(() => {
     leave.current = () => {
-      if (shown !== server && !sent.current) leaving?.(shown);
+      if (typed !== null && typed !== known) leaving?.(typed);
     };
   });
   useLayoutEffect(() => () => leave.current(), []);
   return {
-    shown,
-    /** Sends `value`; `false` from `commit` says that the document kept its own. */
-    send: (value: string, commit: (value: string) => Promise<boolean | void>) => {
-      if (sent.current) return;
-      sent.current = true;
-      const giveUp = () => {
-        sent.current = false;
-        setDraft(null);
-      };
-      commit(value).then((changed) => changed === false && giveUp(), giveUp);
-    },
+    shown: typed ?? known,
     /** Whether `shown` is what the user made of it. */
-    drafted: draft !== null && draft.basedOn === server,
-    edit: (value: string) => {
-      sent.current = false;
-      setDraft({ value, basedOn: server });
+    drafted: typed !== null || sent !== null,
+    edit: (value: string) => setTyped(value),
+    /** Gives up what was typed and not sent. */
+    clear: () => setTyped(null),
+    /** The user is done: sends `value`, unless the document has it, or is about to. */
+    send: (value: string | null = typed) => {
+      setTyped(null);
+      if (value === null || value === known) return;
+      const mine: Sent = { value, field, settled: false };
+      setSent(mine);
+      // An answer is only about its own value, not about a later one.
+      const settle = (next: Sent | null) => setSent((now) => (now === mine ? next : now));
+      // `false`: the document kept its own value.
+      commit(value).then(
+        (changed) => settle(changed === false ? null : { ...mine, settled: true }),
+        () => settle(null),
+      );
     },
-    clear: () => setDraft(null),
   };
 }
 
@@ -121,14 +138,14 @@ export function PageFields({
 }: PageFieldsProps) {
   // The fields of the last document that answered: an edit gives the document a new id, and the
   // box the user is in must stay where it is until the new list arrives.
-  const [fields, setFields] = useState<FormField[]>([]);
+  const [{ of, fields }, setListed] = useState<{ of?: DocumentId; fields: FormField[] }>({ fields: [] });
 
   useEffect(() => {
     let current = true;
     const load = () =>
       source.fields(doc, index).then(
         (answer) => {
-          if (current) setFields(answer);
+          if (current) setListed({ of: doc, fields: answer });
         },
         // No fields is better than an error for what is only an aid: the page is still there.
         () => {},
@@ -158,6 +175,7 @@ export function PageFields({
           <FieldControl
             key={field.id}
             field={field}
+            current={of === doc}
             style={{ left: area.left, top: area.top, width: area.width, height: area.height, fontSize }}
             allowed={allowed}
             commit={(value) =>
@@ -178,6 +196,8 @@ export function PageFields({
 
 type ControlProps = {
   field: FormField;
+  /** `field` is from the list of the document shown, not of an earlier one. */
+  current: boolean;
   style: CSSProperties;
   allowed: boolean;
   /** Gives the field `value` in the document; rejects if it could not, `false` as for `onEdit`. */
@@ -245,6 +265,7 @@ function FieldControl(props: ControlProps) {
 /** A text field: sent when the user leaves it, or presses Enter (Ctrl+Enter in several lines). */
 function TextControl({
   field,
+  current,
   style,
   allowed,
   commit,
@@ -255,8 +276,12 @@ function TextControl({
   onPasswordChange,
   onPassword,
 }: ControlProps) {
-  const keep = keepWhenGone(commit, scripts);
-  const { shown: draftShown, drafted, edit, send, clear } = useDraft(field.value, keep);
+  const { shown: draftShown, drafted, edit, send, clear } = useDraft(
+    field,
+    current,
+    commit,
+    keepWhenGone(commit, scripts),
+  );
   const { formatted, setFocused } = useFormatted(field, field.readOnly || !allowed, { shown: draftShown, drafted });
   const [localPassword, setLocalPassword] = useState<string | null>(null);
   // Escape gives the draft up: leaving the box then sends nothing.
@@ -310,8 +335,8 @@ function TextControl({
     if (discarding.current) {
       discarding.current = false;
       clear();
-    } else if (shown !== field.value) {
-      send(shown, commit);
+    } else {
+      send();
     }
   };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
@@ -344,8 +369,8 @@ function TextControl({
 }
 
 /** A check box or a radio button: sent at once. */
-function ButtonControl({ field, style, allowed, commit, onScript, scripts }: ControlProps) {
-  const { shown, edit, send } = useDraft(field.value);
+function ButtonControl({ field, current, style, allowed, commit, onScript, scripts }: ControlProps) {
+  const { shown, send } = useDraft(field, current, commit);
   const on = field.onValue ?? "";
   const checked = on !== "" && shown === on;
   const named = describe(field, allowed);
@@ -368,16 +393,15 @@ function ButtonControl({ field, style, allowed, commit, onScript, scripts }: Con
         // A radio button is only turned on; a check box is turned either way.
         const next = field.kind === "radio" || !checked ? on : "Off";
         scripts?.changed(field);
-        edit(next);
-        send(next, commit);
+        send(next);
       }}
     />
   );
 }
 
 /** A drop-down list (which may also be typed in) or a list box: sent when the user picks. */
-function ChoiceControl({ field, style, allowed, commit, onScript, scripts }: ControlProps) {
-  const { shown, drafted, edit, send } = useDraft(field.value, keepWhenGone(commit, scripts));
+function ChoiceControl({ field, current, style, allowed, commit, onScript, scripts }: ControlProps) {
+  const { shown, drafted, edit, send } = useDraft(field, current, commit, keepWhenGone(commit, scripts));
   const listId = useId();
   const locked = field.readOnly || !allowed;
   const { formatted, setFocused } = useFormatted(field, locked, { shown, drafted });
@@ -404,7 +428,7 @@ function ChoiceControl({ field, style, allowed, commit, onScript, scripts }: Con
           }}
           onBlur={() => {
             setFocused(false);
-            if (shown !== field.value) send(shown, commit);
+            send();
           }}
           onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
         />
@@ -427,8 +451,7 @@ function ChoiceControl({ field, style, allowed, commit, onScript, scripts }: Con
       onFocus={() => sayScripts(field, scripts, onScript)}
       onChange={(event) => {
         scripts?.changed(field);
-        edit(event.target.value);
-        send(event.target.value, commit);
+        send(event.target.value);
       }}
     >
       {!field.options.some((option) => option.value === shown) && <option value={shown}>{shown}</option>}

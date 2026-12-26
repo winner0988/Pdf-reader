@@ -116,6 +116,8 @@ export const strings: Strings = {
     submit: "Unlock",
     cancel: "Cancel",
     wrong: "Incorrect password. Please try again.",
+    valuesWaiting:
+      "What you just typed in the form is not in the document yet. It is filled in when you unlock the document; it is lost if you cancel or close this tab.",
     remember: "Remember the password for this document (stored in Windows Credential Manager)",
     rememberNote:
       "Future opens of this document (including copies moved or renamed) will not require entering it again. Other programs under the same Windows account can read passwords in Credential Manager.",
@@ -398,6 +400,12 @@ export const strings: Strings = {
           "The form's scripts were stopped earlier. They cannot be turned on again in this tab. You can still fill in the fields.",
         enableFailed:
           "The form's scripts could not be turned on. You can still fill in the fields, and try again from the status bar.",
+        limitExceeded:
+          "The form's scripts were not turned on because they go over a limit. You can still fill in the fields.",
+        tooManyChanges:
+          "The form's scripts were not turned on because they tried to change too many fields. You can still fill in the fields.",
+        notRun:
+          "The form's scripts did not handle the last value and are now off; the value was filled in as you entered it. Turn them on again from the status bar to recalculate.",
         lost: "The document was opened again, so the form's scripts are off. You can still fill in the fields, and turn them on again from the status bar.",
       },
       refused: "The form does not accept this value; the field keeps what it had.",
@@ -1997,6 +2005,8 @@ export const strings: Strings = {
     detailsNote: "These items will never execute in this program; there is no \"Allow\" option.",
     detailsNoteFormScripts:
       "The form's calculation, format, validation, keystroke and document-level scripts run in the sandbox only after you turn them on, and can only read and write the fields of this form. The other items will never execute in this program; there is no \"Allow\" option.",
+    detailsNoteFormScriptsStopped:
+      "The scripts of this form cannot be turned on in this tab. The other items will never execute in this program; there is no \"Allow\" option.",
     detailsCount: (count: number) => (count === 1 ? "1 item" : `${count.toLocaleString("en-US")} items`),
     detailsClose: "Close blocked content details",
     scanIncomplete: "Document too large; scan incomplete; unlisted items may exist.",

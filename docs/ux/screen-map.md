@@ -43,7 +43,8 @@
 - **需要密碼**（MVP-16）：加密的檔案在它的分頁中顯示鎖頭圖示、「這份文件受密碼保護」、說明與密碼欄位（遮蔽輸入，焦點預設在欄位上），以及「解鎖」（欄位空白時停用）與「取消」。
   - `Enter` 或「解鎖」送出；送出後欄位立刻清空，分頁改為載入中。
   - 密碼不對時回到這個畫面，欄位下方以紅字顯示 password.wrong。
-  - 「取消」關閉這個分頁。
+  - 「取消」關閉這個分頁，並清空密碼欄位。
+  - 表單的腳本停止而要重新輸入密碼，而且有輸入的內容還沒放進文件時，說明 password.valuesWaiting；解鎖後自動填入。
   - 分頁列上這個分頁顯示鎖頭圖示。
   - 以憑證加密等不支援的方式時，顯示錯誤畫面與 unsupportedEncryption 的說明。
   - **記住密碼**（B2-26，ADR 0017；做法見 [encryption.md](../architecture/encryption.md)）：
@@ -542,10 +543,11 @@ app 在編輯途中當機、被強制結束或斷電時，下次開啟同一個�
   - **提示列**（安全警示橫幅下方，region，名稱 forms.scripts.barLabel）：說明 forms.scripts.offer.calculates 或 forms.scripts.offer.formats，螢幕閱讀器會讀出。不搶走焦點，可以繼續打字，沒有選擇之前輸入的值照一般的填寫送出。沒有預設的按鈕，打字中的 `Enter` 與空白鍵不會按到；用 `F6` 可以移到提示列。按下按鈕後提示列收起，焦點回到原來的欄位。
   - **forms.scripts.turnOn**：等前面的值送出後啟用，照計算順序重算一次，之前填的值因此也反映到結果；之後送出的值交給腳本，算出來而改變的欄位跟著更新，和自己填的值一樣可以復原。
   - **forms.scripts.keepOff**：腳本不執行，提示列不再主動出現。
+  - **正在輸入的內容**：前一個值送出後繼續輸入的內容，不會因為前一個值的結果或腳本改了欄位而消失，離開欄位時照常送出。提示列出現或收起時，頁面內容留在原來的位置（捲到頂端或底端而沒有空間可以捲時除外）。
   - **狀態列的入口**：表單有腳本時一直都在（提示列出現時除外），顯示 forms.scripts.entry 與「啟用」或「停用」。放在狀態列而不是安全警示橫幅，因為橫幅可以關閉。停用之後送出的值不再經過腳本，已經算出的值留著。
   - 選擇只對這個分頁有效，不記住，下次開檔再問。
   - **不能啟用**：腳本合計超過 1 MB 時，在第一次改變內容時顯示 forms.scripts.notices.tooLarge；執行超過 2 秒顯示 forms.scripts.notices.timedOut；執行時 worker 結束顯示 forms.scripts.notices.crashed；檔案有損壞而不能執行時顯示 forms.scripts.notices.damaged；頁面不知道原因時顯示 forms.scripts.notices.stopped。這時沒有「啟用」，狀態列顯示 forms.scripts.entry.stopped，文件重新開啟或重新輸入密碼之後也一樣；輸入的值照一般的填寫送出。
-  - **可以再啟用**：啟用失敗顯示 forms.scripts.notices.enableFailed；啟用中的文件重新開啟過顯示 forms.scripts.notices.lost。
+  - **可以再啟用**：啟用失敗顯示 forms.scripts.notices.enableFailed，超過上限時顯示 forms.scripts.notices.limitExceeded，啟用時要改的欄位太多顯示 forms.scripts.notices.tooManyChanges；腳本沒有處理某一個值時，值照一般的填寫送出並停用腳本，顯示 forms.scripts.notices.notRun；啟用中的文件重新開啟過顯示 forms.scripts.notices.lost。
   - 腳本不接受輸入的值時，欄位回到原來的內容，狀態列顯示 forms.scripts.refused；腳本要改的欄位太多時只填入輸入的值，狀態列顯示 forms.scripts.tooManyChanges。
   - 腳本想顯示訊息、列印、開啟網址、寄出文件、傳送表單或執行選單指令時，什麼都不會發生，安全警示橫幅寫出是哪一種（formActionsBlocked）。
   - 進入有腳本、但腳本不能執行的欄位時，狀態列顯示 forms.scriptNotRun 4 秒，欄位仍可填寫。
@@ -915,6 +917,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | bannerDetails | 詳細資訊 |
 | detailsTitle | 已封鎖的內容 |
 | detailsNote | 這些內容在本程式中永遠不會執行，也沒有「允許」選項。 |
+| detailsNoteFormScriptsStopped | 這份表單的腳本在這個分頁不能啟用。其他內容在本程式中永遠不會執行，也沒有「允許」選項。（腳本停止過或不能啟用時，代替 detailsNote） |
 | detailsNoteFormScripts | 表單的計算、格式、驗證、按鍵與文件層級腳本只有在你啟用後才會在沙盒中執行，而且只能讀寫這份表單的欄位。其他內容在本程式中永遠不會執行，也沒有「允許」選項。（表單有可以執行的腳本時，代替 detailsNote） |
 | detailsCount | <n> 項 |
 | detailsClose | 關閉已封鎖的內容（✕ 的無障礙名稱） |
@@ -1064,6 +1067,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | password.wrong | 密碼不正確，請再試一次。 |
 | password.remember | 記住這份文件的密碼（存在 Windows 認證管理員） |
 | password.rememberNote | 之後開啟這份文件（搬移或改名後的複本也一樣）就不必再輸入。同一個 Windows 帳號的其他程式讀得到認證管理員裡的密碼。 |
+| password.valuesWaiting | 你剛才在表單輸入的內容還沒有放進文件。解鎖後會自動填入；取消或關閉這個分頁，這些內容就會遺失。 |
 | password.cannotRemember | 這份文件不能記住密碼：它的加密資料沒有可以用來查找的部分。 |
 | password.rememberedFailed | 記住的密碼打不開這份文件，可能已經改過了。請輸入目前的密碼；勾選「記住」會取代舊的。 |
 | password.notRemembered.noKey | 沒有記住密碼：這份文件的加密資料沒有可以用來查找的部分。 |
@@ -1645,6 +1649,9 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | forms.scripts.notices.damaged | 這份檔案有損壞，表單的腳本不能使用；欄位仍可填寫。 |
 | forms.scripts.notices.stopped | 表單的腳本先前已停止，這個分頁不能再啟用；欄位仍可填寫。 |
 | forms.scripts.notices.enableFailed | 無法啟用表單的腳本；欄位仍可填寫。可以從狀態列再試一次。 |
+| forms.scripts.notices.limitExceeded | 超過可以執行的上限，沒有啟用表單的腳本；欄位仍可填寫。 |
+| forms.scripts.notices.tooManyChanges | 表單的腳本要改的欄位太多，沒有啟用；欄位仍可填寫。 |
+| forms.scripts.notices.notRun | 表單的腳本沒有處理剛才的值，已停用；值已照你輸入的填入。可以從狀態列再啟用，重新計算。 |
 | forms.scripts.notices.lost | 文件重新開啟過，表單的腳本已停用；欄位仍可填寫。可以從狀態列再啟用。 |
 | forms.scripts.refused | 表單的檢查不接受這個值，欄位保持原來的內容。 |
 | forms.scripts.tooManyChanges | 表單的腳本要改的欄位太多，只填入了你輸入的值。 |

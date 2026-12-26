@@ -3156,6 +3156,10 @@ export function ReaderShell({
             {document_ && (
               <FormScriptsBar
                 view={formScripts.view}
+                onResize={(by) => {
+                  // The page stays where it is on the screen: the user may be about to click on it.
+                  if (canvasRef.current) canvasRef.current.scrollTop += by;
+                }}
                 onTurnOn={() => {
                   formScripts.turnOn();
                   returnToForm();
@@ -3324,6 +3328,7 @@ export function ReaderShell({
                   wrong={state.wrong}
                   canRemember={state.canRemember}
                   rememberedFailed={state.rememberedFailed}
+                  valuesWaiting={formScripts.valuesWaiting}
                   remember={rememberPassword}
                   onRememberChange={setRememberPassword}
                   onUnlock={(password, remember) => onUnlock?.(password, remember)}
@@ -3538,7 +3543,7 @@ export function ReaderShell({
               id={detailsId}
               findings={findings}
               scanComplete={scanComplete}
-              hasFormScripts={formScripts.view.kind !== null && formScripts.view.status !== "stopped"}
+              formScripts={scriptsStatus === "stopped" ? "stopped" : scriptsKind !== null ? "available" : undefined}
               addresses={document_?.remoteAddresses}
               onOpenAddress={linksApi && document_?.doc !== undefined ? openRemoteAddress : undefined}
               hiddenLayerCount={document_?.hiddenLayerCount ?? 0}

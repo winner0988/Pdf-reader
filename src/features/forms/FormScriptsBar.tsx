@@ -2,6 +2,7 @@
 // the user fills in the form, so it never takes the focus, and no button is the default one.
 
 import { Calculator, TriangleAlert, X } from "lucide-react";
+import { useLayoutEffect, useRef } from "react";
 
 import { Button } from "@/components/ui/button";
 import type { FormScriptsView } from "@/features/forms/formScripts";
@@ -12,19 +13,33 @@ const t = strings.forms.scripts;
 
 type FormScriptsBarProps = {
   view: FormScriptsView;
+  /** The bar has become `by` pixels higher (or lower, if negative). */
+  onResize?: (by: number) => void;
   onTurnOn: () => void;
   onKeepOff: () => void;
   onDismiss: () => void;
 };
 
-export function FormScriptsBar({ view, onTurnOn, onKeepOff, onDismiss }: FormScriptsBarProps) {
+export function FormScriptsBar({ view, onResize, onTurnOn, onKeepOff, onDismiss }: FormScriptsBarProps) {
   const { kind, status, offered, notice } = view;
+  const text = notice !== null ? t.notices[notice] : offered && kind !== null ? t.offer[kind] : null;
+  const bar = useRef<HTMLDivElement>(null);
+  const height = useRef(0);
+  const resized = useRef(onResize);
+  useLayoutEffect(() => {
+    resized.current = onResize;
+  });
+  useLayoutEffect(() => {
+    const by = (bar.current?.offsetHeight ?? 0) - height.current;
+    height.current += by;
+    if (by !== 0) resized.current?.(by);
+  }, [text]);
   // A document without form scripts will never have anything to say here.
   if (kind === null && status !== "stopped" && notice === null) return null;
-  const text = notice !== null ? t.notices[notice] : offered && kind !== null ? t.offer[kind] : null;
   const Icon = notice !== null ? TriangleAlert : Calculator;
   return (
     <div
+      ref={bar}
       {...(text !== null && {
         role: "region",
         "aria-label": t.barLabel,

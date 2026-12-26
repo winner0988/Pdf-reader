@@ -166,6 +166,33 @@ describe("TabFormScripts", () => {
     expect(api.enable).toHaveBeenCalledTimes(1);
   });
 
+  it("does not turn them on in a file that was closed before their turn", async () => {
+    const { api, scripts } = await setup();
+    let turn!: () => Promise<void>;
+    const on = scripts.turnOn(doc(1), (work) => new Promise((resolve) => (turn = () => work().then(resolve))));
+    scripts.fileClosed();
+    await turn();
+    await on;
+    expect(api.enable).not.toHaveBeenCalled();
+    expect(scripts.getView()).toMatchObject({ status: "off", notice: "lost" });
+  });
+
+  it.each(["done", "tooManyChanges", "failed"])("stays off when the file is closed before the answer (%s)", async (kind) => {
+    let answer!: () => void;
+    const { scripts } = await setup({
+      enable: () =>
+        new Promise((resolve, reject) => {
+          answer = () =>
+            kind === "failed" ? reject(new Error()) : resolve(kind === "done" ? done() : { kind: "tooManyChanges", blockedActions: [] });
+        }),
+    });
+    const on = scripts.turnOn(doc(1), atOnce);
+    scripts.fileClosed();
+    answer();
+    await on;
+    expect(scripts.getView()).toMatchObject({ status: "off", notice: "lost" });
+  });
+
   it("cannot turn them on in a damaged file, and does not offer them again there", async () => {
     const { api, scripts } = await setup({ enable: () => Promise.reject({ code: "corrupted", message: "" }) });
     await scripts.turnOn(doc(1), atOnce);

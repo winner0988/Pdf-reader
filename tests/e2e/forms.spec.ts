@@ -133,12 +133,24 @@ test("a form's scripts run only once the user turns them on, and show no window 
 test("turned on from the bar, the scripts calculate and format as the user fills in (#908)", async ({ launch }) => {
   const page = await launch(corpus("benign/form-calculation.pdf"));
   await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
-  await box(page, "First number").fill("15");
+  const first = box(page, "First number");
+  const before = await first.boundingBox();
+  await first.fill("1");
+  await expect(page.getByRole("region", { name: t.scripts.barLabel })).toBeVisible();
+  // The page has not moved under the pointer.
+  await expect
+    .poll(async () => Math.abs((await first.boundingBox())!.y - before!.y))
+    .toBeLessThanOrEqual(1);
   await page
     .getByRole("region", { name: t.scripts.barLabel })
     .getByRole("button", { name: t.scripts.turnOn, exact: true })
     .click();
+  // The user goes on typing at once, in the box that has the focus again.
+  await expect(first).toBeFocused();
+  await page.keyboard.press("End");
+  await page.keyboard.type("5");
   await expect(page.getByTestId("form-scripts-entry")).toContainText(t.scripts.entry.on);
+  await expect(first).toHaveValue("15");
   await box(page, "Second number").fill("25");
   await box(page, "Second number").press("Enter");
   await expect(box(page, "Total")).toHaveValue("40.00");
