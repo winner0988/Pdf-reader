@@ -80,13 +80,21 @@ impl Pictures {
         found
     }
 
-    /// Takes the pictures of a journal, under their own numbers.
+    /// Keeps the numbers of a journal's pictures free for them, until they are taken or discarded:
+    /// every open document starts to count again, and may get pictures before that (#938).
+    pub fn reserve(&mut self, pictures: &[(StampImageId, Vec<u8>)]) {
+        for (id, _) in pictures {
+            self.next = self.next.max(id.0.saturating_add(1));
+        }
+    }
+
+    /// Takes the pictures of a journal, under their own numbers: what those numbers mean to the
+    /// journal's edits, whatever was kept under them.
     pub fn restore(&mut self, pictures: Vec<(StampImageId, Vec<u8>)>) {
+        self.reserve(&pictures);
         for (id, png) in pictures {
-            if self.kept.iter().all(|(kept, _)| *kept != id) {
-                self.next = self.next.max(id.0.saturating_add(1));
-                self.kept.push((id, Arc::new(png)));
-            }
+            self.kept.retain(|(kept, _)| *kept != id);
+            self.kept.push((id, Arc::new(png)));
         }
     }
 }
@@ -189,5 +197,23 @@ mod tests {
         // A number from a journal is not given to another picture.
         let id = later.add(vec![8], [&stamp(StampImageId(7))]).unwrap();
         assert!(id.0 > 7);
+    }
+
+    #[test]
+    fn a_picture_chosen_before_a_recovery_has_a_number_the_journal_does_not() {
+        let journal = vec![(StampImageId(0), vec![1]), (StampImageId(3), vec![2])];
+        let mut pictures = Pictures::default();
+        pictures.reserve(&journal);
+        assert_eq!(pictures.png(StampImageId(0)), None);
+        let chosen = pictures.add(vec![9], []).unwrap();
+        pictures.restore(journal);
+        assert_eq!(pictures.png(StampImageId(0)), Some(vec![1]));
+        assert_eq!(pictures.png(StampImageId(3)), Some(vec![2]));
+        assert_eq!(pictures.png(chosen), Some(vec![9]));
+
+        // Taken again, or under a number that is in use after all, the journal's is the one.
+        pictures.restore(vec![(chosen, vec![5])]);
+        assert_eq!(pictures.png(chosen), Some(vec![5]));
+        assert_eq!(pictures.kept.len(), 3);
     }
 }
