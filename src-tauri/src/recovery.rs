@@ -824,6 +824,11 @@ mod tests {
             journal(r#"[{"kind":"deletePages","pages":[2]}]"#, "")
                 .replace("\"version\":1", "\"version\":2"),
             journal(r#"[{"kind":"deletePages","pages":[2]}]"#, r#","more":1"#),
+            // An edit of a later version: none of the edits is made, not only those before it.
+            journal(
+                r#"[{"kind":"deletePages","pages":[2]},{"kind":"ofALaterVersion","page":0}]"#,
+                "",
+            ),
             // No edits, an edit that is not valid (a page twice), too many edits.
             journal("[]", ""),
             journal(r#"[{"kind":"deletePages","pages":[2,2]}]"#, ""),
@@ -853,6 +858,7 @@ mod tests {
                 None,
                 "{content}"
             );
+            // Left where it is, for a version that can read it.
             fs::remove_file(dir.join(name)).unwrap();
         }
         // Too large, even if it were valid.
