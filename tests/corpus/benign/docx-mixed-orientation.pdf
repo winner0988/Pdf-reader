@@ -1,0 +1,82 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 6 0 R 7 0 R 8 0 R] /Count 4 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 9 0 R >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 10 0 R >>
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1191 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 11 0 R >>
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 12 0 R /Rotate 90 >>
+endobj
+9 0 obj
+<<  /Length 244 >>
+stream
+BT /F1 9 Tf 72 808 Td (Quarterly Architecture Review) Tj ET
+BT /F2 15 Tf 72 740 Td (Page 1: A4 Portrait) Tj ET
+BT /F1 11 Tf 72 710 Td (A4 portrait body text with running header and dashed page number.) Tj ET
+BT /F1 9 Tf 286 42 Td (- 1 -) Tj ET
+
+endstream
+endobj
+10 0 obj
+<<  /Length 245 >>
+stream
+BT /F1 9 Tf 72 758 Td (Quarterly Architecture Review) Tj ET
+BT /F2 15 Tf 72 690 Td (Page 2: US Letter Portrait) Tj ET
+BT /F1 11 Tf 72 660 Td (US Letter portrait body text continuing the running header.) Tj ET
+BT /F1 9 Tf 294 42 Td (- 2 -) Tj ET
+
+endstream
+endobj
+11 0 obj
+<<  /Length 177 >>
+stream
+BT /F2 16 Tf 72 760 Td (Page 3: A3 Landscape Diagram) Tj ET
+BT /F1 11 Tf 72 728 Td (This wide landscape section has no header or footer and must not inherit from page 2.) Tj ET
+
+endstream
+endobj
+12 0 obj
+<<  /Length 175 >>
+stream
+BT /F2 15 Tf 72 700 Td (Page 4: Rotated Landscape Appendix) Tj ET
+BT /F1 11 Tf 72 668 Td (Rotated 90 degrees so the exported Word section is landscape without headers.) Tj ET
+
+endstream
+endobj
+xref
+0 13
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000139 00000 n 
+0000000236 00000 n 
+0000000338 00000 n 
+0000000474 00000 n 
+0000000611 00000 n 
+0000000749 00000 n 
+0000000897 00000 n 
+0000001193 00000 n 
+0000001491 00000 n 
+0000001721 00000 n 
+trailer
+<< /Size 13 /Root 1 0 R /ID [<525EEC6D244F996B1C81C41213DC0325> <525EEC6D244F996B1C81C41213DC0325>] >>
+startxref
+1949
+%%EOF

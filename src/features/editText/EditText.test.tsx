@@ -72,6 +72,7 @@ const SIGNED_VIEW: SignatureView = {
       },
     ],
     truncated: false,
+    hasDocMdp: false,
   },
 };
 

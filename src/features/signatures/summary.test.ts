@@ -25,7 +25,11 @@ const changed = signature({ status: "changedAfterSigning" });
 const invalid = signature({ status: "invalid", signer: null });
 const unverifiable = signature({ status: "unverifiable", reason: "unsupportedFormat", signer: null });
 
-const report = (...signatures: SignatureInfo[]): SignatureReport => ({ signatures, truncated: false });
+const report = (...signatures: SignatureInfo[]): SignatureReport => ({
+  signatures,
+  truncated: false,
+  hasDocMdp: false,
+});
 
 describe("what a signature is told as", () => {
   it("is valid only when its signer is trusted", () => {
@@ -61,7 +65,7 @@ describe("the banner's sentence", () => {
   });
 
   it("says when not all of the signature fields were looked at", () => {
-    const text = bannerSummary({ signatures: [unconfirmed, unconfirmed], truncated: true });
+    const text = bannerSummary({ signatures: [unconfirmed, unconfirmed], truncated: true, hasDocMdp: false });
     expect(text).toContain("2 個有效但無法確認簽署者");
     expect(text.endsWith(t.truncated(2))).toBe(true);
   });

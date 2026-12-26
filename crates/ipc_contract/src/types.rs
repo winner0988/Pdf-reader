@@ -1174,6 +1174,11 @@ pub enum Edit {
     /// applying it is one undoable edit persisted in the crash recovery journal.
     #[serde(rename_all = "camelCase")]
     ImportAnnotations { import: AnnotationImportId },
+    /// Fills in the form fields of a prepared form data import (B9-05, #905, ADR 0042). `import`
+    /// names the checked values kept by the main process for this document; applying it is one
+    /// undoable edit persisted in the crash recovery journal.
+    #[serde(rename_all = "camelCase")]
+    ImportFormData { import: FormDataImportId },
     /// Creates a new form field widget on `page` over `rect` with `properties` (B7-05, #687,
     /// ADR 0030). For `NewFieldKind::Radio`, `properties.radio_group` may name an existing radio
     /// group to add a button to.
@@ -1203,6 +1208,13 @@ pub enum Edit {
     /// while leaving non-widget annotations in place (B7-05, #687, ADR 0030).
     #[serde(rename_all = "camelCase")]
     SetTabOrder { page: u32, fields: Vec<FieldId> },
+    /// Creates the form fields accepted from `detect_form_fields` on `page` (B9-09, #929), each as
+    /// `AddField` creates one. One edit however many fields, so that one undo takes them all back;
+    /// all of them are made or none.
+    AddFields {
+        page: u32,
+        fields: Vec<crate::form_detection::NewField>,
+    },
 }
 
 impl Edit {
@@ -3431,6 +3443,9 @@ pub struct SignatureReport {
     pub signatures: Vec<SignatureInfo>,
     /// The document has more signature fields than were looked at (`MAX_SIGNATURES`).
     pub truncated: bool,
+    /// The document's Catalog has `/Perms /DocMDP`, even when no form field points to it (B9-03).
+    #[serde(default)]
+    pub has_doc_mdp: bool,
 }
 
 /// What verifying one signature of an open document found (B2-14, ADR 0014). It is checked
@@ -3488,7 +3503,7 @@ pub enum UnverifiableReason {
     NotAvailable,
 }
 
-/// What a certifying signature allows to be changed after it (DocMDP, B2-14).
+/// What a certifying signature allows to be changed after it (DocMDP, B2-14, B9-03).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum Certification {
@@ -3500,13 +3515,80 @@ pub enum Certification {
     FillFormsAndAnnotate,
 }
 
-/// Whether the document shown can be signed (B3-06, ADR 0020, docs/architecture/signing.md):
-/// asked when the dialog opens. The first reason it cannot be, or that it can.
+impl Certification {
+    /// The DocMDP `/TransformParams /P` integer (ISO 32000-2 §12.8.2.2): 1, 2 or 3.
+    pub const fn pdf_permission(self) -> u8 {
+        match self {
+            Self::NoChanges => 1,
+            Self::FillForms => 2,
+            Self::FillFormsAndAnnotate => 3,
+        }
+    }
+}
+
+/// Why an empty signature field already in the document cannot be signed into in this version
+/// (B9-02, #902).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+pub enum SignatureFieldProblem {
+    /// The field has a `/Lock` dictionary (FieldMDP: locks other fields on signing).
+    FieldLock,
+    /// The field has a `/SV` dictionary (seed value restricting how it may be signed).
+    SeedValue,
+    /// The field has more than one widget annotation.
+    MultipleWidgets,
+}
+
+/// An unsigned signature field (`/FT /Sig`, no `/V`) already in the document (B9-02, #902).
+/// The page receives its number (`field`), cleaned full name, 0-based page index, whether it is
+/// visible on the page, and why it cannot be signed into if it cannot. When signing, the worker
+/// re-validates `field` from the file and never trusts anything else sent back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmptySignatureField {
+    /// The field dictionary's PDF object number (> 0).
+    pub field: u32,
+    /// Full field name (joined with `.` from ancestors' `/T`), cleaned display text, up to
+    /// `MAX_SIGNATURE_TEXT_BYTES` bytes.
+    pub name: String,
+    /// 0-based page index of the field's widget.
+    pub page_index: u32,
+    /// Whether the widget is visible on the page (not hidden/invisible/no-view and has positive
+    /// area).
+    pub visible: bool,
+    /// Why this field cannot be signed into in this version; `None` if it can be.
+    pub problem: Option<SignatureFieldProblem>,
+}
+
+/// Why a document that can be signed cannot be certified (DocMDP, B9-03, ISO 32000-2 §12.8.2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum CertifyRefusal {
+    /// The document already has at least one signed signature field (`/V`): a certifying signature
+    /// must be the first signature in the document.
+    AlreadySigned,
+    /// The form has more fields than are looked at: one of them may have a signature.
+    TooManyFields,
+    /// The document's Catalog already has `/Perms /DocMDP`: the document is already certified.
+    AlreadyCertified,
+}
+
+/// Whether the document shown can be signed (B3-06, B9-02, B9-03, ADR 0020,
+/// docs/architecture/signing.md): asked when the dialog opens. The first reason it cannot be, or
+/// that it can, together with any empty signature fields already in the document and whether it
+/// can also be certified.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SignCheck {
-    /// It can be: the signed copy is a file of its own.
-    Ready,
+    /// It can be: the signed copy is a file of its own. `fields` lists empty signature fields
+    /// already in the document, ordered by page then top-to-bottom. `cannot_certify` is `None` when
+    /// the document can also be certified (no signed field and no `/Perms /DocMDP`), or explains
+    /// why the "certify document" option is disabled.
+    #[serde(rename_all = "camelCase")]
+    Ready {
+        fields: Vec<EmptySignatureField>,
+        cannot_certify: Option<CertifyRefusal>,
+    },
     /// The document is encrypted: not signed in this version.
     Encrypted,
     /// The document has changes not saved yet, or an earlier run left some (B2-13): what is
@@ -3527,17 +3609,49 @@ pub enum PageCorner {
     BottomRight,
 }
 
-/// Where a visible signature goes (B3-06): a box with the signer, the date and the reason, in a
-/// corner of a page, with an optional saved signature picture (B7-09).
+/// Where a signature goes (B3-06, B9-02): a new visible signature box in a corner of a page, or
+/// an existing empty signature field already in the document. `SignArgs::place` being `None`
+/// means a new invisible signature (seen on no page).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SignaturePlace {
-    pub page_index: u32,
-    pub corner: PageCorner,
-    /// Optional saved signature image (B6-02, #744); allowed only for visible signatures.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub signature_image: Option<SignatureImageId>,
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum SignaturePlace {
+    /// A new visible signature box with the signer, the date and the reason, in a corner of a
+    /// page, with an optional saved signature picture (B7-09).
+    #[serde(rename_all = "camelCase")]
+    Corner {
+        page_index: u32,
+        corner: PageCorner,
+        /// Optional saved signature image (B6-02, #744); allowed only for visible signatures.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        signature_image: Option<SignatureImageId>,
+    },
+    /// An existing empty signature field already in the document (B9-02, #902). The worker
+    /// re-validates `field` from the file; if the field is hidden or has no area, it is signed
+    /// invisibly without an appearance.
+    #[serde(rename_all = "camelCase")]
+    Field {
+        /// The field dictionary's PDF object number (> 0).
+        field: u32,
+        /// Optional saved signature image (B6-02, #744) for visible existing fields.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        signature_image: Option<SignatureImageId>,
+    },
+}
+
+impl SignaturePlace {
+    /// The chosen saved signature picture, if any.
+    pub fn signature_image(&self) -> Option<SignatureImageId> {
+        match *self {
+            Self::Corner {
+                signature_image, ..
+            }
+            | Self::Field {
+                signature_image, ..
+            } => signature_image,
+        }
+    }
 }
 
 /// The certificate file chosen for signing (B3-06, ADR 0020): its number and its name, for
@@ -3614,7 +3728,7 @@ pub struct SigningStoreKey {
     pub certificate: u32,
 }
 
-/// Arguments of `sign_document` (B3-06, ADR 0020).
+/// Arguments of `sign_document` (B3-06, B9-03, ADR 0020).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SignArgs {
@@ -3626,6 +3740,10 @@ pub struct SignArgs {
     pub reason: Option<String>,
     /// The computer's time zone, in minutes east of UTC, for the time the signature gives.
     pub utc_offset_minutes: i16,
+    /// Certify the document with this DocMDP permission level (`/P` 1, 2 or 3; B9-03,
+    /// ISO 32000-2 §12.8.2.2); none: an ordinary approval signature.
+    #[serde(default)]
+    pub certify: Option<Certification>,
 }
 
 /// What `sign_document` did (B3-06): the name of the signed copy, which opens in a tab of its own.
@@ -4861,6 +4979,132 @@ pub enum FormDataExportOutcome {
     /// The file lists `count` fields; `truncated`: the document has more fields or longer values
     /// than the limits allow.
     Written { count: u32, truncated: bool },
+}
+
+/// An opaque id of a prepared form data import kept by the main process (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+pub struct FormDataImportId(pub u32);
+
+/// Arguments for choosing and parsing a form data file to import into `doc` (B9-05, #905,
+/// ADR 0042).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportFormDataArgs {
+    pub doc: DocumentId,
+}
+
+/// Fields of a form data file that are not filled in, counted by reason (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FormDataSkipCounts {
+    /// The document has no field with this full name.
+    pub unknown_field: u32,
+    /// The field is hidden.
+    pub hidden: u32,
+    /// The field is read-only, or the app cannot change it (a list that allows several choices).
+    pub read_only: u32,
+    /// The field is a push button.
+    pub button: u32,
+    /// The field is a signature field.
+    pub signature: u32,
+    /// The field is a password field: its value is never written to a file (#864).
+    pub password: u32,
+    /// The field cannot have this value: too long, several lines in one, not one of the options,
+    /// not a state of the check box.
+    pub invalid_value: u32,
+}
+
+impl FormDataSkipCounts {
+    /// Total number of skipped fields across all reasons.
+    pub fn total(&self) -> u32 {
+        self.unknown_field
+            .saturating_add(self.hidden)
+            .saturating_add(self.read_only)
+            .saturating_add(self.button)
+            .saturating_add(self.signature)
+            .saturating_add(self.password)
+            .saturating_add(self.invalid_value)
+    }
+}
+
+/// Why a form data file was rejected as a whole before importing (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FormDataRefusalReason {
+    /// The selected file could not be opened or read.
+    Unreadable,
+    /// The selected path is not a regular file.
+    NotRegularFile,
+    /// The file is larger than `MAX_FORM_DATA_BYTES` (16 MiB).
+    TooLargeFile,
+    /// The file name does not end in `.fdf`, `.xfdf`, `.xml` or `.csv`.
+    UnknownFormat,
+    /// XFDF, XML and CSV: the file is not UTF-8.
+    UnsupportedEncoding,
+    /// XFDF and XML: the file has a `<!DOCTYPE>` declaration.
+    DocTypeForbidden,
+    /// XFDF and XML: an entity other than the five predefined ones.
+    EntityForbidden,
+    /// More than `MAX_XFDF_DEPTH` elements, or `MAX_FDF_DEPTH` objects or fields, inside one
+    /// another.
+    DepthExceeded,
+    /// The file breaks the rules of its format (XML 1.0, PDF syntax, RFC 4180).
+    Malformed,
+    /// The file is not form data in the format its name says (FDF header, root element).
+    NotFormData,
+    /// FDF: the file has a stream.
+    StreamForbidden,
+    /// FDF: the file is encrypted.
+    Encrypted,
+    /// FDF: a reference to an object the file does not have, or that leads back to itself.
+    BrokenReference,
+    /// CSV: no row of values, or more than one.
+    NotOneRow,
+    /// CSV: the row of values has not as many cells as the row of names.
+    UnevenRows,
+    /// Two fields have the same full name.
+    DuplicateField,
+    /// More than `MAX_FORM_DATA_FIELDS` fields.
+    TooManyFields,
+    /// A value is longer than `MAX_FIELD_VALUE_BYTES`.
+    ValueTooLong,
+    /// More objects, bytes of names and values, or places to fill in than one import may have.
+    TooMuchData,
+}
+
+/// Result of `pick_form_data_import`: the main process picks and reads the file, and the
+/// document's worker parses it, without showing any path, raw content or value to the frontend
+/// (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FormDataImportOutcome {
+    /// User cancelled the file dialog: nothing was read or changed.
+    Cancelled,
+    /// Parsed and checked; ready to apply with `Edit::ImportFormData { import }`.
+    #[serde(rename_all = "camelCase")]
+    Ready {
+        import: FormDataImportId,
+        /// Fields that will be filled in.
+        count: u32,
+        skipped: FormDataSkipCounts,
+        /// Scripts, actions, annotations and other parts of an FDF file that were not read.
+        ignored: u32,
+        /// Cleaned base name of the PDF the file says it belongs to, if any (never a path).
+        source_name: Option<String>,
+        /// Current document's display name (never a path).
+        document_name: String,
+        /// Whether `source_name` is present and differs from `document_name` (case-insensitive).
+        name_mismatch: bool,
+    },
+    /// Valid form data, but no field of the document can be filled in with it.
+    #[serde(rename_all = "camelCase")]
+    Empty {
+        skipped: FormDataSkipCounts,
+        ignored: u32,
+    },
+    /// Rejected as a whole for security, format, or size reasons.
+    #[serde(rename_all = "camelCase")]
+    Refused { reason: FormDataRefusalReason },
 }
 
 /// An opaque id of a prepared XFDF annotation import kept by the main process (B5-10, #447, ADR 0033).

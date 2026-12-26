@@ -1,18 +1,24 @@
-//! Layout reconstruction for Word export (ADR 0041, #877, Card A):
-//! paragraphs (alignment, indents, spacing, horizontal divider rules) and tables (bordered tables
+//! Layout reconstruction for Word export (ADR 0041, #877 Card A, #878 Card B & #879 Card C):
+//! paragraphs (alignment, indents, spacing, horizontal divider rules), tables (bordered tables
 //! from `Page::drawings()` with borders, shading, `gridSpan` and `vMerge`, plus conservative
-//! borderless tables from aligned text columns).
+//! borderless tables from aligned text columns), multi-column sections (`w:cols` with continuous
+//! section breaks), mixed page sizes/orientations, lists (`w:numPr`, see `list.rs`), pictures with
+//! text beside them (`wp:anchor` with `wp:wrapSquare`), and vertical writing as whole paragraphs.
 //!
 //! Best-effort by design: if a page exceeds any complexity limit, contains non-finite geometry,
 //! or cannot be analyzed safely, this module returns `Ok(None)` so the caller falls back to the
 //! plain paragraph-and-picture path without failing, panicking, or dropping text.
 
+mod vertical;
+
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use mupdf::drawing::{DrawingItem, DrawingType};
 use mupdf::text_page::TextBlockType;
 use mupdf::{ImageFormat, Page, Point, Quad, Rect, TextPageFlags, WriteMode};
 
+use super::list::{LineRole, ListItem, Numbering, follows, is_item, join_markers, line_roles};
 use super::{
     EngineError, MAX_DOCX_BYTES, MAX_PICTURE_BYTES, MAX_PICTURE_PIXELS, MAX_PICTURES, Pictures,
     Style, emu, is_kept, is_wide, margin, space_between, twips, write_run_xml,
@@ -33,31 +39,168 @@ pub(super) const MAX_TABLE_COLS: usize = 32;
 pub(super) const MAX_TABLE_CELLS: usize = 2_000;
 /// Maximum tables (bordered + borderless) reconstructed on a single page.
 pub(super) const MAX_TABLES_PER_PAGE: usize = 16;
+/// Maximum text columns reconstructed in a single multi-column section (`w:cols`).
+/// Bands with more detected columns fall back to single-column paragraphs.
+pub(super) const MAX_COLUMNS: usize = 4;
+/// Minimum horizontal whitespace gutter (in points) required between adjacent text columns.
+const MIN_COLUMN_GUTTER_PT: f32 = 16.0;
+/// Maximum pictures on a page that float beside their text (`wp:anchor`). On a page with more, all
+/// of them stay in paragraphs of their own, as on a sheet of icons or thumbnails.
+pub(super) const MAX_FLOATING_PICTURES: usize = 16;
+/// The smallest picture that floats, in points on either side: a smaller one is a bullet or an icon.
+const MIN_FLOATING_PT: f32 = 24.0;
+/// The narrowest room for the text beside a picture: Word sets none into less than an inch.
+const MIN_BESIDE_PT: f32 = 72.0;
+/// The height of a line in Word, in sizes of its letters: Arial's 1.15 by the 1.08 of `STYLES`.
+const WORD_LINE_HEIGHT: f32 = 1.24;
+/// How far below the top of a letter of vertical writing MuPDF's box for it begins, in sizes of the
+/// letter: at the origin for horizontal writing, which a PDF puts there unless it says otherwise.
+const VERTICAL_ORIGIN: f32 = 0.88;
+/// The room behind a line that shows its paragraph is over, beyond the first word of the next line,
+/// in sizes of the letters: a space, and what else may have kept the word off the line (a mark that
+/// must not begin or end one, a number that belongs to the word before it).
+const SPARE_ROOM: f32 = 2.0;
+/// The marks that must not end a line, and those that must not begin one.
+const OPENING_MARKS: &str = "（「『《〈【〔［｛([{“‘";
+const CLOSING_MARKS: &str = "）」』》〉】〕］｝，。、；：？！…—・．)]}”’,.;:?!";
+/// How much of a line is looked at for its first word.
+const MAX_WORD_LETTERS: usize = 200;
+/// How many lines before and after a line show whether it is full though the lines of its block go
+/// further, and how many of them must be.
+const NEAR_LINES: usize = 12;
+const LEAST_FULL_LINES: usize = 3;
+/// How exactly the width of a word is known, with the space before it, in sizes of the letters.
+const SLACK: f32 = 1.0;
+/// The narrowest text beside something unseen, in sizes of its letters. Lines that end alike and are
+/// shorter than that are an address or a list of names.
+const MIN_NARROW_TEXT: f32 = 12.0;
+/// The furthest that vertical lines stand from one another, in sizes of their letters. Letters
+/// further apart are in the columns of a table.
+const MAX_VERTICAL_PITCH: f32 = 4.0;
+/// The least a picture beside text stands below the top of the paragraph it is anchored to, in
+/// points. At 0 it touches the paragraph above, and Word (in the compatibility mode it opens these
+/// files in) then moves the last line of that paragraph beside the picture, too.
+const MIN_BELOW_PARAGRAPH_TOP_PT: f32 = 1.0;
+
+/// The furthest a picture may stand from what it is anchored to, in EMU: `wp:posOffset` is an
+/// `xsd:int`.
+const MAX_DISTANCE_EMU: f64 = i32::MAX as f64;
 
 /// Returned internally when a page exceeds a layout complexity bound and should fall back to
 /// plain paragraphs.
 struct LayoutLimitExceeded;
 
-#[derive(Clone)]
-struct StyledSpan {
-    style: Style,
-    text: String,
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct StyledSpan {
+    pub(super) style: Style,
+    pub(super) text: String,
 }
 
 #[derive(Clone)]
-struct TextSeg {
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    baseline_y: f32,
-    size_pt: f32,
-    vertical: bool,
-    spans: Vec<StyledSpan>,
-    plain: String,
+pub(super) struct TextSeg {
+    pub(super) x0: f32,
+    pub(super) y0: f32,
+    pub(super) x1: f32,
+    pub(super) y1: f32,
+    pub(super) baseline_y: f32,
+    pub(super) size_pt: f32,
+    pub(super) vertical: bool,
+    pub(super) spans: Vec<StyledSpan>,
+    pub(super) plain: String,
+    /// The first space of the line: where what precedes it ends, and where the text goes on.
+    pub(super) first_gap: Option<(f32, f32)>,
+    /// Where the nearest picture or drawing on the right of the line begins; infinite without one.
+    pub(super) limit: f32,
 }
 
 impl TextSeg {
+    fn center_x(&self) -> f32 {
+        0.5 * (self.x0 + self.x1)
+    }
+
+    fn center_y(&self) -> f32 {
+        0.5 * (self.y0 + self.y1)
+    }
+
+    /// Puts `next` behind this line, after a space if `spaced`.
+    pub(super) fn append(&mut self, next: TextSeg, spaced: bool) {
+        if spaced && let Some(last) = self.spans.last_mut() {
+            last.text.push(' ');
+            self.plain.push(' ');
+        }
+        for span in next.spans {
+            match self.spans.last_mut() {
+                Some(last) if last.style == span.style => last.text.push_str(&span.text),
+                _ => self.spans.push(span),
+            }
+        }
+        self.plain.push_str(&next.plain);
+        self.first_gap = self.first_gap.or(Some((self.x1, next.x0)));
+        self.x0 = self.x0.min(next.x0);
+        self.x1 = self.x1.max(next.x1);
+        self.y0 = self.y0.min(next.y0);
+        self.y1 = self.y1.max(next.y1);
+        self.limit = next.limit;
+    }
+
+    pub(super) fn is_bold(&self) -> bool {
+        self.spans.iter().all(|span| span.style.bold)
+    }
+
+    /// How wide the first word is: in Chinese, a letter. With the brackets and quotes that open
+    /// before it and the marks behind it, which cannot be on another line than the word.
+    fn first_word_width(&self) -> f32 {
+        let letters: Vec<char> = self.plain.chars().take(MAX_WORD_LETTERS).collect();
+        let run = |from: usize, of: &dyn Fn(char) -> bool| {
+            from + letters[from..].iter().take_while(|&&c| of(c)).count()
+        };
+        let opened = run(0, &|c| OPENING_MARKS.contains(c));
+        let word = match letters.get(opened) {
+            Some(&c) if is_wide(c) => opened + 1,
+            _ => run(opened, &|c| !c.is_whitespace() && !is_wide(c)),
+        };
+        let word = run(word, &|c| CLOSING_MARKS.contains(c));
+        let units = |of: &mut dyn Iterator<Item = char>| {
+            of.map(|c| if is_wide(c) { 2.0 } else { 1.0 }).sum::<f32>()
+        };
+        match (letters.get(word), self.first_gap) {
+            _ if letters[..word].iter().all(|&c| is_wide(c)) => self.size_pt * word as f32,
+            (Some(c), Some((end, _))) if c.is_whitespace() => end - self.x0,
+            // Chinese follows without a space: by the number of letters.
+            _ => {
+                (self.x1 - self.x0) * units(&mut letters[..word].iter().copied())
+                    / units(&mut self.plain.chars()).max(1.0)
+            }
+        }
+    }
+
+    /// Whether the first word of `next` would have fitted behind this line, where full lines end at
+    /// `edge`: it is on a line of its own because it begins another paragraph. Not if it begins with
+    /// a small letter, for a sentence goes on there: some programs even out the lines of a paragraph.
+    fn has_room_for(&self, next: &TextSeg, edge: f32) -> bool {
+        !self.vertical
+            && !next.vertical
+            && !self.plain.ends_with(['-', '\u{AD}', '\u{2010}'])
+            && !next.plain.starts_with(char::is_lowercase)
+            && self.end_with(next, SPARE_ROOM) <= edge.min(self.limit)
+    }
+
+    /// Where this line would end with the first word of `next`, and `spare` sizes of the letters.
+    fn end_with(&self, next: &TextSeg, spare: f32) -> f32 {
+        self.x1 + next.first_word_width() + next.size_pt * spare
+    }
+
+    /// Moves the ends of the line; the room for it is another one than on the page.
+    fn move_ends(&mut self, left: f32, right: f32) {
+        self.x0 += left;
+        self.x1 += right;
+        self.limit += right;
+        if let Some((x1, x0)) = &mut self.first_gap {
+            *x1 += left;
+            *x0 += left;
+        }
+    }
+
     fn is_cjk_heavy(&self) -> bool {
         let total = self.plain.chars().filter(|c| !c.is_whitespace()).count();
         if total == 0 {
@@ -77,16 +220,16 @@ struct ImgItem {
 }
 
 #[derive(Clone, Copy)]
-struct HSeg {
-    y: f32,
-    x0: f32,
-    x1: f32,
-    width_pt: f32,
-    color: u32,
+pub(super) struct HSeg {
+    pub(super) y: f32,
+    pub(super) x0: f32,
+    pub(super) x1: f32,
+    pub(super) width_pt: f32,
+    pub(super) color: u32,
 }
 
 #[derive(Clone, Copy)]
-struct VSeg {
+pub(super) struct VSeg {
     x: f32,
     y0: f32,
     y1: f32,
@@ -159,6 +302,15 @@ struct ParaDoc {
     after_twips: i64,
     border_top: Option<BorderEdge>,
     border_bottom: Option<BorderEdge>,
+    col_break_after: bool,
+    /// What follows starts below the picture beside this paragraph.
+    clear_after: bool,
+    /// The list it is an item of. `spans` still has the bullet or number.
+    list: Option<ListItem>,
+    /// From one line to the next, exactly; Word's own for the letters without it.
+    line_twips: Option<i64>,
+    /// Its lines on the page if they are vertical, until it is decided whether they are in Word.
+    standing: Option<vertical::Standing>,
     spans: Vec<StyledSpan>,
 }
 
@@ -174,7 +326,21 @@ impl ParaDoc {
             after_twips: 0,
             border_top: None,
             border_bottom: None,
+            col_break_after: false,
+            clear_after: false,
+            list: None,
+            line_twips: None,
+            standing: None,
             spans: Vec::new(),
+        }
+    }
+
+    /// An empty paragraph as low as Word lets one be, below `before_twips` of room.
+    fn spacer(before_twips: i64) -> Self {
+        Self {
+            before_twips,
+            line_twips: Some(20),
+            ..Self::empty()
         }
     }
 }
@@ -189,6 +355,8 @@ struct TableCell {
     bottom: BorderEdge,
     left: BorderEdge,
     right: BorderEdge,
+    /// How high the row must be for the text, which is vertical, in points.
+    standing_height: Option<f32>,
     paras: Vec<ParaDoc>,
 }
 
@@ -203,16 +371,53 @@ enum PageItem {
     Para(ParaDoc),
     Table(TableDoc),
     Image(ImgItem),
+    /// Vertical lines.
+    Standing(vertical::StandingBlock),
+    /// A picture with this paragraph, and the ones after it, beside it.
+    Floating(ImgItem, FloatingPlace, ParaDoc),
 }
 
-fn rgb_from_floats(rgb: [f32; 3]) -> u32 {
+/// Where a picture floats.
+#[derive(Clone, Copy)]
+struct FloatingPlace {
+    /// The text is on its right.
+    on_left: bool,
+    /// From the left margin, and from the top of the paragraph it is anchored to, in points.
+    x: f32,
+    y: f32,
+    /// Between the picture and the text.
+    gap: f32,
+}
+
+enum PageSection {
+    Flow(Vec<PageItem>),
+    Columns {
+        col_widths_pt: Vec<f32>,
+        gutters_pt: Vec<f32>,
+        columns: Vec<Vec<ParaDoc>>,
+    },
+}
+
+pub(super) struct PageSectionMeta<'a> {
+    pub(super) hdr_rid: Option<&'a str>,
+    pub(super) ftr_rid: Option<&'a str>,
+    pub(super) pg_num_start: Option<u32>,
+    pub(super) is_first_page: bool,
+    pub(super) is_last_page: bool,
+    pub(super) image_rid_base: usize,
+    pub(super) strip_segs: &'a [super::hf::StripSegTarget],
+    pub(super) strip_top_rule_y: Option<f32>,
+    pub(super) strip_bot_rule_y: Option<f32>,
+}
+
+pub(super) fn rgb_from_floats(rgb: [f32; 3]) -> u32 {
     let r = (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u32;
     let g = (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u32;
     let b = (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u32;
     (r << 16) | (g << 8) | b
 }
 
-fn finite_quad_bounds(q: &Quad, ox: f32, oy: f32) -> Option<(f32, f32, f32, f32)> {
+pub(super) fn finite_quad_bounds(q: &Quad, ox: f32, oy: f32) -> Option<(f32, f32, f32, f32)> {
     let xs = [q.ul.x - ox, q.ur.x - ox, q.ll.x - ox, q.lr.x - ox];
     let ys = [q.ul.y - oy, q.ur.y - oy, q.ll.y - oy, q.lr.y - oy];
     if !xs.iter().all(|v| v.is_finite()) || !ys.iter().all(|v| v.is_finite()) {
@@ -225,7 +430,7 @@ fn finite_quad_bounds(q: &Quad, ox: f32, oy: f32) -> Option<(f32, f32, f32, f32)
     Some((x0, y0, x1, y1))
 }
 
-fn push_axis_segment(
+pub(super) fn push_axis_segment(
     pts: (Point, Point),
     origin: (f32, f32),
     stroke: (f32, u32),
@@ -259,20 +464,23 @@ fn push_axis_segment(
     }
 }
 
-struct SegAccum {
-    spans: Vec<StyledSpan>,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    baseline_y: f32,
-    size_sum: f32,
-    glyph_count: usize,
+pub(super) struct SegAccum {
+    pub(super) spans: Vec<StyledSpan>,
+    pub(super) x0: f32,
+    pub(super) y0: f32,
+    pub(super) x1: f32,
+    pub(super) y1: f32,
+    pub(super) baseline_y: f32,
+    pub(super) size_sum: f32,
+    pub(super) glyph_count: usize,
     vertical: bool,
+    first_gap: Option<(f32, f32)>,
+    /// Where the last letter that shows ended.
+    ink_x1: Option<f32>,
 }
 
 impl SegAccum {
-    fn new(vertical: bool) -> Self {
+    pub(super) fn new(vertical: bool) -> Self {
         Self {
             spans: Vec::new(),
             x0: f32::INFINITY,
@@ -283,19 +491,40 @@ impl SegAccum {
             size_sum: 0.0,
             glyph_count: 0,
             vertical,
+            first_gap: None,
+            ink_x1: None,
         }
     }
 
-    fn reset_bounds(&mut self) {
+    pub(super) fn reset_bounds(&mut self) {
         self.x0 = f32::INFINITY;
         self.y0 = f32::INFINITY;
         self.x1 = f32::NEG_INFINITY;
         self.y1 = f32::NEG_INFINITY;
         self.size_sum = 0.0;
         self.glyph_count = 0;
+        self.first_gap = None;
+        self.ink_x1 = None;
     }
 
-    fn flush(&mut self, out: &mut Vec<TextSeg>) {
+    /// Notes where the first space is, before the letter `c` from `x0` to `x1` is added.
+    fn note_gap(&mut self, c: char, x0: f32, x1: f32) {
+        if c.is_whitespace() {
+            return;
+        }
+        if let Some(ink_x1) = self.ink_x1
+            && self.first_gap.is_none()
+            && self
+                .spans
+                .last()
+                .is_some_and(|span| span.text.ends_with(char::is_whitespace))
+        {
+            self.first_gap = Some((ink_x1, x0));
+        }
+        self.ink_x1 = Some(x1);
+    }
+
+    pub(super) fn flush(&mut self, out: &mut Vec<TextSeg>) {
         while let Some(last) = self.spans.last_mut() {
             let trimmed_len = last.text.trim_end_matches(' ').len();
             last.text.truncate(trimmed_len);
@@ -357,6 +586,8 @@ impl SegAccum {
             vertical: self.vertical,
             spans: merged,
             plain,
+            first_gap: self.first_gap,
+            limit: f32::INFINITY,
         });
     }
 }
@@ -394,7 +625,8 @@ fn extract_page_raw(
                         let Some(c) = ch.char().filter(|c| is_kept(*c)) else {
                             continue;
                         };
-                        let Some((gx0, gy0, gx1, gy1)) = finite_quad_bounds(&ch.quad(), ox, oy)
+                        let Some((gx0, mut gy0, gx1, mut gy1)) =
+                            finite_quad_bounds(&ch.quad(), ox, oy)
                         else {
                             return Ok(None);
                         };
@@ -407,6 +639,10 @@ fn extract_page_raw(
                         };
                         let origin_y = ch.origin().y - oy;
                         let cur_y = if origin_y.is_finite() { origin_y } else { gy1 };
+                        if vertical {
+                            gy0 -= char_size * VERTICAL_ORIGIN;
+                            gy1 -= char_size * VERTICAL_ORIGIN;
+                        }
 
                         if !vertical && let Some((pc, px1)) = prev_char {
                             let gap = gx0 - px1;
@@ -425,6 +661,7 @@ fn extract_page_raw(
                             }
                         }
 
+                        acc.note_gap(c, gx0, gx1);
                         acc.x0 = acc.x0.min(gx0);
                         acc.y0 = acc.y0.min(gy0);
                         acc.x1 = acc.x1.max(gx1);
@@ -989,6 +1226,7 @@ fn detect_bordered_tables(page: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLim
                     bottom,
                     left,
                     right,
+                    standing_height: None,
                     paras,
                 });
                 c += span;
@@ -1137,6 +1375,38 @@ fn try_detect_borderless_table(
                 return Ok(None);
             }
         }
+    } else if cols_n >= 3 {
+        // Conservative 3+ column prose guard: only reject as borderless table if every column
+        // clearly carries long flowing prose lines (never triggered by compact tabular fields).
+        let avg_chars = segs.iter().map(|s| s.plain.chars().count()).sum::<usize>() / segs.len();
+        if avg_chars > 24 {
+            let mut col_buckets: Vec<Vec<&TextSeg>> = vec![Vec::new(); cols_n];
+            for seg in segs {
+                if let Some(ci) = nearest_idx(&col_starts, seg.x0, 28.0) {
+                    col_buckets[ci].push(seg);
+                }
+            }
+            let all_prose = col_buckets.iter().all(|col| {
+                if col.is_empty() {
+                    return false;
+                }
+                let avg_w = col.iter().map(|s| s.x1 - s.x0).sum::<f32>() / col.len() as f32;
+                let avg_words = col
+                    .iter()
+                    .map(|s| s.plain.split_whitespace().count())
+                    .sum::<usize>()
+                    / col.len();
+                let avg_cjk = col
+                    .iter()
+                    .map(|s| s.plain.chars().filter(|&c| is_wide(c)).count())
+                    .sum::<usize>()
+                    / col.len();
+                avg_w > page_w * 0.18 && (avg_words >= 4 || avg_cjk >= 10)
+            });
+            if all_prose {
+                return Ok(None);
+            }
+        }
     }
 
     // Verify clean column assignment and non-overlapping column bands.
@@ -1211,6 +1481,7 @@ fn try_detect_borderless_table(
                     bottom: BorderEdge::NONE,
                     left: BorderEdge::NONE,
                     right: BorderEdge::NONE,
+                    standing_height: None,
                     paras,
                 }
             })
@@ -1320,8 +1591,7 @@ fn detect_borderless_tables(
 fn merge_same_line(segs: &[TextSeg]) -> Vec<TextSeg> {
     let mut sorted = segs.to_vec();
     if sorted.iter().any(|s| s.vertical) {
-        sorted.sort_by(|a, b| b.x1.total_cmp(&a.x1).then(a.y0.total_cmp(&b.y0)));
-        return sorted;
+        return order_vertical_lines(sorted);
     }
     sorted.sort_by(|a, b| {
         a.baseline_y
@@ -1336,27 +1606,11 @@ fn merge_same_line(segs: &[TextSeg]) -> Vec<TextSeg> {
             && seg.x0 >= prev.x1 - 2.0
             && (seg.x0 - prev.x1) <= (seg.size_pt * 2.0).max(16.0)
         {
-            let last_c = prev.plain.chars().last();
-            let first_c = seg.plain.chars().next();
-            if let (Some(lc), Some(fc)) = (last_c, first_c)
-                && space_between(lc, fc)
-                && let Some(last_span) = prev.spans.last_mut()
-            {
-                last_span.text.push(' ');
-            }
-            for sp in seg.spans {
-                if let Some(prev_s) = prev.spans.last_mut()
-                    && prev_s.style == sp.style
-                {
-                    prev_s.text.push_str(&sp.text);
-                } else {
-                    prev.spans.push(sp);
-                }
-            }
-            prev.x1 = prev.x1.max(seg.x1);
-            prev.y0 = prev.y0.min(seg.y0);
-            prev.y1 = prev.y1.max(seg.y1);
-            prev.plain = prev.spans.iter().map(|s| s.text.as_str()).collect();
+            let spaced = match (prev.plain.chars().last(), seg.plain.chars().next()) {
+                (Some(last), Some(next)) => space_between(last, next),
+                _ => false,
+            };
+            prev.append(seg, spaced);
         } else {
             out.push(seg);
         }
@@ -1375,64 +1629,32 @@ fn build_flow_paragraphs(
     if lines.is_empty() {
         return vec![ParaDoc::empty()];
     }
+    let roles = line_roles(&lines, col_x0, col_x1);
 
     let col_mid = 0.5 * (col_x0 + col_x1);
     let col_w = (col_x1 - col_x0).max(40.0);
 
-    // Group visual lines into logical paragraphs, carefully recognizing first-line indentation so
-    // an indented first line stays joined with its following body lines.
-    let mut groups: Vec<Vec<TextSeg>> = Vec::new();
-    for line in lines {
-        let starts_new_para = if let Some(prev_group) = groups.last() {
-            let prev_last = prev_group.last().expect("non-empty group");
-            let dy = line.baseline_y - prev_last.baseline_y;
-            let size_diff = (line.size_pt - prev_last.size_pt).abs() > 0.9;
-            let prev_bold = prev_last.spans.iter().all(|s| s.style.bold);
-            let cur_bold = line.spans.iter().all(|s| s.style.bold);
-            let style_break = prev_bold != cur_bold && prev_group.len() == 1;
-
-            // Body left edge of the current paragraph: if the paragraph already has >= 2 lines,
-            // line 2 sets the body edge; if only 1 line, allow a first-line indent when line 1
-            // started slightly to the right of line 2 and filled most of the column width.
-            let indent_break = if prev_group.len() == 1 {
-                let first = &prev_group[0];
-                let delta_left = first.x0 - line.x0;
-                let is_first_line_indent = !in_table
-                    && delta_left > 4.0
-                    && delta_left <= line.size_pt * 4.5
-                    && first.x1 >= col_x0 + col_w * 0.65;
-                if is_first_line_indent {
-                    false
-                } else {
-                    (line.x0 - first.x0).abs() > line.size_pt * 0.9
-                }
-            } else {
-                let body_x0 = prev_group[1].x0;
-                (line.x0 - body_x0).abs() > line.size_pt * 0.9
-            };
-
-            line.vertical
-                || prev_last.vertical
-                || dy > line.size_pt * 1.65
-                || dy < -2.0
-                || size_diff
-                || style_break
-                || indent_break
-        } else {
-            true
-        };
-        if starts_new_para {
-            groups.push(vec![line]);
-        } else if let Some(last_g) = groups.last_mut() {
-            last_g.push(line);
+    // First the lines that stand together, then the paragraphs among them: only a block of lines
+    // shows where a full one ends.
+    let mut ended = vec![false; lines.len()];
+    let mut groups = group_lines(&lines, &roles, (col_x0, col_w), in_table, &ended);
+    if !in_table {
+        for block in groups {
+            mark_ended(&lines[block.clone()], &mut ended[block]);
         }
+        groups = group_lines(&lines, &roles, (col_x0, col_w), in_table, &ended);
     }
 
     let printable_right = page_w - 72.0;
     let mut paras = Vec::with_capacity(groups.len());
     let mut prev_bottom_y: Option<f32> = None;
 
-    for g in groups {
+    for group in groups {
+        let list = match &roles[group.start] {
+            LineRole::Item(item) => Some(item.clone()),
+            _ => None,
+        };
+        let g = &lines[group];
         let first = &g[0];
         let last_seg = g.last().expect("non-empty");
         let min_x0 = g.iter().map(|s| s.x0).fold(f32::INFINITY, f32::min);
@@ -1441,7 +1663,9 @@ fn build_flow_paragraphs(
         let para_y1 = g.iter().map(|s| s.y1).fold(f32::NEG_INFINITY, f32::max);
         let line_mid = 0.5 * (min_x0 + max_x1);
 
-        let align = if g.len() == 1 && !first.vertical {
+        let align = if g.len() == 1 && list.is_some() {
+            Some(Align::Left)
+        } else if g.len() == 1 && !first.vertical {
             let single_w = first.x1 - first.x0;
             if in_table {
                 if (first.x0 - col_x0) > 12.0 && (col_x1 - first.x1) <= 18.0 {
@@ -1557,11 +1781,423 @@ fn build_flow_paragraphs(
             after_twips: if in_table { 40 } else { 80 },
             border_top: None,
             border_bottom: None,
+            col_break_after: false,
+            clear_after: false,
+            list,
+            line_twips: None,
+            standing: vertical::Standing::of(g, &spans),
             spans,
         });
     }
 
     paras
+}
+
+/// The lines of each paragraph: an item of a list with what is wrapped, or lines that go on from one
+/// another. `ended` are the ones known to be the last of theirs.
+fn group_lines(
+    lines: &[TextSeg],
+    roles: &[LineRole],
+    (col_x0, col_w): (f32, f32),
+    in_table: bool,
+    ended: &[bool],
+) -> Vec<Range<usize>> {
+    let vertical_ends = vertical_ends(lines);
+    let mut groups: Vec<Range<usize>> = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        let goes_on = groups.last().is_some_and(|group| match &roles[at] {
+            LineRole::Item(_) => false,
+            LineRole::Wrapped => true,
+            LineRole::Plain => {
+                !matches!(roles[group.start], LineRole::Item(_))
+                    && !ended[at - 1]
+                    && goes_on_in_paragraph(
+                        &lines[group.clone()],
+                        line,
+                        vertical_ends[at],
+                        (col_x0, col_w),
+                        in_table,
+                    )
+            }
+        });
+        match groups.last_mut() {
+            Some(group) if goes_on => group.end = at + 1,
+            _ => groups.push(at..at + 1),
+        }
+    }
+    groups
+}
+
+/// Whether `line` goes on with the paragraph of the lines `group` above it, by its place, size and
+/// weight. First-line indentation is carefully recognized, so an indented first line stays joined
+/// with its following body lines.
+fn goes_on_in_paragraph(
+    group: &[TextSeg],
+    line: &TextSeg,
+    ends: (f32, f32),
+    (col_x0, col_w): (f32, f32),
+    in_table: bool,
+) -> bool {
+    let prev_last = group.last().expect("non-empty group");
+    let dy = line.baseline_y - prev_last.baseline_y;
+    let size_diff = (line.size_pt - prev_last.size_pt).abs() > 0.9;
+    let style_break = prev_last.is_bold() != line.is_bold() && group.len() == 1;
+
+    // Body left edge of the current paragraph: if the paragraph already has >= 2 lines, line 2 sets
+    // the body edge; if only 1 line, allow a first-line indent when line 1 started slightly to the
+    // right of line 2 and filled most of the column width.
+    let indent_break = if group.len() == 1 {
+        let first = &group[0];
+        let delta_left = first.x0 - line.x0;
+        let is_first_line_indent = !in_table
+            && delta_left > 4.0
+            && delta_left <= line.size_pt * 4.5
+            && first.x1 >= col_x0 + col_w * 0.65;
+        !is_first_line_indent && (line.x0 - first.x0).abs() > line.size_pt * 0.9
+    } else {
+        (line.x0 - group[1].x0).abs() > line.size_pt * 0.9
+    };
+
+    if line.vertical && prev_last.vertical {
+        goes_on_vertically(prev_last, line, ends) && !size_diff && !style_break
+    } else {
+        !(line.vertical
+            || prev_last.vertical
+            || dy > line.size_pt * 1.65
+            || dy < -2.0
+            || size_diff
+            || style_break
+            || indent_break)
+    }
+}
+
+/// Marks the lines of a `block` that end a paragraph though nothing but their length shows it: the
+/// first word of the next line would have fitted behind them.
+///
+/// The edge is the one of the block itself, for the column may be wider than its text. A paragraph
+/// whose last line is nearly full is still not told from the next one.
+fn mark_ended(block: &[TextSeg], ended: &mut [bool]) {
+    let edge = right_edge(block);
+    for at in 1..block.len() {
+        ended[at - 1] =
+            block[at - 1].has_room_for(&block[at], edge) && !is_full_among_its_lines(block, at - 1);
+    }
+    // A bold line that ends there is a heading, also under a line that is full.
+    for at in 1..block.len() {
+        if ended[at] && block[at].is_bold() && !block[at - 1].is_bold() {
+            ended[at - 1] = true;
+        }
+    }
+}
+
+/// Whether the line `at` is as full as the lines around it, though others of the block go further:
+/// something the page does not tell of may stand beside them. Most of these lines, and at least
+/// three, must have no room for the first word of the next one where the longest of them ends.
+fn is_full_among_its_lines(block: &[TextSeg], at: usize) -> bool {
+    // As far as the longest of them: less than what `has_room_for` spares.
+    let no_room = |line: usize, edge: f32| {
+        block
+            .get(line + 1)
+            .is_some_and(|next| block[line].end_with(next, SLACK) > edge)
+    };
+    let alike = |&line: &usize| no_room(at, block[line].x1);
+    let from = at
+        - (at.saturating_sub(NEAR_LINES)..at)
+            .rev()
+            .take_while(alike)
+            .count();
+    let to = at
+        + (at + 1..block.len().min(at + 1 + NEAR_LINES))
+            .take_while(alike)
+            .count();
+    let edge = block[from..=to]
+        .iter()
+        .map(|line| line.x1)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let full = (from..=to).filter(|&line| no_room(line, edge)).count();
+    full >= LEAST_FULL_LINES
+        && full * 2 > to - from
+        && edge - block[at].x0 >= block[at].size_pt * MIN_NARROW_TEXT
+}
+
+/// Where the full lines of a block end: where a third of them do, so that the few that stick out of
+/// justified text do not count; otherwise the furthest any does.
+fn right_edge(block: &[TextSeg]) -> f32 {
+    let mut ends: Vec<f32> = block.iter().map(|line| line.x1).collect();
+    ends.sort_by(|a, b| b.total_cmp(a));
+    let least = (ends.len() / 3).max(3);
+    ends.windows(least)
+        .take(ends.len() / 4 + 1)
+        .find(|same| same[0] - same[least - 1] <= 1.5)
+        .map_or(ends[0], |same| same[0])
+}
+
+/// Notes for each line where the nearest picture or drawing on its right begins: the lines beside it
+/// end there, not where those of the column do.
+fn limit_lines(page: &mut RawPage) {
+    let things: Vec<(f32, f32, f32)> = page
+        .imgs
+        .iter()
+        .map(|img| (img.x0, img.y0, img.y1))
+        .chain(page.vlines.iter().map(|line| (line.x, line.y0, line.y1)))
+        .chain(page.bg_rects.iter().map(|rect| (rect.x0, rect.y0, rect.y1)))
+        .collect();
+    for seg in &mut page.segs {
+        // What is just above or below the line keeps it short as well.
+        let near = seg.size_pt * 0.5;
+        seg.limit = things
+            .iter()
+            .filter(|&&(x0, y0, y1)| {
+                x0 >= seg.x1 - 2.0 && y0 <= seg.y1 + near && y1 >= seg.y0 - near
+            })
+            .map(|&(x0, ..)| x0)
+            .fold(f32::INFINITY, f32::min);
+    }
+}
+
+/// Puts Chinese letters of a font for horizontal text that are drawn one under another together to a
+/// vertical line.
+///
+/// At least three letters of one size, right under each other, and most of them without anything at
+/// their height but the letters of the next vertical line: the rows of a table have other text
+/// there, or letters that are further away.
+fn stack_vertical_letters(segs: &mut [TextSeg]) {
+    let is_letter = |seg: &TextSeg| {
+        let mut letters = seg.plain.chars();
+        !seg.vertical && letters.next().is_some_and(is_wide) && letters.next().is_none()
+    };
+    let letters: Vec<usize> = (0..segs.len()).filter(|&at| is_letter(&segs[at])).collect();
+    if letters.len() < 3 {
+        return;
+    }
+    // The height and place of everything horizontal, and whether it is such a letter.
+    let mut row_mates: Vec<(f32, f32, bool)> = segs
+        .iter()
+        .filter(|seg| !seg.vertical)
+        .map(|seg| (seg.baseline_y, seg.center_x(), is_letter(seg)))
+        .collect();
+    row_mates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let is_in_row = |seg: &TextSeg| {
+        let near = seg.size_pt * 0.3;
+        let from = row_mates.partition_point(|&(y, ..)| y < seg.baseline_y - near);
+        let mut nearest = f32::INFINITY;
+        for &(_, x, letter) in row_mates[from..]
+            .iter()
+            .take_while(|&&(y, ..)| y <= seg.baseline_y + near)
+        {
+            if !letter {
+                return true;
+            }
+            let apart = (x - seg.center_x()).abs();
+            if apart > seg.size_pt * 0.5 {
+                nearest = nearest.min(apart);
+            }
+        }
+        nearest.is_finite() && nearest > seg.size_pt * MAX_VERTICAL_PITCH
+    };
+
+    let mut stacked: Vec<usize> = Vec::new();
+    for column in columns_of(segs, letters) {
+        for stack in column.chunk_by(|&above, &letter| {
+            let (above, letter) = (&segs[above], &segs[letter]);
+            let down = letter.y0 - above.y0;
+            (above.size_pt - letter.size_pt).abs() <= 0.9
+                && (letter.size_pt * 0.7..=letter.size_pt * 1.35).contains(&down)
+        }) {
+            let in_rows = stack.iter().filter(|&&at| is_in_row(&segs[at])).count();
+            if stack.len() >= 3 && in_rows * 2 < stack.len() {
+                stacked.extend_from_slice(stack);
+            }
+        }
+    }
+    for at in stacked {
+        segs[at].vertical = true;
+    }
+}
+
+/// The segments `which` by the column of letters they stand in, from left to right, those of a
+/// column from top to bottom.
+fn columns_of(segs: &[TextSeg], mut which: Vec<usize>) -> Vec<Vec<usize>> {
+    which.sort_by(|&a, &b| segs[a].center_x().total_cmp(&segs[b].center_x()));
+    let mut columns: Vec<Vec<usize>> = Vec::new();
+    for at in which {
+        match columns.last_mut() {
+            Some(column)
+                if segs[at].center_x() - segs[column[0]].center_x() <= segs[at].size_pt * 0.5 =>
+            {
+                column.push(at);
+            }
+            _ => columns.push(vec![at]),
+        }
+    }
+    for column in &mut columns {
+        column.sort_by(|&a, &b| segs[a].y0.total_cmp(&segs[b].y0));
+    }
+    columns
+}
+
+/// Puts the pieces of vertical lines together: MuPDF gives every letter of vertical writing as a
+/// line of its own. A number set upright between the letters, which is a horizontal piece as narrow
+/// as the line, is one of them.
+fn join_vertical_lines(segs: &mut Vec<TextSeg>) {
+    let vertical: Vec<usize> = (0..segs.len()).filter(|&at| segs[at].vertical).collect();
+    if vertical.is_empty() {
+        return;
+    }
+    let mut columns = columns_of(segs, vertical);
+    for (at, piece) in segs.iter().enumerate() {
+        if piece.vertical {
+            continue;
+        }
+        let stands_in = |column: &Vec<usize>| {
+            let line = &segs[column[0]];
+            let size = line.size_pt;
+            piece.x1 - piece.x0 <= size * 1.6
+                && piece.size_pt <= size * 1.5
+                && (line.center_x() - piece.center_x()).abs() <= size * 0.5
+                && column.iter().any(|&letter| {
+                    let letter = &segs[letter];
+                    piece.y1 >= letter.y0 - size * 0.6 && piece.y0 <= letter.y1 + size * 0.6
+                })
+        };
+        if let Some(column) = columns.iter().position(stands_in) {
+            columns[column].push(at);
+        }
+    }
+
+    let mut gone = vec![false; segs.len()];
+    for mut column in columns {
+        column.sort_by(|&a, &b| segs[a].center_y().total_cmp(&segs[b].center_y()));
+        let mut line: Option<usize> = None;
+        for at in column {
+            segs[at].vertical = true;
+            if let Some(line) = line
+                && goes_on_below(&segs[line], &segs[at])
+            {
+                let piece = segs[at].clone();
+                segs[line].append(piece, false);
+                gone[at] = true;
+            } else {
+                line = Some(at);
+            }
+        }
+    }
+    let mut at = 0;
+    segs.retain(|_| {
+        at += 1;
+        !gone[at - 1]
+    });
+}
+
+/// Whether `seg` goes on in the column of letters right where `prev` ends.
+fn goes_on_below(prev: &TextSeg, seg: &TextSeg) -> bool {
+    let size = prev.size_pt.max(seg.size_pt);
+    (prev.size_pt - seg.size_pt).abs() <= size * 0.5
+        && (-size * 0.5..=size).contains(&(seg.y0 - prev.y1))
+}
+
+/// Puts the pieces of a page or cell with vertical writing in the order they are read: the vertical
+/// lines from right to left, and what is written in a second row of them, or horizontally above or
+/// below them, by its height on the page.
+fn order_vertical_lines(mut segs: Vec<TextSeg>) -> Vec<TextSeg> {
+    join_vertical_lines(&mut segs);
+    let (mut vertical, horizontal): (Vec<TextSeg>, Vec<TextSeg>) =
+        segs.into_iter().partition(|seg| seg.vertical);
+
+    // The rows of lines: the heights that vertical lines take up together.
+    vertical.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+    let mut rows: Vec<((f32, f32), Vec<TextSeg>)> = Vec::new();
+    for seg in vertical {
+        match rows.last_mut() {
+            Some((ends, row)) if seg.y0 < ends.1 => {
+                ends.1 = ends.1.max(seg.y1);
+                row.push(seg);
+            }
+            _ => rows.push(((seg.y0, seg.y1), vec![seg])),
+        }
+    }
+
+    // What is written horizontally above each row, or at its height; at last what is below them.
+    let mut above = vec![Vec::new(); rows.len() + 1];
+    let mut within = vec![Vec::new(); rows.len()];
+    for seg in horizontal {
+        let y = seg.center_y();
+        let row = rows.iter().filter(|(ends, _)| ends.1 < y).count();
+        if rows.get(row).is_none_or(|(ends, _)| y < ends.0) {
+            above[row].push(seg);
+        } else {
+            within[row].push(seg);
+        }
+    }
+
+    let mut ordered = Vec::new();
+    let mut above = above.into_iter();
+    for (((_, mut row), beside), above) in rows.into_iter().zip(within).zip(above.by_ref()) {
+        ordered.extend(merge_same_line(&above));
+        row.sort_by(|a, b| b.center_x().total_cmp(&a.center_x()));
+        // Horizontal lines beside the vertical ones stay together, at their place among them.
+        let block_x = beside.iter().map(TextSeg::center_x).sum::<f32>() / beside.len() as f32;
+        let mut block = merge_same_line(&beside);
+        for line in row {
+            if line.center_x() < block_x {
+                ordered.append(&mut block);
+            }
+            ordered.push(line);
+        }
+        ordered.append(&mut block);
+    }
+    for below in above {
+        ordered.extend(merge_same_line(&below));
+    }
+    ordered
+}
+
+/// At which height each of `segs` is read: in its middle, and vertical lines beside one another
+/// together, in the middle of their row.
+fn reading_heights(segs: &[TextSeg]) -> Vec<f32> {
+    let mut heights: Vec<f32> = segs.iter().map(TextSeg::center_y).collect();
+    let mut vertical: Vec<usize> = (0..segs.len()).filter(|&at| segs[at].vertical).collect();
+    vertical.sort_by(|&a, &b| segs[a].y0.total_cmp(&segs[b].y0));
+    let mut rest = vertical.as_slice();
+    while let Some(&first) = rest.first() {
+        let (top, mut bottom) = (segs[first].y0, segs[first].y1);
+        let mut in_row = 1;
+        while let Some(&next) = rest.get(in_row).filter(|&&next| segs[next].y0 < bottom) {
+            bottom = bottom.max(segs[next].y1);
+            in_row += 1;
+        }
+        for &at in &rest[..in_row] {
+            heights[at] = 0.5 * (top + bottom);
+        }
+        rest = &rest[in_row..];
+    }
+    heights
+}
+
+/// Where the columns beside each vertical line begin and end, itself among them.
+fn vertical_ends(lines: &[TextSeg]) -> Vec<(f32, f32)> {
+    lines
+        .iter()
+        .map(|line| {
+            let beside = if line.vertical { lines } else { &[] };
+            beside
+                .iter()
+                .filter(|other| other.vertical && other.y0 < line.y1 && line.y0 < other.y1)
+                .fold((line.y0, line.y1), |(y0, y1), other| {
+                    (y0.min(other.y0), y1.max(other.y1))
+                })
+        })
+        .collect()
+}
+
+/// Whether the vertical `line` goes on with the paragraph of the one on its right: that one is full
+/// and this one begins at the top, where the columns beside it are from `top` to `bottom`.
+fn goes_on_vertically(prev: &TextSeg, line: &TextSeg, (top, bottom): (f32, f32)) -> bool {
+    let left = prev.center_x() - line.center_x();
+    left > 0.0
+        && left <= line.size_pt * 2.2
+        && prev.y1 >= bottom - line.size_pt * 1.5
+        && line.y0 <= top + line.size_pt * 0.5
 }
 
 fn infer_page_margins(page: &RawPage, tables: &[TableDoc]) -> (f32, f32, f32, f32) {
@@ -1657,7 +2293,30 @@ fn attach_divider_rules(
     }
 }
 
-fn section_with_margins(width: f32, height: f32, margins: (f32, f32, f32, f32)) -> String {
+struct SectPrSpec<'a> {
+    width: f32,
+    height: f32,
+    margins: (f32, f32, f32, f32),
+    sect_type: Option<&'static str>,
+    cols: Option<(&'a [f32], &'a [f32])>,
+    hdr_rid: Option<&'a str>,
+    ftr_rid: Option<&'a str>,
+    pg_num_start: Option<u32>,
+    vertical: bool,
+}
+
+fn render_sect_pr(spec: SectPrSpec<'_>) -> String {
+    let SectPrSpec {
+        width,
+        height,
+        margins,
+        sect_type,
+        cols,
+        hdr_rid,
+        ftr_rid,
+        pg_num_start,
+        vertical,
+    } = spec;
     let (w, h) = (twips(width), twips(height));
     let (ml, mr, mt, mb) = (
         twips(margins.0),
@@ -1665,31 +2324,116 @@ fn section_with_margins(width: f32, height: f32, margins: (f32, f32, f32, f32)) 
         twips(margins.2),
         twips(margins.3),
     );
+    let hdr_dist = if hdr_rid.is_some() {
+        twips((margins.2 * 0.5).clamp(18.0, 36.0))
+    } else {
+        mt
+    };
+    let ftr_dist = if ftr_rid.is_some() {
+        twips((margins.3 * 0.5).clamp(18.0, 36.0))
+    } else {
+        mb
+    };
     let orientation = if width > height {
         " w:orient=\"landscape\""
     } else {
         ""
     };
-    format!(
-        "<w:sectPr><w:pgSz w:w=\"{w}\" w:h=\"{h}\"{orientation}/>\
-<w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\" w:header=\"{mt}\" w:footer=\"{mb}\" w:gutter=\"0\"/></w:sectPr>"
-    )
+    // OOXML CT_SectPr child order: headerReference, footerReference, type, pgSz, pgMar, pgNumType, cols,
+    // textDirection.
+    let mut out = String::from("<w:sectPr>");
+    if let Some(rid) = hdr_rid {
+        let _ = write!(
+            out,
+            "<w:headerReference w:type=\"default\" r:id=\"{rid}\"/>"
+        );
+    }
+    if let Some(rid) = ftr_rid {
+        let _ = write!(
+            out,
+            "<w:footerReference w:type=\"default\" r:id=\"{rid}\"/>"
+        );
+    }
+    if let Some(kind) = sect_type {
+        let _ = write!(out, "<w:type w:val=\"{kind}\"/>");
+    }
+    let _ = write!(
+        out,
+        "<w:pgSz w:w=\"{w}\" w:h=\"{h}\"{orientation}/>\
+<w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\" w:header=\"{hdr_dist}\" w:footer=\"{ftr_dist}\" w:gutter=\"0\"/>"
+    );
+    // Continuous section breaks must never restart page numbering.
+    if sect_type != Some("continuous")
+        && let Some(start) = pg_num_start
+    {
+        let _ = write!(out, "<w:pgNumType w:start=\"{start}\"/>");
+    }
+    if let Some((col_widths_pt, gutters_pt)) = cols
+        && col_widths_pt.len() >= 2
+        && gutters_pt.len() + 1 == col_widths_pt.len()
+    {
+        let avg_g_pt = gutters_pt.iter().sum::<f32>() / gutters_pt.len() as f32;
+        let _ = write!(
+            out,
+            "<w:cols w:num=\"{}\" w:space=\"{}\" w:equalWidth=\"0\">",
+            col_widths_pt.len(),
+            twips(avg_g_pt)
+        );
+        for (idx, &cw) in col_widths_pt.iter().enumerate() {
+            if let Some(&g) = gutters_pt.get(idx) {
+                let _ = write!(
+                    out,
+                    "<w:col w:w=\"{}\" w:space=\"{}\"/>",
+                    twips(cw),
+                    twips(g)
+                );
+            } else {
+                let _ = write!(out, "<w:col w:w=\"{}\"/>", twips(cw));
+            }
+        }
+        out.push_str("</w:cols>");
+    }
+    if vertical {
+        out.push_str(vertical::SECTION_DIRECTION);
+    }
+    out.push_str("</w:sectPr>");
+    out
 }
 
-fn write_para(para: &ParaDoc, sect_pr: Option<&str>, out: &mut String) {
+/// Writes a paragraph. `picture` is the run of the picture that floats beside it.
+fn write_para(
+    para: &ParaDoc,
+    picture: Option<&str>,
+    sect_pr: Option<&str>,
+    numbering: &mut Numbering,
+    out: &mut String,
+) {
+    let list = para
+        .list
+        .as_ref()
+        .and_then(|item| Some((item, numbering.id(item)?)));
     out.push_str("<w:p>");
     let has_ppr = sect_pr.is_some()
+        || list.is_some()
         || para.border_top.is_some()
         || para.border_bottom.is_some()
         || para.before_twips > 0
         || para.after_twips != 120
+        || para.line_twips.is_some()
         || para.left_ind_twips > 0
         || para.first_line_twips > 0
         || para.align.is_some();
 
     if has_ppr {
         out.push_str("<w:pPr>");
-        // OOXML CT_PPr child order: pBdr, spacing, ind, jc, sectPr.
+        // OOXML CT_PPr child order: numPr, pBdr, autoSpaceDE, autoSpaceDN, spacing, ind, jc, sectPr.
+        if let Some((item, num_id)) = list {
+            let _ = write!(
+                out,
+                "<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"{num_id}\"/></w:numPr>",
+                item.level()
+            );
+        }
         if para.border_top.is_some() || para.border_bottom.is_some() {
             out.push_str("<w:pBdr>");
             if let Some(edge) = para.border_top {
@@ -1708,14 +2452,22 @@ fn write_para(para: &ParaDoc, sect_pr: Option<&str>, out: &mut String) {
             }
             out.push_str("</w:pBdr>");
         }
-        if para.before_twips > 0 || para.after_twips != 120 {
+        if para.line_twips.is_some() {
+            out.push_str(vertical::NO_AUTOMATIC_SPACE);
+        }
+        if para.before_twips > 0 || para.after_twips != 120 || para.line_twips.is_some() {
             let _ = write!(
                 out,
-                "<w:spacing w:before=\"{}\" w:after=\"{}\"/>",
+                "<w:spacing w:before=\"{}\" w:after=\"{}\"",
                 para.before_twips, para.after_twips
             );
+            if let Some(line) = para.line_twips {
+                let _ = write!(out, " w:line=\"{line}\" w:lineRule=\"exact\"");
+            }
+            out.push_str("/>");
         }
-        if para.left_ind_twips > 0 || para.first_line_twips > 0 {
+        // The indents of a list are in `word/numbering.xml`.
+        if list.is_none() && (para.left_ind_twips > 0 || para.first_line_twips > 0) {
             out.push_str("<w:ind");
             if para.left_ind_twips > 0 {
                 let _ = write!(out, " w:left=\"{}\"", para.left_ind_twips);
@@ -1734,10 +2486,23 @@ fn write_para(para: &ParaDoc, sect_pr: Option<&str>, out: &mut String) {
         out.push_str("</w:pPr>");
     }
 
+    if let Some(picture) = picture {
+        out.push_str(picture);
+    }
+    // Word writes the bullet or number of an item itself.
+    let mut skip = list.map_or(0, |(item, _)| item.marker_len());
     for span in &para.spans {
-        if !span.text.is_empty() {
-            write_run_xml(span.style, &span.text, out);
+        let text = &span.text[skip.min(span.text.len())..];
+        skip -= span.text.len() - text.len();
+        if !text.is_empty() {
+            write_run_xml(span.style, text, out);
         }
+    }
+    if para.clear_after {
+        out.push_str("<w:r><w:br w:type=\"textWrapping\" w:clear=\"all\"/></w:r>");
+    }
+    if para.col_break_after {
+        out.push_str("<w:r><w:br w:type=\"column\"/></w:r>");
     }
     out.push_str("</w:p>");
 }
@@ -1754,7 +2519,7 @@ fn write_edge(tag: &str, edge: BorderEdge, out: &mut String) {
     }
 }
 
-fn write_table(tbl: &TableDoc, out: &mut String) {
+fn write_table(tbl: &TableDoc, numbering: &mut Numbering, out: &mut String) {
     let total_w_pt: f32 = tbl.col_widths_pt.iter().sum();
     let total_tw = twips(total_w_pt);
     out.push_str("<w:tbl><w:tblPr>");
@@ -1784,6 +2549,10 @@ fn write_table(tbl: &TableDoc, out: &mut String) {
 
     for row in &tbl.rows {
         out.push_str("<w:tr>");
+        let standing_height = row.iter().filter_map(|cell| cell.standing_height);
+        if let Some(height) = standing_height.max_by(f32::total_cmp) {
+            vertical::write_row_height(height, out);
+        }
         for cell in row {
             out.push_str("<w:tc><w:tcPr>");
             let _ = write!(
@@ -1815,12 +2584,15 @@ fn write_table(tbl: &TableDoc, out: &mut String) {
                     "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill:06X}\"/>"
                 );
             }
+            if cell.standing_height.is_some() {
+                out.push_str(vertical::CELL_DIRECTION);
+            }
             out.push_str("</w:tcPr>");
             if cell.paras.is_empty() {
                 out.push_str("<w:p/>");
             } else {
                 for p in &cell.paras {
-                    write_para(p, None, out);
+                    write_para(p, None, None, numbering, out);
                 }
             }
             out.push_str("</w:tc>");
@@ -1830,10 +2602,31 @@ fn write_table(tbl: &TableDoc, out: &mut String) {
     out.push_str("</w:tbl>");
 }
 
+/// Puts `png` into the document's pictures: its number.
+fn add_picture(png: Vec<u8>, pictures: &mut Pictures) -> usize {
+    pictures.bytes += png.len();
+    pictures.files.push(png);
+    pictures.files.len()
+}
+
+/// The part of a drawing that is the picture `number` itself, `cx` by `cy` EMU.
+fn graphic_xml(number: usize, image_rid_base: usize, (cx, cy): (i64, i64)) -> String {
+    format!(
+        "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+<pic:pic><pic:nvPicPr><pic:cNvPr id=\"{number}\" name=\"image{number}.png\"/><pic:cNvPicPr/></pic:nvPicPr>\
+<pic:blipFill><a:blip r:embed=\"rId{id}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
+<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>\
+</a:graphicData></a:graphic>",
+        id = image_rid_base + number
+    )
+}
+
 fn write_inline_picture(
     img: ImgItem,
     limit: f32,
     pictures: &mut Pictures,
+    image_rid_base: usize,
     sect_pr: Option<&str>,
     out: &mut String,
 ) {
@@ -1842,11 +2635,8 @@ fn write_inline_picture(
         height *= limit / width;
         width = limit;
     }
-    pictures.bytes += img.png_bytes.len();
-    pictures.files.push(img.png_bytes);
-    let number = pictures.files.len();
+    let number = add_picture(img.png_bytes, pictures);
     let (cx, cy) = (emu(width), emu(height));
-    let id = number + 1;
     out.push_str("<w:p>");
     if let Some(sp) = sect_pr {
         let _ = write!(out, "<w:pPr>{sp}</w:pPr>");
@@ -1855,34 +2645,726 @@ fn write_inline_picture(
         out,
         "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
 <wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{number}\" name=\"Picture {number}\"/>\
-<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
-<pic:pic><pic:nvPicPr><pic:cNvPr id=\"{number}\" name=\"image{number}.png\"/><pic:cNvPicPr/></pic:nvPicPr>\
-<pic:blipFill><a:blip r:embed=\"rId{id}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
-<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
-<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>\
-</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+{}</wp:inline></w:drawing></w:r></w:p>",
+        graphic_xml(number, image_rid_base, (cx, cy))
     );
 }
 
-/// Attempts to render one page with layout reconstruction (paragraphs + tables).
-/// Returns `Ok(None)` when the page exceeds complexity limits or cannot be reconstructed cleanly,
-/// signalling the caller to fall back to the plain paragraph path.
+/// The run of a picture that floats beside the paragraph it is in, the text around its square.
+fn floating_picture_run(
+    img: ImgItem,
+    place: FloatingPlace,
+    pictures: &mut Pictures,
+    image_rid_base: usize,
+) -> String {
+    // Unlike `emu`, which measures a side and is never 0.
+    let distance = |points: f32| {
+        (f64::from(points) * 12_700.0)
+            .round()
+            .clamp(0.0, MAX_DISTANCE_EMU) as i64
+    };
+    let (cx, cy) = (emu(img.x1 - img.x0), emu(img.y1 - img.y0));
+    let number = add_picture(img.png_bytes, pictures);
+    let (x, y, gap) = (distance(place.x), distance(place.y), distance(place.gap));
+    let (left, right, text_side) = if place.on_left {
+        (0, gap, "right")
+    } else {
+        (gap, 0, "left")
+    };
+    // In the order the schema asks for: position, size, wrapping, names, picture.
+    format!(
+        "<w:r><w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"{left}\" distR=\"{right}\" \
+simplePos=\"0\" relativeHeight=\"{number}\" behindDoc=\"0\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\">\
+<wp:simplePos x=\"0\" y=\"0\"/>\
+<wp:positionH relativeFrom=\"margin\"><wp:posOffset>{x}</wp:posOffset></wp:positionH>\
+<wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>{y}</wp:posOffset></wp:positionV>\
+<wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>\
+<wp:wrapSquare wrapText=\"{text_side}\"/>\
+<wp:docPr id=\"{number}\" name=\"Picture {number}\"/>\
+<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>\
+{}</wp:anchor></w:drawing></w:r>",
+        graphic_xml(number, image_rid_base, (cx, cy))
+    )
+}
+
+struct VisualChunk {
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+    size_pt: f32,
+    segs: Vec<TextSeg>,
+}
+
+struct VisualRow {
+    y0: f32,
+    y1: f32,
+    size_pt: f32,
+    chunks: Vec<VisualChunk>,
+}
+
+fn build_visual_rows(segs: Vec<TextSeg>) -> Vec<VisualRow> {
+    let mut sorted = segs;
+    sorted.sort_by(|a, b| {
+        a.baseline_y
+            .total_cmp(&b.baseline_y)
+            .then(a.x0.total_cmp(&b.x0))
+    });
+
+    let mut raw_rows: Vec<Vec<TextSeg>> = Vec::new();
+    for seg in sorted {
+        if let Some(last_row) = raw_rows.last_mut()
+            && (last_row[0].baseline_y - seg.baseline_y).abs() <= seg.size_pt * 0.55
+        {
+            last_row.push(seg);
+        } else {
+            raw_rows.push(vec![seg]);
+        }
+    }
+
+    let mut rows = Vec::with_capacity(raw_rows.len());
+    for mut r in raw_rows {
+        r.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        let mut chunks: Vec<VisualChunk> = Vec::new();
+        for seg in r {
+            if let Some(prev) = chunks.last_mut()
+                && seg.x0 >= prev.x1 - 2.0
+                && (seg.x0 - prev.x1) < MIN_COLUMN_GUTTER_PT
+            {
+                prev.x1 = prev.x1.max(seg.x1);
+                prev.y0 = prev.y0.min(seg.y0);
+                prev.y1 = prev.y1.max(seg.y1);
+                prev.size_pt = prev.size_pt.max(seg.size_pt);
+                prev.segs.push(seg);
+            } else {
+                chunks.push(VisualChunk {
+                    x0: seg.x0,
+                    x1: seg.x1,
+                    y0: seg.y0,
+                    y1: seg.y1,
+                    size_pt: seg.size_pt,
+                    segs: vec![seg],
+                });
+            }
+        }
+        let y0 = chunks.iter().map(|c| c.y0).fold(f32::INFINITY, f32::min);
+        let y1 = chunks
+            .iter()
+            .map(|c| c.y1)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let size_pt = chunks
+            .iter()
+            .map(|c| c.size_pt)
+            .fold(0.0_f32, f32::max)
+            .max(4.0);
+        rows.push(VisualRow {
+            y0,
+            y1,
+            size_pt,
+            chunks,
+        });
+    }
+    rows
+}
+
+fn find_column_bands(rows: &[VisualRow], page_w: f32) -> Option<Vec<(f32, f32)>> {
+    let multi_rows: Vec<&VisualRow> = rows.iter().filter(|r| r.chunks.len() >= 2).collect();
+    if multi_rows.len() < 2 {
+        return None;
+    }
+    let mut intervals: Vec<(f32, f32)> = multi_rows
+        .iter()
+        .flat_map(|r| r.chunks.iter().map(|c| (c.x0, c.x1)))
+        .collect();
+    intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut merged: Vec<(f32, f32)> = Vec::new();
+    for (x0, x1) in intervals {
+        if let Some(last) = merged.last_mut()
+            && x0 <= last.1 + 2.0
+        {
+            last.1 = last.1.max(x1);
+        } else {
+            merged.push((x0, x1));
+        }
+    }
+
+    if merged.len() < 2 || merged.len() > MAX_COLUMNS {
+        return None;
+    }
+    let total_span = merged.last().expect("non-empty").1 - merged[0].0;
+    if total_span < page_w * 0.40 {
+        return None;
+    }
+    for pair in merged.windows(2) {
+        if pair[1].0 - pair[0].1 < MIN_COLUMN_GUTTER_PT {
+            return None;
+        }
+    }
+    if merged.iter().any(|&(x0, x1)| (x1 - x0) < 24.0) {
+        return None;
+    }
+    Some(merged)
+}
+
+fn assign_chunk_to_column(chunk: &VisualChunk, col_bands: &[(f32, f32)]) -> Option<usize> {
+    let mid = 0.5 * (chunk.x0 + chunk.x1);
+    let mut chosen: Option<usize> = None;
+    for (ci, &(cx0, cx1)) in col_bands.iter().enumerate() {
+        let left_ok = if ci == 0 {
+            true
+        } else {
+            chunk.x0 >= cx0 - 6.0 && chunk.x0 > col_bands[ci - 1].1 + 4.0
+        };
+        let right_ok = if ci + 1 == col_bands.len() {
+            true
+        } else {
+            chunk.x1 <= cx1 + 6.0 && chunk.x1 < col_bands[ci + 1].0 - 4.0
+        };
+        if left_ok && right_ok && mid >= cx0 - 6.0 && mid <= cx1 + 6.0 {
+            if chosen.is_some() {
+                return None;
+            }
+            chosen = Some(ci);
+        }
+    }
+    chosen
+}
+
+struct BandLayoutCtx<'a> {
+    col_x0: f32,
+    col_x1: f32,
+    page_w: f32,
+    hlines: &'a [HSeg],
+    used_hlines: &'a mut [bool],
+    min_rule_width: f32,
+}
+
+fn push_flow_paras(sections: &mut Vec<PageSection>, segs: &[TextSeg], ctx: &mut BandLayoutCtx<'_>) {
+    if segs.is_empty() {
+        return;
+    }
+    let mut paras = build_flow_paragraphs(segs, ctx.col_x0, ctx.col_x1, ctx.page_w, false);
+    attach_divider_rules(&mut paras, ctx.hlines, ctx.used_hlines, ctx.min_rule_width);
+    let items = paras.into_iter().map(PageItem::Para);
+    if let Some(PageSection::Flow(existing)) = sections.last_mut() {
+        existing.extend(items);
+    } else {
+        sections.push(PageSection::Flow(items.collect()));
+    }
+}
+
+fn try_emit_column_run(
+    rows: &[VisualRow],
+    col_bands: &[(f32, f32)],
+    ctx: &mut BandLayoutCtx<'_>,
+    sections: &mut Vec<PageSection>,
+) {
+    if rows.is_empty() {
+        return;
+    }
+    let k = col_bands.len();
+    let row_cols: Vec<Vec<(usize, &VisualChunk)>> = rows
+        .iter()
+        .map(|r| {
+            r.chunks
+                .iter()
+                .filter_map(|ch| assign_chunk_to_column(ch, col_bands).map(|ci| (ci, ch)))
+                .collect()
+        })
+        .collect();
+
+    // Trim leading single-column rows that sit above the multi-column start with a clear gap or
+    // larger heading size (e.g., a short left-aligned title above two columns).
+    let mut start = 0usize;
+    while start < rows.len() {
+        let cols_in_row = &row_cols[start];
+        let is_single_col = cols_in_row.len() == 1;
+        let next_multi = rows[start + 1..]
+            .iter()
+            .zip(&row_cols[start + 1..])
+            .find(|(_, rc)| rc.len() >= 2);
+        if is_single_col
+            && let Some((nm_row, _)) = next_multi
+            && rows[start].y1 < nm_row.y0
+        {
+            let gap = nm_row.y0 - rows[start].y1;
+            let bigger = rows[start].size_pt > nm_row.size_pt + 1.5;
+            if gap > rows[start].size_pt * 1.8 || bigger {
+                start += 1;
+                continue;
+            }
+        }
+        break;
+    }
+
+    // Trim trailing single-column rows separated by a large vertical gap below all columns.
+    let mut end = rows.len();
+    while end > start {
+        let last_idx = end - 1;
+        if row_cols[last_idx].len() == 1 && last_idx > start {
+            let gap = rows[last_idx].y0 - rows[last_idx - 1].y1;
+            if gap > 32.0 {
+                end -= 1;
+                continue;
+            }
+        }
+        break;
+    }
+
+    let emit_rows_as_flow =
+        |slice: &[VisualRow], ctx: &mut BandLayoutCtx<'_>, sections: &mut Vec<PageSection>| {
+            let flat: Vec<TextSeg> = slice
+                .iter()
+                .flat_map(|r| r.chunks.iter().flat_map(|c| c.segs.iter().cloned()))
+                .collect();
+            push_flow_paras(sections, &flat, ctx);
+        };
+
+    if start > 0 {
+        emit_rows_as_flow(&rows[..start], ctx, sections);
+    }
+
+    let core = &rows[start..end];
+    let core_cols = &row_cols[start..end];
+    let mut col_line_counts = vec![0usize; k];
+    let mut col_min_y = vec![f32::INFINITY; k];
+    let mut col_max_y = vec![f32::NEG_INFINITY; k];
+    let mut col_segs: Vec<Vec<TextSeg>> = vec![Vec::new(); k];
+
+    for (r, rc) in core.iter().zip(core_cols) {
+        let mut seen_in_row = vec![false; k];
+        for &(ci, ch) in rc {
+            seen_in_row[ci] = true;
+            col_min_y[ci] = col_min_y[ci].min(r.y0);
+            col_max_y[ci] = col_max_y[ci].max(r.y1);
+            col_segs[ci].extend(ch.segs.iter().cloned());
+        }
+        for ci in 0..k {
+            if seen_in_row[ci] {
+                col_line_counts[ci] += 1;
+            }
+        }
+    }
+
+    let min_lines = col_line_counts.iter().copied().min().unwrap_or(0);
+    let max_lines = col_line_counts.iter().copied().max().unwrap_or(0);
+    let total_chars: usize = col_segs
+        .iter()
+        .flat_map(|cs| cs.iter())
+        .map(|s| s.plain.chars().count())
+        .sum();
+    let total_segs: usize = col_segs.iter().map(Vec::len).sum();
+    let avg_chars = total_chars.checked_div(total_segs).unwrap_or(0);
+    let vertical_overlap_ok = (0..k - 1).all(|c| {
+        col_min_y[c].is_finite()
+            && col_min_y[c + 1].is_finite()
+            && col_min_y[c] < col_max_y[c + 1]
+            && col_min_y[c + 1] < col_max_y[c]
+    });
+
+    let valid_multi_col = min_lines >= 2
+        && (max_lines >= 3 || avg_chars >= 20)
+        && vertical_overlap_ok
+        && col_segs.iter().all(|cs| !cs.is_empty());
+
+    if valid_multi_col {
+        let body_w = (ctx.col_x1 - ctx.col_x0).max(120.0);
+        let raw_gutters: Vec<f32> = col_bands
+            .windows(2)
+            .map(|w| (w[1].0 - w[0].1).clamp(12.0, body_w * 0.25))
+            .collect();
+        let total_gutters: f32 = raw_gutters.iter().sum();
+        let avail_for_cols = (body_w - total_gutters).max(36.0 * (k as f32));
+        let raw_widths: Vec<f32> = col_bands
+            .iter()
+            .map(|&(x0, x1)| (x1 - x0).max(36.0))
+            .collect();
+        let raw_w_sum: f32 = raw_widths.iter().sum();
+        let col_widths_pt: Vec<f32> = raw_widths
+            .iter()
+            .map(|&w| (w / raw_w_sum * avail_for_cols).max(36.0))
+            .collect();
+
+        let columns: Vec<Vec<ParaDoc>> = col_segs
+            .into_iter()
+            .enumerate()
+            .map(|(ci, segs)| {
+                let (cx0, cx1) = col_bands[ci];
+                build_flow_paragraphs(&segs, cx0, cx1.max(cx0 + 40.0), ctx.page_w, false)
+            })
+            .collect();
+
+        sections.push(PageSection::Columns {
+            col_widths_pt,
+            gutters_pt: raw_gutters,
+            columns,
+        });
+    } else {
+        emit_rows_as_flow(core, ctx, sections);
+    }
+
+    if end < rows.len() {
+        emit_rows_as_flow(&rows[end..], ctx, sections);
+    }
+}
+
+fn segment_text_band(
+    segs: Vec<TextSeg>,
+    ctx: &mut BandLayoutCtx<'_>,
+    sections: &mut Vec<PageSection>,
+) {
+    if segs.is_empty() {
+        return;
+    }
+    if segs.iter().any(|s| s.vertical) {
+        push_flow_paras(sections, &segs, ctx);
+        return;
+    }
+
+    let content_w = (ctx.col_x1 - ctx.col_x0).max(40.0);
+    let rows = build_visual_rows(segs);
+
+    // Split rows into sub-slices at full-width horizontal divider rules or clearly full-width
+    // single-chunk lines (> 70% of content width) so distinct regions (e.g., 2-col and 3-col,
+    // or full-width title/conclusion) are analyzed independently.
+    let mut rule_ys: Vec<f32> = ctx
+        .hlines
+        .iter()
+        .filter(|h| (h.x1 - h.x0) >= content_w * 0.45)
+        .map(|h| h.y)
+        .collect();
+    rule_ys.sort_by(f32::total_cmp);
+
+    let mut slices: Vec<(bool, Vec<VisualRow>)> = Vec::new(); // (is_forced_full_width, rows)
+    let mut cur: Vec<VisualRow> = Vec::new();
+    for row in rows {
+        let is_wide_single =
+            row.chunks.len() == 1 && (row.chunks[0].x1 - row.chunks[0].x0) > content_w * 0.70;
+        let separated_by_rule = cur.last().is_some_and(|prev| {
+            rule_ys
+                .iter()
+                .any(|&ry| ry >= prev.y1 - 2.0 && ry <= row.y0 + 2.0)
+        });
+        if is_wide_single {
+            if !cur.is_empty() {
+                slices.push((false, std::mem::take(&mut cur)));
+            }
+            if let Some((true, prev_full)) = slices.last_mut()
+                && !separated_by_rule
+            {
+                prev_full.push(row);
+            } else {
+                slices.push((true, vec![row]));
+            }
+        } else {
+            if separated_by_rule && !cur.is_empty() {
+                slices.push((false, std::mem::take(&mut cur)));
+            }
+            cur.push(row);
+        }
+    }
+    if !cur.is_empty() {
+        slices.push((false, cur));
+    }
+
+    // Text without columns flows on from slice to slice up to a rule: a paragraph, or an item of a
+    // list, has wide lines and a narrow last one.
+    let mut flow: Vec<TextSeg> = Vec::new();
+    for (forced_full, slice) in slices {
+        let col_bands = if forced_full {
+            None
+        } else {
+            find_column_bands(&slice, ctx.page_w)
+        };
+        let Some(col_bands) = col_bands else {
+            let below_rule = flow.last().zip(slice.first()).is_some_and(|(last, row)| {
+                rule_ys
+                    .iter()
+                    .any(|&ry| ry >= last.y1 - 2.0 && ry <= row.y0 + 2.0)
+            });
+            if below_rule {
+                push_flow_paras(sections, &flow, ctx);
+                flow.clear();
+            }
+            flow.extend(
+                slice
+                    .into_iter()
+                    .flat_map(|r| r.chunks.into_iter().flat_map(|c| c.segs)),
+            );
+            continue;
+        };
+        push_flow_paras(sections, &flow, ctx);
+        flow.clear();
+
+        // Partition the slice into alternating full-width rows (rows with any chunk straddling a
+        // gutter) and column-compatible runs.
+        let mut full_acc: Vec<VisualRow> = Vec::new();
+        let mut col_acc: Vec<VisualRow> = Vec::new();
+
+        for row in slice {
+            let fits_cols = row
+                .chunks
+                .iter()
+                .all(|ch| assign_chunk_to_column(ch, &col_bands).is_some());
+            if fits_cols {
+                if !full_acc.is_empty() {
+                    let flat: Vec<TextSeg> = full_acc
+                        .drain(..)
+                        .flat_map(|r| r.chunks.into_iter().flat_map(|c| c.segs))
+                        .collect();
+                    push_flow_paras(sections, &flat, ctx);
+                }
+                col_acc.push(row);
+            } else {
+                if !col_acc.is_empty() {
+                    try_emit_column_run(&col_acc, &col_bands, ctx, sections);
+                    col_acc.clear();
+                }
+                full_acc.push(row);
+            }
+        }
+        if !full_acc.is_empty() {
+            let flat: Vec<TextSeg> = full_acc
+                .into_iter()
+                .flat_map(|r| r.chunks.into_iter().flat_map(|c| c.segs))
+                .collect();
+            push_flow_paras(sections, &flat, ctx);
+        }
+        if !col_acc.is_empty() {
+            try_emit_column_run(&col_acc, &col_bands, ctx, sections);
+        }
+    }
+    push_flow_paras(sections, &flow, ctx);
+}
+
+/// The text of the band under a picture that stands beside it.
+struct TextBeside {
+    /// The text is on the right of the picture.
+    on_left: bool,
+    /// Whether each line of the band is beside the picture.
+    lines: Vec<bool>,
+}
+
+/// Finds the text beside `img` among the lines of its `band`, which are beside and below it.
+/// Nothing if it is not sure what belongs to what: text on both sides or on the picture itself, no
+/// room for it in Word, vertical writing, or text in columns above or below, where what is beside
+/// the picture may be the next column.
+fn find_text_beside(
+    img: &ImgItem,
+    band: &[TextSeg],
+    above: &[TextSeg],
+    (col_x0, col_x1): (f32, f32),
+    page_w: f32,
+) -> Option<TextBeside> {
+    if img.x1 - img.x0 < MIN_FLOATING_PT || img.y1 - img.y0 < MIN_FLOATING_PT {
+        return None;
+    }
+    let lines: Vec<bool> = band
+        .iter()
+        .map(|seg| (img.y0..=img.y1).contains(&seg.center_y()))
+        .collect();
+    let beside = || {
+        band.iter()
+            .zip(&lines)
+            .filter(|(_, beside)| **beside)
+            .map(|(seg, _)| seg)
+    };
+    beside().next()?;
+    if beside().any(|seg| seg.vertical) {
+        return None;
+    }
+    let text_x0 = beside().map(|seg| seg.x0).fold(f32::INFINITY, f32::min);
+    let text_x1 = beside().map(|seg| seg.x1).fold(f32::NEG_INFINITY, f32::max);
+    let (on_left, room) = if text_x0 >= img.x1 - 2.0 {
+        (true, col_x1 - text_x0)
+    } else if text_x1 <= img.x0 + 2.0 {
+        (false, img.x0 - col_x0)
+    } else {
+        return None;
+    };
+    let in_columns =
+        |segs: &[TextSeg]| find_column_bands(&build_visual_rows(segs.to_vec()), page_w).is_some();
+    if room < MIN_BESIDE_PT || in_columns(band) || in_columns(above) {
+        return None;
+    }
+    Some(TextBeside { on_left, lines })
+}
+
+/// The paragraphs beside the picture `img`, the first of them with the picture, and the lines of
+/// `band` that are left for below it.
+fn float_picture(
+    img: ImgItem,
+    band: Vec<TextSeg>,
+    beside: &TextBeside,
+    ctx: &mut BandLayoutCtx<'_>,
+) -> (Vec<PageItem>, Vec<TextSeg>) {
+    let (col_x0, col_x1, page_w) = (ctx.col_x0, ctx.col_x1, ctx.page_w);
+    let (mut text, mut below) = (Vec::new(), Vec::new());
+    for (seg, &is_beside) in band.into_iter().zip(&beside.lines) {
+        if is_beside { &mut text } else { &mut below }.push(seg);
+    }
+    let mut text = merge_same_line(&text);
+    let text_x0 = text
+        .iter()
+        .map(|line| line.x0)
+        .fold(f32::INFINITY, f32::min);
+    let text_x1 = text
+        .iter()
+        .map(|line| line.x1)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let place = FloatingPlace {
+        on_left: beside.on_left,
+        x: img.x0 - col_x0,
+        y: (img.y0
+            - text
+                .iter()
+                .map(|line| line.y0)
+                .fold(f32::INFINITY, f32::min))
+        .max(MIN_BELOW_PARAGRAPH_TOP_PT),
+        gap: if beside.on_left {
+            text_x0 - img.x1
+        } else {
+            (img.x0 - text_x1).min(9.0)
+        },
+    };
+    let (room_x0, room_x1) = if beside.on_left {
+        (text_x0, col_x1)
+    } else {
+        (col_x0, img.x0 - place.gap.max(0.0))
+    };
+
+    // Lines below the picture that belong to the paragraph beside it: the text flows around it.
+    let beside_count = text.len();
+    let below = merge_same_line(&below);
+    let below_x1 = below
+        .iter()
+        .map(|line| line.x1)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let mut rest = below.into_iter().peekable();
+    let mut around = Vec::new();
+    while let Some(line) = rest.peek() {
+        let prev = around
+            .last()
+            .or(text.last())
+            .expect("text beside the picture");
+        let (from, to, edge) = if around.is_empty() {
+            (room_x0, room_x1, text_x1)
+        } else {
+            (col_x0, col_x1, below_x1)
+        };
+        let near = line.size_pt * 0.9;
+        let goes_on = follows(prev, line)
+            && !is_item(line)
+            && prev.x1 >= from + (to - from) * 0.65
+            && !prev.has_room_for(line, edge)
+            && ((line.x0 - col_x0).abs() <= near || (line.x0 - text_x0).abs() <= near);
+        if !goes_on {
+            break;
+        }
+        around.extend(rest.next());
+    }
+
+    let height = img.y1 - img.y0;
+    let size = text.last().map_or(11.0, |line| line.size_pt);
+    let mut paras = if around.is_empty() {
+        build_flow_paragraphs(&text, room_x0, room_x1, page_w, false)
+    } else {
+        // As if the picture were not there: the lines beside it as wide as those below it.
+        for line in &mut text {
+            line.move_ends(
+                if beside.on_left {
+                    col_x0 - room_x0
+                } else {
+                    0.0
+                },
+                if beside.on_left {
+                    0.0
+                } else {
+                    // The picture may stick out of the text.
+                    let ends = if below_x1 > text_x1 { below_x1 } else { col_x1 };
+                    ends - text_x1
+                },
+            );
+        }
+        for line in &mut around {
+            if beside.on_left && line.x0 > col_x0 + line.size_pt * 0.9 {
+                line.move_ends(col_x0 - room_x0, 0.0);
+            }
+        }
+        text.append(&mut around);
+        build_flow_paragraphs(&text, col_x0, col_x1, page_w, false)
+    };
+    attach_divider_rules(&mut paras, ctx.hlines, ctx.used_hlines, ctx.min_rule_width);
+    // What follows starts below the picture, unless the text already gets there in Word.
+    let gets_there = text.len() > beside_count
+        && text.len() as f32 * size * WORD_LINE_HEIGHT > height + size * WORD_LINE_HEIGHT;
+    if !gets_there && let Some(last) = paras.last_mut() {
+        last.clear_after = true;
+    }
+
+    let mut paras = paras.into_iter();
+    let first = paras.next().unwrap_or_else(ParaDoc::empty);
+    let items = std::iter::once(PageItem::Floating(img, place, first))
+        .chain(paras.map(PageItem::Para))
+        .collect();
+    (items, rest.collect())
+}
+
+/// Attempts to render one page with layout reconstruction (paragraphs, tables, and multi-column
+/// sections). Returns `Ok(None)` when the page exceeds complexity limits or cannot be reconstructed
+/// cleanly, signalling the caller to fall back to the plain paragraph path.
 pub(super) fn render_page(
     page: &Page,
     width_pt: f32,
     height_pt: f32,
     pictures: &mut Pictures,
+    numbering: &mut Numbering,
     body_bytes_so_far: usize,
-    last_page: bool,
+    meta: &PageSectionMeta<'_>,
 ) -> Result<Option<String>, EngineError> {
     let Some(mut raw) = extract_page_raw(page, width_pt, height_pt, pictures)? else {
         return Ok(None);
     };
 
+    // Strip exact segments and divider rules promoted to `header*.xml` / `footer*.xml` in Pass 1.
+    if !meta.strip_segs.is_empty() {
+        let mut target_used = vec![false; meta.strip_segs.len()];
+        raw.segs.retain(|seg| {
+            for (ti, target) in meta.strip_segs.iter().enumerate() {
+                if !target_used[ti]
+                    && seg.plain == target.plain
+                    && (seg.x0 - target.x0).abs() <= 1.5
+                    && (seg.y0 - target.y0).abs() <= 1.5
+                {
+                    target_used[ti] = true;
+                    return false;
+                }
+            }
+            true
+        });
+    }
+    if let Some(ry) = meta.strip_top_rule_y {
+        let min_w = width_pt * 0.40;
+        raw.hlines
+            .retain(|h| !((h.y - ry).abs() <= 3.0 && (h.x1 - h.x0) >= min_w));
+    }
+    if let Some(ry) = meta.strip_bot_rule_y {
+        let min_w = width_pt * 0.40;
+        raw.hlines
+            .retain(|h| !((h.y - ry).abs() <= 3.0 && (h.x1 - h.x0) >= min_w));
+    }
+
+    limit_lines(&mut raw);
     let bordered = match detect_bordered_tables(&mut raw) {
         Ok(t) => t,
         Err(LayoutLimitExceeded) => return Ok(None),
     };
+    // After the tables with borders, whose cells hold their text together, and before the ones
+    // without, which would take a column of numbers or of Chinese letters for a cell each.
+    stack_vertical_letters(&mut raw.segs);
+    join_vertical_lines(&mut raw.segs);
+    join_markers(&mut raw.segs);
     let borderless = match detect_borderless_tables(&mut raw, bordered.len()) {
         Ok(t) => t,
         Err(LayoutLimitExceeded) => return Ok(None),
@@ -1897,8 +3379,8 @@ pub(super) fn render_page(
     let content_w = (col_x1 - col_x0).max(36.0);
 
     // Order tables and inline images top-to-bottom as fixed vertical anchors, then group the
-    // remaining text segments into vertical bands around them so paragraphs never merge across a
-    // table or picture.
+    // remaining text segments into vertical bands around them so paragraphs and columns never
+    // merge across a table or picture.
     enum Anchor {
         Table(TableDoc),
         Image(ImgItem),
@@ -1928,8 +3410,8 @@ pub(super) fn render_page(
     anchors.sort_by(|a, b| a.y0().total_cmp(&b.y0()));
 
     let mut seg_bands: Vec<Vec<TextSeg>> = vec![Vec::new(); anchors.len() + 1];
-    for seg in raw.segs.drain(..) {
-        let cy = 0.5 * (seg.y0 + seg.y1);
+    let heights = reading_heights(&raw.segs);
+    for (seg, cy) in raw.segs.drain(..).zip(heights) {
         let mut target_band = anchors.len();
         for (idx, anchor) in anchors.iter().enumerate() {
             if cy < anchor.y0() {
@@ -1937,8 +3419,6 @@ pub(super) fn render_page(
                 break;
             }
             if cy <= anchor.y1() {
-                // Segment sits beside or near the anchor vertically: place it just after the
-                // anchor so nothing is dropped.
                 target_band = idx + 1;
                 break;
             }
@@ -1946,57 +3426,419 @@ pub(super) fn render_page(
         seg_bands[target_band].push(seg);
     }
 
+    // The pictures with text beside them, and nothing else at their height.
+    let mut beside: Vec<Option<TextBeside>> = anchors
+        .iter()
+        .enumerate()
+        .map(|(idx, anchor)| {
+            let Anchor::Image(img) = anchor else {
+                return None;
+            };
+            let alone = anchors.iter().enumerate().all(|(other_idx, other)| {
+                other_idx == idx || other.y1() <= img.y0 + 2.0 || other.y0() >= img.y1 - 2.0
+            });
+            alone
+                .then(|| {
+                    find_text_beside(
+                        img,
+                        &seg_bands[idx + 1],
+                        &seg_bands[idx],
+                        (col_x0, col_x1),
+                        width_pt,
+                    )
+                })
+                .flatten()
+        })
+        .collect();
+    if beside.iter().flatten().count() > MAX_FLOATING_PICTURES {
+        beside.fill_with(|| None);
+    }
+
     let mut used_hlines = vec![false; raw.hlines.len()];
-    let min_rule_width = content_w * 0.4;
-    let mut items: Vec<PageItem> = Vec::new();
+    let mut band_ctx = BandLayoutCtx {
+        col_x0,
+        col_x1,
+        page_w: width_pt,
+        hlines: &raw.hlines,
+        used_hlines: &mut used_hlines,
+        min_rule_width: content_w * 0.4,
+    };
+    let mut sections: Vec<PageSection> = Vec::new();
     let mut band_iter = seg_bands.into_iter();
 
     if let Some(first_band) = band_iter.next()
         && !first_band.is_empty()
     {
-        let mut paras = build_flow_paragraphs(&first_band, col_x0, col_x1, width_pt, false);
-        attach_divider_rules(&mut paras, &raw.hlines, &mut used_hlines, min_rule_width);
-        items.extend(paras.into_iter().map(PageItem::Para));
+        segment_text_band(first_band, &mut band_ctx, &mut sections);
     }
 
-    for (anchor, band) in anchors.into_iter().zip(band_iter) {
-        match anchor {
-            Anchor::Table(t) => items.push(PageItem::Table(t)),
-            Anchor::Image(im) => items.push(PageItem::Image(im)),
+    for ((anchor, mut band), beside) in anchors.into_iter().zip(band_iter).zip(beside) {
+        let items = match (anchor, beside) {
+            (Anchor::Table(t), _) => vec![PageItem::Table(t)],
+            (Anchor::Image(im), None) => vec![PageItem::Image(im)],
+            (Anchor::Image(im), Some(beside)) => {
+                let (items, below) = float_picture(im, band, &beside, &mut band_ctx);
+                band = below;
+                items
+            }
+        };
+        if let Some(PageSection::Flow(existing)) = sections.last_mut() {
+            existing.extend(items);
+        } else {
+            sections.push(PageSection::Flow(items));
         }
         if !band.is_empty() {
-            let mut paras = build_flow_paragraphs(&band, col_x0, col_x1, width_pt, false);
-            attach_divider_rules(&mut paras, &raw.hlines, &mut used_hlines, min_rule_width);
-            items.extend(paras.into_iter().map(PageItem::Para));
+            segment_text_band(band, &mut band_ctx, &mut sections);
         }
     }
 
-    // Word requires a paragraph after a trailing table (and for an empty page) so the section
-    // break or body sectPr has a valid anchor.
-    if items.is_empty() || matches!(items.last(), Some(PageItem::Table(_))) {
-        items.push(PageItem::Para(ParaDoc::empty()));
+    if sections.is_empty() {
+        sections.push(PageSection::Flow(vec![PageItem::Para(ParaDoc::empty())]));
     }
 
-    let sect_xml = section_with_margins(width_pt, height_pt, margins);
+    let room = vertical::Room {
+        width: width_pt,
+        height: height_pt,
+        x0: col_x0,
+        x1: col_x1,
+        top: margins.2,
+        bottom: margins.3,
+    };
+    let standing_margins = vertical::stand_up(&mut sections, &room);
+    let margins = standing_margins.unwrap_or(margins);
+
     let mut page_xml = String::new();
-    let last_idx = items.len() - 1;
-    for (idx, item) in items.into_iter().enumerate() {
-        let is_last_item = idx == last_idx;
-        let ends = (is_last_item && !last_page).then_some(sect_xml.as_str());
-        match item {
-            PageItem::Para(p) => write_para(&p, ends, &mut page_xml),
-            PageItem::Table(t) => write_table(&t, &mut page_xml),
-            PageItem::Image(im) => {
-                write_inline_picture(im, content_w, pictures, ends, &mut page_xml);
+    let sect_count = sections.len();
+    for (s_idx, section) in sections.into_iter().enumerate() {
+        let is_last_sect_on_page = s_idx + 1 == sect_count;
+        let ends_doc = meta.is_last_page && is_last_sect_on_page;
+        let sect_type = if s_idx > 0 {
+            Some("continuous")
+        } else if !meta.is_first_page {
+            Some("nextPage")
+        } else {
+            None
+        };
+        // Only the first section of a page may carry `w:pgNumType w:start`.
+        let pg_num_start = (s_idx == 0).then_some(meta.pg_num_start).flatten();
+
+        match section {
+            PageSection::Flow(mut items) => {
+                // Word requires a paragraph after a trailing table (and for an empty section) so
+                // the section break or body sectPr has a valid anchor.
+                match items.last() {
+                    None | Some(PageItem::Table(_)) => {
+                        items.push(PageItem::Para(ParaDoc::empty()));
+                    }
+                    Some(PageItem::Standing(_)) => {
+                        items.push(PageItem::Para(ParaDoc::spacer(0)));
+                    }
+                    _ => {}
+                }
+                let sect_xml = render_sect_pr(SectPrSpec {
+                    width: width_pt,
+                    height: height_pt,
+                    margins,
+                    sect_type,
+                    cols: None,
+                    hdr_rid: meta.hdr_rid,
+                    ftr_rid: meta.ftr_rid,
+                    pg_num_start,
+                    vertical: standing_margins.is_some(),
+                });
+                let last_idx = items.len() - 1;
+                for (idx, item) in items.into_iter().enumerate() {
+                    let attach = (!ends_doc && idx == last_idx).then_some(sect_xml.as_str());
+                    match item {
+                        PageItem::Para(p) => {
+                            write_para(&p, None, attach, numbering, &mut page_xml);
+                        }
+                        PageItem::Table(t) => write_table(&t, numbering, &mut page_xml),
+                        PageItem::Standing(block) => block.write(numbering, &mut page_xml),
+                        PageItem::Floating(im, place, p) => {
+                            let run =
+                                floating_picture_run(im, place, pictures, meta.image_rid_base);
+                            write_para(&p, Some(&run), attach, numbering, &mut page_xml);
+                        }
+                        PageItem::Image(im) => {
+                            write_inline_picture(
+                                im,
+                                content_w,
+                                pictures,
+                                meta.image_rid_base,
+                                attach,
+                                &mut page_xml,
+                            );
+                        }
+                    }
+                    if body_bytes_so_far.saturating_add(page_xml.len()) > MAX_DOCX_BYTES {
+                        return Err(EngineError::OutputTooLarge);
+                    }
+                }
+                if ends_doc {
+                    page_xml.push_str(&sect_xml);
+                }
+            }
+            PageSection::Columns {
+                col_widths_pt,
+                gutters_pt,
+                mut columns,
+            } => {
+                let sect_xml = render_sect_pr(SectPrSpec {
+                    width: width_pt,
+                    height: height_pt,
+                    margins,
+                    sect_type,
+                    cols: Some((&col_widths_pt, &gutters_pt)),
+                    hdr_rid: meta.hdr_rid,
+                    ftr_rid: meta.ftr_rid,
+                    pg_num_start,
+                    vertical: false,
+                });
+                let col_count = columns.len();
+                for (c_idx, col_paras) in columns.iter_mut().enumerate() {
+                    if col_paras.is_empty() {
+                        col_paras.push(ParaDoc::empty());
+                    }
+                    if c_idx + 1 < col_count
+                        && let Some(last_p) = col_paras.last_mut()
+                    {
+                        last_p.col_break_after = true;
+                    }
+                }
+                for (c_idx, col_paras) in columns.into_iter().enumerate() {
+                    let is_last_col = c_idx + 1 == col_count;
+                    let last_p_idx = col_paras.len() - 1;
+                    for (p_idx, p) in col_paras.into_iter().enumerate() {
+                        let attach = (is_last_col && !ends_doc && p_idx == last_p_idx)
+                            .then_some(sect_xml.as_str());
+                        write_para(&p, None, attach, numbering, &mut page_xml);
+                        if body_bytes_so_far.saturating_add(page_xml.len()) > MAX_DOCX_BYTES {
+                            return Err(EngineError::OutputTooLarge);
+                        }
+                    }
+                }
+                if ends_doc {
+                    page_xml.push_str(&sect_xml);
+                }
             }
         }
-        if body_bytes_so_far.saturating_add(page_xml.len()) > MAX_DOCX_BYTES {
-            return Err(EngineError::OutputTooLarge);
-        }
-    }
-    if last_page {
-        page_xml.push_str(&sect_xml);
     }
 
     Ok(Some(page_xml))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A line of 10 points that ends at `x1`, its letters 5 points wide, Chinese ones 10.
+    fn line(x1: f32, text: &str, bold: bool) -> TextSeg {
+        let width = |text: &str| -> f32 {
+            text.chars()
+                .map(|c| if is_wide(c) { 10.0 } else { 5.0 })
+                .sum()
+        };
+        let x0 = x1 - width(text);
+        let style = Style {
+            family: super::super::Family::Sans,
+            bold,
+            italic: false,
+            underline: false,
+            strike: false,
+            color: 0,
+            half_points: 20,
+        };
+        TextSeg {
+            x0,
+            y0: 0.0,
+            x1,
+            y1: 10.0,
+            baseline_y: 8.0,
+            size_pt: 10.0,
+            vertical: false,
+            spans: vec![StyledSpan {
+                style,
+                text: text.to_owned(),
+            }],
+            plain: text.to_owned(),
+            first_gap: text.split_once(' ').map(|(word, _)| {
+                let end = x0 + width(word);
+                (end, end + 5.0)
+            }),
+            limit: f32::INFINITY,
+        }
+    }
+
+    /// Which lines of the block end a paragraph.
+    fn ended(block: &[(f32, &str)]) -> Vec<bool> {
+        let lines: Vec<TextSeg> = block
+            .iter()
+            .map(|&(x1, text)| line(x1, text, false))
+            .collect();
+        let mut ended = vec![false; lines.len()];
+        mark_ended(&lines, &mut ended);
+        ended
+    }
+
+    #[test]
+    fn a_line_ends_its_paragraph_if_the_next_word_would_have_fitted_with_room_to_spare() {
+        // The edge is at 500; the word and two sizes of the letters are the room it takes.
+        for (next, last) in [("Next one", 460.0), ("次の段落", 470.0), ("PDF檔案", 465.0)] {
+            let block = |x1| ended(&[(500.0, "A full line"), (x1, "The last one."), (500.0, next)]);
+            assert_eq!(block(last), [false, true, false], "{next}");
+            assert_eq!(block(last + 1.0), [false, false, false], "{next}");
+        }
+        for (line, next) in [
+            // A word broken in two, and a sentence that goes on.
+            ("in Schleswig-", "Holstein"),
+            ("in Schleswig\u{2010}", "Holstein"),
+            ("in Schleswig\u{AD}", "Holstein"),
+            ("at its end and", "it still goes on"),
+        ] {
+            let block = [(500.0, "A full line"), (300.0, line), (500.0, next)];
+            assert_eq!(ended(&block), [false; 3], "{line}");
+        }
+    }
+
+    #[test]
+    fn the_edge_is_where_the_lines_of_the_block_end() {
+        // One line that sticks out of justified text does not make the others short.
+        let full = (500.0, "A full line");
+        let out = (580.0, "A line that sticks out");
+        assert_eq!(
+            ended(&[full, out, full, full, (300.0, "The end.")]),
+            [false; 5]
+        );
+        // Three short lines that end alike are not the edge of a block of ragged lines.
+        let ragged = [500.0, 480.0, 470.0, 400.0, 400.0, 400.0, 390.0, 500.0];
+        let ragged: Vec<(f32, &str)> = ragged.into_iter().map(|x1| (x1, "A line")).collect();
+        assert!(ended(&ragged)[3]);
+    }
+
+    #[test]
+    fn lines_that_end_alike_are_full_though_others_of_the_block_go_further() {
+        // Text of 200 points beside something the page does not tell of, and then below it.
+        let beside = |last: f32| {
+            [
+                (200.0, "這一行文字寫到旁邊那張圖的左邊"),
+                (190.0, "這一行文字也是這樣，但是第三行"),
+                (last, "這是這一段最後的一行文字在這裡結束。"),
+                (200.0, "下一段的第一行也寫到圖的左邊"),
+                (200.0, "這是最後一行還在圖的旁邊的文字"),
+                (500.0, "圖下面的行"),
+                (500.0, "圖下面的行"),
+            ]
+        };
+        assert_eq!(ended(&beside(190.0)), [false; 7]);
+        // The end of a paragraph is still one there.
+        let mut third = [false; 7];
+        third[2] = true;
+        assert_eq!(ended(&beside(150.0)), third);
+        // Two lines are too few to tell, and short ones are an address.
+        let full = (500.0, "A full line");
+        assert_eq!(
+            ended(&[
+                (200.0, "Two lines of a list that"),
+                (200.0, "End alike and are no text"),
+                full
+            ]),
+            [true, true, false]
+        );
+        assert_eq!(
+            ended(&[
+                (100.0, "Jane Smith"),
+                (95.0, "Mill Lane"),
+                (85.0, "Oxford"),
+                full
+            ]),
+            [true, true, true, false]
+        );
+    }
+
+    #[test]
+    fn the_first_word_is_as_wide_as_what_must_stay_on_one_line() {
+        // The letters are 5 points wide, Chinese ones and their marks 10.
+        for (text, width) in [
+            ("中文", 10.0),
+            ("Word and more", 20.0),
+            ("PDF檔案", 15.0),
+            ("（JavaScript）此", 70.0),
+            ("「Kubernetes」此", 70.0),
+            ("（Adobe Acrobat）此", 35.0),
+            ("「中文」", 20.0),
+            ("字，然後", 20.0),
+            ("字」。然後", 30.0),
+            ("“中文”", 15.0),
+        ] {
+            let word = line(500.0, text, false).first_word_width();
+            assert!((word - width).abs() < 0.1, "{text}: {word}");
+        }
+    }
+
+    #[test]
+    fn what_stands_on_the_right_of_a_line_limits_it() {
+        let rect = |x0: f32, y0: f32, y1: f32| BgRect {
+            x0,
+            y0,
+            x1: x0 + 50.0,
+            y1,
+            fill_rgb: 0,
+        };
+        // The line is from 0 to 10 points down and ends at 200.
+        let limit = |img: Option<f32>, vline: Option<f32>, bg_rects: Vec<BgRect>| {
+            let mut page = RawPage {
+                width_pt: 612.0,
+                height_pt: 792.0,
+                segs: vec![line(200.0, "A line", false)],
+                imgs: img
+                    .map(|x0| ImgItem {
+                        x0,
+                        y0: 0.0,
+                        x1: x0 + 50.0,
+                        y1: 90.0,
+                        png_bytes: Vec::new(),
+                    })
+                    .into_iter()
+                    .collect(),
+                hlines: Vec::new(),
+                vlines: vline
+                    .map(|x| VSeg {
+                        x,
+                        y0: 0.0,
+                        y1: 90.0,
+                        width_pt: 1.0,
+                        color: 0,
+                    })
+                    .into_iter()
+                    .collect(),
+                bg_rects,
+            };
+            limit_lines(&mut page);
+            page.segs[0].limit
+        };
+        assert_eq!(limit(Some(400.0), None, vec![]), 400.0);
+        assert_eq!(limit(Some(400.0), Some(300.0), vec![]), 300.0);
+        assert_eq!(limit(None, None, vec![rect(250.0, 5.0, 90.0)]), 250.0);
+        // On the left, and further down.
+        let others = vec![rect(100.0, 0.0, 90.0), rect(250.0, 20.0, 90.0)];
+        assert_eq!(limit(None, None, others), f32::INFINITY);
+    }
+
+    #[test]
+    fn a_bold_line_that_ends_there_is_a_heading_also_under_a_full_line() {
+        let block = |heading: f32| {
+            let lines = [
+                line(500.0, "A full line", false),
+                line(heading, "Methods", true),
+                line(500.0, "A full line", false),
+            ];
+            let mut ended = vec![false; 3];
+            mark_ended(&lines, &mut ended);
+            ended
+        };
+        assert_eq!(block(200.0), [true, true, false]);
+        // A sentence with a whole line of bold letters goes on.
+        assert_eq!(block(490.0), [false, false, false]);
+    }
 }

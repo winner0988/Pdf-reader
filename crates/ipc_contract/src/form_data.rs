@@ -15,12 +15,14 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use crate::text::is_invisible_format;
 use crate::types::FieldKind;
 use crate::worker::ExportedFormData;
 
-/// Output file format for exporting form data (B9-05, #905, ADR 0042).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// File format of form data, exported or imported (B9-05, #905, ADR 0042).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FormDataFormat {
     /// Forms Data Format (`%FDF-1.2`, `.fdf`).
     Fdf,
@@ -36,26 +38,26 @@ impl FormDataFormat {
     /// Resolves the export format from the chosen file's extension, falling back to the 1-based
     /// save-dialog filter index (`1 = FDF`, `2 = XFDF`, `3 = XML`, `4 = CSV`).
     pub fn from_path_or_filter(path: &Path, filter_index: u32) -> Self {
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            if ext.eq_ignore_ascii_case("fdf") {
-                return Self::Fdf;
-            }
-            if ext.eq_ignore_ascii_case("xfdf") {
-                return Self::Xfdf;
-            }
-            if ext.eq_ignore_ascii_case("xml") {
-                return Self::Xml;
-            }
-            if ext.eq_ignore_ascii_case("csv") {
-                return Self::Csv;
-            }
-        }
-        match filter_index {
+        Self::from_extension(path).unwrap_or(match filter_index {
             2 => Self::Xfdf,
             3 => Self::Xml,
             4 => Self::Csv,
             _ => Self::Fdf,
-        }
+        })
+    }
+
+    /// The format the extension of `path` names, in any letter case.
+    pub fn from_extension(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?;
+        [
+            ("fdf", Self::Fdf),
+            ("xfdf", Self::Xfdf),
+            ("xml", Self::Xml),
+            ("csv", Self::Csv),
+        ]
+        .into_iter()
+        .find(|(name, _)| ext.eq_ignore_ascii_case(name))
+        .map(|(_, format)| format)
     }
 }
 

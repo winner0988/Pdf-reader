@@ -541,6 +541,23 @@ export const strings: Strings = {
         deleteFailed: "Could not delete form field. Please try again.",
         tabOrderFailed: "Could not update Tab order. Please try again.",
       },
+      detect: {
+        button: "Detect fields",
+        working: "Detecting…",
+        title: (page: number, count: number) =>
+          count === 1 ? `1 possible field on page ${page}` : `${count} possible fields on page ${page}`,
+        description:
+          "Only the lines, boxes and text of this page are looked at. Untick what you do not want, then add the rest; one undo takes them all back.",
+        fieldLabel: (name: string, kind: string) => `${name} (${kind})`,
+        tickAll: "Select all",
+        tickNone: "Select none",
+        accept: (count: number) => (count === 1 ? "Add 1 field" : `Add ${count} fields`),
+        cancel: "Cancel",
+        none: "No fields to add were detected on this page.",
+        tooComplex: "This page is too complex to detect fields on; you can still add them yourself.",
+        failed: "The fields on this page could not be detected. Please try again.",
+        addFailed: "The fields could not be added. The document is unchanged.",
+      },
       tabOrderPanel: {
         title: (page: number) => `Page ${page} Tab Order`,
         description: "Controls the order the Tab key visits fields when filling the form.",
@@ -1119,6 +1136,17 @@ export const strings: Strings = {
     chooseFile: "Choose certificate file…",
     noFile: "None selected (.pfx or .p12)",
     passwordLabel: "Certificate file password",
+    whereTitle: "Where to sign",
+    newSignature: "New signature",
+    unnamedField: "Unnamed signature field",
+    fieldLabel: (name: string, page: number) => `${name} (Page ${page})`,
+    hiddenFieldDetail: "Hidden field; will be signed invisibly",
+    hiddenFieldNote: "This field is hidden on the page and will be signed invisibly.",
+    fieldProblems: {
+      fieldLock: "Locks other fields on signing (not supported yet)",
+      seedValue: "Has signing restrictions (not supported yet)",
+      multipleWidgets: "Field appears in multiple locations (not supported yet)",
+    },
     appearanceTitle: "Signature Appearance",
     visible: (page: number) => `Show in corner of current page (Page ${page})`,
     cornerLabel: "Position",
@@ -1140,6 +1168,32 @@ export const strings: Strings = {
     createPictureDescription: "Draw, type, or import a signature image. Saving adds it to your saved signatures and selects it automatically.",
     createPictureCancel: "Cancel",
     invisible: "Do not show on page",
+    certifyLabel: "Certify document",
+    certifyLevelTitle: "Changes permitted after certification",
+    certifyLevels: {
+      noChanges: {
+        label: "No changes permitted",
+        description:
+          "No modifications, form filling, annotations, or additional signatures are permitted; any change invalidates certification.",
+      },
+      fillForms: {
+        label: "Form filling and signing",
+        description:
+          "Recipients may fill in forms and add signatures, but cannot modify page content or add annotations.",
+      },
+      fillFormsAndAnnotate: {
+        label: "Form filling, signing, and annotations",
+        description:
+          "Recipients may fill in forms, add signatures, and add annotations, but cannot modify page content.",
+      },
+    },
+    cannotCertify: {
+      alreadySigned:
+        "This document already has a signature and cannot be certified (a certifying signature must be the first signature).",
+      alreadyCertified: "This document is already certified and cannot be certified again.",
+      tooManyFields:
+        "This document has too many form fields to check them all for signatures, so it cannot be certified.",
+    },
     reasonLabel: "Reason (optional)",
     reasonTooLong: "Reason is too long; please shorten it.",
     note: "Signing time uses this computer's local clock without a cryptographic timestamp. The signed copy is verified by a separate process before saving and opening in a new tab. The app never remembers certificate files or passwords.",
@@ -1598,6 +1652,69 @@ export const strings: Strings = {
       tooManyAnnotations: "This XFDF file exceeds the 10,000 annotation limit.",
       tooMuchData: "The annotation data in this XFDF file exceeds the 3 MiB import limit.",
       tooManyTextBoxes: "Too many text boxes (including embedded fonts exceeds the 3 MiB journal limit) to import.",
+    },
+  },
+  /** Importing form data from FDF, XFDF, XML or CSV (B9-05, #905, ADR 0042). */
+  importFormData: {
+    menu: "Import Form Data…",
+    title: "Import Form Data",
+    description: "Fill in the form of the current document with the values in the file. You can undo the entire import with Ctrl+Z.",
+    emptyTitle: "No Fields to Fill In",
+    emptyDescription: "This file has no values that fit this form. The current document was not changed.",
+    refusedTitle: "Cannot Import Form Data",
+    refusedDescription: "This file did not pass security or format checks. The current document was not changed.",
+    readyCount: (count: number) =>
+      count === 1
+        ? "1 field will be filled in, replacing its current value."
+        : `${count} fields will be filled in, replacing their current values.`,
+    skippedTotal: (count: number) =>
+      count === 1 ? "1 field will be skipped:" : `${count} fields will be skipped:`,
+    skippedOnlyTotal: (count: number) =>
+      count === 1 ? "1 field was skipped:" : `${count} fields were skipped:`,
+    skipReasons: {
+      unknownField: (count: number) => `No field with this name in the document: ${count}`,
+      hidden: (count: number) => `Hidden fields: ${count}`,
+      readOnly: (count: number) => `Read-only fields: ${count}`,
+      button: (count: number) => `Buttons: ${count}`,
+      signature: (count: number) => `Signature fields: ${count}`,
+      password: (count: number) => `Password fields: ${count}`,
+      invalidValue: (count: number) => `Value the field does not accept: ${count}`,
+    },
+    ignored: (count: number) =>
+      count === 1
+        ? "The file also has 1 item that is not form data (such as a script, action, or attached file). It was not read and will not run."
+        : `The file also has ${count} items that are not form data (such as scripts, actions, or attached files). They were not read and will not run.`,
+    nameMismatch: (source: string, current: string) =>
+      `This data is for "${source}", while the current document is "${current}". Fields may not match. Import anyway?`,
+    confirm: "Import",
+    confirmAnyway: "Import Anyway",
+    applying: "Importing…",
+    cancel: "Cancel",
+    close: "Close",
+    staleDocument: "The document changed before importing. Please choose the file again.",
+    failed: "Import failed. Please try again.",
+    done: (count: number) => (count === 1 ? "Filled in 1 field." : `Filled in ${count} fields.`),
+    doneSkipped: (count: number, reasons: string[]) => ` Skipped ${count} (${reasons.join("; ")}).`,
+    refusal: {
+      unreadable: "Could not read this file.",
+      notRegularFile: "This path is not a regular file and cannot be imported.",
+      tooLargeFile: "This file exceeds the 16 MiB size limit.",
+      unknownFormat: "Only .fdf, .xfdf, .xml, and .csv files can be imported.",
+      unsupportedEncoding: "XFDF, XML, and CSV files must be encoded in UTF-8.",
+      docTypeForbidden: "The file contains a disallowed XML DOCTYPE declaration.",
+      entityForbidden: "The file contains an undeclared or disallowed XML entity.",
+      depthExceeded: "The file is nested more deeply than allowed.",
+      malformed: "The content of this file does not follow its format.",
+      notFormData: "This file is not the kind of form data its extension says.",
+      streamForbidden: "This FDF file contains a stream, which is not allowed.",
+      encrypted: "This FDF file is encrypted and cannot be imported.",
+      brokenReference: "This FDF file has a reference that is missing or circular.",
+      notOneRow: "A CSV file must have exactly two rows: field names, then values.",
+      unevenRows: "The two rows of this CSV file have different numbers of columns.",
+      duplicateField: "The file names a field more than once, so it is unclear which value to use.",
+      tooManyFields: "This file exceeds the 10,000 field limit.",
+      valueTooLong: "A value in this file exceeds the 16 KiB limit.",
+      tooMuchData: "This file has too much form data to import at once.",
     },
   },
   compare: {
@@ -2540,6 +2657,7 @@ export const strings: Strings = {
       flatten: ["flatten form", "flatten fields"],
       editFormFields: ["edit form fields", "prepare form", "add form field", "tab order", "form editor"],
       resetForm: ["clear form", "reset form", "reset fields", "clear fields"],
+      importFormData: ["import form data", "import form", "fdf", "xfdf", "xml", "csv"],
       exportFormData: ["export form data", "export form", "fdf", "xfdf", "xml", "csv"],
       insertFileAfterCurrent: ["insert pages", "merge", "append file"],
       insertScanAfterCurrent: ["scan", "scanner", "insert from scanner", "insert scanned pages", "wia"],

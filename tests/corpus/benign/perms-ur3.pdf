@@ -1,0 +1,38 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Perms << /UR3 6 0 R >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<<  /Length 86 >>
+stream
+BT /F1 20 Tf 72 720 Td (Catalog with existing /Perms /UR3 entry \(no /DocMDP\)) Tj ET
+
+endstream
+endobj
+6 0 obj
+<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /Reference [<< /Type /SigRef /TransformMethod /UR3 /TransformParams << /Type /TransformParams /V /2.2 /Document [/FullSave] >> >>] >>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000015 00000 n 
+0000000088 00000 n 
+0000000145 00000 n 
+0000000242 00000 n 
+0000000368 00000 n 
+0000000505 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R /ID [<B65967420BC6151D124D029237691BA8> <B65967420BC6151D124D029237691BA8>] >>
+startxref
+723
+%%EOF

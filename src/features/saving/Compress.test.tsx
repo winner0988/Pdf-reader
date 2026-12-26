@@ -205,6 +205,7 @@ describe("compressing the pictures of a copy (B3-01)", () => {
           },
         ],
         truncated: false,
+        hasDocMdp: false,
       },
     };
     const { user } = renderShell(api, false, signatures);
@@ -219,7 +220,7 @@ describe("compressing the pictures of a copy (B3-01)", () => {
     const api = fakeSavingApi(() => Promise.resolve(null));
     const signatures: SignatureView = {
       status: "ready",
-      report: { signatures: [], truncated: false },
+      report: { signatures: [], truncated: false, hasDocMdp: false },
     };
     const { user } = renderShell(api, false, signatures);
     const item = await menuItem(user);
