@@ -52,7 +52,9 @@ import type { OcrTab } from "@/features/ocr/model";
 import { SearchableCopyDialog } from "@/features/ocr/SearchableCopyDialog";
 import { useOcrView } from "@/features/ocr/useOcrView";
 import type { CreateApi } from "@/features/create/api";
+import { BlankPdfDialog } from "@/features/create/BlankPdfDialog";
 import { CreatePdfDialog } from "@/features/create/CreatePdfDialog";
+import { useClipboardPdf } from "@/features/create/useClipboardPdf";
 import type { ScanApi } from "@/features/scan/api";
 import { ScanDialog } from "@/features/scan/ScanDialog";
 import type { MergeApi } from "@/features/merge/api";
@@ -475,6 +477,7 @@ export function ReaderShell({
     | "compress"
     | "searchableCopy"
     | "create"
+    | "createBlank"
     | "scan"
     | "merge"
     | "sensitive"
@@ -667,6 +670,8 @@ export function ReaderShell({
   const showHint = (text: string) => setHint((last) => ({ text, id: (last?.id ?? 0) + 1, done: false }));
   /** A hint that says the save is complete: only this one gets the checkmark. */
   const showDoneHint = (text: string) => setHint((last) => ({ text, id: (last?.id ?? 0) + 1, done: true }));
+  /** Making a PDF of what was copied (B10-02, #932). */
+  const clipboardPdf = useClipboardPdf(createApi, showHint);
   // Forgetting the password the app remembers for this file (B2-26); the file's new state follows.
   const forgetPassword = onForgetPassword
     ? () => {
@@ -2762,6 +2767,8 @@ export function ReaderShell({
     onSave: savable && document_?.unsaved ? save : undefined,
     onSaveAs: savable ? saveAs : undefined,
     onCreatePdf: createApi ? () => setDialog("create") : undefined,
+    onCreateBlankPdf: createApi ? () => setDialog("createBlank") : undefined,
+    onCreatePdfFromClipboard: createApi ? clipboardPdf.start : undefined,
     onScanCreatePdf: scanApi ? () => setDialog("scan") : undefined,
     onMergePdfs: mergeApi ? () => setDialog("merge") : undefined,
     onUndo: undoable ? () => undo() : undefined,
@@ -3342,6 +3349,8 @@ export function ReaderShell({
                 <EmptyState
                   onOpen={onOpen}
                   onCreate={createApi ? () => setDialog("create") : undefined}
+                  onCreateBlank={createApi ? () => setDialog("createBlank") : undefined}
+                  onCreateFromClipboard={createApi ? clipboardPdf.start : undefined}
                   onScan={scanApi ? () => setDialog("scan") : undefined}
                   onMerge={mergeApi ? () => setDialog("merge") : undefined}
                   onSearchAll={textIndexOn ? textIndex?.openSearchAll : undefined}
@@ -3781,6 +3790,15 @@ export function ReaderShell({
           onFinished={showHint}
         />
       )}
+      {createApi && (
+        <BlankPdfDialog
+          open={dialog === "createBlank"}
+          onOpenChange={(open) => setDialog(open ? "createBlank" : null)}
+          api={createApi}
+          onFinished={showHint}
+        />
+      )}
+      {createApi && clipboardPdf.dialog}
       {scanApi && (
         <ScanDialog
           open={dialog === "scan" || scanInsert !== null}

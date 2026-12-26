@@ -10,8 +10,8 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ipc_contract::limits::{MAX_CREATE_SOURCES, MAX_SOURCE_BYTES};
-use ipc_contract::types::{CreateKind, ErrorCode};
+use ipc_contract::limits::{MAX_BLANK_PAGES, MAX_CREATE_SOURCES, MAX_SOURCE_BYTES};
+use ipc_contract::types::{BlankDocument, BlankPageSize, CreateKind, ErrorCode, PageOrientation};
 use ipc_contract::worker::{WorkerRequest, WorkerResponse};
 use worker_host::{HostConfig, HostError, WorkerHost};
 
@@ -68,13 +68,20 @@ fn create(host: &mut WorkerHost, sources: &[(&Path, CreateKind)]) -> Result<Made
         .zip(sources)
         .map(|(file, (_, kind))| (file, *kind))
         .collect();
+    written(|output| host.create_pdf(&handed, output))
+}
+
+/// What `make` has the worker write to the file it gets.
+fn written(
+    make: impl FnOnce(&File) -> Result<WorkerResponse, HostError>,
+) -> Result<Made, HostError> {
     let path = temp_path("made.pdf");
     let output = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
         .expect("create the output");
-    let result = host.create_pdf(&handed, &output);
+    let result = make(&output);
     drop(output);
     let made = |pages, bytes: u64| {
         let made = Made {
@@ -319,6 +326,70 @@ fn a_file_larger_than_a_source_may_be_is_refused_after_the_limit_and_no_more_is_
         .expect("too large");
     std::fs::remove_file(&big).ok();
     assert_eq!(code(&refused), ErrorCode::LimitExceeded);
+    assert!(host.is_running());
+}
+
+#[test]
+fn what_was_copied_becomes_a_pdf_and_only_a_picture_or_a_text_can_have_been() {
+    let mut host = host();
+    let png = std::fs::read(corpus("images/stamp-metadata.png")).unwrap();
+    let made = written(|output| host.create_pdf_of_bytes(png, CreateKind::Image, output))
+        .expect("a picture");
+    assert_eq!(made.pages, 1);
+    assert!(!contains(&made.bytes, b"Private-Author") && !contains(&made.bytes, b"/Info"));
+
+    let mut text = vec![0xFF, 0xFE];
+    text.extend(
+        "Copied words\r\n複製的文字"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes),
+    );
+    let made =
+        written(|output| host.create_pdf_of_bytes(text, CreateKind::Text, output)).expect("a text");
+    let read = words(&mut host, &made);
+    assert!(
+        read.contains("Copied words") && read.contains("複製的文字"),
+        "{read}"
+    );
+
+    // No other kind of file comes from the clipboard, even a good one.
+    let page = std::fs::read(corpus("sources/web-page.html")).unwrap();
+    let refused = written(|output| host.create_pdf_of_bytes(page, CreateKind::Html, output))
+        .err()
+        .expect("a web page");
+    assert_eq!(code(&refused), ErrorCode::InvalidArgument);
+    // One byte more than there may be is not even sent; broken pictures are the worker's to refuse.
+    let refused = written(|output| {
+        host.create_pdf_of_bytes(vec![b'a'; MAX_SOURCE_BYTES + 1], CreateKind::Text, output)
+    })
+    .err()
+    .expect("too large");
+    assert_eq!(code(&refused), ErrorCode::TooLarge);
+    let refused =
+        written(|output| host.create_pdf_of_bytes(b"BM".to_vec(), CreateKind::Image, output))
+            .err()
+            .expect("no picture");
+    assert_eq!(code(&refused), ErrorCode::Corrupted);
+    assert!(host.is_running());
+}
+
+#[test]
+fn blank_pages_are_made_by_the_worker_within_the_limit() {
+    let mut host = host();
+    let letter = |pages| BlankDocument {
+        size: BlankPageSize::Letter,
+        orientation: PageOrientation::Landscape,
+        pages,
+    };
+    let made = written(|output| host.create_blank_pdf(letter(2), output)).expect("blank pages");
+    assert_eq!(made.pages, 2);
+    assert_eq!(words(&mut host, &made), "");
+    for pages in [0, MAX_BLANK_PAGES + 1] {
+        let refused = written(|output| host.create_blank_pdf(letter(pages), output))
+            .err()
+            .expect("no such document");
+        assert_eq!(code(&refused), ErrorCode::InvalidArgument, "{pages}");
+    }
     assert!(host.is_running());
 }
 

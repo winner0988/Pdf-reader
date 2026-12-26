@@ -14157,6 +14157,67 @@ mod with_worker {
     }
 
     #[test]
+    fn blank_pages_and_what_was_copied_become_a_pdf_that_opens_as_a_document() {
+        use crate::copied::tests::{Fake, dib, utf16};
+        use crate::copied::{Format, copied_from};
+        use ipc_contract::types::{BlankPageSize, PageOrientation};
+
+        let documents = Documents::new(worker());
+        let folder = folder("copied");
+        let blank = BlankDocument {
+            size: BlankPageSize::Legal,
+            orientation: PageOrientation::Landscape,
+            pages: 2,
+        };
+        let made = documents
+            .create_blank_pdf(blank, &folder.join("blank.pdf"))
+            .unwrap();
+        assert_eq!((made.pages, made.kind), (2, None));
+        let pages = open_in(&documents, &folder.join("blank.pdf")).pages;
+        assert_eq!(pages.len(), 2);
+        assert_eq!((pages[0].width_pt, pages[0].height_pt), (1008.0, 612.0));
+
+        // The bitmap goes from the clipboard to a page through the file header made for it.
+        let bitmap = dib(124, (300, 200), 32, 3, 0, &[]);
+        let copied = copied_from(&Fake::with(&[(Format::DibV5, &bitmap)])).unwrap();
+        let made = documents
+            .create_pdf_of_copied(copied, &folder.join("picture.pdf"))
+            .unwrap();
+        assert_eq!((made.pages, made.kind), (1, Some(CreateKind::Image)));
+        let pages = open_in(&documents, &folder.join("picture.pdf")).pages;
+        assert_eq!((pages[0].width_pt, pages[0].height_pt), (225.0, 150.0));
+
+        let copied = copied_from(&Fake::with(&[(Format::Text, &utf16("機密 words\0"))])).unwrap();
+        let made = documents
+            .create_pdf_of_copied(copied, &folder.join("text.pdf"))
+            .unwrap();
+        assert_eq!((made.pages, made.kind), (1, Some(CreateKind::Text)));
+        let info = open_in(&documents, &folder.join("text.pdf"));
+        assert!(
+            documents
+                .page_text(info.doc, 0)
+                .unwrap()
+                .lines
+                .iter()
+                .any(|line| line.text.contains("機密 words"))
+        );
+
+        // A bitmap that is larger than its pixels: an error, and the file that was there stays.
+        let existing = folder.join("text.pdf");
+        let before = std::fs::read(&existing).unwrap();
+        let mut lies = dib(40, (30, 20), 24, 0, 0, &[]);
+        lies[8..12].copy_from_slice(&2_000u32.to_le_bytes());
+        let copied = copied_from(&Fake::with(&[(Format::Dib, &lies)])).unwrap();
+        let error = documents
+            .create_pdf_of_copied(copied, &existing)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Corrupted);
+        assert_eq!(std::fs::read(&existing).unwrap(), before);
+        assert_eq!(names_in(&folder), ["blank.pdf", "picture.pdf", "text.pdf"]);
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    #[test]
     fn a_pdf_never_replaces_a_file_it_is_made_of_and_a_failure_leaves_the_destination_alone() {
         let documents = Documents::new(worker());
         let folder = folder("refused");

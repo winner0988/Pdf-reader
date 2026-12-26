@@ -327,7 +327,7 @@ pub fn bindings() -> String {
         ScanCreateResult,
     );
 
-    let limits: [(&str, String); 127] = [
+    let limits: [(&str, String); 128] = [
         ("maxPageCount", MAX_PAGE_COUNT.to_string()),
         ("maxSourceBytes", MAX_SOURCE_BYTES.to_string()),
         ("maxSourcesBytes", MAX_SOURCES_BYTES.to_string()),

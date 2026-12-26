@@ -106,6 +106,9 @@ export type ToolbarProps = {
   onSaveAs?: () => void;
   /** Makes a PDF of files (B3-03); without it (demo data, tests) the menu item is disabled. */
   onCreatePdf?: () => void;
+  /** Makes a PDF of blank pages, or of what was copied (B10-02, #932); without them the items are disabled. */
+  onCreateBlankPdf?: () => void;
+  onCreatePdfFromClipboard?: () => void;
   /** Creates a PDF from a WIA scanner (B7-07, #689); without it (demo data, tests) the menu item is disabled. */
   onScanCreatePdf?: () => void;
   onMergePdfs?: () => void;
@@ -904,6 +907,8 @@ function MoreMenu(props: ToolbarProps) {
         {renderItem("save")}
         {renderItem("saveAs")}
         {renderItem("createPdf")}
+        {renderItem("createBlankPdf")}
+        {renderItem("createPdfFromClipboard")}
         {renderItem("scanCreatePdf")}
         {renderItem("mergePdfs")}
         {props.ocr && renderItem("ocr")}
