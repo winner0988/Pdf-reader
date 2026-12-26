@@ -4054,6 +4054,9 @@ impl Documents {
             (true, _, true) => Recovery::Lost,
             (true, _, false) => Recovery::Partial,
         };
+        // What the user chooses before they answer does not get the numbers of the journal.
+        document.pictures.reserve(&found.pictures);
+        document.text_boxes.reserve(&found.text_boxes);
         document.recovered = Some(found);
     }
 
@@ -15792,6 +15795,71 @@ mod with_worker {
         assert!(copy.exists());
         let _ = std::fs::remove_file(&copy);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_picture_and_words_got_before_a_recovery_are_not_taken_for_those_of_the_journal() {
+        let data = DataFolder::new("same-numbers");
+        let path = write_pdf("b938-same-numbers", &letter_pdf(2));
+        let images = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/images");
+        let pick = |documents: &Documents, doc, name: &str| {
+            let file = std::fs::File::open(images.join(name)).unwrap();
+            documents.prepare_stamp_image(doc, &file).unwrap().image
+        };
+        let png = |documents: &Documents, doc, image| {
+            let found = documents.with_document(doc, |document| Ok(document.pictures.png(image)));
+            found.unwrap().expect("a picture that is kept")
+        };
+        // The words of the box on the first page, as its worker reads them.
+        let words = |documents: &Documents, doc| {
+            let annotations = documents.page_annotations(doc, 0).unwrap();
+            let boxed = annotations
+                .iter()
+                .find(|annotation| annotation.kind == AnnotationKind::TextBox)
+                .expect("a text box");
+            documents.text_box(doc, 0, boxed.id).unwrap().text
+        };
+
+        let earlier = data.documents();
+        let mut doc = open_in(&earlier, &path).doc;
+        let lost = pick(&earlier, doc, "stamp-metadata.png");
+        let lost_png = png(&earlier, doc, lost);
+        edited_pages(&earlier, &mut doc, picture_stamp(0, lost));
+        let prepared = earlier.prepare_text_box(doc, "before", arial()).unwrap();
+        edited_pages(&earlier, &mut doc, text_box_with(0, prepared.model));
+        drop(earlier);
+
+        // The file is opened again; another picture is chosen, and other words are prepared, and
+        // neither is put on a page.
+        let later = data.documents();
+        let reopened = open_in(&later, &path);
+        assert_eq!(reopened.recovery, Recovery::Available);
+        let chosen = pick(&later, reopened.doc, "stamp-exif.jpg");
+        let chosen_png = png(&later, reopened.doc, chosen);
+        assert_ne!(chosen_png, lost_png);
+        later
+            .prepare_text_box(reopened.doc, "after", arial())
+            .unwrap();
+        let recovered = opened_info(later.recover(reopened.doc).unwrap());
+        assert_eq!(png(&later, recovered.doc, lost), lost_png);
+        assert_eq!(words(&later, recovered.doc), "before");
+
+        // The picture chosen before is still the one the page puts down.
+        assert_eq!(png(&later, recovered.doc, chosen), chosen_png);
+        let mut doc = recovered.doc;
+        edited_pages(&later, &mut doc, picture_stamp(1, chosen));
+        drop(later);
+
+        // The journal has what was lost, and what was made since.
+        let last = data.documents();
+        let reopened = open_in(&last, &path);
+        assert_eq!(reopened.recovery, Recovery::Available);
+        let recovered = opened_info(last.recover(reopened.doc).unwrap());
+        assert_eq!(png(&last, recovered.doc, lost), lost_png);
+        assert_eq!(png(&last, recovered.doc, chosen), chosen_png);
+        assert_eq!(words(&last, recovered.doc), "before");
+        drop(last);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]
