@@ -4402,6 +4402,15 @@ two-column layout band / borderless table row instead of sequential inline block
                     at(72.0, 700.0, "Plain and bold") + &at(126.4, 700.0, "bold"),
                     "Plain and bold",
                 ),
+                // The word first, which leaves a hole in the line, there or a little off.
+                (
+                    at(125.36, 700.0, "bold") + &at(72.0, 700.0, "Plain and bold"),
+                    "Plain and bold",
+                ),
+                (
+                    at(126.4, 700.0, "bold") + &at(72.0, 700.0, "Plain and bold"),
+                    "Plain and bold",
+                ),
             ] {
                 assert_eq!(written(&page(&content)), [words]);
             }

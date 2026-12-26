@@ -12,10 +12,18 @@
 use std::collections::HashMap;
 
 use mupdf::text_page::TextBlockType;
-use mupdf::{Page, TextChar, TextCharFlags, TextPage, TextPageFlags};
+use mupdf::{Page, Point, TextChar, TextCharFlags, TextPage, TextPageFlags};
 
 use super::is_wide;
 use crate::engine::EngineError;
+
+/// How far off a letter that was printed again may be, in parts of its size (as MuPDF has it) and in
+/// points.
+const REPEATED_WITHIN: f32 = 0.1;
+const REPEATED_WITHIN_PT: f32 = 4.0;
+
+/// Most letters looked at in one place, for a page with very many over one another.
+const MAX_AT_ONE_PLACE: usize = 32;
 
 /// How a letter looks, or `None` for one that is not written.
 pub(super) type Look = Option<TextCharFlags>;
@@ -29,8 +37,9 @@ pub(super) fn read(page: &Page) -> Result<(TextPage, Vec<Look>), EngineError> {
     let mut styles = Letters::of(&styled);
     let lines = lines(&plain, |ch| styles.take(ch));
     if lines.iter().any(|line| has_holes(line)) {
-        let looks = lines.iter().flat_map(|line| looks_of(line)).collect();
-        return Ok((plain, looks));
+        let mut looks: Vec<Vec<Look>> = lines.iter().map(|line| looks_of(line)).collect();
+        leave_out_repeated(&lines, &mut looks);
+        return Ok((plain, looks.into_iter().flatten().collect()));
     }
     let mut letters = Letters::of(&plain);
     let looks = self::lines(&styled, |ch| letters.take(ch))
@@ -43,6 +52,9 @@ pub(super) fn read(page: &Page) -> Result<(TextPage, Vec<Look>), EngineError> {
 
 /// A letter of one reading of the page.
 struct Letter {
+    c: char,
+    at: Point,
+    size: f32,
     flags: TextCharFlags,
     /// Its look in the other reading, where it is there too.
     other: Option<TextCharFlags>,
@@ -62,7 +74,7 @@ fn lines(text: &TextPage, mut other: impl FnMut(&TextChar) -> Look) -> Vec<Vec<L
         for line in block.lines() {
             let mut letters: Vec<Letter> = Vec::new();
             // The letter before, and where it ends.
-            let mut before: Option<(char, mupdf::Point)> = None;
+            let mut before: Option<(char, Point)> = None;
             let mut starts = true;
             for ch in line.chars() {
                 let c = ch.char().unwrap_or('\u{FFFD}');
@@ -79,6 +91,9 @@ fn lines(text: &TextPage, mut other: impl FnMut(&TextChar) -> Look) -> Vec<Vec<L
                 }
                 starts |= flags.contains(TextCharFlags::SYNTHETIC);
                 letters.push(Letter {
+                    c,
+                    at: ch.origin(),
+                    size: ch.size(),
                     flags,
                     other: if space { None } else { other(&ch) },
                     space,
@@ -134,6 +149,61 @@ fn looks_of(line: &[Letter]) -> Vec<Look> {
             Some(flags)
         })
         .collect()
+}
+
+/// Leaves out the lines that are a part of a longer one: a word that was printed before the line it
+/// is in, where the reading without the styles has both. Every letter left out is written there.
+fn leave_out_repeated(lines: &[Vec<Letter>], looks: &mut [Vec<Look>]) {
+    let written = |looks: &[Look]| looks.iter().any(Option::is_some);
+    let place = |at: Point| {
+        let part = |value: f32| (value / REPEATED_WITHIN_PT).floor() as i32;
+        (part(at.x), part(at.y))
+    };
+    let letters = |line: usize| lines[line].iter().filter(|letter| !letter.space);
+    let mut there: HashMap<(char, i32, i32), Vec<(usize, Point)>> = HashMap::new();
+    for line in (0..lines.len()).filter(|line| written(&looks[*line])) {
+        for letter in letters(line) {
+            let (x, y) = place(letter.at);
+            let here = there.entry((letter.c, x, y)).or_default();
+            if here.len() < MAX_AT_ONE_PLACE {
+                here.push((line, letter.at));
+            }
+        }
+    }
+    let lengths: Vec<usize> = (0..lines.len()).map(|line| letters(line).count()).collect();
+    for line in 0..lines.len() {
+        if !written(&looks[line]) {
+            continue;
+        }
+        // The longer lines that have every letter so far.
+        let mut longer: Option<Vec<usize>> = None;
+        for letter in letters(line) {
+            let (x, y) = place(letter.at);
+            let within = (letter.size * REPEATED_WITHIN).min(REPEATED_WITHIN_PT);
+            let near = (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy)));
+            let having: Vec<usize> = near
+                .filter_map(|(x, y)| there.get(&(letter.c, x, y)))
+                .flatten()
+                .filter(|(other, at)| {
+                    lengths[*other] > lengths[line]
+                        && (at.x - letter.at.x).hypot(at.y - letter.at.y) < within
+                })
+                .map(|(other, _)| *other)
+                .collect();
+            let still = match longer {
+                None => having,
+                Some(before) => before.into_iter().filter(|l| having.contains(l)).collect(),
+            };
+            let none = still.is_empty();
+            longer = Some(still);
+            if none {
+                break;
+            }
+        }
+        if longer.is_some_and(|longer| !longer.is_empty()) {
+            looks[line].fill(None);
+        }
+    }
 }
 
 /// The letters of one reading of a page, by what they are and where.
