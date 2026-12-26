@@ -4358,6 +4358,13 @@ two-column layout band / borderless table row instead of sequential inline block
             // A line printed twice on such a page is still written once, and is bold.
             let twice = at(72.0, 600.0, "Heading") + &at(72.4, 600.0, "Heading");
             assert_eq!(over(&twice), ["VisibleKeep AlphaZeroKeep", "Heading"]);
+            // A large letter over a small one of a longer text is not a part of that text.
+            let initial = at(72.0, 100.0, "Tall man")
+                + &at(72.0, 100.0, "Toll men")
+                + "BT /F1 48 Tf 70 699 Td (A) Tj ET\n"
+                + &at(72.0, 700.0, "A. Applicant");
+            let words = texts(&export(&page(&initial))).concat();
+            assert_eq!(words.matches('A').count(), 3, "{words}");
             // The letters that are over one another are not bold for that; what is underlined is.
             let content = at(72.0, 700.0, "VisibleKeep")
                 + &at(72.0, 700.0, "AlphaZeroKeep")

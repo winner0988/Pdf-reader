@@ -21,6 +21,8 @@ use crate::engine::EngineError;
 /// points.
 const REPEATED_WITHIN: f32 = 0.1;
 const REPEATED_WITHIN_PT: f32 = 4.0;
+/// How much larger or smaller it may be, in parts of its size.
+const SAME_SIZE_WITHIN: f32 = 0.1;
 
 /// Most letters looked at in one place, for a page with very many over one another.
 const MAX_AT_ONE_PLACE: usize = 32;
@@ -160,13 +162,13 @@ fn leave_out_repeated(lines: &[Vec<Letter>], looks: &mut [Vec<Look>]) {
         (part(at.x), part(at.y))
     };
     let letters = |line: usize| lines[line].iter().filter(|letter| !letter.space);
-    let mut there: HashMap<(char, i32, i32), Vec<(usize, Point)>> = HashMap::new();
+    let mut there: HashMap<(char, i32, i32), Vec<(usize, &Letter)>> = HashMap::new();
     for line in (0..lines.len()).filter(|line| written(&looks[*line])) {
         for letter in letters(line) {
             let (x, y) = place(letter.at);
             let here = there.entry((letter.c, x, y)).or_default();
             if here.len() < MAX_AT_ONE_PLACE {
-                here.push((line, letter.at));
+                here.push((line, letter));
             }
         }
     }
@@ -180,12 +182,17 @@ fn leave_out_repeated(lines: &[Vec<Letter>], looks: &mut [Vec<Look>]) {
         for letter in letters(line) {
             let (x, y) = place(letter.at);
             let within = (letter.size * REPEATED_WITHIN).min(REPEATED_WITHIN_PT);
-            let near = (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy)));
+            let near = (-1..=1).flat_map(|dx| {
+                (-1..=1).map(move |dy| (x.saturating_add(dx), y.saturating_add(dy)))
+            });
             let having: Vec<usize> = near
                 .filter_map(|(x, y)| there.get(&(letter.c, x, y)))
                 .flatten()
-                .filter(|(other, at)| {
+                .filter(|(other, there)| {
+                    let at = there.at;
                     lengths[*other] > lengths[line]
+                        // A large letter over a small one is another text.
+                        && (there.size - letter.size).abs() < letter.size * SAME_SIZE_WITHIN
                         && (at.x - letter.at.x).hypot(at.y - letter.at.y) < within
                 })
                 .map(|(other, _)| *other)
