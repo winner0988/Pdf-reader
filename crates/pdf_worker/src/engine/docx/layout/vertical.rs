@@ -77,6 +77,7 @@ pub(super) struct Room {
 }
 
 /// The vertical lines of a paragraph, from right to left.
+#[derive(Clone)]
 pub(super) struct Standing {
     lines: Vec<StandingLine>,
     /// The size of the letters in Word, which counts in half points, and how much that is of theirs
@@ -88,6 +89,7 @@ pub(super) struct Standing {
 }
 
 /// Letters that Word may keep on one line.
+#[derive(Clone)]
 struct Piece {
     /// The most they take up along the line.
     length: f32,
@@ -314,18 +316,23 @@ struct Row {
     height: f32,
 }
 
+/// Where the topmost of vertical `paras` begins on the page, and how far down they go in Word.
+fn top_and_height<'a>(paras: impl Iterator<Item = &'a Standing> + Clone) -> (f32, f32) {
+    let lines = paras.clone().flat_map(|standing| &standing.lines);
+    let top = lines.map(|line| line.y0).fold(f32::INFINITY, f32::min);
+    let height = paras
+        .flat_map(|standing| {
+            standing.lines.iter().map(move |line| {
+                line.y0 - top + (line.y1 - line.y0) * standing.scale + standing.size * END_ROOM
+            })
+        })
+        .fold(0.0, f32::max);
+    (top, height)
+}
+
 impl Row {
     fn new(paras: Vec<(ParaDoc, Standing)>) -> Self {
-        let lines = || paras.iter().flat_map(|(_, standing)| &standing.lines);
-        let top = lines().map(|line| line.y0).fold(f32::INFINITY, f32::min);
-        let height = paras
-            .iter()
-            .flat_map(|(_, standing)| {
-                standing.lines.iter().map(|line| {
-                    line.y0 - top + (line.y1 - line.y0) * standing.scale + standing.size * END_ROOM
-                })
-            })
-            .fold(0.0, f32::max);
+        let (top, height) = top_and_height(paras.iter().map(|(_, standing)| standing));
 
         let shown = median(paras.iter().flat_map(|(_, s)| s.pitches()).collect());
         let mut places: Vec<Place> = Vec::with_capacity(paras.len());
@@ -636,9 +643,22 @@ fn height_of_paras<'a>(paras: impl IntoIterator<Item = &'a ParaDoc>) -> f32 {
         .sum()
 }
 
-/// How high Word makes each row of `table` at most.
-fn row_heights(table: &TableDoc) -> Vec<f32> {
-    let height_of = |cell: &TableCell| height_of_paras(&cell.paras) + CELL_MARGINS_PT.1;
+/// Whether the text of `cell` is vertical on the page and was not made so in Word yet.
+fn may_stand(cell: &TableCell) -> bool {
+    !cell.paras.is_empty() && cell.paras.iter().all(|para| para.standing.is_some())
+}
+
+/// How high Word makes each row of `table` at most. The cells that may stand yet are as high as
+/// their lines if they are `expected` to, and otherwise as high as with horizontal text.
+fn row_heights(table: &TableDoc, expected: bool) -> Vec<f32> {
+    let height_of = |cell: &TableCell| {
+        let text = if expected && may_stand(cell) {
+            top_and_height(cell.paras.iter().filter_map(|para| para.standing.as_ref())).1
+        } else {
+            height_of_paras(&cell.paras)
+        };
+        text + CELL_MARGINS_PT.1
+    };
     let mut heights: Vec<f32> = (table.rows.iter().enumerate())
         .map(|(number, cells)| {
             let least = table.least_heights.get(&number).copied();
@@ -666,7 +686,7 @@ fn row_heights(table: &TableDoc) -> Vec<f32> {
 
 /// The same of a table, which is at least as high as on the page.
 fn height_of_table(table: &TableDoc) -> f32 {
-    let rows: f32 = row_heights(table).iter().sum();
+    let rows: f32 = row_heights(table, false).iter().sum();
     rows.max(table.bounds.y1 - table.bounds.y0)
 }
 
@@ -789,23 +809,61 @@ fn push_row(paras: Vec<(ParaDoc, Standing)>, room: &Room, left: &mut f32, out: &
 /// Stands the text of cells that is vertical up where it surely fits, in rows of at most `highest`
 /// points.
 fn stand_in_cells(table: &mut TableDoc, highest: f32) {
+    stand_in_cells_of(table, false, false, highest);
     // The cells over more than one row come last: how high the rows are for the others is known then.
-    for merged in [false, true] {
-        for number in 0..table.rows.len() {
-            let mut right = table.bounds.x0;
-            let mut column = 0;
-            for at in 0..table.rows[number].len() {
-                let cell = &table.rows[number][at];
-                let begins = column;
-                right += cell.width_pt;
-                column += cell.col_span;
-                if cell.v_merge.is_some() == merged
-                    && !cell.paras.is_empty()
-                    && cell.paras.iter().all(|para| para.standing.is_some())
-                {
-                    let last = last_row(table, number, begins);
-                    stand_in_cell(table, (number, last), (at, begins), right, highest);
-                }
+    // Each expects the ones after it to stand up too.
+    if !(table.rows.iter().flatten()).any(|cell| cell.v_merge.is_some() && may_stand(cell)) {
+        return;
+    }
+    let before = table.clone();
+    stand_in_cells_of(table, true, true, highest);
+    if !kept_rows_fit(table, highest) {
+        // One of them did not, and needs more room so.
+        *table = before;
+        stand_in_cells_of(table, true, false, highest);
+    }
+}
+
+/// Whether the rows that stay on one page are never higher together than `highest` points.
+fn kept_rows_fit(table: &TableDoc, highest: f32) -> bool {
+    let heights = row_heights(table, false);
+    let mut together = 0.0;
+    (table.rows.iter().zip(heights)).all(|(cells, height)| {
+        together += height;
+        let goes_on = keeps_next(cells);
+        let fits = together <= highest || (!goes_on && together == height);
+        if !goes_on {
+            together = 0.0;
+        }
+        fits
+    })
+}
+
+/// Whether the row of `cells` stays on the page of the one after it.
+fn keeps_next(cells: &[TableCell]) -> bool {
+    let mut paras = cells.iter().flat_map(|cell| &cell.paras);
+    paras.any(|para| para.keep_next)
+}
+
+/// Does that for the cells over more than one row (`merged`) or for the others.
+fn stand_in_cells_of(table: &mut TableDoc, merged: bool, expected: bool, highest: f32) {
+    for number in 0..table.rows.len() {
+        let mut right = table.bounds.x0;
+        let mut column = 0;
+        for at in 0..table.rows[number].len() {
+            let cell = &table.rows[number][at];
+            let begins = column;
+            right += cell.width_pt;
+            column += cell.col_span;
+            if cell.v_merge.is_some() == merged && may_stand(cell) {
+                let last = last_row(table, number, begins);
+                stand_in_cell(
+                    table,
+                    (number, last),
+                    (at, begins),
+                    right,
+                    (highest, expected),
+                );
             }
         }
     }
@@ -818,7 +876,7 @@ fn stand_in_cell(
     (first, last): (usize, usize),
     (at, column): (usize, usize),
     right: f32,
-    highest: f32,
+    (highest, expected): (f32, bool),
 ) {
     let on_page: f32 = match table.row_heights_pt.get(first..=last) {
         Some(heights) if last > first => heights.iter().sum(),
@@ -841,7 +899,10 @@ fn stand_in_cell(
     }
     let least = row.width_in(height);
     let height = height + CELL_MARGINS_PT.1;
-    if least > widest || height > highest || !make_room(table, first, last, height, highest) {
+    if least > widest
+        || height > highest
+        || !make_room(table, (first, last), height, highest, expected)
+    {
         table.rows[first][at].paras = row.lying().collect();
         return;
     }
@@ -871,7 +932,13 @@ fn stand_in_cell(
 
 /// Makes the rows from `first` to `last` at least `height` points high together. Not if they, with
 /// the rows that have to be on the same page, are higher than `highest` points then.
-fn make_room(table: &mut TableDoc, first: usize, last: usize, height: f32, highest: f32) -> bool {
+fn make_room(
+    table: &mut TableDoc,
+    (first, last): (usize, usize),
+    height: f32,
+    highest: f32,
+    expected: bool,
+) -> bool {
     let before = table.least_heights.clone();
     let set = |table: &mut TableDoc, row: usize, height: f32| {
         let least = table.least_heights.entry(row).or_insert(0.0);
@@ -889,15 +956,14 @@ fn make_room(table: &mut TableDoc, first: usize, last: usize, height: f32, highe
     for (row, on_page) in (first..).zip(on_page) {
         set(table, row, on_page * more);
     }
-    let kept = |row: usize| {
-        let mut cells = table.rows[row].iter();
-        cells.any(|cell| cell.paras.iter().any(|para| para.keep_next))
-    };
+    let kept = |row: usize| keeps_next(&table.rows[row]);
     let from = (0..first).rev().take_while(|row| kept(*row)).count();
     let to = (last..table.rows.len())
         .take_while(|row| kept(*row))
         .count();
-    let together: f32 = row_heights(table)[first - from..=last + to].iter().sum();
+    let together: f32 = row_heights(table, expected)[first - from..=last + to]
+        .iter()
+        .sum();
     if together > highest {
         table.least_heights = before;
         return false;

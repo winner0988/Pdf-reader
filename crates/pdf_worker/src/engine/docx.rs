@@ -4928,6 +4928,54 @@ two-column layout band / borderless table row instead of sequential inline block
                 assert!(!over.contains("keepNext"), "{over}");
             }
 
+            /// A form with two columns of merged cells, 60 points wide each, and one of names.
+            fn form_with_two(rows: &[u32], first: &str, second: &str) -> String {
+                let (top, foot) = (rows[0], rows[rows.len() - 1]);
+                let mut content =
+                    format!("1 w\n72 {top} m 540 {top} l S\n72 {foot} m 540 {foot} l S\n");
+                for y in &rows[1..rows.len() - 1] {
+                    content.push_str(&format!("192 {y} m 540 {y} l S\n"));
+                }
+                for x in [72, 132, 192, 540] {
+                    content.push_str(&format!("{x} {top} m {x} {foot} l S\n"));
+                }
+                for y in &rows[..rows.len() - 1] {
+                    content.push_str(&chinese(2, 210, y - 22, "姓名"));
+                }
+                content + first + second
+            }
+
+            #[test]
+            fn merged_vertical_cells_beside_one_another_are_all_vertical() {
+                let xml = |rows: &[u32], first: &str, second: &str| {
+                    let content = form_with_two(rows, first, second);
+                    part(&export(&chinese_page(&content)), "word/document.xml")
+                };
+                // Three paragraphs, which would be higher than the page if they were horizontal.
+                let label = standing(14, 102, 690, 0, "申請人基本資料");
+                let paragraphs: String = [172, 156, 140]
+                    .iter()
+                    .map(|x| standing(14, *x, 690, 1, &letters(18)))
+                    .collect();
+                let three = xml(&[700, 600, 500, 400], &label, &paragraphs);
+                assert_eq!(assert_all_in_sight(&three), 2, "{three}");
+                // Two labels nearly as high as the page.
+                let long = |x: u32| standing(14, x, 720, 0, &letters(38));
+                let two = xml(&[740, 550, 360, 170], &long(102), &long(162));
+                assert_eq!(assert_all_in_sight(&two), 2, "{two}");
+                assert_on_one_page(&two);
+                // Lines too close together for Word stay horizontal and are higher than the page so:
+                // the label cannot keep the rows on one page then.
+                let close: String = [46, 20, 46, 20, 46]
+                    .iter()
+                    .zip([180, 169, 158, 147, 136])
+                    .map(|(count, x)| standing(10, x, 690, 1, &letters(*count)))
+                    .collect();
+                let refused = xml(&[700, 520, 340, 160], &label, &close);
+                assert!(!refused.contains("textDirection"), "{refused}");
+                assert!(!refused.contains("keepNext"), "{refused}");
+            }
+
             #[test]
             fn vertical_text_in_a_cell_higher_than_the_page_stays_horizontal() {
                 let xml = |letters_down: usize| {

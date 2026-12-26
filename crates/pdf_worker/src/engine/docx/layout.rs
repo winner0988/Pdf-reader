@@ -293,6 +293,7 @@ impl Align {
     }
 }
 
+#[derive(Clone)]
 struct ParaDoc {
     y0: f32,
     y1: f32,
@@ -349,6 +350,7 @@ impl ParaDoc {
     }
 }
 
+#[derive(Clone)]
 struct TableCell {
     col_span: usize,
     /// `Some(true)` = `w:vMerge w:val="restart"`, `Some(false)` = `w:vMerge/` (continue).
@@ -364,6 +366,7 @@ struct TableCell {
     paras: Vec<ParaDoc>,
 }
 
+#[derive(Clone)]
 struct TableDoc {
     bounds: Rect,
     col_widths_pt: Vec<f32>,
