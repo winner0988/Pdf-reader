@@ -146,6 +146,8 @@ pub struct Strings {
     xfdf_file_suffix: &'static str,
 
     pub export_form_data_dialog_title: &'static str,
+    pub import_form_data_dialog_title: &'static str,
+    pub form_data_filter_name: &'static str,
     pub fdf_filter_name: &'static str,
     pub xml_filter_name: &'static str,
     pub csv_filter_name: &'static str,
@@ -854,6 +856,8 @@ pub static ZH_TW: Strings = Strings {
     xfdf_file_suffix: "（註解）.xfdf",
 
     export_form_data_dialog_title: "匯出表單資料",
+    import_form_data_dialog_title: "匯入表單資料",
+    form_data_filter_name: "表單資料 (*.fdf, *.xfdf, *.xml, *.csv)",
     fdf_filter_name: "FDF 表單資料 (*.fdf)",
     xml_filter_name: "XML 表單資料 (*.xml)",
     csv_filter_name: "CSV 表單資料 (*.csv)",
@@ -1111,6 +1115,8 @@ pub static EN: Strings = Strings {
     xfdf_file_suffix: " (annotations).xfdf",
 
     export_form_data_dialog_title: "Export Form Data",
+    import_form_data_dialog_title: "Import Form Data",
+    form_data_filter_name: "Form data (*.fdf, *.xfdf, *.xml, *.csv)",
     fdf_filter_name: "FDF Form Data (*.fdf)",
     xml_filter_name: "XML Form Data (*.xml)",
     csv_filter_name: "CSV Form Data (*.csv)",
@@ -1510,6 +1516,11 @@ mod tests {
                 "export_form_data_dialog_title",
                 s.export_form_data_dialog_title,
             ),
+            (
+                "import_form_data_dialog_title",
+                s.import_form_data_dialog_title,
+            ),
+            ("form_data_filter_name", s.form_data_filter_name),
             ("fdf_filter_name", s.fdf_filter_name),
             ("xml_filter_name", s.xml_filter_name),
             ("csv_filter_name", s.csv_filter_name),

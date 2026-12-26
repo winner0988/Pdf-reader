@@ -54,6 +54,14 @@ fn exercise_document(document: &PdfDocument) {
             };
             assert!(response.validate().is_ok(), "{response:?}");
         }
+        if let Ok(result) = document.detect_form_fields(index) {
+            let response = WorkerResponse::FieldDetection {
+                request: RequestId(1),
+                page_index: index,
+                result,
+            };
+            assert!(response.validate().is_ok(), "{response:?}");
+        }
         let _ = document.page_text(index, 100_000);
         if let Ok(found) = document.page_blocks(index, 2_000, 100_000) {
             // What the worker would send for any document is what the host takes.
@@ -102,6 +110,13 @@ fn exercise_document(document: &PdfDocument) {
         for field in &signatures.fields {
             let _ = field.contents();
         }
+    }
+    if let Ok(fields) = document.empty_signature_fields() {
+        let response = WorkerResponse::EmptySignatureFields {
+            request: RequestId(1),
+            fields,
+        };
+        assert!(response.validate().is_ok(), "{response:?}");
     }
     let _ = document.document_properties();
     let _ = document.document_fonts();

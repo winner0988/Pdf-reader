@@ -13,25 +13,28 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 use ipc_contract::attachments::{attachment_extension, clean_attachment_name};
+use ipc_contract::form_data::FormDataFormat;
+use ipc_contract::form_detection::FieldDetection;
 use ipc_contract::limits::{
-    MAX_CREATE_SOURCES, MAX_DISPLAY_NAME_BYTES, MAX_PAGE_COUNT, MAX_SCAN_PAGES, MAX_SOURCE_BYTES,
-    MAX_STAMP_SOURCE_BYTES, MAX_TABS, MAX_TEXT_BYTES, MAX_UNDO_EDITS, MAX_XFDF_IMPORT_BYTES,
+    MAX_CREATE_SOURCES, MAX_DISPLAY_NAME_BYTES, MAX_FORM_IMPORT_BYTES, MAX_PAGE_COUNT,
+    MAX_SCAN_PAGES, MAX_SOURCE_BYTES, MAX_STAMP_SOURCE_BYTES, MAX_TABS, MAX_TEXT_BYTES,
+    MAX_UNDO_EDITS, MAX_XFDF_IMPORT_BYTES,
 };
 use ipc_contract::raster::{check_region, encode_raster, fit_scale};
 use ipc_contract::text::{clean_display_text, is_web_address};
 use ipc_contract::types::{
     AccessibilityReport, AnnotationId, AnnotationSummary, AttachmentId, AttachmentInfo,
-    AttachmentSource, BatchOperation, BlockedAction, Certification, CompressResult, CreateKind,
-    CreateResult, DocumentFonts, DocumentId, DocumentInfo, DocumentPermissions, DocumentProperties,
-    Edit, EditArgs, ErrorCode, FindPersonalDataQuery, FontInfo, FormField, ImageQuality, IpcError,
-    LayersResult, LinkArgs, LinkPreview, LinkTarget, MarkCheck, NewLinkTarget, NotRemembered,
-    OpenEvent, OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksError, PageSize,
-    PageText, PagesSource, Password, PersonalDataMatches, PreparedTextBox, Recovery,
-    RedactionSummary, RememberedPasswords, RemoteAddressArgs, RenderPageArgs, Restrictions,
-    SanitizeOptions, SanitizeResult, SaveAttachmentResult, SaveResult, SearchHit,
-    SearchableCopyResult, SecurityReport, SignCheck, SignatureReport, SignatureStatus, SourceId,
-    StampImageInfo, TabId, TextBoxInfo, ToggleLayerArgs, UnlockOutcome, XfdfImportOutcome,
-    XfdfRefusalReason,
+    AttachmentSource, BatchOperation, BlockedAction, Certification, CertifyRefusal, CompressResult,
+    CreateKind, CreateResult, DocumentFonts, DocumentId, DocumentInfo, DocumentPermissions,
+    DocumentProperties, Edit, EditArgs, ErrorCode, FindPersonalDataQuery, FontInfo,
+    FormDataImportOutcome, FormDataRefusalReason, FormField, ImageQuality, IpcError, LayersResult,
+    LinkArgs, LinkPreview, LinkTarget, MarkCheck, NewLinkTarget, NotRemembered, OpenEvent,
+    OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksError, PageSize, PageText,
+    PagesSource, Password, PersonalDataMatches, PreparedTextBox, Recovery, RedactionSummary,
+    RememberedPasswords, RemoteAddressArgs, RenderPageArgs, Restrictions, SanitizeOptions,
+    SanitizeResult, SaveAttachmentResult, SaveResult, SearchHit, SearchableCopyResult,
+    SecurityReport, SignCheck, SignatureReport, SignatureStatus, SourceId, StampImageInfo, TabId,
+    TextBoxInfo, ToggleLayerArgs, UnlockOutcome, XfdfImportOutcome, XfdfRefusalReason,
 };
 use ipc_contract::validate::{
     Validate, check_editable_line_text, check_page_index, check_prepared_text_boxes_count,
@@ -39,9 +42,10 @@ use ipc_contract::validate::{
 };
 use ipc_contract::worker::{
     ExportedAnnotations, ExportedFormData, FontData, InsertedTextBox, InspectedFont, NewSignature,
-    OcrFinished, OcrOutcome, OcrPageState, PageBlock, PageBlockSource, ParsedXfdfAnnotation,
-    ParsedXfdfOutcome, PasswordKey, PreparedTextBoxModel, PreparedXfdfAnnotation, SourceTextBox,
-    TextBoxModel, UnknownFile, WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse,
+    OcrFinished, OcrOutcome, OcrPageState, PageBlock, PageBlockSource, ParsedFormData,
+    ParsedFormDataOutcome, ParsedXfdfAnnotation, ParsedXfdfOutcome, PasswordKey,
+    PreparedFieldValue, PreparedTextBoxModel, PreparedXfdfAnnotation, SourceTextBox, TextBoxModel,
+    UnknownFile, WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse,
 };
 use worker_host::{HostConfig, HostError, MAX_DOCUMENT_BYTES, WorkerHost};
 
@@ -49,7 +53,7 @@ use crate::attachments::{is_dangerous_attachment, mark_from_internet};
 use crate::credentials::{CredentialError, Credentials};
 use crate::export::ImageKind;
 use crate::history::History;
-use crate::imports::{Full as ImportsFull, Imports};
+use crate::imports::{AnnotationImports, FormDataImports, Full as ImportsFull};
 use crate::ocr::{OcrLink, PAGE_MILLIS, Tabs};
 use crate::pictures::{Full, Pictures};
 use crate::recovery::{Found, JournalId, Journals, Named, TooLarge};
@@ -191,7 +195,9 @@ struct OpenDocument {
     /// The prepared words of the text boxes of the history (B2-29).
     text_boxes: TextBoxes,
     /// Prepared XFDF annotation imports kept for the history (B5-10, #447, ADR 0033).
-    imports: Imports,
+    imports: AnnotationImports,
+    /// Form data imports kept for the history (B9-05, #905, ADR 0042).
+    form_imports: FormDataImports,
     /// What is known of the file's password (B2-25); the key only for a file opened with one.
     password: PasswordFacts,
     /// The file is signed, as the worker said when it opened it: the sensitive mark is not
@@ -444,7 +450,8 @@ impl Documents {
                 pending_source: None,
                 pictures: Pictures::default(),
                 text_boxes: TextBoxes::default(),
-                imports: Imports::default(),
+                imports: AnnotationImports::default(),
+                form_imports: FormDataImports::default(),
                 password: facts,
                 signed: facts_of_file.signed,
                 identifier: facts_of_file.identifier,
@@ -774,11 +781,20 @@ impl Documents {
                     ));
                 }
             }
+            // The widgets are named by the page they were on when the file was read.
+            if let Edit::ImportFormData { import } = &recorded_edit
+                && !document.form_imports.is_fresh(*import, document.edit_count)
+            {
+                return Err(invalid_argument(
+                    "the document changed after the form data was read; please import again",
+                ));
+            }
             let edit = worker_edit(
                 &document.sources,
                 &document.pictures,
                 &document.text_boxes,
                 &document.imports,
+                &document.form_imports,
                 &recorded_edit,
             )?;
             if !document.history.has_room() {
@@ -794,6 +810,7 @@ impl Documents {
             let pictures = document.pictures.used_by(kept);
             let text_boxes = document.text_boxes.used_by(kept);
             let imports = document.imports.used_by(kept);
+            let form_imports = document.form_imports.used_by(kept);
             Journals::check(
                 &document.path,
                 document.identity,
@@ -802,6 +819,7 @@ impl Documents {
                     pictures: &pictures,
                     text_boxes: &text_boxes,
                     imports: &imports,
+                    form_imports: &form_imports,
                 },
                 lost,
             )
@@ -864,6 +882,7 @@ impl Documents {
                         &document.pictures,
                         &document.text_boxes,
                         &document.imports,
+                        &document.form_imports,
                         edit,
                     )
                 })
@@ -900,6 +919,7 @@ impl Documents {
                         &document.pictures,
                         &document.text_boxes,
                         &document.imports,
+                        &document.form_imports,
                         edit,
                     )
                 })?;
@@ -955,11 +975,22 @@ impl Documents {
                 .as_ref()
                 .map(|found| found.imports.clone())
                 .unwrap_or_default();
+            let form_imports = document
+                .recovered
+                .as_ref()
+                .map(|found| found.form_imports.clone())
+                .unwrap_or_default();
             document.pictures.restore(pictures);
             document.text_boxes.restore(text_boxes);
+            let kept = (document.imports.clone(), document.form_imports.clone());
             document.imports.restore(imports);
-            // On failure the offer stays: the worker may only have been unlucky.
-            replay(document, &edits)?;
+            document.form_imports.restore(form_imports);
+            // On failure the offer stays: the worker may only have been unlucky. An edit that was
+            // undone may still be made again, with the import it was made with.
+            if let Err(error) = replay(document, &edits) {
+                (document.imports, document.form_imports) = kept;
+                return Err(error);
+            }
             if let Some(found) = document.recovered.take() {
                 // The journal of the edits is the document's own now.
                 document.journal = Some(found.id);
@@ -1491,36 +1522,74 @@ impl Documents {
         })
     }
 
-    /// Whether `doc` can be signed (B3-06, ADR 0020): asked when the dialog opens. The first
-    /// reason it cannot be, or that it can. A certifying signature that allows no change is
-    /// found by the worker's check of the signatures (B2-14).
+    /// Whether `doc` can be signed (B3-06, B9-02, B9-03, ADR 0020): asked when the dialog opens.
+    /// The first reason it cannot be, or that it can, together with any empty signature fields
+    /// already in the document and whether it can also be certified. A certifying signature that
+    /// allows no change, existing signatures, and Catalog `/Perms /DocMDP` are found by the
+    /// worker's check of the signatures (B2-14).
     pub fn sign_check(&self, doc: DocumentId) -> Result<SignCheck, IpcError> {
-        let check = self.with_document(doc, |document| Ok(sign_check_of(document)))?;
-        if check != SignCheck::Ready {
-            return Ok(check);
+        if let Some(refusal) = self.with_document(doc, |document| Ok(sign_block_of(document)))? {
+            return Ok(refusal);
         }
-        let certified = self
-            .signatures(doc)?
+        let report = self.signatures(doc)?;
+        if report
             .signatures
             .iter()
-            .any(|signature| signature.certification == Some(Certification::NoChanges));
-        Ok(if certified {
-            SignCheck::Certified
+            .any(|signature| signature.certification == Some(Certification::NoChanges))
+        {
+            return Ok(SignCheck::Certified);
+        }
+        let cannot_certify = if report.has_doc_mdp
+            || report
+                .signatures
+                .iter()
+                .any(|signature| signature.certification.is_some())
+        {
+            Some(CertifyRefusal::AlreadyCertified)
+        } else if !report.signatures.is_empty() {
+            Some(CertifyRefusal::AlreadySigned)
+        } else if report.truncated {
+            Some(CertifyRefusal::TooManyFields)
         } else {
-            SignCheck::Ready
+            None
+        };
+        let fields = self.with_document(doc, |document| {
+            let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+            let worker_doc = live_worker(document)?;
+            let response = document
+                .host
+                .request(|request| WorkerRequest::ListEmptySignatureFields {
+                    request,
+                    doc: worker_doc,
+                })
+                .map_err(|error| lost_on(document, &error))?;
+            let WorkerResponse::EmptySignatureFields { fields, .. } = response else {
+                return Err(unexpected_on(document, "ListEmptySignatureFields"));
+            };
+            for field in &fields {
+                if check_page_index(field.page_index, page_count).is_err() {
+                    return Err(unexpected_on(document, "ListEmptySignatureFields"));
+                }
+            }
+            Ok(fields)
+        })?;
+        Ok(SignCheck::Ready {
+            fields,
+            cannot_certify,
         })
     }
 
-    /// Writes to `destination` a signed copy of the file of `doc` (B3-06, ADR 0020,
+    /// Writes to `destination` a signed copy of the file of `doc` (B3-06, B9-03, ADR 0020,
     /// docs/architecture/signing.md). The document's worker appends to the file it was opened
     /// from or last saved to a signature field that says `signature` and keeps room for the
     /// signature, in a temporary file next to `destination`; the room is checked, `signer` signs
     /// every other byte at `unix_seconds` (with the document free: a smart card's PIN may take
-    /// the user a while), and the signature is written into the room. A new
-    /// worker then opens the copy and verifies it (ADR 0014): it takes `destination`'s place only
-    /// if its new signature is valid and covers the whole file. The document, its edits and its
-    /// file are not changed. Refused for what [`sign_check`](Self::sign_check) refuses but a
-    /// certifying signature (the worker refuses that one), and for the document's own file.
+    /// the user a while), and the signature is written into the room. A new worker then opens the
+    /// copy and verifies it (ADR 0014): it takes `destination`'s place only if its new signature
+    /// is valid and covers the whole file, and—when certifying—DocMDP points to that signature
+    /// with the requested `/P` level. The document, its edits and its file are not changed.
+    /// Refused for what [`sign_check`](Self::sign_check) refuses but a certifying signature (the
+    /// worker refuses that one), and for the document's own file.
     pub fn sign_copy(
         &self,
         doc: DocumentId,
@@ -1529,9 +1598,10 @@ impl Documents {
         signature: NewSignature,
         unix_seconds: i64,
     ) -> Result<(), IpcError> {
+        let expected_certify = signature.certify;
         let (mut temporary, bytes, contents_start, contents_end) =
             self.with_document(doc, |document| {
-                if sign_check_of(document) != SignCheck::Ready {
+                if sign_block_of(document).is_some() {
                     return Err(IpcError {
                         code: ErrorCode::InvalidArgument,
                         message: "the document cannot be signed as it is".to_owned(),
@@ -1571,11 +1641,7 @@ impl Documents {
             |parts| signer.sign(parts, unix_seconds),
         )?;
         let report = self.verify_file(temporary.path())?;
-        if !report
-            .signatures
-            .iter()
-            .any(|signature| signature.status == SignatureStatus::Valid)
-        {
+        if !verified_copy(&report, expected_certify) {
             return Err(IpcError {
                 code: ErrorCode::SignatureNotValid,
                 message: "the signed copy did not verify".to_owned(),
@@ -2419,6 +2485,45 @@ impl Documents {
         })
     }
 
+    /// Suggests form fields for one page (B9-09, #929), under the same conditions as editing them:
+    /// see `page_field_properties`. Strictly read-only.
+    pub fn detect_form_fields(
+        &self,
+        doc: DocumentId,
+        page_index: u32,
+    ) -> Result<FieldDetection, IpcError> {
+        self.with_document(doc, |document| {
+            let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+            check_page_index(page_index, page_count).map_err(invalid_argument)?;
+            let permissions = document.info.permissions;
+            if !(permissions.modify && permissions.annotate) {
+                return Ok(FieldDetection::Unusable(
+                    ipc_contract::types::FormEditUnusable::NotAllowed,
+                ));
+            }
+            let response = request(document, |request, doc| WorkerRequest::DetectFormFields {
+                request,
+                doc,
+                page_index,
+            })?;
+            let WorkerResponse::FieldDetection {
+                page_index: answered,
+                result,
+                ..
+            } = response
+            else {
+                return Err(unexpected_on(document, "DetectFormFields"));
+            };
+            if answered != page_index {
+                return Err(IpcError {
+                    code: ErrorCode::ProtocolViolation,
+                    message: "the detected form fields are of another page".to_owned(),
+                });
+            }
+            Ok(result)
+        })
+    }
+
     /// Whether pages may be put into `doc` (B2-06): its author allows changing its pages. The
     /// user is not asked for a file otherwise.
     pub fn check_can_insert_pages(&self, doc: DocumentId) -> Result<(), IpcError> {
@@ -2638,6 +2743,97 @@ impl Documents {
                 count,
                 style_adjusted,
                 skipped,
+                source_name,
+                document_name,
+                name_mismatch,
+            })
+        })
+    }
+
+    /// Whether the form of `doc` may be filled in (B9-05, #905, ADR 0042): checked before showing
+    /// the open dialog of a form data import.
+    pub fn check_can_fill_form(&self, doc: DocumentId) -> Result<(), IpcError> {
+        self.with_document(doc, |document| {
+            if document.info.permissions.fill_forms {
+                Ok(())
+            } else {
+                Err(not_allowed())
+            }
+        })
+    }
+
+    /// Reads a form data file from `path`, in the format its extension names, on an open handle
+    /// (a regular file of at most `MAX_FORM_DATA_BYTES`); has `doc`'s sandboxed worker parse it and
+    /// check its values against the form, which stays as it is; and keeps the values under an
+    /// opaque `FormDataImportId` (B9-05, #905, ADR 0042).
+    pub fn prepare_form_data_import(
+        &self,
+        doc: DocumentId,
+        path: &Path,
+    ) -> Result<FormDataImportOutcome, IpcError> {
+        // Checked before any byte is read from disk.
+        self.check_can_fill_form(doc)?;
+        let refused = |reason| Ok(FormDataImportOutcome::Refused { reason });
+        let Some(format) = FormDataFormat::from_extension(path) else {
+            return refused(FormDataRefusalReason::UnknownFormat);
+        };
+        let bytes = match crate::imports::read_form_data_file(path) {
+            Ok(bytes) => bytes,
+            Err(reason) => return refused(reason),
+        };
+        self.with_document(doc, |document| {
+            if !document.info.permissions.fill_forms {
+                return Err(not_allowed());
+            }
+            let response = request_long(document, |request, doc| WorkerRequest::ParseFormData {
+                request,
+                doc,
+                format,
+                bytes,
+            })?;
+            let WorkerResponse::FormDataParsed { outcome, .. } = response else {
+                return Err(unexpected_on(document, "ParseFormData"));
+            };
+            let ParsedFormData {
+                fields,
+                skipped,
+                ignored,
+                source_name,
+            } = match outcome {
+                ParsedFormDataOutcome::Parsed(parsed) => parsed,
+                ParsedFormDataOutcome::Refused(reason) => return refused(reason),
+            };
+            let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+            if !within_pages(&fields, page_count) {
+                return Err(unexpected_on(document, "ParseFormData"));
+            }
+            if fields.is_empty() {
+                return Ok(FormDataImportOutcome::Empty { skipped, ignored });
+            }
+            // The worker counts its own upper bound; the journal must be able to keep it.
+            if crate::recovery::form_import_journal_bytes(&fields)
+                .is_none_or(|bytes| bytes > MAX_FORM_IMPORT_BYTES)
+            {
+                return refused(FormDataRefusalReason::TooMuchData);
+            }
+
+            let count = u32::try_from(fields.len()).unwrap_or(u32::MAX);
+            let document_name = document.info.display_name.clone();
+            let name_mismatch = source_name
+                .as_deref()
+                .is_some_and(|source| source.to_lowercase() != document_name.to_lowercase());
+            let import = document
+                .form_imports
+                .add(fields, document.edit_count, document.history.all())
+                .map_err(|ImportsFull| IpcError {
+                    code: ErrorCode::LimitExceeded,
+                    message: "too many unsaved form data imports: save first".to_owned(),
+                })?;
+            Ok(FormDataImportOutcome::Ready {
+                import,
+                count,
+                skipped,
+                ignored,
                 source_name,
                 document_name,
                 name_mismatch,
@@ -3799,6 +3995,7 @@ impl Documents {
             let pictures = document.pictures.used_by(kept);
             let text_boxes = document.text_boxes.used_by(kept);
             let imports = document.imports.used_by(kept);
+            let form_imports = document.form_imports.used_by(kept);
             let _ = journals.write(
                 id,
                 &document.path,
@@ -3808,6 +4005,7 @@ impl Documents {
                     pictures: &pictures,
                     text_boxes: &text_boxes,
                     imports: &imports,
+                    form_imports: &form_imports,
                 },
                 lost,
             );
@@ -3843,6 +4041,7 @@ impl Documents {
             document.pictures.restore(found.pictures.clone());
             document.text_boxes.restore(found.text_boxes.clone());
             document.imports.restore(found.imports.clone());
+            document.form_imports.restore(found.form_imports.clone());
             if replay(document, &found.edits).is_ok() {
                 document.journal = Some(found.id);
                 self.keep_journal(document);
@@ -3898,7 +4097,7 @@ fn request(
         .map_err(|error| lost_on(document, &error))
 }
 
-/// As [`request`], for what may take as long as saving (pages taken from a file, B2-06).
+/// As [`request`], for what may take as long as saving (see [`takes_long`]).
 fn request_long(
     document: &mut OpenDocument,
     make: impl FnOnce(ipc_contract::types::RequestId, DocumentId) -> WorkerRequest,
@@ -3919,11 +4118,14 @@ pub struct PreparedLineFont {
     pub advance: f32,
 }
 
-/// Whether `edit` takes the pages of a file: it carries the file, and may take long.
-fn takes_pages(edit: &WorkerEdit) -> bool {
+/// Whether `edit` may take long: it takes the pages of a file, and carries the file, or fills in
+/// a whole form at once (B9-05).
+fn takes_long(edit: &WorkerEdit) -> bool {
     matches!(
         edit,
-        WorkerEdit::InsertPages { .. } | WorkerEdit::ReplacePages { .. }
+        WorkerEdit::InsertPages { .. }
+            | WorkerEdit::ReplacePages { .. }
+            | WorkerEdit::ImportFormData { .. }
     )
 }
 
@@ -4087,7 +4289,8 @@ fn pages_after(
         check_page_index(*page, page_count).map_err(invalid_argument)?;
         return Ok(page_count);
     }
-    if let Edit::FlattenForm | Edit::ResetForm = edit {
+    // The pages an import fills in are checked against what was read (`imports_applicable`).
+    if let Edit::FlattenForm | Edit::ResetForm | Edit::ImportFormData { .. } = edit {
         if !permissions.fill_forms {
             return Err(not_allowed());
         }
@@ -4096,7 +4299,9 @@ fn pages_after(
     // Creating, modifying, deleting form fields and reordering Tab order (B7-05, #687, ADR 0030)
     // require both `/P` bit 4 (modify) and bit 6 (annotate); owner password grants all (#88).
     match edit {
-        Edit::AddField { page, .. } | Edit::SetTabOrder { page, .. } => {
+        Edit::AddField { page, .. }
+        | Edit::AddFields { page, .. }
+        | Edit::SetTabOrder { page, .. } => {
             if !(permissions.modify && permissions.annotate) {
                 return Err(not_allowed());
             }
@@ -4223,6 +4428,7 @@ fn pages_after(
         | Edit::SetFieldValue { .. }
         | Edit::FlattenForm
         | Edit::ResetForm
+        | Edit::ImportFormData { .. }
         | Edit::AddRedaction { .. }
         | Edit::AddRedactionGroup { .. }
         | Edit::ApplyRedactions
@@ -4239,6 +4445,7 @@ fn pages_after(
         | Edit::EditTextLine { .. }
         | Edit::ImportAnnotations { .. }
         | Edit::AddField { .. }
+        | Edit::AddFields { .. }
         | Edit::UpdateField { .. }
         | Edit::MoveField { .. }
         | Edit::DeleteField { .. }
@@ -4272,8 +4479,8 @@ fn pages_after_all(
     })
 }
 
-/// Checks that every `Edit::ImportAnnotations` in `found` only targets pages that exist at the
-/// point in the edit history where it is replayed (B5-10, #447).
+/// Checks that every `Edit::ImportAnnotations` and `Edit::ImportFormData` in `found` only targets
+/// pages that exist at the point in the edit history where it is replayed (B5-10, #447; B9-05).
 fn imports_applicable(found: &Found, page_count: u32, permissions: DocumentPermissions) -> bool {
     let mut current_pages = page_count;
     for edit in &found.edits {
@@ -4285,12 +4492,28 @@ fn imports_applicable(found: &Found, page_count: u32, permissions: DocumentPermi
                 return false;
             }
         }
+        if let Edit::ImportFormData { import } = edit {
+            let Some((_, fields)) = found.form_imports.iter().find(|(id, _)| id == import) else {
+                return false;
+            };
+            if !within_pages(fields, current_pages) {
+                return false;
+            }
+        }
         let Ok(next_pages) = pages_after(edit, current_pages, permissions, &|_| None) else {
             return false;
         };
         current_pages = next_pages;
     }
     true
+}
+
+/// Whether all that `fields` fill in is on the first `page_count` pages.
+fn within_pages(fields: &[PreparedFieldValue], page_count: u32) -> bool {
+    fields
+        .iter()
+        .flat_map(|field| &field.widgets)
+        .all(|widget| widget.page < page_count)
 }
 
 /// Makes `edits` (from a recovery journal, B2-13) on `document`, which has no edits applied, and
@@ -4313,6 +4536,7 @@ fn replay(document: &mut OpenDocument, edits: &[Edit]) -> Result<(), IpcError> {
             &document.pictures,
             &document.text_boxes,
             &document.imports,
+            &document.form_imports,
             edit,
         )?;
         let (next_pages, next_labels) = edit_in_worker(document, &edit).inspect_err(|_| {
@@ -4340,7 +4564,8 @@ fn worker_edit(
     sources: &Sources,
     pictures: &Pictures,
     text_boxes: &TextBoxes,
-    imports: &Imports,
+    imports: &AnnotationImports,
+    form_imports: &FormDataImports,
     edit: &Edit,
 ) -> Result<WorkerEdit, IpcError> {
     WorkerEdit::of(
@@ -4349,12 +4574,14 @@ fn worker_edit(
         |image| pictures.png(image),
         |model| text_boxes.model(model),
         |import| imports.items(import),
+        |import| form_imports.items(import),
     )
     .map_err(|unknown| match unknown {
         UnknownFile::Source => invalid_argument("no such source file"),
         UnknownFile::Picture => invalid_argument("no such picture"),
         UnknownFile::TextBox => invalid_argument("no such prepared text"),
         UnknownFile::Import => invalid_argument("no such prepared annotation import"),
+        UnknownFile::FormData => invalid_argument("no such prepared form data import"),
     })
 }
 
@@ -4363,7 +4590,7 @@ fn edit_in_worker(
     document: &mut OpenDocument,
     edit: &WorkerEdit,
 ) -> Result<(Vec<PageSize>, Option<Vec<String>>), IpcError> {
-    let send = if takes_pages(edit) {
+    let send = if takes_long(edit) {
         request_long
     } else {
         request
@@ -4388,7 +4615,7 @@ fn revert_in_worker(
     edits: Vec<WorkerEdit>,
     password: Option<Password>,
 ) -> Result<(Vec<PageSize>, Option<Vec<String>>), IpcError> {
-    let send = if edits.iter().any(takes_pages) {
+    let send = if edits.iter().any(takes_long) {
         request_long
     } else {
         request
@@ -4416,7 +4643,7 @@ fn show_history(document: &mut OpenDocument) {
     for edit in history.applied() {
         match edit {
             Edit::FlattenForm => has_form = false,
-            Edit::AddField { .. } => has_form = true,
+            Edit::AddField { .. } | Edit::AddFields { .. } => has_form = true,
             _ => {}
         }
     }
@@ -4458,15 +4685,36 @@ fn unchanged_on_disk(document: &OpenDocument) -> bool {
     )
 }
 
-/// Whether `document` can be signed, as far as the main process knows (B3-06): not encrypted, and
-/// with no change that is not in its file.
-fn sign_check_of(document: &OpenDocument) -> SignCheck {
+/// Why `document` cannot be signed, as far as the main process knows (B3-06): encrypted, or
+/// with changes that are not in its file. `None` means it may be signed (pending certification
+/// check).
+fn sign_block_of(document: &OpenDocument) -> Option<SignCheck> {
     if document.info.encrypted {
-        SignCheck::Encrypted
+        Some(SignCheck::Encrypted)
     } else if unsaved_anywhere(document) {
-        SignCheck::Unsaved
+        Some(SignCheck::Unsaved)
     } else {
-        SignCheck::Ready
+        None
+    }
+}
+
+/// Whether the fresh worker's signature report confirms the copy just signed (B3-06, B9-03):
+/// a signature must be `Valid` (holds and covers the whole file), and when certifying with
+/// DocMDP, that very signature must also be the document's `/Perms /DocMDP` certifying signature
+/// with the requested `/P` level (and no other signature may be present).
+fn verified_copy(report: &SignatureReport, expected_certify: Option<Certification>) -> bool {
+    match expected_certify {
+        Some(level) => {
+            report.has_doc_mdp
+                && report.signatures.len() == 1
+                && !report.truncated
+                && report.signatures[0].status == SignatureStatus::Valid
+                && report.signatures[0].certification == Some(level)
+        }
+        None => report
+            .signatures
+            .iter()
+            .any(|signature| signature.status == SignatureStatus::Valid),
     }
 }
 
@@ -4559,9 +4807,10 @@ fn reopen(document: &mut OpenDocument) -> Result<DocumentId, IpcError> {
             &document.pictures,
             &document.text_boxes,
             &document.imports,
+            &document.form_imports,
             edit,
         )?;
-        let take_long = takes_pages(&edit);
+        let take_long = takes_long(&edit);
         let make = |request| WorkerRequest::Edit { request, doc, edit };
         let response = if take_long {
             document.host.request_long(make)
@@ -6947,7 +7196,13 @@ mod with_worker {
             "sign-check-ready",
             &std::fs::read(corpus.join("single-page.pdf")).unwrap(),
         );
-        assert_eq!(documents.sign_check(info.doc).unwrap(), SignCheck::Ready);
+        assert_eq!(
+            documents.sign_check(info.doc).unwrap(),
+            SignCheck::Ready {
+                fields: Vec::new(),
+                cannot_certify: None,
+            }
+        );
         // An edit not saved: what is signed is the file, which does not have it.
         let edited = opened_info(documents.apply_edit(&rotate(info.doc, vec![0])).unwrap());
         assert_eq!(
@@ -6965,12 +7220,68 @@ mod with_worker {
             SignCheck::Certified
         );
         std::fs::remove_file(path).ok();
-        // A signed document that allows another signature can be signed again.
+        // A signed document that allows another signature can be signed again, but not certified.
         let (documents, info, path) = open_bytes(
             "sign-check-signed",
             &std::fs::read(corpus.join("signed.pdf")).unwrap(),
         );
-        assert_eq!(documents.sign_check(info.doc).unwrap(), SignCheck::Ready);
+        assert_eq!(
+            documents.sign_check(info.doc).unwrap(),
+            SignCheck::Ready {
+                fields: Vec::new(),
+                cannot_certify: Some(CertifyRefusal::AlreadySigned),
+            }
+        );
+        std::fs::remove_file(path).ok();
+
+        // A document whose Catalog has /Perms /UR3 (no /DocMDP and no signatures) can be certified.
+        let (documents, info, path) = open_bytes(
+            "sign-check-perms-ur3",
+            &std::fs::read(corpus.join("perms-ur3.pdf")).unwrap(),
+        );
+        assert_eq!(
+            documents.sign_check(info.doc).unwrap(),
+            SignCheck::Ready {
+                fields: Vec::new(),
+                cannot_certify: None,
+            }
+        );
+        std::fs::remove_file(path).ok();
+
+        // A document whose Catalog already has /Perms /DocMDP (not /P 1) can be signed, not
+        // certified.
+        let (documents, _info, path) = open_bytes(
+            "sign-check-docmdp-p2",
+            &std::fs::read(corpus.join("single-page.pdf")).unwrap(),
+        );
+        let prepared_p2 = path.with_file_name(format!("sign-check-p2-{}.pdf", std::process::id()));
+        {
+            let mut host = WorkerHost::new(worker(), HostConfig::default());
+            let (worker_doc, _) = host.open(&path).unwrap();
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .read(true)
+                .open(&prepared_p2)
+                .unwrap();
+            let mut sig = new_signature(false);
+            sig.certify = Some(Certification::FillForms);
+            host.prepare_signature(worker_doc, &file, sig).unwrap();
+            host.stop();
+        }
+        let reader = Documents::new(worker());
+        let opened = open_in(&reader, &prepared_p2);
+        assert_eq!(
+            reader.sign_check(opened.doc).unwrap(),
+            SignCheck::Ready {
+                fields: Vec::new(),
+                cannot_certify: Some(CertifyRefusal::AlreadyCertified),
+            }
+        );
+        drop(reader);
+        drop(documents);
+        std::fs::remove_file(prepared_p2).ok();
         std::fs::remove_file(path).ok();
 
         let documents = Documents::new(worker());
@@ -7013,14 +7324,139 @@ mod with_worker {
         NewSignature {
             signer: "PDF Reader test corpus signer (NOT TRUSTED)".to_owned(),
             reason: Some("測試".to_owned()),
-            visible: visible.then(|| ipc_contract::worker::VisibleSignature {
-                page_index: 0,
-                corner: ipc_contract::types::PageCorner::BottomRight,
-                lines: crate::strings::ZH_TW.signature_lines("測試簽署人", &time, Some("測試")),
-                picture: None,
-            }),
+            target: if visible {
+                ipc_contract::worker::SignatureTarget::Corner(
+                    ipc_contract::worker::VisibleSignature {
+                        page_index: 0,
+                        corner: ipc_contract::types::PageCorner::BottomRight,
+                        lines: crate::strings::ZH_TW.signature_lines(
+                            "測試簽署人",
+                            &time,
+                            Some("測試"),
+                        ),
+                        picture: None,
+                    },
+                )
+            } else {
+                ipc_contract::worker::SignatureTarget::Invisible
+            },
             time,
+            certify: None,
         }
+    }
+
+    #[test]
+    fn verified_copy_checks_docmdp_level_and_rejects_mismatch() {
+        let sig = |status, certification| ipc_contract::types::SignatureInfo {
+            status,
+            signer_trusted: false,
+            reason: None,
+            field_name: Some("Signature1".to_owned()),
+            signer: (matches!(
+                status,
+                SignatureStatus::Valid | SignatureStatus::ChangedAfterSigning
+            ))
+            .then(|| "Signer".to_owned()),
+            claimed_time: None,
+            certification,
+        };
+        for level in [
+            Certification::NoChanges,
+            Certification::FillForms,
+            Certification::FillFormsAndAnnotate,
+        ] {
+            let matching = SignatureReport {
+                signatures: vec![sig(SignatureStatus::Valid, Some(level))],
+                truncated: false,
+                has_doc_mdp: true,
+            };
+            assert!(verified_copy(&matching, Some(level)));
+
+            // Wrong level, missing certification, missing /Perms /DocMDP, non-whole-file,
+            // invalid, truncated, or extra signatures must all fail.
+            let other_level = match level {
+                Certification::NoChanges => Certification::FillForms,
+                Certification::FillForms => Certification::FillFormsAndAnnotate,
+                Certification::FillFormsAndAnnotate => Certification::NoChanges,
+            };
+            assert!(!verified_copy(&matching, Some(other_level)));
+            assert!(!verified_copy(
+                &SignatureReport {
+                    signatures: vec![sig(SignatureStatus::Valid, None)],
+                    truncated: false,
+                    has_doc_mdp: true,
+                },
+                Some(level)
+            ));
+            assert!(!verified_copy(
+                &SignatureReport {
+                    has_doc_mdp: false,
+                    ..matching.clone()
+                },
+                Some(level)
+            ));
+            assert!(!verified_copy(
+                &SignatureReport {
+                    signatures: vec![sig(SignatureStatus::ChangedAfterSigning, Some(level))],
+                    truncated: false,
+                    has_doc_mdp: true,
+                },
+                Some(level)
+            ));
+            assert!(!verified_copy(
+                &SignatureReport {
+                    signatures: vec![sig(SignatureStatus::Invalid, Some(level))],
+                    truncated: false,
+                    has_doc_mdp: true,
+                },
+                Some(level)
+            ));
+            assert!(!verified_copy(
+                &SignatureReport {
+                    signatures: vec![
+                        sig(SignatureStatus::ChangedAfterSigning, Some(level)),
+                        sig(SignatureStatus::Valid, None),
+                    ],
+                    truncated: false,
+                    has_doc_mdp: true,
+                },
+                Some(level)
+            ));
+        }
+
+        // What says it is certified as asked, but for one thing: another signature, valid too, or
+        // fields that were not looked at.
+        let certified = SignatureReport {
+            signatures: vec![sig(SignatureStatus::Valid, Some(Certification::FillForms))],
+            truncated: false,
+            has_doc_mdp: true,
+        };
+        assert!(verified_copy(&certified, Some(Certification::FillForms)));
+        let mut another = certified.clone();
+        another.signatures.push(sig(SignatureStatus::Valid, None));
+        assert!(!verified_copy(&another, Some(Certification::FillForms)));
+        let not_all_seen = SignatureReport {
+            truncated: true,
+            ..certified
+        };
+        assert!(!verified_copy(
+            &not_all_seen,
+            Some(Certification::FillForms)
+        ));
+
+        // An ordinary approval signature added on top of a /P 2 certified document verifies.
+        let follow_up = SignatureReport {
+            signatures: vec![
+                sig(
+                    SignatureStatus::ChangedAfterSigning,
+                    Some(Certification::FillForms),
+                ),
+                sig(SignatureStatus::Valid, None),
+            ],
+            truncated: false,
+            has_doc_mdp: true,
+        };
+        assert!(verified_copy(&follow_up, None));
     }
 
     #[test]
@@ -7063,7 +7499,13 @@ mod with_worker {
                 signature.claimed_time.as_deref(),
                 Some("2026-10-22 09:05:07 UTC+08:00")
             );
-            assert_eq!(reader.sign_check(opened.doc).unwrap(), SignCheck::Ready);
+            assert_eq!(
+                reader.sign_check(opened.doc).unwrap(),
+                SignCheck::Ready {
+                    fields: Vec::new(),
+                    cannot_certify: Some(CertifyRefusal::AlreadySigned),
+                }
+            );
             drop(reader);
 
             // One byte of the signed part changed: the signature no longer holds.
@@ -7115,6 +7557,572 @@ mod with_worker {
     }
 
     #[test]
+    fn a_certified_copy_verifies_every_level_and_allows_follow_up_signatures_per_level() {
+        let Some(signer) = test_signer() else {
+            return;
+        };
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign");
+        let original = std::fs::read(corpus.join("single-page.pdf")).unwrap();
+        let (documents, info, path) = open_bytes("certify-copy", &original);
+
+        let mut p1_copy = None;
+        let mut p2_copy = None;
+        for (idx, level) in [
+            Certification::NoChanges,
+            Certification::FillForms,
+            Certification::FillFormsAndAnnotate,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let copy = path.with_file_name(format!(
+                "certify-copy-p{}-{}.pdf",
+                idx + 1,
+                std::process::id()
+            ));
+            std::fs::remove_file(&copy).ok();
+            let mut sig = new_signature(idx == 1);
+            sig.certify = Some(level);
+            documents
+                .sign_copy(info.doc, &copy, &signer, sig, 1_792_631_107)
+                .unwrap();
+            let written = std::fs::read(&copy).unwrap();
+            assert!(written.starts_with(&original), "appended for {level:?}");
+            check_qpdf(&copy);
+
+            let reader = Documents::new(worker());
+            let opened = open_in(&reader, &copy);
+            let report = reader.signatures(opened.doc).unwrap();
+            assert!(report.has_doc_mdp);
+            assert_eq!(report.signatures.len(), 1);
+            let signature = &report.signatures[0];
+            assert_eq!(signature.status, SignatureStatus::Valid);
+            assert_eq!(signature.certification, Some(level));
+            assert!(!signature.signer_trusted);
+            assert_eq!(
+                reader.sign_check(opened.doc).unwrap(),
+                if level == Certification::NoChanges {
+                    SignCheck::Certified
+                } else {
+                    SignCheck::Ready {
+                        fields: Vec::new(),
+                        cannot_certify: Some(CertifyRefusal::AlreadyCertified),
+                    }
+                }
+            );
+            drop(reader);
+
+            match level {
+                Certification::NoChanges => p1_copy = Some(copy),
+                Certification::FillForms => p2_copy = Some(copy),
+                Certification::FillFormsAndAnnotate => {
+                    std::fs::remove_file(&copy).ok();
+                }
+            }
+        }
+
+        // /P 2 certified document accepts an ordinary approval signature: both hold and
+        // certification stays intact; re-certifying it is refused without writing anything.
+        let p2_path = p2_copy.unwrap();
+        let p2_reader = Documents::new(worker());
+        let p2_doc = open_in(&p2_reader, &p2_path);
+        let p2_plus = path.with_file_name(format!("certify-p2-plus-{}.pdf", std::process::id()));
+        std::fs::remove_file(&p2_plus).ok();
+        p2_reader
+            .sign_copy(
+                p2_doc.doc,
+                &p2_plus,
+                &signer,
+                new_signature(false),
+                1_792_631_108,
+            )
+            .unwrap();
+        check_qpdf(&p2_plus);
+        let check_reader = Documents::new(worker());
+        let check_doc = open_in(&check_reader, &p2_plus);
+        let report = check_reader.signatures(check_doc.doc).unwrap();
+        assert!(report.has_doc_mdp);
+        assert_eq!(report.signatures.len(), 2);
+        assert_eq!(
+            report.signatures[0].status,
+            SignatureStatus::ChangedAfterSigning
+        );
+        assert_eq!(
+            report.signatures[0].certification,
+            Some(Certification::FillForms)
+        );
+        assert_eq!(report.signatures[1].status, SignatureStatus::Valid);
+        assert_eq!(report.signatures[1].certification, None);
+        drop(check_reader);
+        std::fs::remove_file(&p2_plus).ok();
+
+        let recert = path.with_file_name(format!("certify-recert-{}.pdf", std::process::id()));
+        std::fs::remove_file(&recert).ok();
+        let mut sig = new_signature(false);
+        sig.certify = Some(Certification::FillForms);
+        assert!(
+            p2_reader
+                .sign_copy(p2_doc.doc, &recert, &signer, sig, 1_792_631_109)
+                .is_err()
+        );
+        assert!(!recert.exists());
+        drop(p2_reader);
+        std::fs::remove_file(&p2_path).ok();
+
+        // /P 1 certified document refuses any further signature.
+        let p1_path = p1_copy.unwrap();
+        let p1_reader = Documents::new(worker());
+        let p1_doc = open_in(&p1_reader, &p1_path);
+        assert!(
+            p1_reader
+                .sign_copy(
+                    p1_doc.doc,
+                    &recert,
+                    &signer,
+                    new_signature(false),
+                    1_792_631_109
+                )
+                .is_err()
+        );
+        assert!(!recert.exists());
+        drop(p1_reader);
+        std::fs::remove_file(&p1_path).ok();
+
+        // Already signed ordinary document refuses certification.
+        let (signed_docs, signed_info, signed_path) = open_bytes(
+            "certify-already-signed",
+            &std::fs::read(corpus.join("signed.pdf")).unwrap(),
+        );
+        let mut sig = new_signature(false);
+        sig.certify = Some(Certification::FillForms);
+        assert!(
+            signed_docs
+                .sign_copy(signed_info.doc, &recert, &signer, sig, 1_792_631_109)
+                .is_err()
+        );
+        assert!(!recert.exists());
+        drop(signed_docs);
+        std::fs::remove_file(&signed_path).ok();
+
+        // Document with existing /Perms /UR3 can be certified and keeps /UR3 intact.
+        let ur3_original = std::fs::read(corpus.join("perms-ur3.pdf")).unwrap();
+        let (ur3_docs, ur3_info, ur3_path) = open_bytes("certify-perms-ur3", &ur3_original);
+        let ur3_copy =
+            path.with_file_name(format!("certify-perms-ur3-out-{}.pdf", std::process::id()));
+        std::fs::remove_file(&ur3_copy).ok();
+        let mut sig = new_signature(false);
+        sig.certify = Some(Certification::FillForms);
+        ur3_docs
+            .sign_copy(ur3_info.doc, &ur3_copy, &signer, sig, 1_792_631_110)
+            .unwrap();
+        let ur3_written = std::fs::read(&ur3_copy).unwrap();
+        assert!(ur3_written.starts_with(&ur3_original));
+        assert!(
+            ur3_written[ur3_original.len()..]
+                .windows(b"/UR3".len())
+                .any(|w| w == b"/UR3"),
+            "existing /UR3 entry preserved in updated Catalog /Perms"
+        );
+        check_qpdf(&ur3_copy);
+        let ur3_reader = Documents::new(worker());
+        let ur3_opened = open_in(&ur3_reader, &ur3_copy);
+        let ur3_report = ur3_reader.signatures(ur3_opened.doc).unwrap();
+        assert!(ur3_report.has_doc_mdp);
+        assert_eq!(ur3_report.signatures.len(), 1);
+        assert_eq!(ur3_report.signatures[0].status, SignatureStatus::Valid);
+        assert_eq!(
+            ur3_report.signatures[0].certification,
+            Some(Certification::FillForms)
+        );
+        drop(ur3_reader);
+        drop(ur3_docs);
+        std::fs::remove_file(&ur3_copy).ok();
+        std::fs::remove_file(&ur3_path).ok();
+
+        drop(documents);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn sign_check_lists_empty_signature_fields_and_problems() {
+        use ipc_contract::types::SignatureFieldProblem;
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign");
+
+        let (documents, info, path) = open_bytes(
+            "sign-check-empty-field",
+            &std::fs::read(corpus.join("signature-field-unsigned.pdf")).unwrap(),
+        );
+        let SignCheck::Ready { fields, .. } = documents.sign_check(info.doc).unwrap() else {
+            panic!("expected ready");
+        };
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, "ApplicantSig");
+        assert_eq!(fields[0].page_index, 0);
+        assert!(fields[0].visible);
+        assert_eq!(fields[0].problem, None);
+        std::fs::remove_file(path).ok();
+
+        let (documents, info, path) = open_bytes(
+            "sign-check-two-pages",
+            &std::fs::read(corpus.join("signature-fields-two-pages.pdf")).unwrap(),
+        );
+        let SignCheck::Ready { fields, .. } = documents.sign_check(info.doc).unwrap() else {
+            panic!("expected ready");
+        };
+        assert_eq!(fields.len(), 2);
+        assert_eq!(
+            (fields[0].name.as_str(), fields[0].page_index),
+            ("Page1Sig", 0)
+        );
+        assert_eq!(
+            (fields[1].name.as_str(), fields[1].page_index),
+            ("Page2Sig", 1)
+        );
+        std::fs::remove_file(path).ok();
+
+        let (documents, info, path) = open_bytes(
+            "sign-check-locked",
+            &std::fs::read(corpus.join("signature-field-locked.pdf")).unwrap(),
+        );
+        let SignCheck::Ready { fields, .. } = documents.sign_check(info.doc).unwrap() else {
+            panic!("expected ready");
+        };
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].problem, Some(SignatureFieldProblem::FieldLock));
+        std::fs::remove_file(path).ok();
+
+        let (documents, info, path) = open_bytes(
+            "sign-check-sv",
+            &std::fs::read(corpus.join("signature-field-seed-value.pdf")).unwrap(),
+        );
+        let SignCheck::Ready { fields, .. } = documents.sign_check(info.doc).unwrap() else {
+            panic!("expected ready");
+        };
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].problem, Some(SignatureFieldProblem::SeedValue));
+        std::fs::remove_file(path).ok();
+
+        let (documents, info, path) = open_bytes(
+            "sign-check-one-signed",
+            &std::fs::read(corpus.join("signature-fields-one-signed-one-unsigned.pdf")).unwrap(),
+        );
+        let SignCheck::Ready {
+            fields,
+            cannot_certify,
+        } = documents.sign_check(info.doc).unwrap()
+        else {
+            panic!("expected ready");
+        };
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, "Countersignature");
+        assert_eq!(fields[0].problem, None);
+        assert_eq!(cannot_certify, Some(CertifyRefusal::AlreadySigned));
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn sign_check_says_why_a_document_without_a_signature_seen_is_not_certified() {
+        let fields = |count: usize| "<< /FT /Tx /T (t) >> ".repeat(count);
+        for (name, catalog, expected) in [
+            (
+                "perms-only",
+                "/Perms << /DocMDP << /Type /Sig >> >>".to_owned(),
+                Some(CertifyRefusal::AlreadyCertified),
+            ),
+            (
+                "fields-all-seen",
+                format!("/AcroForm << /Fields [{}] >>", fields(10_000)),
+                None,
+            ),
+            (
+                "fields-not-all-seen",
+                format!("/AcroForm << /Fields [{}] >>", fields(10_001)),
+                Some(CertifyRefusal::TooManyFields),
+            ),
+        ] {
+            let bytes = pdf_objects(&[
+                format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".to_owned(),
+            ]);
+            let (documents, info, path) = open_bytes(name, &bytes);
+            assert_eq!(
+                ready_to_sign(&documents, info.doc),
+                (Vec::new(), expected),
+                "{name}"
+            );
+            drop(documents);
+            std::fs::remove_file(path).ok();
+        }
+    }
+
+    fn existing_field_signature(field: u32, certify: Option<Certification>) -> NewSignature {
+        let mut signature = new_signature(false);
+        signature.target = ipc_contract::worker::SignatureTarget::ExistingField(
+            ipc_contract::worker::ExistingFieldSignature {
+                field,
+                lines: crate::strings::ZH_TW.signature_lines(
+                    "測試簽署人",
+                    &signature.time,
+                    Some("測試"),
+                ),
+                picture: None,
+            },
+        );
+        signature.certify = certify;
+        signature
+    }
+
+    /// The numbers of the empty signature fields `documents` lists for `doc`, and whether it says
+    /// the document can be certified.
+    fn ready_to_sign(
+        documents: &Documents,
+        doc: DocumentId,
+    ) -> (Vec<(String, u32)>, Option<CertifyRefusal>) {
+        let check = documents.sign_check(doc).unwrap();
+        let SignCheck::Ready {
+            fields,
+            cannot_certify,
+        } = check
+        else {
+            panic!("expected ready, not {check:?}");
+        };
+        let fields = fields
+            .into_iter()
+            .map(|field| (field.name, field.field))
+            .collect();
+        (fields, cannot_certify)
+    }
+
+    #[test]
+    fn a_document_certified_in_an_existing_field_still_offers_the_others() {
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign");
+        let original = std::fs::read(corpus.join("signature-fields-two-pages.pdf")).unwrap();
+        let (documents, info, path) = open_bytes("certify-offer-others", &original);
+        let (fields, cannot_certify) = ready_to_sign(&documents, info.doc);
+        assert_eq!(cannot_certify, None);
+        assert_eq!(fields.len(), 2);
+        for level in [Certification::FillForms, Certification::NoChanges] {
+            let prepared = path.with_file_name(format!(
+                "certify-offer-others-{level:?}-{}.pdf",
+                std::process::id()
+            ));
+            let mut host = WorkerHost::new(worker(), HostConfig::default());
+            let (doc, _) = host.open(&path).unwrap();
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .read(true)
+                .open(&prepared)
+                .unwrap();
+            host.prepare_signature(
+                doc,
+                &file,
+                existing_field_signature(fields[0].1, Some(level)),
+            )
+            .unwrap();
+            host.stop();
+            drop(file);
+
+            let reader = Documents::new(worker());
+            let opened = open_in(&reader, &prepared);
+            if level == Certification::NoChanges {
+                assert_eq!(reader.sign_check(opened.doc).unwrap(), SignCheck::Certified);
+            } else {
+                assert_eq!(
+                    ready_to_sign(&reader, opened.doc),
+                    (
+                        vec![fields[1].clone()],
+                        Some(CertifyRefusal::AlreadyCertified)
+                    )
+                );
+            }
+            drop(reader);
+            std::fs::remove_file(prepared).ok();
+        }
+        drop(documents);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn certifying_in_an_existing_field_verifies_and_the_other_field_can_still_be_signed() {
+        let Some(signer) = test_signer() else {
+            return;
+        };
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign");
+        for (sample, name) in [
+            ("signature-field-unsigned.pdf", "ApplicantSig"),
+            ("signature-field-hidden.pdf", "HiddenSig"),
+            ("signature-fields-two-pages.pdf", "Page1Sig"),
+        ] {
+            let original = std::fs::read(corpus.join(sample)).unwrap();
+            let (documents, info, path) = open_bytes("certify-existing", &original);
+            let (fields, cannot_certify) = ready_to_sign(&documents, info.doc);
+            assert_eq!(cannot_certify, None, "{sample}");
+            assert_eq!(fields[0].0, name);
+            for level in [
+                Certification::NoChanges,
+                Certification::FillForms,
+                Certification::FillFormsAndAnnotate,
+            ] {
+                let copy = path.with_file_name(format!(
+                    "certify-existing-{name}-{level:?}-{}.pdf",
+                    std::process::id()
+                ));
+                std::fs::remove_file(&copy).ok();
+                documents
+                    .sign_copy(
+                        info.doc,
+                        &copy,
+                        &signer,
+                        existing_field_signature(fields[0].1, Some(level)),
+                        1_792_631_107,
+                    )
+                    .unwrap();
+                assert!(std::fs::read(&copy).unwrap().starts_with(&original));
+                check_qpdf(&copy);
+
+                let reader = Documents::new(worker());
+                let opened = open_in(&reader, &copy);
+                let report = reader.signatures(opened.doc).unwrap();
+                assert!(report.has_doc_mdp, "{sample} {level:?}");
+                let [only] = &report.signatures[..] else {
+                    panic!("{sample} {level:?}: one signature")
+                };
+                assert_eq!(only.field_name.as_deref(), Some(name));
+                assert_eq!(only.status, SignatureStatus::Valid, "{sample} {level:?}");
+                assert_eq!(only.certification, Some(level), "{sample}");
+
+                // What it allows after it: the document's other empty field, or nothing.
+                if let Some(other) = fields.get(1) {
+                    let second = copy.with_extension("second.pdf");
+                    std::fs::remove_file(&second).ok();
+                    let signed = reader.sign_copy(
+                        opened.doc,
+                        &second,
+                        &signer,
+                        existing_field_signature(other.1, None),
+                        1_792_631_108,
+                    );
+                    if level == Certification::NoChanges {
+                        assert!(signed.is_err());
+                        assert!(!second.exists());
+                    } else {
+                        signed.unwrap();
+                        check_qpdf(&second);
+                        let after = Documents::new(worker());
+                        let opened = open_in(&after, &second);
+                        let report = after.signatures(opened.doc).unwrap();
+                        assert!(report.has_doc_mdp);
+                        let said: Vec<_> = report
+                            .signatures
+                            .iter()
+                            .map(|one| (one.status, one.certification))
+                            .collect();
+                        assert_eq!(
+                            said,
+                            [
+                                (SignatureStatus::ChangedAfterSigning, Some(level)),
+                                (SignatureStatus::Valid, None),
+                            ]
+                        );
+                        drop(after);
+                        std::fs::remove_file(second).ok();
+                    }
+                }
+                drop(reader);
+                std::fs::remove_file(copy).ok();
+            }
+            drop(documents);
+            std::fs::remove_file(path).ok();
+        }
+    }
+
+    #[test]
+    fn a_signed_existing_field_verifies_and_keeps_original_bytes() {
+        let Some(signer) = test_signer() else {
+            return;
+        };
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign");
+        let time = crate::signing::local_time(1_792_631_107, 480).unwrap();
+
+        for (sample_name, expected_field, expected_total_sigs) in [
+            ("signature-field-unsigned.pdf", "ApplicantSig", 1usize),
+            ("signature-field-hidden.pdf", "HiddenSig", 1usize),
+            (
+                "signature-fields-one-signed-one-unsigned.pdf",
+                "Countersignature",
+                2usize,
+            ),
+        ] {
+            let original = std::fs::read(corpus.join(sample_name)).unwrap();
+            let (documents, info, path) = open_bytes("sign-existing", &original);
+            let SignCheck::Ready { fields, .. } = documents.sign_check(info.doc).unwrap() else {
+                panic!("expected ready for {sample_name}");
+            };
+            assert_eq!(fields.len(), 1, "{sample_name}");
+            let field_num = fields[0].field;
+
+            let copy = path.with_file_name(format!(
+                "sign-existing-{}-{expected_field}（已簽署）.pdf",
+                std::process::id()
+            ));
+            std::fs::remove_file(&copy).ok();
+            let signature = NewSignature {
+                signer: "PDF Reader test corpus signer (NOT TRUSTED)".to_owned(),
+                reason: Some("測試".to_owned()),
+                time,
+                target: ipc_contract::worker::SignatureTarget::ExistingField(
+                    ipc_contract::worker::ExistingFieldSignature {
+                        field: field_num,
+                        lines: crate::strings::ZH_TW.signature_lines(
+                            "測試簽署人",
+                            &time,
+                            Some("測試"),
+                        ),
+                        picture: None,
+                    },
+                ),
+                certify: None,
+            };
+            documents
+                .sign_copy(info.doc, &copy, &signer, signature, 1_792_631_107)
+                .unwrap();
+
+            let written = std::fs::read(&copy).unwrap();
+            assert!(written.starts_with(&original), "{sample_name}");
+            check_qpdf(&copy);
+
+            let reader = Documents::new(worker());
+            let opened = open_in(&reader, &copy);
+            let report = reader.signatures(opened.doc).unwrap();
+            assert_eq!(
+                report.signatures.len(),
+                expected_total_sigs,
+                "{sample_name}"
+            );
+            let signed_one = report
+                .signatures
+                .iter()
+                .find(|s| s.field_name.as_deref() == Some(expected_field))
+                .expect("signed existing field present");
+            assert_eq!(signed_one.status, SignatureStatus::Valid, "{sample_name}");
+            assert!(!signed_one.signer_trusted);
+            assert_eq!(
+                reader.sign_check(opened.doc).unwrap(),
+                SignCheck::Ready {
+                    fields: Vec::new(),
+                    cannot_certify: Some(CertifyRefusal::AlreadySigned),
+                }
+            );
+            drop(reader);
+            std::fs::remove_file(&copy).ok();
+            std::fs::remove_file(path).ok();
+        }
+    }
+
+    #[test]
     fn a_saved_signature_picture_is_decrypted_for_visible_and_refused_when_missing() {
         let dir = std::env::temp_dir().join(format!("test-doc-sign-pic-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -7133,7 +8141,7 @@ mod with_worker {
         let out_path = dir.join("prepared.pdf");
 
         let time = crate::signing::local_time(1_792_631_107, 480).unwrap();
-        let place = ipc_contract::types::SignaturePlace {
+        let place = ipc_contract::types::SignaturePlace::Corner {
             page_index: 0,
             corner: ipc_contract::types::PageCorner::BottomRight,
             signature_image: Some(id),
@@ -7144,6 +8152,7 @@ mod with_worker {
             Some("測試".to_owned()),
             time,
             crate::strings::ZH_TW.signature_lines("測試簽署人", &time, Some("測試")),
+            None,
             &signatures,
         )
         .unwrap();
@@ -7190,6 +8199,7 @@ mod with_worker {
             Some("測試".to_owned()),
             time,
             crate::strings::ZH_TW.signature_lines("測試簽署人", &time, Some("測試")),
+            None,
             &signatures,
         )
         .unwrap_err();
@@ -7221,7 +8231,7 @@ mod with_worker {
         let copy = dir.join("signed-with-picture.pdf");
 
         let time = crate::signing::local_time(1_792_631_107, 480).unwrap();
-        let place = ipc_contract::types::SignaturePlace {
+        let place = ipc_contract::types::SignaturePlace::Corner {
             page_index: 0,
             corner: ipc_contract::types::PageCorner::BottomRight,
             signature_image: Some(id),
@@ -7236,6 +8246,7 @@ mod with_worker {
                 &time,
                 Some("測試"),
             ),
+            None,
             &signatures,
         )
         .unwrap();
@@ -11012,6 +12023,7 @@ mod with_worker {
                 page: 0,
                 fields: vec![FieldId(7), FieldId(8)],
             },
+            new_fields(0, &["a", "b"]),
         ];
         let refused = [
             DocumentPermissions {
@@ -11054,10 +12066,159 @@ mod with_worker {
                 page: 1,
                 fields: vec![FieldId(7)],
             },
+            new_fields(1, &["a"]),
         ];
         for edit in &elsewhere {
             assert!(pages_after(edit, 1, DocumentPermissions::ALL, &|_| None).is_err());
         }
+    }
+
+    /// A text field for each name, below each other.
+    fn new_fields(page: u32, names: &[&str]) -> Edit {
+        use ipc_contract::types::{NewFieldKind, NewFieldProperties};
+        let fields = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| ipc_contract::form_detection::NewField {
+                field_kind: NewFieldKind::Text,
+                rect: Rect {
+                    x0: 72.0,
+                    y0: 100.0 + 40.0 * i as f32,
+                    x1: 272.0,
+                    y1: 130.0 + 40.0 * i as f32,
+                },
+                properties: NewFieldProperties {
+                    name: Some((*name).to_owned()),
+                    ..NewFieldProperties::default()
+                },
+            })
+            .collect();
+        Edit::AddFields { page, fields }
+    }
+
+    /// The numbers and labels of page one's fields.
+    fn fields_of(documents: &Documents, doc: DocumentId) -> Vec<(FieldId, Option<String>)> {
+        documents
+            .page_fields(doc, 0)
+            .unwrap()
+            .into_iter()
+            .map(|field| (field.id, field.label))
+            .collect()
+    }
+
+    /// The fields accepted from the page's suggestions are one step back and one forward, and
+    /// have the same numbers after undo and redo, in a new worker and after crash recovery
+    /// (B9-09, #929).
+    #[test]
+    fn fields_added_together_are_one_step_and_keep_their_numbers() {
+        let data = DataFolder::new("form-fields-together");
+        let path = write_pdf("form-fields-together", &letter_pdf(1));
+        let earlier = data.documents();
+        let opened = open_in(&earlier, &path);
+        let mut doc = opened.doc;
+        let added = opened_info(
+            earlier
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: new_fields(0, &["a", "b", "c"]),
+                })
+                .unwrap(),
+        );
+        doc = added.doc;
+        assert!(added.has_form);
+        let fields = fields_of(&earlier, doc);
+        let labels: Vec<_> = fields.iter().filter_map(|f| f.1.as_deref()).collect();
+        assert_eq!(labels, ["a", "b", "c"]);
+
+        // A name that is taken: nothing of it is made.
+        let refused = earlier
+            .apply_edit(&EditArgs {
+                doc,
+                edit: new_fields(0, &["d", "b"]),
+            })
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidArgument);
+        assert_eq!(fields_of(&earlier, doc), fields);
+
+        stepped(&earlier, &mut doc, true);
+        assert!(fields_of(&earlier, doc).is_empty());
+        stepped(&earlier, &mut doc, false);
+        assert_eq!(fields_of(&earlier, doc), fields);
+
+        // The app ends without closing the document: the journal has the step.
+        drop(earlier);
+        let later = data.documents();
+        let reopened = open_in(&later, &path);
+        assert_eq!(reopened.recovery, Recovery::Available);
+        let recovered = opened_info(later.recover(reopened.doc).unwrap());
+        assert_eq!(fields_of(&later, recovered.doc), fields);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// The worker finds out only after it has made the fields that the form is then more than it
+    /// reads. The document is what it was before, and goes on working (B9-09, #929).
+    #[test]
+    fn fields_that_fail_after_some_were_made_leave_the_document_as_it_was() {
+        let data = DataFolder::new("form-fields-undone");
+        // One field, named in /Fields as often as the worker walks but once.
+        let many = "4 0 R ".repeat(99_999);
+        let bytes = pdf_with(
+            1,
+            "/AcroForm 5 0 R",
+            &[
+                "<< /FT /Tx /T (old) >>".to_owned(),
+                format!("<< /Fields [{many}] /DA (/Helv 0 Tf 0 g) >>"),
+            ],
+        );
+        let path = write_pdf("form-fields-undone", &bytes);
+        let documents = data.documents();
+        let mut doc = open_in(&documents, &path).doc;
+        assert!(fields_of(&documents, doc).is_empty());
+
+        let failed = documents
+            .apply_edit(&EditArgs {
+                doc,
+                edit: new_fields(0, &["a", "b"]),
+            })
+            .unwrap_err();
+        assert_eq!(failed.code, ErrorCode::Internal, "{failed:?}");
+        assert!(fields_of(&documents, doc).is_empty());
+
+        // One more is still within what is read, and is the only one there.
+        edited_pages(&documents, &mut doc, new_fields(0, &["a"]));
+        assert_eq!(fields_of(&documents, doc).len(), 1);
+        stepped(&documents, &mut doc, true);
+        assert!(fields_of(&documents, doc).is_empty());
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Looking for fields needs the permissions that adding them needs, and an existing page.
+    #[test]
+    fn form_fields_are_looked_for_on_a_page_of_a_document_that_may_be_changed() {
+        let documents = Documents::new(worker());
+        let open = |name: &str| {
+            let bytes = std::fs::read(corpus_path(name)).unwrap();
+            let path = write_pdf("form-detection", &bytes);
+            let doc = open_in(&documents, &path).doc;
+            std::fs::remove_file(path).ok();
+            doc
+        };
+        let form = open("benign/form-detection.pdf");
+        let FieldDetection::Found(fields) = documents.detect_form_fields(form, 0).unwrap() else {
+            panic!("nothing found");
+        };
+        assert_eq!(fields.len(), 13);
+        assert!(documents.detect_form_fields(form, 4).is_err());
+        let locked = open("benign/restricted-no-modify.pdf");
+        assert_eq!(
+            documents.detect_form_fields(locked, 0).unwrap(),
+            FieldDetection::Unusable(ipc_contract::types::FormEditUnusable::NotAllowed)
+        );
+        let signed = open("benign/signed.pdf");
+        assert_eq!(
+            documents.detect_form_fields(signed, 0).unwrap(),
+            FieldDetection::Unusable(ipc_contract::types::FormEditUnusable::Signed)
+        );
     }
 
     /// A new form field keeps its number (the widget's object number) through undo, redo, a
@@ -14952,6 +16113,8 @@ mod with_worker {
     }
 
     mod compare_tests {
+        use ipc_contract::types::FormDataImportId;
+
         use super::ocr::*;
         use super::*;
 
@@ -15874,6 +17037,231 @@ mod with_worker {
             assert_eq!(err.code, ErrorCode::InvalidArgument);
 
             drop(docs_restricted);
+            drop(documents);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// The form data `import` as an edit of `doc`.
+        fn import_edit(doc: DocumentId, import: FormDataImportId) -> EditArgs {
+            EditArgs {
+                doc,
+                edit: Edit::ImportFormData { import },
+            }
+        }
+
+        #[test]
+        fn a_form_data_import_is_one_edit_that_is_undone_redone_and_recovered() {
+            let dir =
+                std::env::temp_dir().join(format!("pdf-reader-b905-import-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let recovery_dir = dir.join("recovery");
+            let form = dir.join("Form.pdf");
+            std::fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../tests/corpus/benign/form-fields.pdf"),
+                &form,
+            )
+            .unwrap();
+
+            let documents = Documents::new(worker());
+            documents.set_journals(Journals::new(Some(recovery_dir.clone())));
+            let mut doc = open_in(&documents, &form).doc;
+            let values = |documents: &Documents, doc| {
+                ["Your name", "I agree", "Country"].map(|label| field(documents, doc, label).value)
+            };
+            let before = values(&documents, doc);
+
+            // Filled in, exported in each format, and undone.
+            fill(&documents, &mut doc, "Your name", "陳小華");
+            fill(&documents, &mut doc, "I agree", "Yes");
+            fill(&documents, &mut doc, "Country", "JP");
+            let after = values(&documents, doc);
+            let exported = documents.form_data_export(doc).unwrap();
+            for _ in 0..3 {
+                doc = opened_info(documents.undo(doc, None).unwrap()).doc;
+            }
+            assert_eq!(values(&documents, doc), before);
+
+            for (extension, format) in [
+                ("fdf", FormDataFormat::Fdf),
+                ("XFDF", FormDataFormat::Xfdf),
+                ("xml", FormDataFormat::Xml),
+                ("csv", FormDataFormat::Csv),
+            ] {
+                let path = dir.join(format!("data.{extension}"));
+                let name = r"C:\elsewhere\FORM.pdf";
+                let bytes = ipc_contract::form_data::serialize(&exported, name, format);
+                std::fs::write(&path, bytes).unwrap();
+                let outcome = documents.prepare_form_data_import(doc, &path).unwrap();
+                let FormDataImportOutcome::Ready {
+                    import,
+                    count,
+                    skipped,
+                    name_mismatch,
+                    source_name,
+                    document_name,
+                    ..
+                } = outcome
+                else {
+                    panic!("{extension}: {outcome:?}");
+                };
+                // All but the read-only one.
+                assert_eq!(count as usize, exported.fields.len() - 1);
+                assert_eq!((skipped.read_only, skipped.total()), (1, 1));
+                assert_eq!(document_name, "Form.pdf");
+                // The same name in other letters is the same file for Windows.
+                assert!(!name_mismatch, "{extension}: {source_name:?}");
+
+                let imported =
+                    opened_info(documents.apply_edit(&import_edit(doc, import)).unwrap());
+                assert!(imported.unsaved);
+                assert_eq!(values(&documents, imported.doc), after, "{extension}");
+                doc = opened_info(documents.undo(imported.doc, None).unwrap()).doc;
+                assert_eq!(values(&documents, doc), before, "{extension}");
+            }
+            doc = opened_info(documents.redo(doc).unwrap()).doc;
+            assert_eq!(values(&documents, doc), after);
+
+            // A worker that dies gets the import again.
+            documents
+                .with_document(doc, |document| {
+                    document.lost = true;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(values(&documents, doc), after);
+
+            // So does the document after a crash of the app.
+            drop(documents);
+            let later = Documents::new(worker());
+            later.set_journals(Journals::new(Some(recovery_dir)));
+            let reopened = open_in(&later, &form);
+            assert_eq!(reopened.recovery, Recovery::Available);
+            assert_eq!(values(&later, reopened.doc), before);
+            // Another file that was only looked at has the number of the lost import.
+            let other = dir.join("other.csv");
+            let name = exported.fields.iter().find(|field| field.value == "陳小華");
+            let content = format!("{}\r\nsomeone else\r\n", name.unwrap().name);
+            std::fs::write(&other, content).unwrap();
+            let outcome = later
+                .prepare_form_data_import(reopened.doc, &other)
+                .unwrap();
+            assert!(matches!(
+                outcome,
+                FormDataImportOutcome::Ready { count: 1, .. }
+            ));
+            let recovered = opened_info(later.recover(reopened.doc).unwrap());
+            assert_eq!(values(&later, recovered.doc), after);
+
+            // The journal still has the lost import, not what was looked at.
+            drop(later);
+            let last = Documents::new(worker());
+            last.set_journals(Journals::new(Some(dir.join("recovery"))));
+            let reopened = open_in(&last, &form);
+            let recovered = opened_info(last.recover(reopened.doc).unwrap());
+            assert_eq!(values(&last, recovered.doc), after);
+
+            drop(last);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn a_form_data_import_is_refused_or_asked_about_before_anything_changes() {
+            let (documents, info, path) = open_form("b905-form-import-refused");
+            let mut doc = info.doc;
+            let dir = path.parent().unwrap().join(format!(
+                "pdf-reader-b905-import-refused-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = |name: &str, content: &str| {
+                let path = dir.join(name);
+                std::fs::write(&path, content).unwrap();
+                path
+            };
+            let refused = |path: &Path| match documents.prepare_form_data_import(doc, path) {
+                Ok(FormDataImportOutcome::Refused { reason }) => reason,
+                other => panic!("{other:?}"),
+            };
+            let good = "name\r\nNew\r\n";
+            assert_eq!(
+                refused(&file("data.txt", good)),
+                FormDataRefusalReason::UnknownFormat
+            );
+            assert_eq!(
+                refused(&dir.join("missing.csv")),
+                FormDataRefusalReason::Unreadable
+            );
+            assert_eq!(
+                refused(&file("data.fdf", good)),
+                FormDataRefusalReason::NotFormData
+            );
+            assert_eq!(
+                refused(&file("rows.csv", "name\r\nA\r\nB\r\n")),
+                FormDataRefusalReason::NotOneRow
+            );
+
+            // Nothing to fill in.
+            let outcome = documents
+                .prepare_form_data_import(doc, &file("empty.csv", "other\r\nx\r\n"))
+                .unwrap();
+            let FormDataImportOutcome::Empty { skipped, .. } = outcome else {
+                panic!("{outcome:?}");
+            };
+            assert_eq!((skipped.unknown_field, skipped.total()), (1, 1));
+
+            // Data of another file: the user is asked.
+            let xfdf = r#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><f href="/home/x/other.pdf"/><fields><field name="name"><value>New</value></field></fields></xfdf>"#;
+            let outcome = documents
+                .prepare_form_data_import(doc, &file("other.xfdf", xfdf))
+                .unwrap();
+            let FormDataImportOutcome::Ready {
+                import,
+                source_name,
+                name_mismatch: true,
+                ..
+            } = outcome
+            else {
+                panic!("{outcome:?}");
+            };
+            assert_eq!(source_name.as_deref(), Some("other.pdf"));
+
+            // Another edit came first, and nothing was prepared under this number.
+            fill(&documents, &mut doc, "I agree", "Yes");
+            for number in [import, FormDataImportId(77)] {
+                let error = documents.apply_edit(&import_edit(doc, number)).unwrap_err();
+                assert_eq!(error.code, ErrorCode::InvalidArgument);
+            }
+            assert_eq!(field(&documents, doc, "Your name").value, "Jane Q. Public");
+
+            // The author does not allow filling in the form.
+            let restricted = dir.join("restricted.pdf");
+            documents
+                .encrypted_copy(
+                    doc,
+                    &restricted,
+                    None,
+                    password("owner-secret-905"),
+                    Restrictions {
+                        copy: false,
+                        print: false,
+                        modify: true,
+                    },
+                )
+                .unwrap();
+            let other = Documents::new(worker());
+            let info = open_in(&other, &restricted);
+            assert!(!info.permissions.fill_forms);
+            assert!(other.check_can_fill_form(info.doc).is_err());
+            assert!(
+                other
+                    .prepare_form_data_import(info.doc, &dir.join("missing.csv"))
+                    .is_err()
+            );
+
+            drop(other);
             drop(documents);
             let _ = std::fs::remove_dir_all(&dir);
         }

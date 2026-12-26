@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE xfdf>
+<xfdf xmlns="http://ns.adobe.com/xfdf/" xml:space="preserve">
+<f href="form-data-export.pdf"/>
+<fields>
+<field name="name"><value>New name</value></field>
+</fields>
+</xfdf>
