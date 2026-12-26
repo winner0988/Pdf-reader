@@ -4349,8 +4349,9 @@ two-column layout band / borderless table row instead of sequential inline block
                     &(at(72.0, 700.0, "VisibleKeep") + &at(72.0, 700.0, "AlphaZeroKeep") + more),
                 )))
             };
-            // The third and the last letters are the same ones at the same places.
-            assert_eq!(over(""), ["VisibleKeep AlphaZeroKeep"]);
+            // All but the vowels are the same letters at the same places.
+            let vowels = at(72.0, 700.0, "Tall man") + &at(72.0, 700.0, "Toll men");
+            assert_eq!(texts(&export(&page(&vowels))), ["Tall man Toll men"]);
             // The start is the same, and is not taken for the same words printed twice.
             let same_start = at(72.0, 700.0, "Page 12") + &at(72.0, 700.0, "Page 34");
             assert_eq!(texts(&export(&page(&same_start))), ["Page 12 Page 34"]);
