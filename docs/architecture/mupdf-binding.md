@@ -34,7 +34,7 @@
 ### `mupdf-sys` 的來源
 
 - **為什麼用 fork**：crates.io 停在 0.8.0，內附的是 1.27.2。第一次建置時 cargo 要下載 MuPDF 與它所有第三方函式庫的 git 歷史（約 850 MB），之後存在 `~/.cargo/git`。
-- **分支與 commit**：來源是 <https://github.com/winner0988/mupdf-rs> 的分支 `fix/pdf-reader-device-names-appearance-loops`（接在 `pdf-reader-238-form-scripts` 的 `612fe5514e0627e209a3687dec0d3bacece39064` 之後；`pdf-reader-238-form-scripts` 由 `v0.8.0-mupdf-1.28` 的 `3add151ab69942749e794e46358a02f8d34a2f45` 分出），commit 為 `4ba654f52147af6d70c31d96a397574b60de3f69`。它帶了：
+- **分支與 commit**：來源是 <https://github.com/winner0988/mupdf-rs> 的分支 `fix/pdf-reader-structure-parent-leak`（接在 `fix/pdf-reader-device-names-appearance-loops` 的 `4ba654f52147af6d70c31d96a397574b60de3f69` 之後，後者接在 `pdf-reader-238-form-scripts` 的 `612fe5514e0627e209a3687dec0d3bacece39064` 之後；`pdf-reader-238-form-scripts` 由 `v0.8.0-mupdf-1.28` 的 `3add151ab69942749e794e46358a02f8d34a2f45` 分出），commit 為 `7bb93b29e1b0eda481842c51aa3df053358b8f52`。它帶了：
   - 子模組指到 MuPDF 1.28.7（`7f219ad862f17bb33eb1f4f716a8c03c1b588d9e`，#799）；
   - `src/page.rs` 補上 `table_hunt_options`（`vertically_collapse_bordered_cells: 0`，行為與 1.27.2 相同）；
   - 根目錄 `Cargo.toml` 的字型 crate 拿掉 `path`，改從 crates.io 取；
@@ -81,9 +81,10 @@
     - 波浪線：每個註解最多 262,144 個折點，不夠畫的那一段改成直線；
     - 雲形邊框：每個註解最多 65,536 個弧，不夠畫的那一邊只留兩端的弧；
     - 格狀（comb）文字欄位：`/MaxLen` 超過 4,096 時不畫分隔線。
+  - 結構樹修補的記憶體外洩（#963），也是我們自己寫的一行 MuPDF 修補（上游的 1.28.x 與 master 到 2026-12-26 都沒有）：父層樹（`/ParentTree`）列出的結構元素沒有 `/P` 時，`source/pdf/pdf-struct.c` 的 `check_num` 會補一個指向根的連結，但沒有放掉自己手上的參照，每補一處漏 24 位元組。把那一行的 `pdf_dict_put` 換成 `pdf_dict_put_drop`。偵測表單欄位、匯出 Word 保留版面（都用 Rust 裝置）與編輯文字（建立顯示清單）會走到；一般的頁面渲染不會。找不到未修正、也找不到修正後的寫法時，建置失敗。
 - **已移除的建置期修補**：OpenJPEG（#539）與 lcms2（#562）的修正已經在 1.28.6 內附的版本裡，建置期修補已經拿掉。
 - **舊分支保留**：`v0.8.0-bundled-fixes`（`1989036c0019c1b7f23ccf075024e3997a66c1bc`）保留不動。
-- 根目錄與 `fuzz/` 的 `Cargo.toml` 以 `[patch.crates-io]` 指向同一個 `rev`（`4ba654f52147af6d70c31d96a397574b60de3f69`），`deny.toml` 的 `allow-git` 允許此 repository。
+- 根目錄與 `fuzz/` 的 `Cargo.toml` 以 `[patch.crates-io]` 指向同一個 `rev`（`7bb93b29e1b0eda481842c51aa3df053358b8f52`），`deny.toml` 的 `allow-git` 允許此 repository。
 - **什麼時候可以拿掉 fork**：MuPDF 內附的 Tesseract 到 5.5.4 以上時，Tesseract 的修補與上面的檢查都拿掉；MuPDF 內附的 FreeType 到 2.15.0 以上時，FreeType 的修補拿掉；crates.io 上的 `mupdf`、`mupdf-sys` 也帶了這樣的 MuPDF 時，在升級的 PR 裡刪除兩個 `Cargo.toml` 的 `[patch.crates-io]` 與 `deny.toml` 的 `allow-git`，這一節改回 crates.io。
   - fork 也以 `FZ_ENABLE_MD=0` 關掉 Markdown 讀取器（#572）：crates.io 的 `mupdf-sys` 也要能關掉它，才能拿掉 fork，否則 `markdown_reader_is_compiled_out` 會失敗。
   - 文字擷取的修補（#628、#629、#638、#678）也要上游修好才能拿掉，否則 `crates/pdf_worker/tests/text.rs` 的 `text_that_is_drawn_and_clipped_comes_out_once`、`a_text_object_that_clips_and_then_draws_keeps_its_clip`、`a_clipped_glyph_that_stands_for_two_letters_gives_both` 與 `glyph_names_give_the_characters_they_stand_for` 會失敗。
@@ -92,6 +93,7 @@
   - 圖層與註解的包裝（#442、#445）也一樣，否則 `crates/pdf_worker/tests/layers_and_hidden_annotations.rs` 編譯不過。
   - 標記內容替代文字的修補（#803）也要上游有同樣的選項才能拿掉，否則 worker 編譯不過（`APPLY` 用了 `remove_marked_content_alt_text`），`crates/pdf_worker/tests/redaction_alt_text_poc.rs` 的 A1a、A1b、A1c、A3、A6 也會失敗。
   - 裝置名稱的修正（#928）要等 crates.io 上的 `mupdf` 帶有上游 `ffaf28f5`；註解外觀的上限（#928）要等上游有同樣的保護，否則 `crates/pdf_worker/tests/annotation_appearance.rs` 會失敗。
+  - 結構樹修補的記憶體外洩（#963）要等上游修好，否則 `Fuzz (read_document)` 會在 `tests/corpus/malformed/structure-elements-without-parent.pdf` 失敗。
   - 表單腳本的包裝（#907，給 #238 用）也要上游的 `mupdf` crate 有同樣的欄位與文件事件安全 API 才能拿掉。
 - **之後要升到更新的 1.28.x**：在分支加 commit 改 gitlink；檢查建置輸出（`<run>/output`）沒有 `Unable to patch`；Tesseract 與 FreeType 的差異和這裡寫的相同；照 #561 的規則更新 `bundled-libraries.md`，並由 Claude Code 私下對照已知問題；加上 `needs-security-review`。
 
