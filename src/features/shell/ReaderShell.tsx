@@ -26,7 +26,9 @@ import { useAnnotations } from "@/features/annotations/useAnnotations";
 import { RedactionConfirmDialog } from "@/features/redaction/RedactionConfirmDialog";
 import { FindPersonalDataDialog } from "@/features/redaction/FindPersonalDataDialog";
 import { rectOfQuad, type RedactionMarkItem } from "@/features/redaction/model";
+import { DetectedFieldsPanel } from "@/features/forms/DetectedFields";
 import { FieldEdits, until } from "@/features/forms/edits";
+import { addFieldsEdit, useFieldDetection } from "@/features/forms/fieldDetection";
 import { FieldPropertiesPanel, type FormInspectorTab } from "@/features/forms/FieldPropertiesPanel";
 import { FlattenDialog } from "@/features/forms/FlattenDialog";
 import { FormEditBlockedDialog } from "@/features/forms/FormEditBlockedDialog";
@@ -587,6 +589,10 @@ export function ReaderShell({
     [annotationsApi, authorName],
   );
   const formSource = useMemo(() => (formsApi ? createFormSource(formsApi) : undefined), [formsApi]);
+  /** Suggested form fields (B9-09, #929). */
+  const detection = useFieldDetection(formSource, document_?.doc);
+  const closeDetection = detection.close;
+  const reviewingDetected = detection.review !== null;
 
   // Per-document view state starts fresh for every newly opened document (nothing is remembered);
   // an edit or saving (B2-02) changes the document shown, not which one it is.
@@ -1800,7 +1806,9 @@ export function ReaderShell({
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (dialog !== null || linkDialog !== null || searchOpen || formXfaDialogOpen) return;
       event.preventDefault();
-      if (formPlacingKind !== null) {
+      if (reviewingDetected) {
+        closeDetection();
+      } else if (formPlacingKind !== null) {
         setFormPlacingKind(null);
       } else if (selectedFormField !== null) {
         setSelectedFormField(null);
@@ -1811,7 +1819,18 @@ export function ReaderShell({
     };
     window.addEventListener("keydown", onEscape);
     return () => window.removeEventListener("keydown", onEscape);
-  }, [formEditMode, active, dialog, linkDialog, searchOpen, formXfaDialogOpen, formPlacingKind, selectedFormField]);
+  }, [
+    formEditMode,
+    active,
+    dialog,
+    linkDialog,
+    searchOpen,
+    formXfaDialogOpen,
+    reviewingDetected,
+    closeDetection,
+    formPlacingKind,
+    selectedFormField,
+  ]);
 
   useEffect(() => {
     if (!fullscreen || presentation !== null || !active) return;
@@ -2292,6 +2311,30 @@ export function ReaderShell({
     pendingSelectNewFieldRef.current = null;
   }, []);
 
+  // However the mode ends, its suggestions end with it: they must not be there the next time.
+  useEffect(() => {
+    if (!formEditMode) closeDetection();
+  }, [formEditMode, closeDetection]);
+
+  // What had the keyboard while fields were looked for and chosen is gone afterwards: go on from
+  // the button that started it, unless the user is somewhere else by now.
+  const detectButtonRef = useRef<HTMLButtonElement>(null);
+  const detectionEndedRef = useRef(false);
+  const detectionOpen = detection.detecting || reviewingDetected;
+  useEffect(() => {
+    if (detectionOpen) {
+      detectionEndedRef.current = true;
+      return;
+    }
+    // The button cannot take it while the fields are still being added.
+    if (!detectionEndedRef.current || formEditBusy) return;
+    detectionEndedRef.current = false;
+    const focused = document.activeElement;
+    if (formEditMode && active && (focused === null || focused === document.body)) {
+      detectButtonRef.current?.focus();
+    }
+  }, [detectionOpen, formEditBusy, formEditMode, active]);
+
   const handleFormUnusable = useCallback(
     (reason: FormEditUnusable) => {
       exitFormEditMode();
@@ -2412,6 +2455,32 @@ export function ReaderShell({
     },
     [editFormStructure, formPageFields],
   );
+
+  const handleDetectFields = () => {
+    if (!document_) return;
+    setFormPlacingKind(null);
+    setSelectedFormField(null);
+    const pageIndex = Math.max(0, Math.min(currentPage - 1, document_.pages.length - 1));
+    void detection.detect(pageIndex).then((outcome) => {
+      if (typeof outcome === "object") handleFormUnusable(outcome.unusable);
+      else if (outcome === "none" || outcome === "tooComplex" || outcome === "failed") {
+        showHint(strings.forms.editMode.detect[outcome]);
+      }
+    });
+  };
+
+  // Everything ticked is one edit, so that one undo takes it back.
+  const handleAcceptDetected = () => {
+    const edit = detection.review ? addFieldsEdit(detection.review) : null;
+    if (!edit) return;
+    void editFormStructure(edit).then(detection.close, (error: unknown) => {
+      showHint(
+        errorCodeOf(error) === "limitExceeded"
+          ? strings.pages.saveFirst
+          : strings.forms.editMode.detect.addFailed,
+      );
+    });
+  };
 
   const handlePlaceKindAtCenter = () => {
     if (!formPlacingKind || !document_) return;
@@ -2538,6 +2607,9 @@ export function ReaderShell({
           onDeleteField: (field) => {
             void handleDeleteFormField(field).catch(() => {});
           },
+          detected: detection.review
+            ? { review: detection.review, busy: formEditBusy, onTick: detection.setTicked }
+            : undefined,
         }
       : undefined;
   const activeLinesStatus =
@@ -3247,7 +3319,7 @@ export function ReaderShell({
                         data-form-kind={kind}
                         variant={formPlacingKind === kind ? "default" : "outline"}
                         aria-pressed={formPlacingKind === kind}
-                        disabled={formEditBusy}
+                        disabled={formEditBusy || detection.review !== null}
                         onClick={() => setFormPlacingKind((prev) => (prev === kind ? null : kind))}
                       >
                         {strings.forms.editMode.kinds[kind]}
@@ -3262,6 +3334,19 @@ export function ReaderShell({
                       onClick={handlePlaceKindAtCenter}
                     >
                       {strings.forms.editMode.placeAtCenter}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      ref={detectButtonRef}
+                      data-form-detect=""
+                      disabled={formEditBusy || detection.detecting || detection.review !== null}
+                      onClick={handleDetectFields}
+                    >
+                      {detection.detecting
+                        ? strings.forms.editMode.detect.working
+                        : strings.forms.editMode.detect.button}
                     </Button>
                   </div>
                   <div className="flex items-center gap-2">
@@ -3555,7 +3640,16 @@ export function ReaderShell({
           {signaturesShown && signaturesOpen && (
             <SignatureDetails id={signaturesId} report={signatureReport} onClose={closeSignatures} />
           )}
-          {document_ && formEditMode && canEditFormFields && (
+          {document_ && formEditMode && canEditFormFields && detection.review && (
+            <DetectedFieldsPanel
+              review={detection.review}
+              busy={formEditBusy}
+              onTick={detection.setTicked}
+              onAccept={handleAcceptDetected}
+              onCancel={detection.close}
+            />
+          )}
+          {document_ && formEditMode && canEditFormFields && !detection.review && (
             <FieldPropertiesPanel
               activeTab={formInspectorTab}
               onTabChange={setFormInspectorTab}

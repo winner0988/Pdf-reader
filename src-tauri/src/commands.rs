@@ -1126,6 +1126,17 @@ fn form_script_outcome(
     outcome
 }
 
+/// Suggests form fields for one page from its lines, boxes and words (B9-09, #929), or says why
+/// none can be. Read-only: accepted suggestions come back as one `Edit::AddFields`.
+#[tauri::command]
+pub async fn detect_form_fields(
+    app: AppHandle,
+    doc: DocumentId,
+    page_index: u32,
+) -> Result<ipc_contract::form_detection::FieldDetection, IpcError> {
+    blocking(move || app.state::<Documents>().detect_form_fields(doc, page_index)).await
+}
+
 /// The digital signatures of an open document (B2-14, ADR 0014), verified offline by the
 /// document's own worker: whether each holds, whether the file changed after it, and who signed.
 /// Nothing is fetched from anywhere.

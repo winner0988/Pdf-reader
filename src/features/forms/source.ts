@@ -5,11 +5,12 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import type { FormScriptsApi } from "@/features/forms/formScripts";
-import type { DocumentId, FormField, FormScriptOutcome, FormScripts, PageFieldProperties } from "@/ipc/generated/contract";
+import type { DocumentId, FieldDetection, FormField, FormScriptOutcome, FormScripts, PageFieldProperties } from "@/ipc/generated/contract";
 
 export type FormsApi = {
   getPageFields(doc: DocumentId, pageIndex: number): Promise<FormField[]>;
   getPageFieldProperties?: (doc: DocumentId, pageIndex: number) => Promise<PageFieldProperties>;
+  detectFormFields?: (doc: DocumentId, pageIndex: number) => Promise<FieldDetection>;
   /** The form's scripts (#908, ADR 0045); without it none run and none are offered. */
   scripts?: FormScriptsApi;
 };
@@ -18,6 +19,7 @@ export const tauriFormsApi: FormsApi = {
   getPageFields: (doc, pageIndex) => invoke<FormField[]>("get_page_fields", { doc, pageIndex }),
   getPageFieldProperties: (doc, pageIndex) =>
     invoke<PageFieldProperties>("get_page_field_properties", { doc, pageIndex }),
+  detectFormFields: (doc, pageIndex) => invoke<FieldDetection>("detect_form_fields", { doc, pageIndex }),
   scripts: {
     get: (doc) => invoke<FormScripts>("get_form_scripts", { doc }),
     enable: (doc) => invoke<FormScriptOutcome>("enable_form_scripts", { args: { doc } }),
@@ -28,6 +30,8 @@ export const tauriFormsApi: FormsApi = {
 export type FormSource = {
   fields(doc: DocumentId, pageIndex: number): Promise<FormField[]>;
   fieldProperties(doc: DocumentId, pageIndex: number): Promise<PageFieldProperties>;
+  /** Suggested fields (B9-09); asked for each time, only when the user wants them. */
+  detectFields(doc: DocumentId, pageIndex: number): Promise<FieldDetection>;
 };
 
 export function createFormSource(api: FormsApi): FormSource {
@@ -42,6 +46,8 @@ export function createFormSource(api: FormsApi): FormSource {
     }
   };
   return {
+    detectFields: (doc, pageIndex) =>
+      api.detectFormFields?.(doc, pageIndex) ?? Promise.resolve({ unusable: "notAllowed" }),
     fields(doc, pageIndex) {
       // One document at a time: another one starts an empty cache.
       resetIfDocChanged(doc);

@@ -363,6 +363,27 @@ pub const MAX_FIELD_BORDER_WIDTH_PT: f32 = 12.0;
 pub const MIN_FIELD_FONT_SIZE_PT: f32 = 4.0;
 pub const MAX_FIELD_FONT_SIZE_PT: f32 = 144.0;
 
+/// Most form fields suggested for one page, and most added by one `Edit::AddFields` (B9-09, #929).
+/// More than any printed form has on a page; a page with more is `FieldDetection::TooComplex`.
+pub const MAX_DETECTED_FIELDS: u32 = 200;
+
+/// Most path segments of a page the worker looks at for form fields (B9-09, #929); the page is
+/// `TooComplex` beyond it, as a technical drawing is.
+pub const MAX_DETECTION_PATH_ITEMS: usize = 20_000;
+
+/// Most straight lines and other drawn shapes kept of those segments, and most runs of words
+/// (B9-09, #929).
+pub const MAX_DETECTION_SHAPES: usize = 4_000;
+pub const MAX_DETECTION_TEXT_RUNS: usize = 4_000;
+
+/// Most comparisons made between lines, words and suggestions (B9-09, #929): bounds the time
+/// (well under a second) whatever the page is made of.
+pub const MAX_DETECTION_STEPS: usize = 40_000_000;
+
+/// Longest field name made of a page's words, in characters, before a number that makes it
+/// unique (B9-09, #929); with four-byte characters still within `MAX_FIELD_NAME_BYTES`.
+pub const MAX_DETECTED_NAME_CHARS: usize = 40;
+
 /// Most form fields exported in one form-data export (B9-05, #905, ADR 0042).
 pub const MAX_FORM_DATA_FIELDS: u32 = 10_000;
 

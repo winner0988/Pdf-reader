@@ -10,6 +10,7 @@ use zeroize::Zeroize;
 
 use crate::PROTOCOL_VERSION;
 use crate::form_data::FormDataFormat;
+use crate::form_detection::{FieldDetection, NewField};
 use crate::form_scripts::{ChangedField, FormScriptResult, FoundFormScripts, WorkerFieldEvent};
 use crate::types::{
     AccessibilityReport, AnnotationId, AnnotationImportId, AnnotationSummary, AttachmentId,
@@ -1154,6 +1155,8 @@ pub enum WorkerEdit {
     SetTabOrder { page: u32, fields: Vec<FieldId> },
     /// As [`Edit::ImportFormData`], with the prepared values (B9-05, #905, ADR 0042).
     ImportFormData { fields: Vec<PreparedFieldValue> },
+    /// As [`Edit::AddFields`] (B9-09, #929).
+    AddFields { page: u32, fields: Vec<NewField> },
 }
 
 /// What the worker says of a line of page text and new words for it (B7-13, #750, ADR 0036):
@@ -1582,6 +1585,10 @@ impl WorkerEdit {
                 page: *page,
                 fields: fields.clone(),
             },
+            Edit::AddFields { page, fields } => WorkerEdit::AddFields {
+                page: *page,
+                fields: fields.clone(),
+            },
         })
     }
 }
@@ -1640,6 +1647,13 @@ pub enum WorkerRequest {
     /// unsigned signature fields, or why form fields cannot be edited (B7-05, #687, ADR 0030).
     /// Read-only; never modifies the document. Answered by `PageFieldProperties`.
     GetPageFieldProperties {
+        request: RequestId,
+        doc: DocumentId,
+        page_index: u32,
+    },
+    /// Suggests form fields for one page from its lines, boxes and words (B9-09, #929). Read-only;
+    /// answered by `FieldDetection`.
+    DetectFormFields {
         request: RequestId,
         doc: DocumentId,
         page_index: u32,
@@ -2234,6 +2248,12 @@ pub enum WorkerResponse {
         request: RequestId,
         page_index: u32,
         result: PageFieldProperties,
+    },
+    /// The answer to `DetectFormFields` (B9-09, #929).
+    FieldDetection {
+        request: RequestId,
+        page_index: u32,
+        result: FieldDetection,
     },
     Signatures {
         request: RequestId,
