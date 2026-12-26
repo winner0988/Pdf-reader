@@ -1886,10 +1886,10 @@ fn create_pdf(request: RequestId, from: CreateFrom, file: FileHandle) -> WorkerR
         CreateFrom::Bytes { bytes, kind } => add_copied(&mut builder, request, &bytes, kind),
         CreateFrom::Blank(blank) => builder
             .add_blank(&blank)
-            .map_err(|engine| engine_error(request, &engine, WorkerErrorCode::Internal)),
+            .map_err(|engine| Box::new(engine_error(request, &engine, WorkerErrorCode::Internal))),
     };
     if let Err(response) = added {
-        return response;
+        return *response;
     }
     let Some(mut file) = handle::take_file(file) else {
         return error(
@@ -1913,20 +1913,20 @@ fn add_files(
     builder: &mut PdfBuilder,
     request: RequestId,
     sources: &[CreateSource],
-) -> Result<(), WorkerResponse> {
+) -> Result<(), Box<WorkerResponse>> {
     if sources.is_empty() || sources.len() > MAX_CREATE_SOURCES {
-        return Err(error(
+        return Err(Box::new(error(
             request,
             WorkerErrorCode::InvalidRequest,
             "no files, or too many",
-        ));
+        )));
     }
     for source in sources {
         let bytes = read_limited(handle::take_file(source.file), MAX_SOURCE_BYTES as u64)
-            .map_err(|response| response(request))?;
-        builder
-            .add(&bytes, source.kind)
-            .map_err(|engine| engine_error(request, &engine, WorkerErrorCode::Internal))?;
+            .map_err(|response| Box::new(response(request)))?;
+        builder.add(&bytes, source.kind).map_err(|engine| {
+            Box::new(engine_error(request, &engine, WorkerErrorCode::Internal))
+        })?;
     }
     Ok(())
 }
@@ -1937,24 +1937,24 @@ fn add_copied(
     request: RequestId,
     bytes: &[u8],
     kind: CreateKind,
-) -> Result<(), WorkerResponse> {
+) -> Result<(), Box<WorkerResponse>> {
     if !matches!(kind, CreateKind::Image | CreateKind::Text) {
-        return Err(error(
+        return Err(Box::new(error(
             request,
             WorkerErrorCode::InvalidRequest,
             "only a picture or a text comes from the clipboard",
-        ));
+        )));
     }
     if bytes.len() > MAX_SOURCE_BYTES {
-        return Err(error(
+        return Err(Box::new(error(
             request,
             WorkerErrorCode::LimitExceeded,
             "what was copied exceeds the limit",
-        ));
+        )));
     }
     builder
         .add(bytes, kind)
-        .map_err(|engine| engine_error(request, &engine, WorkerErrorCode::Internal))
+        .map_err(|engine| Box::new(engine_error(request, &engine, WorkerErrorCode::Internal)))
 }
 
 /// Decodes one untrusted scanned image into a clean single-page PDF and PNG thumbnail

@@ -514,7 +514,7 @@ pub mod tests {
             ("no pixels", good[..40].to_vec()),
             (
                 "a palette and no pixels",
-                dib(40, (3, 2), 8, 0, 0, &[])[..64].to_vec(),
+                dib(40, (3, 2), 8, 0, 0, &[0; 256 * 4])[..40 + 256 * 4].to_vec(),
             ),
         ];
         // Cut anywhere before its pixels.
