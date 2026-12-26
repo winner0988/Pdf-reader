@@ -1917,6 +1917,11 @@ describe("theme", () => {
       expect(dialog).toHaveTextContent(strings.importXfdf.readyCount(3));
       expect(dialog).toHaveTextContent(strings.importXfdf.nameMismatch("other.pdf", "demo.pdf"));
 
+      // The command palette does not open over the question (#939).
+      await user.keyboard("{Control>}k{/Control}");
+      expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+      expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+
       await user.click(screen.getByRole("button", { name: strings.importXfdf.confirmAnyway }));
       expect(applyEdit).toHaveBeenCalledWith(5, { kind: "importAnnotations", import: 7 });
 
