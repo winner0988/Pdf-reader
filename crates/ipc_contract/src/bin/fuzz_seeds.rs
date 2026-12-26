@@ -35,8 +35,8 @@ use ipc_contract::worker::{
     InsertedTextBox, ModelGlyph, NewSignature, OcrFinished, OcrOutcome, OcrPageState,
     OpenedDocument, PageBlock, PageBlockSource, PageNumberParts, ParsedFormData,
     ParsedFormDataOutcome, ParsedXfdf, ParsedXfdfAnnotation, ParsedXfdfOutcome, PasswordKey,
-    PreparedFieldValue, PreparedTextBoxModel, PreparedXfdfAnnotation, Raster, SignatureTarget,
-    SigningTime, SourceTextBox, TextBoxModel, VisibleSignature, WorkerAttachment,
+    PreparedFieldValue, PreparedTextBoxModel, PreparedXfdfAnnotation, Raster, SheetNames,
+    SignatureTarget, SigningTime, SourceTextBox, TextBoxModel, VisibleSignature, WorkerAttachment,
     WorkerDocumentProperties, WorkerEdit, WorkerError, WorkerErrorCode, WorkerPageMarks,
     WorkerRequest, WorkerResponse, WorkerWatermark,
 };
@@ -2418,6 +2418,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             pages: vec![0, 2, 1],
             file: FileHandle(0x1f8),
             keep_layout: false,
+        },
+        WorkerRequest::ExportXlsx {
+            request,
+            doc,
+            pages: vec![0, 2, 1],
+            file: FileHandle(0x1f8),
+            names: SheetNames {
+                before: "第 ".into(),
+                after: " 頁".into(),
+            },
         },
         WorkerRequest::CreatePdf {
             request,

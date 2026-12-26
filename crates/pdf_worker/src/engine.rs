@@ -120,6 +120,7 @@ mod text_box;
 mod watermark;
 mod xfdf;
 mod xfdf_import;
+mod xlsx;
 
 pub use signatures::{SignatureField, SignatureFields};
 pub use signing::{PreparedSignature, prepare_signature};
@@ -234,6 +235,12 @@ pub enum EngineError {
     PictureTooLarge,
     #[error("the result is larger than it may be")]
     OutputTooLarge,
+    /// The pages to export the tables of have none (#964).
+    #[error("there is no table on the pages")]
+    NoTables,
+    /// A page is beyond what is looked through for tables, or a table is too large (#964).
+    #[error("a page is too complex to look for tables on it")]
+    TablesTooComplex,
     /// A file a PDF is to be made of that MuPDF cannot read, or that has nothing in it (B3-03).
     #[error("cannot make a PDF of this file: {0}")]
     InvalidSource(&'static str),

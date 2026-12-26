@@ -714,6 +714,23 @@ pub struct PageNumberParts {
     pub total_after: &'static str,
 }
 
+/// What is before and after the number of the page in the name of a sheet of an Excel workbook
+/// (#964), `第 3 頁` or `Page 3`: from the main process, as [`PageNumberParts`] is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetNames {
+    pub before: String,
+    pub after: String,
+}
+
+impl From<PageNumberParts> for SheetNames {
+    fn from(parts: PageNumberParts) -> Self {
+        Self {
+            before: parts.page_before.to_owned(),
+            after: parts.page_after.to_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkerPageNumberFormat {
     Number,
@@ -1929,6 +1946,18 @@ pub enum WorkerRequest {
         /// (ADR 0041, #877); when false, emit plain text-and-image paragraphs as before.
         keep_layout: bool,
     },
+    /// Writes the tables of the pages `pages` (0-based, no repeats, in this order) to `file`
+    /// (write-only, as for `Save`) as an Excel workbook, a sheet each (#964,
+    /// docs/architecture/xlsx-export.md). The document does not change. Answered by `Saved`
+    /// (`incremental` is false), by `NoTables` if the pages have none, or by `LimitExceeded` if a
+    /// page or a table is beyond what is written: nothing is ever left out.
+    ExportXlsx {
+        request: RequestId,
+        doc: DocumentId,
+        pages: Vec<u32>,
+        file: FileHandle,
+        names: SheetNames,
+    },
     /// Makes a PDF of `sources` and writes it to `file` (write-only, as for `Save`): pictures
     /// are a page each and go together, any other source is the whole document, alone (B3-03,
     /// docs/architecture/create-pdf.md). No document is open for it. Answered by `Created`.
@@ -2688,6 +2717,8 @@ pub enum WorkerErrorCode {
     UnsupportedText,
     /// A picture is stored in a way its metadata cannot be taken out of (B3-04).
     PictureNotCleaned,
+    /// The pages to export the tables of have none (#964).
+    NoTables,
     Internal,
 }
 
@@ -2719,6 +2750,7 @@ impl From<WorkerErrorCode> for ErrorCode {
             },
             WorkerErrorCode::UnsupportedText => ErrorCode::TextNotSupported,
             WorkerErrorCode::PictureNotCleaned => ErrorCode::PictureNotCleaned,
+            WorkerErrorCode::NoTables => ErrorCode::NoTables,
             WorkerErrorCode::Internal => ErrorCode::Internal,
         }
     }
@@ -3442,6 +3474,10 @@ mod tests {
         assert_eq!(
             ErrorCode::from(WorkerErrorCode::PictureNotCleaned),
             ErrorCode::PictureNotCleaned
+        );
+        assert_eq!(
+            ErrorCode::from(WorkerErrorCode::NoTables),
+            ErrorCode::NoTables
         );
         let request = WorkerRequest::ExifCleanCopy {
             request: RequestId(1),

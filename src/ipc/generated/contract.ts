@@ -621,7 +621,7 @@ export type RemoveLanguageArgs = { code: string, };
 /**
  * What an export writes (B2-04).
  */
-export type ExportFormat = { "kind": "text" } | { "kind": "png", dpi: number, } | { "kind": "jpg", dpi: number, } | { "kind": "pdf" } | { "kind": "pdfEvery", count: number, } | { "kind": "docx", keepLayout: boolean, } | { "kind": "markdown", recognise: boolean, };
+export type ExportFormat = { "kind": "text" } | { "kind": "png", dpi: number, } | { "kind": "jpg", dpi: number, } | { "kind": "pdf" } | { "kind": "pdfEvery", count: number, } | { "kind": "docx", keepLayout: boolean, } | { "kind": "markdown", recognise: boolean, } | { "kind": "xlsx" };
 
 /**
  * Arguments of `export_pages` (B2-04): what to export, never where; the main process asks the
@@ -2409,7 +2409,7 @@ edges: Array<number>, };
 /**
  * Error codes the frontend maps to localized messages.
  */
-export type ErrorCode = "unknownDocument" | "invalidArgument" | "cancelled" | "notPdf" | "corrupted" | "encrypted" | "unsupportedEncryption" | "notAllowed" | "unreadable" | "tooLarge" | "limitExceeded" | "workerCrashed" | "workerTimeout" | "protocolViolation" | "readOnly" | "diskFull" | "fileInUse" | "changedOnDisk" | "unwritable" | "signed" | "fontUnavailable" | "fontInvalid" | "fontNotTrueType" | "fontVariable" | "fontColour" | "fontNotEmbeddable" | "fontMissingGlyphs" | "textNotSupported" | "networkFailed" | "credentialsUnavailable" | "pictureNotCleaned" | "batesOverflow" | "noPageToMark" | "certificateUnreadable" | "certificateExpired" | "certificateNotYetValid" | "certificateNotForSigning" | "signatureTooLarge" | "signatureNotValid" | "certificateUnavailable" | "signatureImageUnavailable" | "speechNoVoices" | "speechNoAudioDevice" | "speechUnknownVoice" | "speechFailed" | "noRecognisedText" | "internal";
+export type ErrorCode = "unknownDocument" | "invalidArgument" | "cancelled" | "notPdf" | "corrupted" | "encrypted" | "unsupportedEncryption" | "notAllowed" | "unreadable" | "tooLarge" | "limitExceeded" | "workerCrashed" | "workerTimeout" | "protocolViolation" | "readOnly" | "diskFull" | "fileInUse" | "changedOnDisk" | "unwritable" | "signed" | "fontUnavailable" | "fontInvalid" | "fontNotTrueType" | "fontVariable" | "fontColour" | "fontNotEmbeddable" | "fontMissingGlyphs" | "textNotSupported" | "networkFailed" | "credentialsUnavailable" | "pictureNotCleaned" | "batesOverflow" | "noPageToMark" | "certificateUnreadable" | "certificateExpired" | "certificateNotYetValid" | "certificateNotForSigning" | "signatureTooLarge" | "signatureNotValid" | "certificateUnavailable" | "signatureImageUnavailable" | "speechNoVoices" | "speechNoAudioDevice" | "speechUnknownVoice" | "speechFailed" | "noRecognisedText" | "noTables" | "internal";
 
 /**
  * Rejection value of every command. `message` is for logs and must not contain paths or

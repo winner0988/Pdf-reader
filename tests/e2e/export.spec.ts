@@ -137,6 +137,71 @@ the folder holds: ${readdirSync(folder).join(", ")}`).toBe(true);
     expect(textOnlyXml).toContain("Total Approved Budget");
   });
 
+  test("the tables go to an Excel workbook: a sheet each, with merged cells and numbers (#964)", async ({ launch }) => {
+    const page = await launch(corpus("benign/docx-bordered-table.pdf"));
+    const dialog = await openExport(page);
+    await dialog.getByRole("radio", { name: t.xlsx }).check();
+    await expect(dialog).toContainText(t.xlsxNote);
+    await dialog.getByRole("button", { name: t.start }).click();
+
+    const file = path.join(folder, "exported.xlsx");
+    const dialogReport = await answerFileDialog(page, { path: file });
+    await expect(page.getByRole("contentinfo")).toContainText(t.done(2));
+    expect(existsSync(file), `${dialogReport}\nthe folder holds: ${readdirSync(folder).join(", ")}`).toBe(true);
+    // Written whole: no temporary file is left behind.
+    expect(readdirSync(folder)).toEqual(["exported.xlsx"]);
+
+    const parts = storedFiles(readFileSync(file));
+    expect(Object.keys(parts)).toEqual([
+      "[Content_Types].xml",
+      "_rels/.rels",
+      "xl/workbook.xml",
+      "xl/_rels/workbook.xml.rels",
+      "xl/styles.xml",
+      "xl/sharedStrings.xml",
+      "xl/worksheets/sheet1.xml",
+      "xl/worksheets/sheet2.xml",
+    ]);
+    // Read with the browser's own XML parser, as a spreadsheet would: each cell's value by its name.
+    const report = await page.evaluate((texts: Record<string, string>) => {
+      const parse = (name: string) => new DOMParser().parseFromString(texts[name]!, "application/xml");
+      const all = (document: Document, tag: string) => [...document.getElementsByTagNameNS("*", tag)];
+      const problems = Object.keys(texts).filter((name) => all(parse(name), "parsererror").length > 0);
+      const strings = all(parse("xl/sharedStrings.xml"), "si").map((item) => item.textContent);
+      const sheets = [1, 2].map((number) => {
+        const sheet = parse(`xl/worksheets/sheet${number}.xml`);
+        const cells = all(sheet, "c").map((cell) => {
+          const value = cell.textContent ?? "";
+          return [cell.getAttribute("r"), cell.getAttribute("t") === "s" ? strings[Number(value)] : Number(value)];
+        });
+        return {
+          cells: Object.fromEntries(cells) as Record<string, string | number>,
+          merged: all(sheet, "mergeCell").map((merge) => merge.getAttribute("ref")),
+          formulas: all(sheet, "f").length,
+        };
+      });
+      const names = all(parse("xl/workbook.xml"), "sheet").map((sheet) => sheet.getAttribute("name"));
+      return { problems, names, sheets };
+    }, Object.fromEntries(Object.entries(parts).map(([name, data]) => [name, data.toString("utf8")])));
+    expect(report.problems).toEqual([]);
+    expect(report.names).toEqual(["第 1 頁", "第 2 頁"]);
+    expect(report.sheets.map((sheet) => sheet.merged)).toEqual([["A5:C5"], ["A2:A3"]]);
+    expect(report.sheets.map((sheet) => sheet.formulas)).toEqual([0, 0]);
+    expect(report.sheets[0]!.cells).toMatchObject({ A1: "Item", C2: 4, D2: "$3,200", A5: "Total Approved Budget" });
+    expect(report.sheets[1]!.cells).toMatchObject({ A2: "APAC", B3: "Tokyo" });
+  });
+
+  test("pages without a table give no workbook, and the dialog says why (#964)", async ({ launch }) => {
+    const page = await launch(corpus("benign/mixed-text-zh-en.pdf"));
+    const dialog = await openExport(page);
+    await dialog.getByRole("radio", { name: t.xlsx }).check();
+    await dialog.getByRole("button", { name: t.start }).click();
+
+    await answerFileDialog(page, { path: path.join(folder, "exported.xlsx") });
+    await expect(dialog.getByRole("alert")).toHaveText(t.noTables);
+    expect(readdirSync(folder)).toEqual([]);
+  });
+
   test("Markdown goes to the file chosen: each page's words as text, after a comment saying which page (#855)", async ({
     launch,
   }) => {

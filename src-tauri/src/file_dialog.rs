@@ -64,6 +64,8 @@ enum Kind {
     SavePdf { file_name: String },
     /// Where to save some pages as a Word document (B3-02), suggesting `file_name`.
     SaveDocx { file_name: String },
+    /// Where to save the tables of some pages as an Excel workbook (#964), suggesting `file_name`.
+    SaveXlsx { file_name: String },
     /// Where to write the privacy export of a document (B2-03), suggesting `file_name`.
     PrivacyExport { file_name: String },
     /// Where to write a sanitized copy of a document (B3-15), suggesting `file_name`.
@@ -243,6 +245,17 @@ pub async fn save_docx_file(
     file_name: String,
 ) -> Result<Option<PathBuf>, IpcError> {
     Ok(run(window, Kind::SaveDocx { file_name })
+        .await?
+        .and_then(|mut paths| paths.pop()))
+}
+
+/// Asks where to save the tables of pages as an Excel workbook (#964), suggesting `file_name`, as
+/// [`save_docx_file`] does.
+pub async fn save_xlsx_file(
+    window: &WebviewWindow,
+    file_name: String,
+) -> Result<Option<PathBuf>, IpcError> {
+    Ok(run(window, Kind::SaveXlsx { file_name })
         .await?
         .and_then(|mut paths| paths.pop()))
 }
@@ -504,6 +517,7 @@ fn options(kind: &Kind, defaults: FILEOPENDIALOGOPTIONS) -> FILEOPENDIALOGOPTION
         | Kind::SaveCompareText { .. }
         | Kind::SavePdf { .. }
         | Kind::SaveDocx { .. }
+        | Kind::SaveXlsx { .. }
         | Kind::PrivacyExport { .. }
         | Kind::SanitizedCopy { .. }
         | Kind::EncryptedCopy { .. }
@@ -605,6 +619,7 @@ fn new_dialog(kind: &Kind) -> windows::core::Result<IFileDialog> {
             | Kind::SaveCompareText { .. }
             | Kind::SavePdf { .. }
             | Kind::SaveDocx { .. }
+            | Kind::SaveXlsx { .. }
             | Kind::PrivacyExport { .. }
             | Kind::SanitizedCopy { .. }
             | Kind::EncryptedCopy { .. }
@@ -749,6 +764,10 @@ fn configure(dialog: &IFileDialog, kind: &Kind, strings: &Strings) -> windows::c
             strings.export_docx_dialog_title,
             one(strings.docx_filter_name, "*.docx"),
         ),
+        Kind::SaveXlsx { .. } => (
+            strings.export_xlsx_dialog_title,
+            one(strings.xlsx_filter_name, "*.xlsx"),
+        ),
         Kind::PrivacyExport { .. } => (
             strings.privacy_export_dialog_title,
             one(strings.pdf_filter_name, "*.pdf"),
@@ -868,6 +887,7 @@ fn configure(dialog: &IFileDialog, kind: &Kind, strings: &Strings) -> windows::c
         | Kind::SaveCompareText { file_name, .. }
         | Kind::SavePdf { file_name }
         | Kind::SaveDocx { file_name }
+        | Kind::SaveXlsx { file_name }
         | Kind::PrivacyExport { file_name }
         | Kind::SanitizedCopy { file_name }
         | Kind::EncryptedCopy { file_name }
@@ -885,6 +905,7 @@ fn configure(dialog: &IFileDialog, kind: &Kind, strings: &Strings) -> windows::c
                 Kind::SaveText { .. } => "txt",
                 Kind::SaveMarkdown { .. } => "md",
                 Kind::SaveDocx { .. } => "docx",
+                Kind::SaveXlsx { .. } => "xlsx",
                 Kind::SaveXfdf { .. } => "xfdf",
                 Kind::SaveFormData { .. } => "fdf",
                 Kind::SaveAnnotationSummary { markdown: true, .. }
@@ -1032,6 +1053,11 @@ mod tests {
             file_name: "報告.docx".to_owned(),
         });
         assert!(docx(FOS_DONTADDTORECENT) && docx(FOS_OVERWRITEPROMPT));
+
+        let xlsx = options_of(Kind::SaveXlsx {
+            file_name: "報告.xlsx".to_owned(),
+        });
+        assert!(xlsx(FOS_DONTADDTORECENT) && xlsx(FOS_OVERWRITEPROMPT));
 
         let privacy = options_of(Kind::PrivacyExport {
             file_name: "報告（隱私匯出）.pdf".to_owned(),

@@ -1324,7 +1324,7 @@ impl text_index::Source for IndexSource {
     }
 }
 
-/// Exports pages of an open document as text, Markdown, Word, image or PDF files (B2-04). The WebView says what to
+/// Exports pages of an open document as text, Markdown, Word, Excel, image or PDF files (B2-04). The WebView says what to
 /// export; the main process asks where, in the system's dialogs, and writes the files. Returns
 /// `None` if the user cancelled a dialog, otherwise what the export has to tell (for Markdown,
 /// how many scans had nothing recognised, ADR 0040); progress arrives on `on_event`;
@@ -1449,6 +1449,23 @@ pub async fn export_pages(
                     &destination,
                     &on_event,
                 )
+            })
+            .await?;
+        }
+        ExportFormat::Xlsx => {
+            let destination = loop {
+                let Some(path) =
+                    file_dialog::save_xlsx_file(&window, format!("{stem}.xlsx")).await?
+                else {
+                    return Ok(None);
+                };
+                if !app.state::<Documents>().is_document_file(doc, &path) {
+                    break path;
+                }
+                tell_same_file(&window).await;
+            };
+            blocking(move || {
+                export::write_xlsx(&app, request, doc, &pages, &destination, &on_event)
             })
             .await?;
         }

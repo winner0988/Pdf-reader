@@ -44,7 +44,7 @@ use crate::worker::{
     ExportedFormField, ExportedTextStyle, InsertedTextBox, InspectedFont, OcrOutcome,
     OpenedDocument, PageBlock, PageBlockSource, ParsedFormData, ParsedFormDataOutcome, ParsedXfdf,
     ParsedXfdfAnnotation, ParsedXfdfOutcome, PreparedFieldValue, PreparedTextBoxModel,
-    PreparedXfdfAnnotation, Raster, SourceTextBox, TextBoxModel, WorkerAttachment,
+    PreparedXfdfAnnotation, Raster, SheetNames, SourceTextBox, TextBoxModel, WorkerAttachment,
     WorkerDocumentProperties, WorkerError, WorkerErrorCode, WorkerPageMarks,
     WorkerPageNumberFormat, WorkerResponse,
 };
@@ -1863,6 +1863,30 @@ fn check_page_mark_part(
         });
     }
     Ok(())
+}
+
+/// The most characters before the page number, and after it, in the name of a sheet (#964). With
+/// any page number and the number of the table, the name is within the 31 of Excel.
+const MAX_SHEET_NAME_PART_CHARS: usize = 7;
+
+impl Validate for SheetNames {
+    fn validate(&self) -> Result<(), ValidationError> {
+        for (what, part) in [
+            ("sheet name before the page number", &self.before),
+            ("sheet name after the page number", &self.after),
+        ] {
+            check_page_mark_part(what, part, MAX_SHEET_NAME_PART_CHARS)?;
+            // Excel refuses a workbook with one of these in the name of a sheet, or with an
+            // apostrophe at its start or end.
+            if part.contains(['[', ']', ':', '*', '?', '/', '\\', '\'']) {
+                return Err(ValidationError::Invalid {
+                    what,
+                    reason: "not allowed in the name of a sheet",
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 fn validate_page_marks_common<F>(
@@ -5468,6 +5492,32 @@ mod tests {
                 x: None,
                 y: None,
             }),
+        }
+    }
+
+    #[test]
+    fn the_parts_of_a_sheet_name_are_short_plain_text_that_excel_takes() {
+        let names = |before: &str, after: &str| SheetNames {
+            before: before.to_owned(),
+            after: after.to_owned(),
+        };
+        for (before, after) in [
+            ("第 ", " 頁"),
+            ("Page ", ""),
+            ("", ""),
+            ("1234567", "1234567"),
+        ] {
+            assert_eq!(
+                names(before, after).validate(),
+                Ok(()),
+                "{before:?} {after:?}"
+            );
+        }
+        for bad in [
+            "12345678", "a\nb", "\u{0}", "\u{202E}", "[", "]", ":", "*", "?", "/", "\\", "'",
+        ] {
+            assert!(names(bad, "").validate().is_err(), "{bad:?}");
+            assert!(names("", bad).validate().is_err(), "{bad:?}");
         }
     }
 

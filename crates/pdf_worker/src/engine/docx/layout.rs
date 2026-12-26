@@ -9,6 +9,7 @@
 //! or cannot be analyzed safely, this module returns `Ok(None)` so the caller falls back to the
 //! plain paragraph-and-picture path without failing, panicking, or dropping text.
 
+pub(super) mod grid;
 mod vertical;
 
 use std::fmt::Write as _;
@@ -32,11 +33,11 @@ pub(super) const MAX_LAYOUT_DRAWING_SEGMENTS: usize = 4_000;
 /// Maximum text segments extracted on a page for layout analysis.
 pub(super) const MAX_LAYOUT_TEXT_SEGMENTS: usize = 4_000;
 /// Maximum rows in a single reconstructed table.
-pub(super) const MAX_TABLE_ROWS: usize = 200;
+pub(in crate::engine) const MAX_TABLE_ROWS: usize = 200;
 /// Maximum columns in a single reconstructed table.
-pub(super) const MAX_TABLE_COLS: usize = 32;
+pub(in crate::engine) const MAX_TABLE_COLS: usize = 32;
 /// Maximum cells (`rows * cols`) in a single reconstructed table.
-pub(super) const MAX_TABLE_CELLS: usize = 2_000;
+pub(in crate::engine) const MAX_TABLE_CELLS: usize = 2_000;
 /// Maximum tables (bordered + borderless) reconstructed on a single page.
 pub(super) const MAX_TABLES_PER_PAGE: usize = 16;
 /// Maximum text columns reconstructed in a single multi-column section (`w:cols`).
@@ -592,11 +593,22 @@ impl SegAccum {
     }
 }
 
+/// What becomes of a soft hyphen (U+00AD) in the text of a page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SoftHyphens {
+    /// Left out, as in the text everywhere else.
+    Dropped,
+    /// Written as a hyphen (U+2010). Whatever a PDF draws is seen, and some fonts draw the minus
+    /// of a number with this letter: without it the number would be another.
+    Shown,
+}
+
 fn extract_page_raw(
     page: &Page,
     width_pt: f32,
     height_pt: f32,
     pictures_so_far: &Pictures,
+    soft_hyphens: SoftHyphens,
 ) -> Result<Option<RawPage>, EngineError> {
     let bounds = page.bounds()?;
     let (ox, oy) = if bounds.x0.is_finite() && bounds.y0.is_finite() {
@@ -622,7 +634,13 @@ fn extract_page_raw(
                     let mut prev_char: Option<(char, f32)> = None;
 
                     for ch in line.chars() {
-                        let Some(c) = ch.char().filter(|c| is_kept(*c)) else {
+                        let c = match ch.char() {
+                            Some('\u{00AD}') if soft_hyphens == SoftHyphens::Shown => {
+                                Some('\u{2010}')
+                            }
+                            c => c,
+                        };
+                        let Some(c) = c.filter(|c| is_kept(*c)) else {
                             continue;
                         };
                         let Some((gx0, mut gy0, gx1, mut gy1)) =
@@ -1585,6 +1603,20 @@ fn detect_borderless_tables(
         }
         page.segs = keep;
     }
+    Ok(tables)
+}
+
+/// Takes the tables of the page out of it: the ones with borders, then the ones without, each from
+/// top to bottom.
+fn find_tables(raw: &mut RawPage) -> Result<Vec<TableDoc>, LayoutLimitExceeded> {
+    let mut tables = detect_bordered_tables(raw)?;
+    // After the tables with borders, whose cells hold their text together, and before the ones
+    // without, which would take a column of numbers or of Chinese letters for a cell each.
+    stack_vertical_letters(&mut raw.segs);
+    join_vertical_lines(&mut raw.segs);
+    join_markers(&mut raw.segs);
+    let borderless = detect_borderless_tables(raw, tables.len())?;
+    tables.extend(borderless);
     Ok(tables)
 }
 
@@ -3323,7 +3355,8 @@ pub(super) fn render_page(
     body_bytes_so_far: usize,
     meta: &PageSectionMeta<'_>,
 ) -> Result<Option<String>, EngineError> {
-    let Some(mut raw) = extract_page_raw(page, width_pt, height_pt, pictures)? else {
+    let raw = extract_page_raw(page, width_pt, height_pt, pictures, SoftHyphens::Dropped)?;
+    let Some(mut raw) = raw else {
         return Ok(None);
     };
 
@@ -3356,22 +3389,10 @@ pub(super) fn render_page(
     }
 
     limit_lines(&mut raw);
-    let bordered = match detect_bordered_tables(&mut raw) {
-        Ok(t) => t,
+    let tables = match find_tables(&mut raw) {
+        Ok(tables) => tables,
         Err(LayoutLimitExceeded) => return Ok(None),
     };
-    // After the tables with borders, whose cells hold their text together, and before the ones
-    // without, which would take a column of numbers or of Chinese letters for a cell each.
-    stack_vertical_letters(&mut raw.segs);
-    join_vertical_lines(&mut raw.segs);
-    join_markers(&mut raw.segs);
-    let borderless = match detect_borderless_tables(&mut raw, bordered.len()) {
-        Ok(t) => t,
-        Err(LayoutLimitExceeded) => return Ok(None),
-    };
-
-    let mut tables: Vec<TableDoc> = bordered;
-    tables.extend(borderless);
 
     let margins = infer_page_margins(&raw, &tables);
     let col_x0 = margins.0;

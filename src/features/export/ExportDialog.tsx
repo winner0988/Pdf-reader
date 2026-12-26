@@ -40,14 +40,15 @@ function knownToHaveNoScans(progress: OcrProgress | null | undefined): boolean {
   return progress != null && progress.pages > 0 && progress.checked >= progress.pages && progress.scans === 0;
 }
 
-type Problem = "invalid" | "tooMany" | "perFile" | "tooManyFiles" | "failed";
+type Problem = "invalid" | "tooMany" | "perFile" | "tooManyFiles" | "noTables" | "tablesTooLarge" | "failed";
 
 const RESOLUTIONS = [72, 150, 300];
 
 /**
- * Chooses what to export (B2-04, #111, B2-06, B3-02): the text, a Word document, page images (PNG
- * or JPG) or PDF files (the pages as one file, or so many pages to a file), and which pages. The main process then
- * asks where, in the system's dialog, and writes the files; this dialog shows the progress.
+ * Chooses what to export (B2-04, #111, B2-06, B3-02, #964): the text, a Word document, the tables
+ * as an Excel workbook, page images (PNG or JPG) or PDF files (the pages as one file, or so many
+ * pages to a file), and which pages. The main process then asks where, in the system's dialog, and
+ * writes the files; this dialog shows the progress.
  */
 export function ExportDialog({
   open,
@@ -66,6 +67,7 @@ export function ExportDialog({
   const [keepLayout, setKeepLayout] = useState(true);
   const keepLayoutNoteId = useId();
   const textOnlyNoteId = useId();
+  const xlsxNoteId = useId();
   const [recognise, setRecognise] = useState(() => !knownToHaveNoScans(ocrProgress));
   const recogniseId = useId();
   const [dpi, setDpi] = useState(150);
@@ -174,13 +176,20 @@ export function ExportDialog({
         running.current = null;
         setActive(false);
         setProgress(null);
-        if (errorCodeOf(error) === "cancelled") {
+        const code = errorCodeOf(error);
+        if (code === "cancelled") {
           onOpenChange(false);
           // One file, written whole or not at all.
-          const oneFile = kind === "text" || kind === "docx" || kind === "markdown";
+          const oneFile = kind === "text" || kind === "docx" || kind === "xlsx" || kind === "markdown";
           onFinished(t.stopped(oneFile ? 0 : written.current));
         } else {
-          setProblem("failed");
+          setProblem(
+            code === "noTables"
+              ? "noTables"
+              : kind === "xlsx" && code === "limitExceeded"
+                ? "tablesTooLarge"
+                : "failed",
+          );
         }
       },
     );
@@ -195,9 +204,13 @@ export function ExportDialog({
           ? t.perFileInvalid
           : problem === "tooManyFiles"
             ? t.tooManyFiles(LIMITS.maxSplitFiles)
-            : problem === "failed"
-              ? t.failed
-              : null;
+            : problem === "noTables"
+              ? t.noTables
+              : problem === "tablesTooLarge"
+                ? t.tablesTooLarge
+                : problem === "failed"
+                  ? t.failed
+                  : null;
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
@@ -249,6 +262,21 @@ export function ExportDialog({
                   {t.docxTextOnlyNote}
                 </p>
               </div>
+            )}
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="format"
+                aria-describedby={kind === "xlsx" ? xlsxNoteId : undefined}
+                checked={kind === "xlsx"}
+                onChange={() => setKind("xlsx")}
+              />
+              {t.xlsx}
+            </label>
+            {kind === "xlsx" && (
+              <p id={xlsxNoteId} className="pl-6 text-xs text-muted-foreground">
+                {t.xlsxNote}
+              </p>
             )}
             <label className="flex items-center gap-2">
               <input type="radio" name="format" checked={kind === "markdown"} onChange={() => setKind("markdown")} />
