@@ -158,8 +158,8 @@ fn render_region_png_jpeg_on_malformed_predictor_colors_report_corrupted() {
     assert!(host.is_running());
 }
 
-/// The whole way through the sandboxed worker (#930): a page of noise-like colour as large as a
-/// raster may be comes back within the message limits, a larger one is refused, and neither
+/// The whole way through the sandboxed worker (#930): a coloured page as large as a raster
+/// may be comes back within the message limits, a larger one is refused, and neither
 /// costs the worker its life.
 #[test]
 fn a_tiff_as_large_as_a_raster_may_be_comes_back_from_the_sandboxed_worker() {

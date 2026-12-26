@@ -42,6 +42,35 @@ pub struct Picture<'a> {
     pub dots_per_inch: f64,
 }
 
+/// Appends the packed rows of a checked `picture` to `out`, in strips of `rows_per_strip`, and
+/// stops at the first row that takes `out` past `limit`. Returns where each strip starts and how
+/// long it is.
+fn pack_strips(
+    picture: &Picture,
+    row_bytes: usize,
+    rows_per_strip: usize,
+    limit: usize,
+    out: &mut Vec<u8>,
+) -> Result<(Vec<u32>, Vec<u32>), Error> {
+    let height = to_usize(picture.height)?;
+    let strips = height.div_ceil(rows_per_strip);
+    let (mut offsets, mut counts) = (Vec::with_capacity(strips), Vec::with_capacity(strips));
+    for strip in 0..strips {
+        let start = out.len();
+        let first = strip * rows_per_strip;
+        for row in first..height.min(first + rows_per_strip) {
+            let at = row * picture.stride;
+            pack_bits(&picture.samples[at..at + row_bytes], out);
+            if out.len() > limit {
+                return Err(Error::TooLarge);
+            }
+        }
+        offsets.push(to_u32(start)?);
+        counts.push(to_u32(out.len() - start)?);
+    }
+    Ok((offsets, counts))
+}
+
 /// The TIFF file of `picture`, of at most `limit` bytes. The size is checked after every row, so
 /// what is written while it is made is never more than the limit, one packed row and the tables
 /// (eight bytes a strip); the vector it is in may reserve up to twice that, as vectors do.
@@ -67,20 +96,7 @@ pub fn encode(picture: &Picture, limit: usize) -> Result<Vec<u8>, Error> {
     out.extend_from_slice(&[0; 4]);
     let rows_per_strip = (STRIP_BYTES / row_bytes).clamp(1, height);
     let strips = height.div_ceil(rows_per_strip);
-    let (mut offsets, mut counts) = (Vec::with_capacity(strips), Vec::with_capacity(strips));
-    for strip in 0..strips {
-        let start = out.len();
-        let first = strip * rows_per_strip;
-        for row in first..height.min(first + rows_per_strip) {
-            let at = row * picture.stride;
-            pack_bits(&picture.samples[at..at + row_bytes], &mut out);
-            if out.len() > limit {
-                return Err(Error::TooLarge);
-            }
-        }
-        offsets.push(to_u32(start)?);
-        counts.push(to_u32(out.len() - start)?);
-    }
+    let (offsets, counts) = pack_strips(picture, row_bytes, rows_per_strip, limit, &mut out)?;
 
     // What does not fit in a tag, each on an even offset, as the format asks.
     let bits = value(&mut out, &[8, 0, 8, 0, 8, 0])?;
@@ -566,6 +582,18 @@ pub(crate) mod tests {
             };
             assert_eq!(encode(&wrong, 1000), Err(Error::Invalid), "{stride}");
         }
+    }
+
+    #[test]
+    fn packing_stops_at_the_row_that_passes_the_limit() {
+        // Rows of 300 bytes that cannot be packed take 303 bytes each: the fourth passes 1000.
+        let samples: Vec<u8> = (0..300 * 90).map(|i| (i % 251) as u8).collect();
+        let mut out = Vec::new();
+        assert_eq!(
+            pack_strips(&picture(&samples, 100, 90), 300, 30, 1000, &mut out),
+            Err(Error::TooLarge)
+        );
+        assert_eq!(out.len(), 4 * 303);
     }
 
     #[test]
