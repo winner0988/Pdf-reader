@@ -1598,6 +1598,8 @@ export const strings: Strings = {
       } larger than the size you set.`,
     stopped: (pages: number) => `Stopped. Exported ${pages === 1 ? "1 page" : `${pages} pages`}.`,
     failed: "Export failed. Please try again.",
+    failedBecause: (reason, kept) =>
+      `${reason ? `Export failed. ${reason}` : "Export failed. Please try again."}${kept ? " The files already saved stay in the folder." : ""}`,
   },
   exportAnnotations: {
     title: "Export Annotation Summary",

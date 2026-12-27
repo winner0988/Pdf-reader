@@ -10,6 +10,7 @@ import { ExportDialog } from "@/features/export/ExportDialog";
 import { ReaderShell } from "@/features/shell/ReaderShell";
 import type { EditingApi } from "@/features/thumbnails/api";
 import { strings } from "@/i18n";
+import { LIMITS } from "@/ipc/generated/contract";
 import type { ExportDone, OcrProgress, OutlineItem } from "@/ipc/generated/contract";
 
 const t = strings.export;
@@ -538,6 +539,57 @@ describe("export (B2-04)", () => {
     await user.click(within(dialog).getByRole("button", { name: t.start }));
     await fake.fail({ code: "tooManyFiles", message: "" });
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(t.tooManyParts(1000));
+  });
+
+  it("says why files could not be written, and that those already saved stay (B11-01)", async () => {
+    const fake = fakeExportApi();
+    const { user } = renderShell(fake.api);
+    const dialog = await openExport(user);
+    const start = () => user.click(within(dialog).getByRole("button", { name: t.start }));
+    const alert = () => within(dialog).findByRole("alert");
+    const reason = strings.error.messages.readOnly;
+
+    await user.click(within(dialog).getByRole("radio", { name: t.pdfBySize }));
+    await start();
+    await fake.progress(2, 3);
+    await fake.fail({ code: "readOnly", message: "" });
+    expect(await alert()).toHaveTextContent(t.failedBecause(reason, true));
+    // Nothing was written before it failed.
+    await start();
+    await fake.fail({ code: "readOnly", message: "" });
+    expect(await alert()).toHaveTextContent(new RegExp(`^${t.failedBecause(reason, false)}$`));
+    // One file is written whole or not at all, however many pages were read for it.
+    await user.click(within(dialog).getByRole("radio", { name: t.text }));
+    await start();
+    await fake.progress(2, 3);
+    await fake.fail({ code: "diskFull", message: "" });
+    const full = t.failedBecause(strings.error.messages.diskFull, false);
+    expect(await alert()).toHaveTextContent(new RegExp(`^${full}$`));
+  });
+
+  it("forgets what was wrong with a format when another one is chosen (B11-01)", async () => {
+    const fake = fakeExportApi();
+    const { user } = renderShell(fake.api);
+    const dialog = await openExport(user);
+    const size = within(dialog).getByRole("textbox", { name: t.maxSize });
+    await user.clear(size);
+    await user.click(within(dialog).getByRole("radio", { name: t.pdfBySize }));
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(size).toHaveAttribute("aria-invalid", "true");
+    await user.click(within(dialog).getByRole("radio", { name: t.text }));
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+    expect(size).not.toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("takes a number of pages for each file that is larger than any document", async () => {
+    const fake = fakeExportApi();
+    const { user } = renderShell(fake.api);
+    const dialog = await openExport(user);
+    const perFile = within(dialog).getByRole("textbox", { name: t.perFile });
+    await user.clear(perFile);
+    await user.type(perFile, "99999999999");
+    await user.click(within(dialog).getByRole("button", { name: t.start }));
+    expect(fake.api.exportPages.mock.calls[0]?.[2]).toEqual({ kind: "pdfEvery", count: LIMITS.maxPageCount });
   });
 
   it("does not offer PDF files for an encrypted document, and says why (B2-06)", async () => {

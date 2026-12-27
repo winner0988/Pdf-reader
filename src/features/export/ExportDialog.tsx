@@ -14,7 +14,7 @@ import type { ExportApi, ExportJob } from "@/features/export/api";
 import { formatPageList, pagesInRange, type PrintRange } from "@/features/print/range";
 import { errorCodeOf } from "@/features/viewer/renderer";
 import { strings } from "@/i18n";
-import { LIMITS, type DocumentId, type ExportFormat, type OcrProgress } from "@/ipc/generated/contract";
+import { LIMITS, type DocumentId, type ErrorCode, type ExportFormat, type OcrProgress } from "@/ipc/generated/contract";
 
 type ExportDialogProps = {
   open: boolean;
@@ -52,7 +52,19 @@ type Problem =
   | "tooManyParts"
   | "noBookmarks"
   | "tooManyChapters"
-  | "failed";
+  /** The export failed: with what, and whether files saved before that stay in the folder. */
+  | { code: ErrorCode; kept: boolean };
+
+/** The errors whose usual message says why an export failed. */
+const EXPLAINED: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
+  "readOnly",
+  "diskFull",
+  "fileInUse",
+  "unwritable",
+  "notAllowed",
+  "workerCrashed",
+  "workerTimeout",
+]);
 
 /** A megabyte as Windows counts file sizes. */
 const MB = 1024 * 1024;
@@ -152,6 +164,12 @@ export function ExportDialog({
     [api],
   );
 
+  const choose = (next: ExportFormat["kind"]) => {
+    // What was wrong with the choice before is not wrong with this one.
+    if (next !== kind) setProblem(null);
+    setKind(next);
+  };
+
   const close = () => {
     if (running.current) void api.cancel(running.current.request);
     onOpenChange(false);
@@ -182,7 +200,8 @@ export function ExportDialog({
         setProblem("tooManyFiles");
         return;
       }
-      format = { kind: "pdfEvery", count };
+      // More pages than a document has make one file, and a larger number could not be sent.
+      format = { kind: "pdfEvery", count: Math.min(count, LIMITS.maxPageCount) };
     } else if (kind === "pdfBySize") {
       const maxBytes = sizeInBytes(maxSize);
       if (maxBytes === null) {
@@ -242,15 +261,16 @@ export function ExportDialog({
         running.current = null;
         setActive(false);
         setProgress(null);
-        if (errorCodeOf(error) === "cancelled") {
+        const code = errorCodeOf(error);
+        // One file, written whole or not at all.
+        const oneFile = kind === "text" || kind === "docx" || kind === "markdown";
+        if (code === "cancelled") {
           onOpenChange(false);
-          // One file, written whole or not at all.
-          const oneFile = kind === "text" || kind === "docx" || kind === "markdown";
           onFinished(t.stopped(oneFile ? 0 : written.current));
         } else {
           setProblem(
-            errorCodeOf(error) !== "tooManyFiles"
-              ? "failed"
+            code !== "tooManyFiles"
+              ? { code, kept: !oneFile && kind !== "pdf" && written.current > 0 }
               : kind === "pdfByBookmark"
                 ? "tooManyChapters"
                 : "tooManyParts",
@@ -279,8 +299,11 @@ export function ExportDialog({
                   ? t.tooManyChapters(LIMITS.maxSplitFiles)
                   : problem === "noBookmarks"
                     ? noBookmarks
-                    : problem === "failed"
-                      ? t.failed
+                    : problem !== null
+                      ? t.failedBecause(
+                          EXPLAINED.has(problem.code) ? strings.error.messages[problem.code] : null,
+                          problem.kept,
+                        )
                       : null;
 
   return (
@@ -302,11 +325,11 @@ export function ExportDialog({
                 {t.format}
               </legend>
               <label className="flex items-center gap-2">
-                <input type="radio" name="format" checked={kind === "text"} onChange={() => setKind("text")} />
+                <input type="radio" name="format" checked={kind === "text"} onChange={() => choose("text")} />
                 {t.text}
               </label>
               <label className="flex items-center gap-2">
-                <input type="radio" name="format" checked={kind === "docx"} onChange={() => setKind("docx")} />
+                <input type="radio" name="format" checked={kind === "docx"} onChange={() => choose("docx")} />
                 {t.docx}
               </label>
               {kind === "docx" && (
@@ -341,7 +364,7 @@ export function ExportDialog({
                 </div>
               )}
               <label className="flex items-center gap-2">
-                <input type="radio" name="format" checked={kind === "markdown"} onChange={() => setKind("markdown")} />
+                <input type="radio" name="format" checked={kind === "markdown"} onChange={() => choose("markdown")} />
                 {t.markdown}
               </label>
               {kind === "markdown" && (
@@ -362,11 +385,11 @@ export function ExportDialog({
                 </>
               )}
               <label className="flex items-center gap-2">
-                <input type="radio" name="format" checked={kind === "png"} onChange={() => setKind("png")} />
+                <input type="radio" name="format" checked={kind === "png"} onChange={() => choose("png")} />
                 {t.png}
               </label>
               <label className="flex items-center gap-2">
-                <input type="radio" name="format" checked={kind === "jpg"} onChange={() => setKind("jpg")} />
+                <input type="radio" name="format" checked={kind === "jpg"} onChange={() => choose("jpg")} />
                 {t.jpg}
               </label>
               <label className="flex items-center gap-2">
@@ -375,7 +398,7 @@ export function ExportDialog({
                   name="format"
                   disabled={encrypted}
                   checked={kind === "pdf"}
-                  onChange={() => setKind("pdf")}
+                  onChange={() => choose("pdf")}
                 />
                 {t.pdf}
               </label>
@@ -386,7 +409,7 @@ export function ExportDialog({
                   aria-labelledby={perFileLabelId}
                   disabled={encrypted}
                   checked={kind === "pdfEvery"}
-                  onChange={() => setKind("pdfEvery")}
+                  onChange={() => choose("pdfEvery")}
                 />
                 <span id={perFileLabelId}>{t.pdfEvery}</span>
                 <input
@@ -399,9 +422,9 @@ export function ExportDialog({
                   className="h-8 w-16 rounded-md border border-input bg-background px-2 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 disabled:opacity-50"
                   value={perFile}
                   // Not on focus: the focus comes here by itself when the dialog opens, and with Tab.
-                  onClick={() => setKind("pdfEvery")}
+                  onClick={() => choose("pdfEvery")}
                   onChange={(event) => {
-                    setKind("pdfEvery");
+                    choose("pdfEvery");
                     setPerFile(event.target.value);
                     setProblem(null);
                   }}
@@ -414,7 +437,7 @@ export function ExportDialog({
                   aria-describedby={bookmarkNote ? bookmarkNoteId : undefined}
                   disabled={encrypted || noBookmarks !== null}
                   checked={kind === "pdfByBookmark"}
-                  onChange={() => setKind("pdfByBookmark")}
+                  onChange={() => choose("pdfByBookmark")}
                 />
                 {t.pdfByBookmark}
               </label>
@@ -431,7 +454,7 @@ export function ExportDialog({
                   aria-describedby={kind === "pdfBySize" ? sizeNoteId : undefined}
                   disabled={encrypted}
                   checked={kind === "pdfBySize"}
-                  onChange={() => setKind("pdfBySize")}
+                  onChange={() => choose("pdfBySize")}
                 />
                 <span id={maxSizeLabelId}>{t.pdfBySize}</span>
                 <input
@@ -443,9 +466,9 @@ export function ExportDialog({
                   disabled={encrypted}
                   className="h-8 w-16 rounded-md border border-input bg-background px-2 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 disabled:opacity-50"
                   value={maxSize}
-                  onClick={() => setKind("pdfBySize")}
+                  onClick={() => choose("pdfBySize")}
                   onChange={(event) => {
-                    setKind("pdfBySize");
+                    choose("pdfBySize");
                     setMaxSize(event.target.value);
                     setProblem(null);
                   }}

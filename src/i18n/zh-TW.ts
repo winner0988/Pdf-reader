@@ -1597,6 +1597,9 @@ export const strings = {
       `已將 ${pages} 頁存成 ${files} 個檔案，其中 ${over} 個檔案只有一頁但仍超過上限。`,
     stopped: (pages: number) => `已停止，已匯出 ${pages} 頁。`,
     failed: "匯出失敗，請再試一次。",
+    /** Why it failed, if there is more to say than `failed`; `kept` when files were saved before. */
+    failedBecause: (reason: string | null, kept: boolean) =>
+      `${reason ? `匯出失敗：${reason}` : "匯出失敗，請再試一次。"}${kept ? "已經存好的檔案留在資料夾裡。" : ""}`,
   },
   /** The annotation summary (B3-18). What the file itself says is in src-tauri/src/strings.rs. */
   exportAnnotations: {
