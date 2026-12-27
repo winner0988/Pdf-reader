@@ -4798,15 +4798,32 @@ fn unexpected_on(document: &mut OpenDocument, request: &str) -> IpcError {
     )
 }
 
-/// Opens the document's file again in a fresh worker and applies the edits not yet saved; it
-/// must then have the same pages as before.
+/// Opens the document's file again, in a fresh worker if the one that had it died, and applies the
+/// edits not yet saved; it must then have the same pages as before.
 fn reopen(document: &mut OpenDocument) -> Result<DocumentId, IpcError> {
     check_file(&document.path)?;
+    // A worker that still runs would keep the old one, and every byte of its file (#958).
+    let _ = document.host.notify(&WorkerRequest::Close {
+        doc: document.worker_doc,
+    });
     let (doc, response) = document
         .host
         .open(&document.path)
         .map_err(|error| ipc_error(&error))?;
-    let mut pages = document_info(doc, document.info.display_name.clone(), response)?
+    let applied = apply_history(document, doc, response);
+    if applied.is_err() {
+        let _ = document.host.notify(&WorkerRequest::Close { doc });
+    }
+    applied.map(|()| doc)
+}
+
+/// Applies the edits not yet saved to `doc`, just `opened` from the document's file.
+fn apply_history(
+    document: &mut OpenDocument,
+    doc: DocumentId,
+    opened: WorkerResponse,
+) -> Result<(), IpcError> {
+    let mut pages = document_info(doc, document.info.display_name.clone(), opened)?
         .0
         .pages;
     for edit in document.history.applied() {
@@ -4832,13 +4849,12 @@ fn reopen(document: &mut OpenDocument) -> Result<DocumentId, IpcError> {
         }
     }
     if pages != document.info.pages {
-        let _ = document.host.notify(&WorkerRequest::Close { doc });
         return Err(IpcError {
             code: ErrorCode::Corrupted,
             message: "the file changed on disk after it was opened".to_owned(),
         });
     }
-    Ok(doc)
+    Ok(())
 }
 
 fn unknown_document() -> IpcError {
@@ -6706,6 +6722,46 @@ mod with_worker {
         assert_eq!(error.code, ErrorCode::Damaged);
         assert!(!copy.exists());
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_document_opened_again_does_not_leave_the_old_one_in_the_worker() {
+        let bytes = corpus_bytes("malformed/late-repair-loses-page.pdf");
+        let (documents, info, path) = open_bytes("late-repair-closed", &bytes);
+        let of_worker = || {
+            documents
+                .with_document(info.doc, |document| Ok(document.worker_doc))
+                .unwrap()
+        };
+        for _ in 0..3 {
+            let old = of_worker();
+            let error = documents
+                .apply_edit(&rotate(info.doc, vec![0]))
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::Damaged);
+            documents
+                .render(&args(info.doc, 0, 1.0, Rotation::None))
+                .unwrap();
+            assert_ne!(of_worker(), old);
+            // The same worker, which no longer knows the one before.
+            let gone = documents.with_document(info.doc, |document| {
+                let request = |request| WorkerRequest::Render {
+                    request,
+                    doc: old,
+                    page_index: 0,
+                    scale: 1.0,
+                    rotation: Rotation::None,
+                };
+                Ok(document.host.request(request))
+            });
+            let gone = gone.unwrap();
+            assert!(
+                matches!(&gone, Err(HostError::Worker(error))
+                    if error.code == WorkerErrorCode::UnknownDocument),
+                "{gone:?}"
+            );
+        }
         std::fs::remove_file(path).ok();
     }
 
