@@ -202,6 +202,7 @@ fn the_worker_writes_the_pages_as_a_word_document_through_its_handle_and_leaves_
         "[Content_Types].xml",
         "word/document.xml",
         "word/styles.xml",
+        "word/settings.xml",
     ] {
         assert!(has(&written, part), "{part}");
     }
@@ -698,52 +699,54 @@ fn what_is_not_a_request_for_pages_is_refused_and_the_worker_goes_on() {
 }
 
 #[test]
-fn text_only_is_byte_for_byte_what_it_was_before_877() {
-    // Baseline byte counts and SHA-256 digests captured from main before #877 (commit 0068e1f9).
+fn text_only_is_what_it_was_before_877_but_for_its_settings() {
+    // Baseline byte counts and SHA-256 digests captured from main before #877 (commit 0068e1f9), and
+    // again for #947, which adds `word/settings.xml` and the two mentions of it to every package
+    // (657 bytes) and changes nothing else: without those three, the files are those from before.
     // If the text-only ("keep_layout = false") Word export output is intentionally changed in the
     // future, update these expected values in the same PR and explain the reason for the change.
     let cases: &[(&str, &[u32], usize, &str)] = &[
         (
             "benign/single-page.pdf",
             &[0],
-            3200,
-            "5dd8a8fc2fdbf6e84e39fb34effa20af0e8646237e53747e21609b0a4524093a",
+            3857,
+            "a82a2865e09c684ffa49b0d5a317b57fa0765fd6c405e87adce85e1273da4498",
         ),
         (
             "benign/mixed-text-zh-en.pdf",
             &[0],
-            3398,
-            "4d3295c48e560120f6952881cbb6701db3ae03d34631871307e7f2bf96b44eb9",
+            4055,
+            "4cadc9ab0cf6ad87c88282e5ebff739ce0b7da29b921ee6b39728e51e1dad7e9",
         ),
         (
             "benign/image-only.pdf",
             &[0],
-            11789,
-            "798368bf0bdf51f789bb74e6bdfd0ce63036695884f93b0b02573b1663bbe84a",
+            12446,
+            "992b1556acbf66ecc88565a08624d299c0f1edd6208531850b2d8a7312ed8ae7",
         ),
         (
             "benign/docx-paragraphs.pdf",
             &[0],
-            5002,
-            "214a33cde43077f86daebe6d54ea1f378d95ea7885b6b204525bc61df77e224e",
+            5659,
+            "d052bdd3a40cd7ab6f6eed738cdad97ebac34151a3f35d8c665b0d8bd55a1449",
         ),
         (
             "benign/docx-bordered-table.pdf",
             &[0, 1],
-            6520,
-            "4356d4376168276fb84ea8dc83d421a1d95e7d166f4308979d7a373914beab96",
+            7177,
+            "7d3162c1975a3e814927d19f4d38476ffe733850217194f4b412517c9a859221",
         ),
         (
             "benign/docx-bordered-table.pdf",
             &[1, 0],
-            6520,
-            "979d80f097956cc42b38e8f724cf09e755b2d0097ee752168951471925c0fb78",
+            7177,
+            "16a2524bf2e4d1b1024ebc85cd34a53e413a9f6150705db3ed65ff1f0bc1352f",
         ),
         (
             "benign/docx-borderless-table.pdf",
             &[0],
-            4647,
-            "ce4d85d2d8a7097ae0ec860259eaab30ed677178c629ab051f59235f21fa452c",
+            5304,
+            "70817074ca56e4f77c21060037cd99a5412143e69361ee02866c72f70867f18c",
         ),
     ];
 
