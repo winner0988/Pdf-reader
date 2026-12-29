@@ -4903,8 +4903,14 @@ pub enum FormDataExportOutcome {
     /// The user closed the save dialog: nothing was written.
     Cancelled,
     /// The file lists `count` fields; `truncated`: the document has more fields or longer values
-    /// than the limits allow.
-    Written { count: u32, truncated: bool },
+    /// than the limits allow; `several_choices` list boxes with more than one choice made are not in
+    /// the file.
+    #[serde(rename_all = "camelCase")]
+    Written {
+        count: u32,
+        truncated: bool,
+        several_choices: u32,
+    },
 }
 
 /// An opaque id of a prepared form data import kept by the main process (B9-05, #905, ADR 0042).

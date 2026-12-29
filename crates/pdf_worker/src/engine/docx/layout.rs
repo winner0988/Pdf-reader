@@ -230,11 +230,11 @@ pub(super) struct HSeg {
 
 #[derive(Clone, Copy)]
 pub(super) struct VSeg {
-    x: f32,
-    y0: f32,
-    y1: f32,
-    width_pt: f32,
-    color: u32,
+    pub(super) x: f32,
+    pub(super) y0: f32,
+    pub(super) y1: f32,
+    pub(super) width_pt: f32,
+    pub(super) color: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -994,6 +994,54 @@ fn union_roots(parent: &mut [usize], a: usize, b: usize) {
     if ra != rb {
         parent[rb] = ra;
     }
+}
+
+/// The places of the grids that `detect_bordered_tables` may take for tables: at least three
+/// horizontal and three vertical lines that hang together.
+pub(super) fn grid_boxes(hlines: &[HSeg], vlines: &[VSeg]) -> Vec<Rect> {
+    let mut boxes = Vec::new();
+    if hlines.len() < 3 || vlines.len() < 3 {
+        return boxes;
+    }
+    let mut seen_h = vec![false; hlines.len()];
+    let mut seen_v = vec![false; vlines.len()];
+    for start in 0..hlines.len() {
+        if seen_h[start] {
+            continue;
+        }
+        seen_h[start] = true;
+        let mut hs = vec![start];
+        let mut xs = Vec::new();
+        let mut next = 0;
+        while next < hs.len() {
+            let h = &hlines[hs[next]];
+            next += 1;
+            for (vi, v) in vlines.iter().enumerate() {
+                if seen_v[vi] || !hv_intersect(h, v) {
+                    continue;
+                }
+                seen_v[vi] = true;
+                xs.push(v.x);
+                for (hi, other) in hlines.iter().enumerate() {
+                    if !seen_h[hi] && hv_intersect(other, v) {
+                        seen_h[hi] = true;
+                        hs.push(hi);
+                    }
+                }
+            }
+        }
+        let ys: Vec<f32> = hs.iter().map(|&hi| hlines[hi].y).collect();
+        let (ys, xs) = (cluster_coords(&ys, 2.5), cluster_coords(&xs, 2.5));
+        if ys.len() >= 3 && xs.len() >= 3 {
+            boxes.push(Rect {
+                x0: xs[0],
+                y0: ys[0],
+                x1: xs[xs.len() - 1],
+                y1: ys[ys.len() - 1],
+            });
+        }
+    }
+    boxes
 }
 
 /// Detects bordered tables from intersecting horizontal and vertical line segments, supporting

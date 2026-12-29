@@ -54,7 +54,9 @@ impl PdfDocument {
     ///
     /// Lists the same fields the app shows (text fields, check boxes, radio buttons, combo boxes,
     /// and list boxes), excluding hidden fields, push buttons, signature fields, and password
-    /// fields. Values reflect the current in-memory document, including unsaved edits.
+    /// fields. Values reflect the current in-memory document, including unsaved edits. A list box
+    /// with several choices made is not listed but counted (`several_choices`): MuPDF gives no value
+    /// for it, and an empty one would say that nothing is chosen.
     ///
     /// Bounded to `MAX_FORM_DATA_FIELDS` fields, `MAX_FIELD_VALUE_BYTES` per value, and
     /// `MAX_FORM_DATA_TOTAL_BYTES` total; sets `truncated = true` when any limit is hit.
@@ -64,6 +66,7 @@ impl PdfDocument {
         let mut seen: HashMap<String, usize> = HashMap::new();
         let mut total_bytes = 0usize;
         let mut truncated = false;
+        let mut several_choices: HashSet<String> = HashSet::new();
 
         'pages: for page_index in 0..page_count {
             let page = self.pdf_page(page_index)?;
@@ -91,7 +94,18 @@ impl PdfDocument {
                 let value = match listed.kind {
                     FieldKind::Checkbox | FieldKind::Radio => listed.value,
                     FieldKind::Text | FieldKind::Combo | FieldKind::List => {
-                        let raw = widget.value()?.unwrap_or_default();
+                        let raw = match chosen(&object, listed.kind)? {
+                            Chosen::One(value) => value,
+                            Chosen::Several => {
+                                if several_choices.len() == MAX_FORM_DATA_FIELDS as usize {
+                                    truncated = true;
+                                    break 'pages;
+                                }
+                                several_choices.insert(name);
+                                continue;
+                            }
+                            Chosen::NotAList => widget.value()?.unwrap_or_default(),
+                        };
                         let (cleaned, was_cut) = clean_field_text(
                             &raw,
                             MAX_FIELD_VALUE_BYTES as usize,
@@ -144,7 +158,11 @@ impl PdfDocument {
             }
         }
 
-        Ok(ExportedFormData { fields, truncated })
+        Ok(ExportedFormData {
+            fields,
+            truncated,
+            several_choices: several_choices.len() as u32,
+        })
     }
 
     /// Sets the value of field `field` of page `index` (see `Edit::SetFieldValue`). A field the
@@ -1792,6 +1810,35 @@ pub(super) fn set_button_state(widget: &PdfObject, name: &str) -> Result<(), Eng
     set_states(&head, name, 0, &mut budget)?;
     head.dict_put("V", PdfObject::new_name(name)?)?;
     Ok(())
+}
+
+/// What the `/V` of a choice field says when it is an array, as for a list box that takes several
+/// choices (ISO 32000-1, 12.7.4.4).
+enum Chosen {
+    /// `/V` is not an array: MuPDF reads it.
+    NotAList,
+    One(String),
+    Several,
+}
+
+fn chosen(widget: &PdfObject, kind: FieldKind) -> Result<Chosen, EngineError> {
+    if !matches!(kind, FieldKind::Combo | FieldKind::List) {
+        return Ok(Chosen::NotAList);
+    }
+    let Some(value) = widget.get_dict_inheritable("V")? else {
+        return Ok(Chosen::NotAList);
+    };
+    if !value.is_array()? {
+        return Ok(Chosen::NotAList);
+    }
+    Ok(match value.len()? {
+        0 => Chosen::One(String::new()),
+        1 => match value.get_array(0)? {
+            Some(only) if only.is_string()? => Chosen::One(only.as_string()?),
+            _ => Chosen::One(String::new()),
+        },
+        _ => Chosen::Several,
+    })
 }
 
 /// Constructs the fully qualified PDF field name (ISO 32000-1 §12.7.3.2) by walking `/Parent`

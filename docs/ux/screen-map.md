@@ -386,7 +386,7 @@
 
 - 「⋯」→「儲存」（`Ctrl+S`）：沒有未儲存的變更時停用；「另存新檔…」（`Ctrl+Shift+S`）：有開啟的文件就可以用。沒有文件時 `Ctrl+S` 也不會讓 WebView 儲存網頁。
 - 另存新檔由主行程顯示系統的另存對話框（建議原檔名；已存在時由對話框詢問是否取代）。關閉對話框什麼都不做。
-- 成功：狀態列顯示 saving.saved 4 秒；已簽章的文件以附加的方式儲存，改顯示 saving.savedIncremental。另存之後分頁改用新檔名。
+- 成功：狀態列顯示 saving.saved 4 秒；已簽章的文件以附加的方式儲存，改顯示 saving.savedIncremental；文件有認證簽章時改顯示 saving.savedIncrementalCertified（附加並不保證認證仍有效）。另存之後分頁改用新檔名。
 - 失敗：對話框 saving.failedTitle，說明原因（error.messages 的 readOnly、diskFull、fileInUse、changedOnDisk、unwritable）、saving.keptChanges，可能有幫助時加上 saving.trySaveAs 與「另存新檔…」按鈕。
 - **未儲存的標示**：分頁名稱前有「•」（報讀 tabs.unsaved），視窗標題是「• 檔名 — PDF Reader」。
 - **關閉前詢問**：
@@ -1596,6 +1596,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | tabs.unsaved | （有未儲存的變更） |
 | saving.saved | 已儲存。 |
 | saving.savedIncremental | 已儲存。為了保留數位簽章，變更附加在檔案後面：刪除的內容仍會留在檔案中。 |
+| saving.savedIncrementalCertified | 已儲存，變更附加在檔案後面。這是認證過的文件：如果改了作者不允許的內容，認證會失效；請到簽章面板查看。 |
 | saving.failedTitle | 無法儲存 |
 | saving.keptChanges | 變更仍保留在這裡，沒有遺失。 |
 | saving.trySaveAs | 可以改用「另存新檔」存成另一個檔案。 |

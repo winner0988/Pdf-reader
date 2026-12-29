@@ -26,8 +26,9 @@ use mupdf::text_page::TextBlockType;
 use mupdf::{Page, TextPageFlags, WriteMode};
 
 use super::layout::{
-    HSeg, MAX_LAYOUT_DRAWING_ITEMS, MAX_LAYOUT_TEXT_SEGMENTS, SegAccum, StyledSpan, TextSeg,
-    finite_quad_bounds, push_axis_segment, rgb_from_floats,
+    HSeg, MAX_LAYOUT_DRAWING_ITEMS, MAX_LAYOUT_DRAWING_SEGMENTS, MAX_LAYOUT_TEXT_SEGMENTS,
+    SegAccum, StyledSpan, TextSeg, VSeg, finite_quad_bounds, grid_boxes, push_axis_segment,
+    rgb_from_floats,
 };
 use super::{
     EngineError, NAMESPACES, PdfDocument, Style, XML_HEADER, escape, is_kept, margin,
@@ -653,6 +654,9 @@ fn extract_zone_summary(
             let mut item_count = 0usize;
             let mut tmp_h = Vec::new();
             let mut tmp_v = Vec::new();
+            // Every line of the page, to tell the border of a table from a divider.
+            let mut all_h: Vec<HSeg> = Vec::new();
+            let mut all_v: Vec<VSeg> = Vec::new();
             let min_rule_w = width_pt * 0.40;
             'drawings: for d in drawings {
                 let is_stroked = matches!(
@@ -697,7 +701,18 @@ fn extract_zone_summary(
                                 {
                                     let (ax0, ax1) = (rx0.min(rx1), rx0.max(rx1));
                                     let (ay0, ay1) = (ry0.min(ry1), ry0.max(ry1));
-                                    if (ax1 - ax0) >= min_rule_w {
+                                    if (ay1 - ay0) >= 10.0 {
+                                        for x in [ax0, ax1] {
+                                            tmp_v.push(VSeg {
+                                                x,
+                                                y0: ay0,
+                                                y1: ay1,
+                                                width_pt: stroke_w,
+                                                color: stroke_rgb,
+                                            });
+                                        }
+                                    }
+                                    if (ax1 - ax0) >= 10.0 {
                                         tmp_h.push(HSeg {
                                             y: ay0,
                                             x0: ax0,
@@ -747,7 +762,7 @@ fn extract_zone_summary(
                                 let (ax0, ax1) = (rx0.min(rx1), rx0.max(rx1));
                                 let (ay0, ay1) = (ry0.min(ry1), ry0.max(ry1));
                                 let (rw, rh) = (ax1 - ax0, ay1 - ay0);
-                                if rh <= 3.5 && rw >= min_rule_w {
+                                if rh <= 3.5 && rw >= 12.0 {
                                     tmp_h.push(HSeg {
                                         y: 0.5 * (ay0 + ay1),
                                         x0: ax0,
@@ -755,10 +770,24 @@ fn extract_zone_summary(
                                         width_pt: rh.max(0.5),
                                         color: fill_rgb,
                                     });
+                                } else if rw <= 3.5 && rh >= 12.0 {
+                                    tmp_v.push(VSeg {
+                                        x: 0.5 * (ax0 + ax1),
+                                        y0: ay0,
+                                        y1: ay1,
+                                        width_pt: rw.max(0.5),
+                                        color: fill_rgb,
+                                    });
                                 }
                             }
                         }
                     }
+                    let room =
+                        MAX_LAYOUT_DRAWING_SEGMENTS.saturating_sub(all_h.len() + all_v.len());
+                    all_h.extend(tmp_h.iter().take(room));
+                    let room =
+                        MAX_LAYOUT_DRAWING_SEGMENTS.saturating_sub(all_h.len() + all_v.len());
+                    all_v.extend(tmp_v.iter().take(room));
                     for h in &tmp_h {
                         if (h.x1 - h.x0) >= min_rule_w {
                             if h.y <= height_pt * 0.20 && top_rules.len() < 8 {
@@ -768,6 +797,28 @@ fn extract_zone_summary(
                             }
                         }
                     }
+                }
+            }
+            // A table right below the header, or right above the footer, keeps its border and its
+            // text, also a heading that is the same on every page.
+            if eligible {
+                let grids = grid_boxes(&all_h, &all_v);
+                let on_grid = |rule: &HSeg| {
+                    grids
+                        .iter()
+                        .any(|grid| grid.y0 - 2.5 <= rule.y && rule.y <= grid.y1 + 2.5)
+                };
+                top_rules.retain(|rule| !on_grid(rule));
+                bot_rules.retain(|rule| !on_grid(rule));
+                for segs in [&mut top_segs, &mut bot_segs] {
+                    let before = segs.len();
+                    segs.retain(|seg| {
+                        let (cx, cy) = (0.5 * (seg.x0 + seg.x1), 0.5 * (seg.y0 + seg.y1));
+                        !grids.iter().any(|grid| {
+                            grid.x0 <= cx && cx <= grid.x1 && grid.y0 <= cy && cy <= grid.y1
+                        })
+                    });
+                    body_item_count += before - segs.len();
                 }
             }
         } else {

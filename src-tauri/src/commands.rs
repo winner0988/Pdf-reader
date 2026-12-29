@@ -1662,6 +1662,7 @@ pub async fn export_form_data(
     Ok(FormDataExportOutcome::Written {
         count: u32::try_from(exported.fields.len()).unwrap_or(u32::MAX),
         truncated: exported.truncated,
+        several_choices: exported.several_choices,
     })
 }
 
