@@ -3,7 +3,7 @@
 工作卡 [#233](https://github.com/winner0988/Pdf-reader/issues/233)、[#877](https://github.com/winner0988/Pdf-reader/issues/877)（[ADR 0041](../adr/0041-docx-layout.md) 卡 A）、[#878](https://github.com/winner0988/Pdf-reader/issues/878)（[ADR 0041](../adr/0041-docx-layout.md) 卡 B）、[#879](https://github.com/winner0988/Pdf-reader/issues/879)（[ADR 0041](../adr/0041-docx-layout.md) 卡 C）；規格 §7「格式匯出」。在匯出對話框（[export.md](export.md)）選「Word 文件（.docx）」，把選的頁面存成一個 `.docx`，提供兩種選項：
 
 - **「保留版面（可編輯）」**（預設，`keep_layout = true`）：在純 Rust 中依 `TextPage`（`PRESERVE_IMAGES | COLLECT_STYLES`）與 `Page::drawings()` 盡力重組 Word 原生結構——段落對齊（靠左、置中、靠右、左右對齊）、縮排、段落間距、水平分隔線、有框線與無框線表格（含框線、底色、跨欄合併與跨列合併）、連續分節的多欄（`<w:cols>`）、跨頁重複的頁首頁尾與頁碼欄位（`header*.xml`／`footer*.xml`、`PAGE`／`NUMPAGES`、`w:pgNumType w:start`），混合紙張大小與橫向分節（不含頁首頁尾的節以空白 part 取消沿用），以及項目符號與編號清單（`w:numPr`）、旁邊有文字的圖片（`wp:anchor`）與直書（`w:textDirection`）；判斷不確定或超過複雜度上限時，該區段或該頁平滑退回前一層寫法或「只要文字」的一般段落，不失敗、不遺失文字。
-- **「只要文字」**（`keep_layout = false`）：只保留頁面上的**文字**（段落，字型家族、大小、粗體、斜體、顏色、底線與刪除線）與**圖片**，依閱讀順序排列，與舊版輸出逐位元組相同。
+- **「只要文字」**（`keep_layout = false`）：只保留頁面上的**文字**（段落，字型家族、大小、粗體、斜體、顏色、底線與刪除線）與**圖片**，依閱讀順序排列。`word/document.xml` 與舊版逐位元組相同；整個檔案和舊版只差 #947 加上的 `word/settings.xml` 與它在 `[Content_Types].xml`、`document.xml.rels` 的登記。
 
 要與 PDF 像素完全一致請存成 PDF。畫面見 [screen-map.md](../ux/screen-map.md)「匯出」。
 
@@ -75,7 +75,7 @@ sequenceDiagram
 ### 圖片旁邊的文字
 
 - 條件：圖片每邊至少 24 pt；同一高度沒有別的圖片或表格；高度範圍內的文字都在同一側、不壓在圖片上、不是直書；那一側至少有 1 吋（72 pt，Word 不會把字排進更窄的地方）；上方與下方的文字不是多欄（旁邊的文字可能是另一欄）。任何一項不符合，圖片就和以前一樣自成一段。
-- 圖片錨定在旁邊的第一段：水平位置從左邊界算，垂直位置從那一段的頂端算，而且至少低 1 pt（`MIN_BELOW_PARAGRAPH_TOP_PT`）。是 0 的話圖片會貼到上一段，Word 在相容模式（檔案沒有 `word/settings.xml`，Word 以模式 12 開啟）就把上一段的最後一行也擠到圖片旁邊；2026-12-25 以 Word 16.0 實測，低 0.05～1 pt（圖片在右側時測了 0.5 與 1 pt）都不會。
+- 圖片錨定在旁邊的第一段：水平位置從左邊界算，垂直位置從那一段的頂端算，而且至少低 1 pt（`MIN_BELOW_PARAGRAPH_TOP_PT`）。是 0 的話圖片會貼到上一段，Word 在相容模式（#947 之前檔案沒有 `word/settings.xml`，Word 以模式 12 開啟）就把上一段的最後一行也擠到圖片旁邊；2026-12-25 以 Word 16.0 實測，低 0.05～1 pt（圖片在右側時測了 0.5 與 1 pt）都不會。現在的模式 15 沒有這個問題，但不讀這項設定的程式可能有，所以 1 pt 留著。
 - 旁邊的段落在圖片下方繼續時，仍是同一段。否則在旁邊最後一段的結尾加 `<w:br w:type="textWrapping" w:clear="all"/>`，讓下面的段落從圖片下方開始；Word 的行高與 PDF 不同，不能只靠間距。
 
 ## 直書
@@ -124,8 +124,11 @@ sequenceDiagram
 
 ## 檔案（OPC 套件，ZIP）
 
-`[Content_Types].xml`、`_rels/.rels`、`word/document.xml`、`word/styles.xml`、`word/_rels/document.xml.rels`，有圖片時加 `word/media/imageN.png`，保留版面偵測到跨頁重複頁首頁尾時加 `word/headerN.xml`、`word/footerN.xml`（以及對應的 `[Content_Types].xml` Override 與 `document.xml.rels` 關聯項目；後續無頁首頁尾的節需要取消沿用時，共用空白 `headerK.xml`／`footerK.xml`）。有清單時加 `word/numbering.xml`（以及它的 Override 與關聯項目 `rIdNumbering`）；沒有清單時三者都不寫。
+`[Content_Types].xml`、`_rels/.rels`、`word/document.xml`、`word/styles.xml`、`word/settings.xml`、`word/_rels/document.xml.rels`，有圖片時加 `word/media/imageN.png`，保留版面偵測到跨頁重複頁首頁尾時加 `word/headerN.xml`、`word/footerN.xml`（以及對應的 `[Content_Types].xml` Override 與 `document.xml.rels` 關聯項目；後續無頁首頁尾的節需要取消沿用時，共用空白 `headerK.xml`／`footerK.xml`）。有清單時加 `word/numbering.xml`（以及它的 Override 與關聯項目 `rIdNumbering`）；沒有清單時三者都不寫。
 
+- **`word/settings.xml` 只有一項（#947）**：`<w:compat>` 裡的 `compatibilityMode` = 15（Word 2013 以後的排版規則）。沒有這個檔案時，Word 當成 Word 2007 的文件（模式 12），以「相容模式」開啟。兩種匯出方式都寫，內容是固定的：沒有 `w:rsid`、範本、作者或任何關聯。
+- **沒有框線的表格往左移 5 pt（#947）**：在 Word 16.0 量到，模式 12 與 15 都把表格的**外緣**放在左邊界。有框線的表格因此落在原頁面的位置；沒有框線的表格在頁面上看得到的是文字，以前會偏右一個格子邊距（5 pt），所以寫 `w:tblInd` = -100，文字就在原頁面的位置。
+- **頁首頁尾的定位點（#947）**：定位點超出文字區右緣時，模式 15 會把它拉回段落的右端（模式 12 不會），靠右的文字就偏左。所以這時段落寫負的右縮排（`<w:ind w:right="-…"/>`），延伸到頁首頁尾在原頁面結束的地方；帶分隔線的段落延伸到原頁面分隔線的右端（如果更遠），因為線和段落一樣長。最多到紙張邊緣。同一個頁首用在邊界不同的幾節時，取需要最多的那一節。
 - **沒有 `docProps`**：沒有作者、建立者、建立與修改時間。ZIP 裡每個檔案的時間是 1980-01-01（格式能說的第一天），所以檔案不會說它是什麼時候、在哪裡做的（隱私的原則，與[隱私匯出](privacy-export.md)一致）。
 - **ZIP 只用「儲存」（不壓縮）**：Word 與所有讀取器都接受；沒有解壓縮炸彈要防，也不需要壓縮函式庫。檔案比壓縮的大。
 - 大小上限 192 MB（`MAX_DOCX_BYTES`），超過時失敗（`LimitExceeded`），不寫出不完整的檔案。
@@ -135,7 +138,7 @@ sequenceDiagram
 - **讀回文字核對規則（#878）**：頁首頁尾從本文移至 `word/header*.xml`／`word/footer*.xml`、頁碼換成 `PAGE`／`NUMPAGES` 欄位之後，測試以「**本文的字（MuPDF 第二個讀取器讀回 `.docx`），加上各 `header*.xml`／`footer*.xml` 的靜態文字乘上它實際取代的頁數（同頁連續分節只計 1 頁，並計入 Word 預設沿用規則），再加上另外列出的每個 `PAGE`（依 `<w:pgNumType w:start>` 推算該頁實際值）與 `NUMPAGES`（等於匯出總頁數）取代值，逐字元多重集合等於原 PDF 選取頁面的所有可見字元**」鎖定，確保絕不漏字、不多字、不改壞數字。
 - **清單的符號與編號另外列出（#879）**：清單的符號與編號不再是本文的字，MuPDF 的讀取器也不顯示它們。測試因此依 Word 的規則讀 `numbering.xml` 與每一段的 `<w:numPr>`（起始值、格式、層級），算出 Word 會顯示的每一個符號與編號、另外列出，加進上面的等式：**本文＋列出的符號與編號＋頁首頁尾＋頁碼＝原 PDF 的所有可見字元**。測試裡的計算與匯出的程式分開寫，兩邊要一致才會通過。
 - **字的順序（#879）**：對 `tests/corpus/benign/` 裡每個能匯出的檔案，把清單的符號與編號放回原位後，保留版面與只要文字的字元順序必須相同；例外逐一列在測試裡，只比對多重集合：有跨頁頁首頁尾的檔案（那些字不在本文），以及字疊在別的字上的檔案（`COLLECT_STYLES` 讓 MuPDF 的讀法不同）。
-- worker（`engine/docx.rs`、`engine/docx/layout.rs`、`engine/docx/hf.rs`、`engine/docx/list.rs`、`zip.rs`）：CRC-32 的標準檢查值、ZIP 的目錄與本地標頭一致且讀得回來、時間是 1980、大小上限與檔案數上限；兩種文字都在（中英文）、run 的字型家族、粗體、斜體、顏色、大小；段落與標題與連字號的接法、中文行之間不加空格；`& < > "` 跳脫；每頁一節、依要求的順序、各自的大小與方向；沒有內容的頁面；不合規則的請求（沒有頁面、不存在、重複）；套件的組成與沒有任何作者或日期；圖片是套件中的 PNG、有關聯、大小以 EMU 計；太寬的圖片等比縮小；**字型名稱不是 UTF-8 的 PDF 不會 panic**；**保留版面模式（#877、#878）**：段落對齊（`w:jc` 四種）、左縮排與首行縮排（`w:ind`）、段落間距（`w:spacing`）、水平分隔線（`w:pBdr`）、有框線表格（`w:tbl`、`w:tblGrid`、`w:tcW`、`w:tcBorders`、`w:shd`、`w:gridSpan`、`w:vMerge`）、單頁多表格、無框線表格、雙欄與三欄文章（`<w:cols>`、連續分節 `<w:type w:val="continuous"/>`、`<w:br w:type="column"/>`、先左欄再右欄、不誤判成表格）、有框線／無框線表格不會誤判成多欄、跨頁重複頁首頁尾與英文／中文／飾線頁碼（`header*.xml`、`footer*.xml`、`PAGE`、`NUMPAGES`、OPC `[Content_Types].xml` 與 `document.xml.rels`）、部分連續頁匯出（`w:pgNumType w:start` 與保留原始總頁數不換 `NUMPAGES`）、未編號封面位移＋連續分節不重設頁碼、倒序與跳頁匯出保留原字、非頁碼變動數字（發票號／日期／章節號）與每頁不同頁首頁尾反例不被合併、混合紙張與橫向頁面分節且空白 part 取消沿用、超過 `MAX_COLUMNS`／`MAX_HF_LINES`／`MAX_HF_ANALYSIS_PAGES`／`MAX_HF_PARTS`／表格上限時退回卡 A 或一般段落、「只要文字」不含 `<w:tbl>`／`<w:cols>` 且與舊版逐位元組相同；**MuPDF 自己能把兩種模式寫出的文件讀回來並通過上述讀回文字核對規則**。每個 XML 都以檢查函式確認標籤成對、屬性有引號、`&` 都是實體。
+- worker（`engine/docx.rs`、`engine/docx/layout.rs`、`engine/docx/hf.rs`、`engine/docx/list.rs`、`zip.rs`）：CRC-32 的標準檢查值、ZIP 的目錄與本地標頭一致且讀得回來、時間是 1980、大小上限與檔案數上限；兩種文字都在（中英文）、run 的字型家族、粗體、斜體、顏色、大小；段落與標題與連字號的接法、中文行之間不加空格；`& < > "` 跳脫；每頁一節、依要求的順序、各自的大小與方向；沒有內容的頁面；不合規則的請求（沒有頁面、不存在、重複）；套件的組成與沒有任何作者或日期；圖片是套件中的 PNG、有關聯、大小以 EMU 計；太寬的圖片等比縮小；**字型名稱不是 UTF-8 的 PDF 不會 panic**；**保留版面模式（#877、#878）**：段落對齊（`w:jc` 四種）、左縮排與首行縮排（`w:ind`）、段落間距（`w:spacing`）、水平分隔線（`w:pBdr`）、有框線表格（`w:tbl`、`w:tblGrid`、`w:tcW`、`w:tcBorders`、`w:shd`、`w:gridSpan`、`w:vMerge`）、單頁多表格、無框線表格、雙欄與三欄文章（`<w:cols>`、連續分節 `<w:type w:val="continuous"/>`、`<w:br w:type="column"/>`、先左欄再右欄、不誤判成表格）、有框線／無框線表格不會誤判成多欄、跨頁重複頁首頁尾與英文／中文／飾線頁碼（`header*.xml`、`footer*.xml`、`PAGE`、`NUMPAGES`、OPC `[Content_Types].xml` 與 `document.xml.rels`）、部分連續頁匯出（`w:pgNumType w:start` 與保留原始總頁數不換 `NUMPAGES`）、未編號封面位移＋連續分節不重設頁碼、倒序與跳頁匯出保留原字、非頁碼變動數字（發票號／日期／章節號）與每頁不同頁首頁尾反例不被合併、混合紙張與橫向頁面分節且空白 part 取消沿用、超過 `MAX_COLUMNS`／`MAX_HF_LINES`／`MAX_HF_ANALYSIS_PAGES`／`MAX_HF_PARTS`／表格上限時退回卡 A 或一般段落、「只要文字」不含 `<w:tbl>`／`<w:cols>` 且大小與 SHA-256 固定；兩種匯出方式都有 `word/settings.xml` 與它的 Override、關聯，沒有框線的表格往左移一個格子邊距，頁首頁尾的定位點超出文字區時才有負的右縮排（#947）；**MuPDF 自己能把兩種模式寫出的文件讀回來並通過上述讀回文字核對規則**。每個 XML 都以檢查函式確認標籤成對、屬性有引號、`&` 都是實體。
 - 清單、圖文並排與直書（#879，`engine/docx/list.rs` 與 `engine/docx.rs` 的 `card_c`）：每一種編號格式、起始值、層級、跨頁與倒序匯出；只是看起來像清單的行（年份、小數、「01.」、單獨的破折號、不連續的編號、內文裡的「1.」、勾選框）都留成文字；沒有清單時套件裡沒有 `numbering.xml`、Override 與關聯；`wp:anchor` 的位置、大小與 `wrapText`，下面的段落從圖片下方開始；不確定的圖片（兩側有字、字在圖上、太窄、太小、並排、多欄）自成一段；直書的段落、縮排、直行裡的數字、一個字一個字的直書，以及不是直書的單字欄（性別、答案）；沒有間距的段落、標題、稱謂與圖說在哪一行結束，寬的頁首、超出右緣的行、連字號與小寫開頭的反例；圖片的位置不超過 32 位元整數；`MAX_LIST_LEVELS`、`MAX_LISTS`、`MAX_FLOATING_PICTURES` 剛好到上限與多一個。
 - 直書在 Word 裡的方向（#949，`engine/docx.rs` 的 `vertical_writing`）：整節與格子兩種寫法、行的位置、行距、縮排、靠下的署名、上下兩排、圖片旁邊、表格裡的直書、相鄰的表格、太大的頁面、超出頁面的文字，以及放不下時退回橫的段落。**字不會被藏起來**有兩種檢查：`word_needs_no_more_lines_than_the_estimate`（`vertical.rs`）是 17 段文字、3 種設定在真的 Word 16.0 裡量到的行數，估計不得比它少；`docx.rs` 的測試自己照 Word 的規則換行（字寬用 Arial 粗體、單字不拆、標點不放行首、沒關掉自動空隙時每處多四分之一個字），檢查對話、法條、括號這類標點很多的頁面，以及 120 頁固定的亂數頁面，每個格子需要的寬度不得超過格子的寬度，這段計算與匯出的程式分開寫。負向對照：逐一拿掉換行規則、字寬、縮排、格子的邊距、間距、列高、頁面高度與邊界的 35 處判斷，每一處都有測試失敗。
 - 真的沙盒（`tests/docx.rs`）：worker 透過只寫 handle 寫出、順序依要求、文件不變；不合規則的請求被拒絕後 worker 還能用；兩種 `keep_layout` 模式對段落、有框線表格、無框線表格、雙欄文章、英文與中文頁首頁尾（含部分匯出）、混合紙張與橫向、兩類頁首反例，以及清單、清單反例、圖文並排與直書語料樣本的輸出皆通過驗證。
@@ -143,7 +146,7 @@ sequenceDiagram
 - 前端與 E2E：對話框預設送出 `{ kind: "docx", keepLayout: true }`、可切換「只要文字」（`keepLayout: false`）並顯示各自說明，重開對話框回到預設；停止時沒有寫出任何頁面；真的 app 匯出後，用腳本讀 ZIP（CRC 也檢查）、以瀏覽器的 XML 解析器解析每個部分，並驗證有框線表格在保留版面時含 `<w:tbl>`、只要文字時不含 `<w:tbl>`。
 - fuzz（`open_document`）：對不可信 PDF 同時執行 `keep_layout = false` 與 `keep_layout = true` 兩條路徑。
 - 套件結構另外用 .NET 的 `System.IO.Packaging`（OPC 讀取器）與 `System.Xml` 開過一次，內容類型與關聯都解得開。
-- **在 Word 本身開過**（Word 16.0，2026-12-25，#879）：13 個 `docx-*.pdf` 樣本以兩種方式匯出，都開得起來、頁數與原檔相同，保留版面的畫面也和原檔並排比對過。這是手動檢查，不在 CI 裡：改到 `w:` 標記時要再做一次。當時看到而還沒改的：Word 以「相容模式」開啟（#947），多欄頁面的右欄比左欄低一行（#948）。直書（#949）同一天另外在 Word 開過 160 個匯出檔：語料庫的 14 個 `docx-*.pdf`、另外做的直書頁面，以及 60 頁亂數頁面，252 個直書的格子裡沒有看不到的字；除了亂數頁面，頁數都與原檔相同，只有滿到邊、退回橫排的那一頁與三個相鄰表格的那一頁變成兩頁。另外量了 600 個亂數的直書格子（中、英、日、韓文、標點、粗體與混合大小），沒有一個比估計多行；再加上 744 個連著破折號、刪節號或連字號的長串，也沒有。
+- **在 Word 本身開過**（Word 16.0，2026-12-25，#879）：13 個 `docx-*.pdf` 樣本以兩種方式匯出，都開得起來、頁數與原檔相同，保留版面的畫面也和原檔並排比對過。這是手動檢查，不在 CI 裡：改到 `w:` 標記時要再做一次。當時看到而還沒改的：多欄頁面的右欄比左欄低一行（#948）。**這一條其他的結果（包括下面直書的量測）都是在模式 12 量的**。2026-12-27（#947）在 Word 16.0 依位置比對了 10 個 `docx-*.pdf` 樣本、兩種匯出方式改動前後的 20 對檔案：改動後都是模式 15，頁數相同，直書、清單、多欄、圖片旁邊的文字與「只要文字」都沒有變；頁首頁尾靠右的文字偏左 2～8 pt，因此加上上面的右縮排。下面 60 頁亂數頁面、252 個直書格子的量測沒有在模式 15 重做。直書（#949）同一天另外在 Word 開過 160 個匯出檔：語料庫的 14 個 `docx-*.pdf`、另外做的直書頁面，以及 60 頁亂數頁面，252 個直書的格子裡沒有看不到的字；除了亂數頁面，頁數都與原檔相同，只有滿到邊、退回橫排的那一頁與三個相鄰表格的那一頁變成兩頁。另外量了 600 個亂數的直書格子（中、英、日、韓文、標點、粗體與混合大小），沒有一個比估計多行；再加上 744 個連著破折號、刪節號或連字號的長串，也沒有。
 
 ## 限制
 
