@@ -5,6 +5,8 @@
 
 （負責人於 2026-10-21 接受選項 A〔[#238 的留言](https://github.com/winner0988/Pdf-reader/issues/238#issuecomment-6303086436)〕。落實 ADR 0001 的例外。工作卡 [#238](https://github.com/winner0988/Pdf-reader/issues/238)〔B3-07〕。實作前先做下面的 POC，**不通過就不實作**。）
 
+（「何時啟用」一節的補充：[ADR 0045](0045-form-script-consent.md)，已接受。）
+
 ## 背景
 - ADR 0001（已接受）與 CONTEXT.md「表單腳本沙盒」：表單腳本只在使用者主動與表單互動時執行，只能讀寫這份文件的欄位並觸發重新計算，不得連網、存取檔案或啟動程式；`/OpenAction`、`/AA` 這類開檔即自動觸發的動作一律停用。
 - ADR 0003 選 MuPDF 的理由之一就是它內建表單腳本引擎（mujs 與 Acrobat 表單 API 的子集）。現在 `pdf_worker` 編譯時**沒有** `js` 功能，測試 `javascript_is_compiled_out` 守著這一點；主動內容一律封鎖，橫幅只告知。
