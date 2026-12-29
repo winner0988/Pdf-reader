@@ -563,9 +563,9 @@ fn a_list_with_several_choices_is_counted_and_never_exported_as_empty() {
         )
     };
     let objs = [
-        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >> >>".to_owned(),
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 11 0 R 12 0 R] >> >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 10 0 R] >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 10 0 R 11 0 R 12 0 R] >>".to_owned(),
         list("two", "/V [(a) (c)]"),
         list("one_in_array", "/V [(b)]"),
         list("one", "/V (b)"),
@@ -574,6 +574,9 @@ fn a_list_with_several_choices_is_counted_and_never_exported_as_empty() {
         // The value is on the parent.
         "<< /FT /Ch /Ff 2097152 /T (group) /V [(a) (b)] /Kids [10 0 R] >>".to_owned(),
         "<< /Type /Annot /Subtype /Widget /Parent 9 0 R /T (below) /Rect [10 100 120 190] /F 4 /Opt [(a) (b)] >>".to_owned(),
+        // One name twice: written once, and not counted as left out.
+        list("twice", "/V [(a) (b)]"),
+        list("twice", "/V (a)"),
     ];
     let doc = PdfDocument::from_bytes(&pdf_of(&objs)).expect("open pdf");
     let exported = doc.form_data_export().expect("form_data_export");
@@ -592,6 +595,7 @@ fn a_list_with_several_choices_is_counted_and_never_exported_as_empty() {
             ("one", "b"),
             ("none", ""),
             ("empty_array", ""),
+            ("twice", "a"),
         ]
     );
 }

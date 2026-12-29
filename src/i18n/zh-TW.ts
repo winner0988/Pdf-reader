@@ -400,6 +400,7 @@ export const strings = {
     exportDone: (count: number) => `已匯出 ${count} 個表單欄位。`,
     exportTruncated: "（欄位太多或內容過長，其餘未匯出）",
     exportSeveralChoices: (count: number) => `有 ${count} 個清單選了兩項以上，沒有匯出。`,
+    exportOnlySeveralChoices: "沒有匯出：這份文件的清單都選了兩項以上，匯出的格式一個欄位只能有一個值。",
     exportEmpty: "這份文件沒有可以匯出的表單欄位。",
     exportNoFields: "沒有可匯出的欄位",
     exportFailed: "無法匯出表單資料，請再試一次。",

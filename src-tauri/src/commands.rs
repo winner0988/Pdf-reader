@@ -1639,7 +1639,9 @@ pub async fn export_form_data(
     let exported = blocking(move || worker_app.state::<Documents>().form_data_export(doc)).await?;
 
     if exported.fields.is_empty() {
-        return Ok(FormDataExportOutcome::Empty);
+        return Ok(FormDataExportOutcome::Empty {
+            several_choices: exported.several_choices,
+        });
     }
 
     let ui_strings = *app.state::<&'static crate::strings::Strings>();

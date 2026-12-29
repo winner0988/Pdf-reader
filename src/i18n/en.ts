@@ -402,6 +402,8 @@ export const strings: Strings = {
       count === 1
         ? " 1 list with more than one choice was not exported."
         : ` ${count} lists with more than one choice were not exported.`,
+    exportOnlySeveralChoices:
+      "Nothing was exported: every list of this document has more than one choice, and a field has only one value in the exported file.",
     exportEmpty: "This document has no exportable form fields.",
     exportNoFields: "No exportable fields",
     exportFailed: "Could not export form data. Please try again.",

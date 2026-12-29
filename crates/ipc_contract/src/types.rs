@@ -4898,8 +4898,10 @@ pub struct ExportFormDataArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum FormDataExportOutcome {
-    /// The document has no exportable form fields: nothing was asked or written.
-    Empty,
+    /// The document has no exportable form fields: nothing was asked or written. With
+    /// `several_choices`, it has that many list boxes, but each with more than one choice made.
+    #[serde(rename_all = "camelCase")]
+    Empty { several_choices: u32 },
     /// The user closed the save dialog: nothing was written.
     Cancelled,
     /// The file lists `count` fields; `truncated`: the document has more fields or longer values

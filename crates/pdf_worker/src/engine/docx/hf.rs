@@ -27,8 +27,8 @@ use mupdf::{Page, TextPageFlags, WriteMode};
 
 use super::layout::{
     HSeg, MAX_LAYOUT_DRAWING_ITEMS, MAX_LAYOUT_DRAWING_SEGMENTS, MAX_LAYOUT_TEXT_SEGMENTS,
-    SegAccum, StyledSpan, TextSeg, VSeg, finite_quad_bounds, grid_boxes, push_axis_segment,
-    rgb_from_floats,
+    SegAccum, StyledSpan, TextSeg, VSeg, finite_quad_bounds, grid_boxes, meets_verticals,
+    push_axis_segment, rgb_from_floats,
 };
 use super::{
     EngineError, NAMESPACES, PdfDocument, Style, XML_HEADER, escape, is_kept, margin,
@@ -802,11 +802,24 @@ fn extract_zone_summary(
             // A table right below the header, or right above the footer, keeps its border and its
             // text, also a heading that is the same on every page.
             if eligible {
-                let grids = grid_boxes(&all_h, &all_v);
+                // With more lines than this, the page is written without tables.
+                let grids = if all_h.len() + all_v.len() < MAX_LAYOUT_DRAWING_SEGMENTS {
+                    grid_boxes(&all_h, &all_v)
+                } else {
+                    Vec::new()
+                };
                 let on_grid = |rule: &HSeg| {
-                    grids
-                        .iter()
-                        .any(|grid| grid.y0 - 2.5 <= rule.y && rule.y <= grid.y1 + 2.5)
+                    grids.iter().any(|grid| {
+                        grid.y0 - 2.5 <= rule.y
+                            && rule.y <= grid.y1 + 2.5
+                            && rule.x0 < grid.x1
+                            && grid.x0 < rule.x1
+                    }) && (meets_verticals(rule, &all_v)
+                        // A divider very close to the table, which has a border of its own.
+                        || !all_h.iter().any(|h| {
+                            let off = (h.y - rule.y).abs();
+                            off > 0.5 && off <= 4.5 && meets_verticals(h, &all_v)
+                        }))
                 };
                 top_rules.retain(|rule| !on_grid(rule));
                 bot_rules.retain(|rule| !on_grid(rule));

@@ -2464,7 +2464,7 @@ export type ExportFormDataArgs = { doc: DocumentId, };
 /**
  * What came of exporting form field values (B9-05, #905, ADR 0042).
  */
-export type FormDataExportOutcome = { "kind": "empty" } | { "kind": "cancelled" } | { "kind": "written", count: number, truncated: boolean, severalChoices: number, };
+export type FormDataExportOutcome = { "kind": "empty", severalChoices: number, } | { "kind": "cancelled" } | { "kind": "written", count: number, truncated: boolean, severalChoices: number, };
 
 /**
  * An opaque id of a prepared form data import kept by the main process (B9-05, #905, ADR 0042).

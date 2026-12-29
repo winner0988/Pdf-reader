@@ -685,6 +685,14 @@ describe("exporting form data (B9-05)", () => {
     expect(screen.getByRole("status").querySelector("svg")).toBeNull();
   });
 
+  it("says why nothing is exported when every list has several choices, and can be tried again", async () => {
+    const { exportApi, user } = await setup();
+    exportApi.exportFormData.mockResolvedValueOnce({ kind: "empty", severalChoices: 2 });
+    await user.click(await openMenu(user));
+    expect(await screen.findByText(t.exportOnlySeveralChoices)).toBeInTheDocument();
+    expect(await openMenu(user)).not.toHaveAttribute("aria-disabled", "true");
+  });
+
   it("commits pending field edits before calling exportFormData with the latest doc id", async () => {
     const { editing, exportApi, user, box } = await setup({ live: true });
     await user.type(box("Your name"), "!");
@@ -713,7 +721,7 @@ describe("exporting form data (B9-05)", () => {
 
   it("announces empty and disables the menu item when there are no exportable fields", async () => {
     const { exportApi, user } = await setup();
-    exportApi.exportFormData.mockResolvedValueOnce({ kind: "empty" });
+    exportApi.exportFormData.mockResolvedValueOnce({ kind: "empty", severalChoices: 0 });
     await user.click(await openMenu(user));
     expect(await screen.findByText(t.exportEmpty)).toBeInTheDocument();
 

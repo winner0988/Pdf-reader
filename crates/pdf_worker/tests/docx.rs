@@ -658,7 +658,42 @@ fn a_table_right_next_to_a_header_or_footer_keeps_its_border() {
             + &text(288, 670, "Val")
     };
     let divider = "0.75 w 72 712 m 540 712 l S\n";
+    let near = "0.75 w 72 703 m 540 703 l S\n";
+    // A small table at the right, at the height of the divider of the header at the left.
+    let beside = |page: usize| {
+        let mut lines = String::from("0.75 w\n72 735 m 350 735 l S\n");
+        for y in [740, 710, 680] {
+            lines += &format!("400 {y} m 540 {y} l S\n");
+        }
+        for x in [400, 470, 540] {
+            lines += &format!("{x} 740 m {x} 680 l S\n");
+        }
+        text(72, 750, "Repeating Header")
+            + &lines
+            + &text(405, 720, "Col A")
+            + &text(475, 720, "Col B")
+            + &text(405, 690, &format!("Row of page {page}"))
+            + &text(490, 690, "Val")
+    };
+    // The left border goes up beside the header, and ends in a short line.
+    let tick = |page: usize| {
+        text(120, 740, "Repeating Header")
+            + &drawn(&[500, 450, 400])
+            + "72 500 m 72 760 l S 72 760 m 90 760 l S\n"
+            + &text(80, 470, "Col A")
+            + &text(288, 470, "Col B")
+            + &text(80, 420, &format!("Row of page {page}"))
+            + &text(288, 420, "Val")
+    };
     let cases = [
+        (
+            "hdr-near",
+            [1, 2].map(|page| header(&drawn(&[700, 650, 620]), near, page)),
+            "header1",
+            true,
+        ),
+        ("hdr-beside", [1, 2].map(beside), "header1", true),
+        ("hdr-tick", [1, 2].map(tick), "header1", false),
         (
             "hdr-lines",
             [1, 2].map(|page| header(&drawn(&[700, 650, 620]), "", page)),

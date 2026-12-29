@@ -97,7 +97,9 @@ impl PdfDocument {
                         let raw = match chosen(&object, listed.kind)? {
                             Chosen::One(value) => value,
                             Chosen::Several => {
-                                if several_choices.len() == MAX_FORM_DATA_FIELDS as usize {
+                                if several_choices.len() == MAX_FORM_DATA_FIELDS as usize
+                                    && !several_choices.contains(&name)
+                                {
                                     truncated = true;
                                     break 'pages;
                                 }
@@ -158,6 +160,8 @@ impl PdfDocument {
             }
         }
 
+        // Two fields of one name: what is written for it is not left out as well.
+        several_choices.retain(|name| !seen.contains_key(name));
         Ok(ExportedFormData {
             fields,
             truncated,

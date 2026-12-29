@@ -1007,6 +1007,8 @@ export function ReaderShell({
           } else {
             showDoneHint(text);
           }
+        } else if (outcome.kind === "empty" && outcome.severalChoices > 0) {
+          showHint(strings.forms.exportOnlySeveralChoices);
         } else if (outcome.kind === "empty") {
           setNoExportableFieldsDoc(currentDoc);
           showHint(strings.forms.exportEmpty);
