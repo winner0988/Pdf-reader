@@ -1596,7 +1596,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | tabs.unsaved | （有未儲存的變更） |
 | saving.saved | 已儲存。 |
 | saving.savedIncremental | 已儲存。為了保留數位簽章，變更附加在檔案後面：刪除的內容仍會留在檔案中。 |
-| saving.savedIncrementalCertified | 已儲存，變更附加在檔案後面。這是認證過的文件：如果改了作者不允許的內容，認證會失效；請到簽章面板查看。 |
+| saving.savedIncrementalCertified | 已儲存，變更附加在檔案後面：刪除的內容仍會留在檔案中。改了作者不允許的內容會讓認證失效，請到簽章面板查看。 |
 | saving.failedTitle | 無法儲存 |
 | saving.keptChanges | 變更仍保留在這裡，沒有遺失。 |
 | saving.trySaveAs | 可以改用「另存新檔」存成另一個檔案。 |

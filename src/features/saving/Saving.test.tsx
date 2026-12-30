@@ -8,6 +8,8 @@ import type { SignatureView } from "@/features/signatures/useSignatures";
 import type { ShellState } from "@/features/shell/model";
 import { ReaderShell } from "@/features/shell/ReaderShell";
 import { strings } from "@/i18n";
+import { strings as en } from "@/i18n/en";
+import { strings as zhTw } from "@/i18n/zh-TW";
 import type { SaveResult } from "@/ipc/generated/contract";
 
 const t = strings.saving;
@@ -71,6 +73,15 @@ describe("saving (B2-02)", () => {
     await user.keyboard("{Control>}s{/Control}");
     await waitFor(() => expect(statusText()).toContain(t.savedIncremental));
     expect(screen.getByRole("status").querySelector("svg")).toBeNull();
+  });
+
+  it("warns in both languages that deleted content stays in a file saved by appending", () => {
+    for (const text of [zhTw.saving.savedIncremental, zhTw.saving.savedIncrementalCertified]) {
+      expect(text).toContain("刪除的內容仍會留在檔案中");
+    }
+    for (const text of [en.saving.savedIncremental, en.saving.savedIncrementalCertified]) {
+      expect(text).toContain("deleted content remains in the file");
+    }
   });
 
   it("does not promise that the signature of a certified document is kept", async () => {

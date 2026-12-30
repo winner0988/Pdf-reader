@@ -327,7 +327,7 @@ export const strings: Strings = {
     saved: "Saved.",
     savedIncremental: "Saved. To preserve digital signatures, changes were appended to the file: deleted content remains in the file.",
     savedIncrementalCertified:
-      "Saved, with the changes appended to the file. This document is certified: a change its author does not allow breaks the certification. See the signature panel.",
+      "Saved, with the changes appended: deleted content remains in the file. A change the author does not allow breaks the certification: see the signature panel.",
     redactionVerified: "Saved, redacted and verified: the written file contains no text and no removed characters in redacted areas.",
     redactionFailed: (places: number) =>
       `Saved, but redaction failed verification (${places === 1 ? "1 place" : `${places} places`}): the file may still contain redacted content. Please do not share this file yet; use "Save As" and verify again.`,

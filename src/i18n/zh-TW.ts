@@ -334,7 +334,7 @@ export const strings = {
     savedIncremental: "已儲存。為了保留數位簽章，變更附加在檔案後面：刪除的內容仍會留在檔案中。",
     /** The same for a document with a certifying signature (B9-03). */
     savedIncrementalCertified:
-      "已儲存，變更附加在檔案後面。這是認證過的文件：如果改了作者不允許的內容，認證會失效；請到簽章面板查看。",
+      "已儲存，變更附加在檔案後面：刪除的內容仍會留在檔案中。改了作者不允許的內容會讓認證失效，請到簽章面板查看。",
     /** After redacting (B2-20, ADR 0016, ADR 0038): the saved file was read again. */
     redactionVerified: "已儲存，已遮蔽並驗證：寫出的檔案裡，遮蔽的範圍沒有文字，也找不到被移除的字。",
     redactionFailed: (places: number) =>
