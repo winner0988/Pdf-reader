@@ -43,7 +43,7 @@ similar = { version = "3.2", default-features = false, features = ["std"] }
 [target.'cfg(windows)'.dependencies]
 # The system's file dialogs, with an option rfd cannot set (#86, B2-04, src/file_dialog.rs).
 # Already used by Tauri, in this version.
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Foundation",
     "Foundation_Collections",
     "Media_Core",
