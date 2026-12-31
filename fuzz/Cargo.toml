@@ -19,11 +19,11 @@ mupdf-sys = { version = "=0.8.0", default-features = false, features = ["tessera
 [workspace]
 members = ["."]
 
-# The same source of mupdf and mupdf-sys as the main workspace (see its Cargo.toml, #563, #572, #577, #580, #626, #748, #799, #442, #445, #803, #858, #907, #928 and #963): a patch only
+# The same source of mupdf and mupdf-sys as the main workspace (see its Cargo.toml, #563, #572, #577, #580, #626, #748, #799, #442, #445, #803, #858, #907, #928, #963, #672 and #882): a patch only
 # counts in the workspace that declares it.
 [patch.crates-io]
-mupdf = { git = "https://github.com/winner0988/mupdf-rs", rev = "7bb93b29e1b0eda481842c51aa3df053358b8f52" }
-mupdf-sys = { git = "https://github.com/winner0988/mupdf-rs", rev = "7bb93b29e1b0eda481842c51aa3df053358b8f52" }
+mupdf = { git = "https://github.com/winner0988/mupdf-rs", rev = "d3b0f29e6fbcafcbb67c5f516ff51312e5ed2c86" }
+mupdf-sys = { git = "https://github.com/winner0988/mupdf-rs", rev = "d3b0f29e6fbcafcbb67c5f516ff51312e5ed2c86" }
 
 # cargo-fuzz builds with overflow checks on; the shipped release build has them off. The font
 # subsetter adds two u16 values without a check in name.rs (typst/subsetter#30): the sum wraps in

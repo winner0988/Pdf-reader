@@ -193,6 +193,7 @@ cargo +nightly fuzz run ocr fuzz/corpus/ocr -- -max_total_time=300 -max_len=1048
 - **限制**：
   - `--sanitizer none` 在 Windows 無法連結（MSVC 連結器沒有 libFuzzer 需要的 section 符號）。
   - Windows 上的 MuPDF 由 MSBuild 建置，不會插樁，只有 Rust 程式碼有覆蓋率回饋。要測 MuPDF 本身，請看 Linux 的排程結果。
+  - GCC 與 Clang 才有的對齊問題，MSVC 的建置重現不了（#882）：MuPDF 只在編譯器定義 `__x86_64__` 時把 `FZ_POINTER_ALIGN_MOD` 設成 4。要在 Windows 上重現，把 fork 本機複本裡 `mupdf-sys/build.rs` 定義的 `FZ_POINTER_ALIGN_MOD` 改成 4，再讓 `[patch]` 暫時指向那個複本。
 
 在 Git Bash 中（LLVM 版本目錄依實際安裝調整）：
 

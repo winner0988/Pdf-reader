@@ -1,6 +1,8 @@
 //! Page render error handling for malformed content (Issue #552), and for tiling patterns that
-//! cannot be painted within the render timeout (Issue #550).
+//! cannot be painted within the render timeout (Issue #550) or take too long (Issue #672).
 #![cfg(windows)]
+
+mod common;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -188,4 +190,73 @@ fn tiling_patterns_that_cannot_finish_report_limit_exceeded_at_once() {
             "{name}: the worker must not be terminated by a refused pattern"
         );
     }
+}
+
+/// A Letter page filled with a tiling pattern: a tile of `width` x `height` points that has
+/// `content` and is repeated every `step` points.
+fn tiled_page(width: u32, height: u32, step: &str, resources: &str, content: &str) -> Vec<u8> {
+    let page = "/Pattern cs /P1 scn 0 0 612 792 re f";
+    common::build_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+         /Resources << /Pattern << /P1 5 0 R >> >> >>"
+            .to_owned(),
+        format!("<< /Length {} >>\nstream\n{page}\nendstream", page.len()),
+        format!(
+            "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 \
+             /BBox [0 0 {width} {height}] /XStep {step} /YStep {step} /Resources << {resources} >> \
+             /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+    ])
+}
+
+/// What the estimates let through is stopped by the clock, in both loops (#672): opaque tiles at
+/// the scale of a thumbnail, and content that takes long and is run once per repeat. Without it
+/// both renders run into the timeout of 30 s, which ends the worker.
+#[test]
+fn tiling_patterns_that_take_too_long_are_stopped() {
+    let opaque = tiled_page(612, 792, "0.1", "", "0.8 g 0 0 612 792 re f");
+    let long_content = format!("/G gs {}", "0.5 g 0 0 1 1 re f ".repeat(2000));
+    let multiply = "/ExtGState << /G << /Type /ExtGState /BM /Multiply >> >>";
+    let long = tiled_page(1, 1, "1", multiply, &long_content);
+
+    std::thread::scope(|scope| {
+        for (name, pdf, scale) in [("opaque", &opaque, 0.209), ("long-content", &long, 1.0)] {
+            scope.spawn(move || {
+                let file = common::temp_pdf(&format!("tiling-{name}"), pdf);
+                let mut host = WorkerHost::new(
+                    Path::new(env!("CARGO_BIN_EXE_pdf_worker")),
+                    HostConfig::default(),
+                );
+                let (doc, _) = host.open(file.as_ref()).expect(name);
+                let started = Instant::now();
+                let rendered = host.request(|request| WorkerRequest::Render {
+                    request,
+                    doc,
+                    page_index: 0,
+                    scale,
+                    rotation: Rotation::None,
+                });
+                match rendered {
+                    Err(HostError::Worker(ref error)) => {
+                        assert_eq!(error.code, WorkerErrorCode::LimitExceeded, "{name}");
+                        assert!(
+                            error.detail.contains("tiling pattern takes too long"),
+                            "{name}: stopped by something else: {}",
+                            error.detail
+                        );
+                    }
+                    ref other => {
+                        panic!("{name}: expected HostError::Worker(LimitExceeded), got: {other:?}")
+                    }
+                }
+                // The deadline is 10 s; the estimates would have refused it at once.
+                let elapsed = started.elapsed();
+                assert!(elapsed > Duration::from_secs(8), "{name}: {elapsed:?}");
+                assert!(host.is_running(), "{name}: the worker must go on");
+            });
+        }
+    });
 }
