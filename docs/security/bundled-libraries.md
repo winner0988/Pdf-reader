@@ -6,7 +6,7 @@
 
 - **查驗基準版本**：MuPDF 1.28.7（git commit [`7f219ad862f17bb33eb1f4f716a8c03c1b588d9e`](https://github.com/ArtifexSoftware/mupdf/commit/7f219ad862f17bb33eb1f4f716a8c03c1b588d9e)）
 - **mupdf-sys 來源**：[`winner0988/mupdf-rs`](https://github.com/winner0988/mupdf-rs) 的 `fix/pdf-reader-structure-parent-leak` 分支（接在 `fix/pdf-reader-device-names-appearance-loops` 之後，commit `7bb93b29e1b0eda481842c51aa3df053358b8f52`，見 [mupdf-binding.md](../architecture/mupdf-binding.md)）
-- **查驗日期**：2026-12-26（#963 在建置時多套一行 MuPDF 結構樹修補的記憶體外洩修正；MuPDF 1.28.7 的 commit 與下表第三方函式庫版本與 commit 皆未變動）
+- **查驗日期**：2026-12-31（#963 在建置時多套一行 MuPDF 結構樹修補的記憶體外洩修正；MuPDF 1.28.7 的 commit 與下表第三方函式庫版本與 commit 皆未變動）
 - **1.28.7 的第三方函式庫**：MuPDF 1.28.7 的 `thirdparty/` 子模組（18 個）commit 和 1.28.6 完全相同，下表第三方函式庫的版本與 commit 都沒有變（#799）。
 
 ---
