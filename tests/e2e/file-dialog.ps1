@@ -22,6 +22,29 @@ public static extern IntPtr SendValue(IntPtr window, uint message, IntPtr wParam
 public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 [DllImport("user32.dll")]
 public static extern bool IsWindow(IntPtr window);
+[DllImport("user32.dll")]
+static extern bool IsWindowVisible(IntPtr window);
+[DllImport("user32.dll")]
+static extern IntPtr GetWindow(IntPtr window, uint relation);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int size);
+delegate bool WindowVisitor(IntPtr window, IntPtr parameter);
+[DllImport("user32.dll")]
+static extern bool EnumWindows(WindowVisitor visitor, IntPtr parameter);
+
+// The dialog box that `dialog` itself shows, such as its question about replacing a file: the one
+// it owns. Zero without one. Reads nothing of a dialog, so one that closes meanwhile is no error.
+public static IntPtr PromptOf(IntPtr dialog) {
+    IntPtr prompt = IntPtr.Zero;
+    EnumWindows((window, parameter) => {
+        System.Text.StringBuilder name = new System.Text.StringBuilder(16);
+        if (GetWindow(window, 4) != dialog || !IsWindowVisible(window)) return true; // GW_OWNER
+        if (GetClassName(window, name, name.Capacity) == 0 || name.ToString() != "#32770") return true;
+        prompt = window;
+        return false;
+    }, IntPtr.Zero);
+    return prompt;
+}
 "@
 
 $Element = [System.Windows.Automation.AutomationElement]
@@ -62,7 +85,8 @@ $WM_KEYUP = 0x0101
 $WM_CHAR = 0x0102
 $EM_SETSEL = 0x00B1
 $VK_BACK = 0x08
-$BM_CLICK = 0x00F5
+$TDM_CLICK_BUTTON = 0x0466
+$IDYES = 6
 function Text-Of($window) {
     $text = New-Object System.Text.StringBuilder 2048
     [void][OpenDialog.Native]::GetText($window, $WM_GETTEXT, [IntPtr]2048, $text)
@@ -145,9 +169,16 @@ if ($Cancel) {
 $choosingFolder = -not $Cancel -and (Test-Path -LiteralPath $Path -PathType Container)
 for ($attempt = 1; $attempt -le 3 -and [OpenDialog.Native]::IsWindow($dialogWindow); $attempt++) {
     if ($attempt -gt 1 -and -not $Cancel -and -not $choosingFolder -and (Text-Of $box) -cne $Path) {
-        Describe "went to the folder"
+        try {
+            Describe "went to the folder"
+        } catch {
+            # Closed while it was described: done. Open and not readable: an error.
+            if ([OpenDialog.Native]::IsWindow($dialogWindow)) { throw }
+            break
+        }
         Type-Into $box $Path
         Start-Sleep -Milliseconds 300
+        if (-not [OpenDialog.Native]::IsWindow($dialogWindow)) { break }
         if ((Text-Of $box) -cne $Path) {
             [void][OpenDialog.Native]::PostMessage($dialogWindow, $WM_COMMAND, [IntPtr]2, [IntPtr]::Zero)
             throw "the path did not stay in the file name box (it holds '$(Text-Of $box)')"
@@ -157,43 +188,18 @@ for ($attempt = 1; $attempt -le 3 -and [OpenDialog.Native]::IsWindow($dialogWind
     $deadline = (Get-Date).AddSeconds(5)
     while ([OpenDialog.Native]::IsWindow($dialogWindow) -and (Get-Date) -lt $deadline) {
         if (-not $Cancel) {
-            # An overwrite confirmation dialog may be shown (FOS_OVERWRITEPROMPT) when selecting
-            # an existing file. In Windows, this is a child #32770 dialog with a Yes button
-            # (AutomationId 'CommandButton_6', or name 'Yes').
-            $confirm = $dialog.FindFirst($Scope::Descendants, $isDialog)
-            if (-not $confirm) {
-                $popups = $Element::RootElement.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.AndCondition(
-                    $ofProcess,
-                    $isDialog
-                )))
-                foreach ($p in $popups) {
-                    if ([IntPtr]$p.Current.NativeWindowHandle -ne $dialogWindow) {
-                        $confirm = $p
-                        break
-                    }
-                }
-            }
-            if ($confirm) {
-                $yesBtn = $confirm.FindFirst($Scope::Descendants, (New-Object System.Windows.Automation.OrCondition(
-                    (Property $Element::AutomationIdProperty "CommandButton_6"),
-                    (Property $Element::AutomationIdProperty "6"),
-                    (Property $Element::NameProperty "Yes")
-                )))
-                if (-not $yesBtn) {
-                    $yesBtn = $confirm.FindFirst($Scope::Descendants, (Property $Element::ClassNameProperty "CCPushButton"))
-                }
-                if (-not $yesBtn) {
-                    $yesBtn = $confirm.FindFirst($Scope::Descendants, (Property $Element::ClassNameProperty "Button"))
-                }
-                if ($yesBtn) {
-                    $btnHwnd = [IntPtr]$yesBtn.Current.NativeWindowHandle
-                    if ($btnHwnd -ne [IntPtr]::Zero) {
-                        [void][OpenDialog.Native]::SendValue($btnHwnd, $BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero)
-                    }
-                }
+            # The dialog asks before it replaces a file (FOS_OVERWRITEPROMPT): answer Yes. Only the
+            # dialog's own question: the app may already show its next one, which is for the test.
+            $prompt = [OpenDialog.Native]::PromptOf($dialogWindow)
+            if ($prompt -ne [IntPtr]::Zero) {
+                [void][OpenDialog.Native]::PostMessage($prompt, $TDM_CLICK_BUTTON, [IntPtr]$IDYES, [IntPtr]::Zero)
             }
         }
         Start-Sleep -Milliseconds 100
     }
 }
-if ([OpenDialog.Native]::IsWindow($dialogWindow)) { throw "the file dialog did not close" }
+if ([OpenDialog.Native]::IsWindow($dialogWindow)) {
+    $prompt = [OpenDialog.Native]::PromptOf($dialogWindow)
+    $asks = if ($prompt -ne [IntPtr]::Zero) { " (it asks: '$(Text-Of $prompt)')" } else { "" }
+    throw "the file dialog did not close$asks"
+}
