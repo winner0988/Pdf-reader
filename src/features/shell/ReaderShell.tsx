@@ -1001,7 +1001,14 @@ export function ReaderShell({
           if (outcome.truncated) {
             text += strings.forms.exportTruncated;
           }
-          showDoneHint(text);
+          if (outcome.severalChoices > 0) {
+            // Something the user filled in is not in the file: a warning, not a success.
+            showHint(text + strings.forms.exportSeveralChoices(outcome.severalChoices));
+          } else {
+            showDoneHint(text);
+          }
+        } else if (outcome.kind === "empty" && outcome.severalChoices > 0) {
+          showHint(strings.forms.exportOnlySeveralChoices);
         } else if (outcome.kind === "empty") {
           setNoExportableFieldsDoc(currentDoc);
           showHint(strings.forms.exportEmpty);
@@ -1056,6 +1063,9 @@ export function ReaderShell({
   // Saving (B2-02) needs the main process, which has the file: not for demo data.
   const doc = document_?.doc;
   const savable = doc !== undefined && savingApi !== undefined;
+  const isCertified =
+    signatures?.status === "ready" &&
+    (signatures.report.hasDocMdp || signatures.report.signatures.some(({ certification }) => certification !== null));
   const saved = (result: SaveResult | null) => {
     if (!result) return;
     // After redacting (B2-20, ADR 0016, ADR 0038): only a file read again without what was removed
@@ -1078,7 +1088,9 @@ export function ReaderShell({
       }
     } else if (result.incremental) {
       // The removed text is still in the file: a warning, not a success.
-      showHint(strings.saving.savedIncremental);
+      // A certified document may be changed only as far as its author allowed: appending the
+      // changes does not keep that signature by itself.
+      showHint(isCertified ? strings.saving.savedIncrementalCertified : strings.saving.savedIncremental);
     } else {
       showDoneHint(strings.saving.saved);
     }
