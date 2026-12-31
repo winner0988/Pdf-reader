@@ -1794,6 +1794,20 @@
       "sha256": "bfd7c35daa2524eea993b01d75f0f24349010dcf23ae3755051b5f620965bed9"
     },
     {
+      "path": "malformed/structure-elements-without-parent.pdf",
+      "category": "malformed",
+      "purpose": "A tagged page whose parent tree lists two structure elements without /P (#963).",
+      "expected": "Opens; 1 page. MuPDF links the elements to the root of the structure tree without leaking memory; the fuzz job runs this file under LeakSanitizer.",
+      "pages": 1,
+      "findings": [],
+      "text": [
+        "Linked paragraph",
+        "First paragraph without a parent"
+      ],
+      "bytes": 1407,
+      "sha256": "e9cdace238d056ab64d6464f80914eee4abed98f54915d564908a47b466a5a84"
+    },
+    {
       "path": "malformed/not-a-pdf.pdf",
       "category": "malformed",
       "purpose": "Text file named .pdf.",
