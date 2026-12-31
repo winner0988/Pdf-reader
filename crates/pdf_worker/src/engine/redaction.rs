@@ -958,9 +958,14 @@ mod tests {
 
     /// A page that shows `content`: `/F1` is Helvetica, and `/F2` is `font`.
     fn font_page(content: &str, font: String, glyph: &str) -> Vec<u8> {
+        font_page_with(content, font, glyph, &[])
+    }
+
+    /// The same with more streams, from object 9.
+    fn font_page_with(content: &str, font: String, glyph: &str, more: &[&str]) -> Vec<u8> {
         let stream =
             |data: &str| format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len());
-        pdf(&[
+        let mut objects = vec![
             "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
             "<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_owned(),
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
@@ -969,7 +974,9 @@ mod tests {
             font,
             stream(glyph),
             stream(TO_UNICODE),
-        ])
+        ];
+        objects.extend(more.iter().map(|data| stream(data)));
+        pdf(&objects)
     }
 
     /// "Public line 0" as in `pages`, and under it the letters of SECRETALPHA 20 points apart
@@ -1069,6 +1076,45 @@ mod tests {
             let font = type3_font(width, "0.0000001", FONT_BOX);
             let bytes = font_page(&spaced_letters(180_000), font, "600 0 d0 0 0 600 700 re f");
             only_the_fourth_letter_goes(&bytes, &format!("units {width}"));
+        }
+    }
+
+    /// MuPDF loads no glyph after one with too many nested graphics states, and draws none of them;
+    /// other readers may well do.
+    #[test]
+    fn a_type3_glyph_is_measured_after_one_that_does_not_load() {
+        for width in [600, -600] {
+            let font = type3_font(width, "0.001", FONT_BOX).replace("/g32 7 0 R", "/g32 9 0 R");
+            let nested = "q ".repeat(10_000);
+            let bytes = font_page_with(&spaced_letters(18), font, GLYPH, &[&nested]);
+            only_the_fourth_letter_goes(&bytes, &format!("{width}"));
+        }
+    }
+
+    /// Where a glyph is drawn counts only when its advance does not tell: an area over the edge of
+    /// a glyph wider than its advance, or over the origin of one that draws nothing, leaves it.
+    #[test]
+    fn a_glyph_stays_when_only_its_edge_is_marked() {
+        let wide = "600 0 d0 -150 0 900 700 re f";
+        let wide = font_page(
+            &spaced_letters(18),
+            type3_font(600, "0.001", FONT_BOX),
+            wide,
+        );
+        let blank = replaced_font(600, ASCENT).replace(
+            " >> >>",
+            " >> /ToUnicode 8 0 R /Encoding << /Type /Encoding /Differences [82 /space] >> >>",
+        );
+        let blank = font_page(&spaced_letters(18), blank, GLYPH);
+        for (bytes, x0, x1) in [(wide, 142.8, 149.0), (blank, 126.0, 132.9)] {
+            let before = characters(&bytes);
+            assert!(before.iter().any(|(c, at, _)| *c == 'R' && at.x == 132.0));
+            let mut doc = PdfDocument::from_bytes(&bytes).expect("open");
+            doc.add_redaction(0, Rect { x0, x1, ..AREA }).expect("mark");
+            doc.apply_redactions().expect("apply");
+            let (saved, check) = saved_check(&doc);
+            assert_eq!(check.map(|check| check.places), Some(0));
+            assert_eq!(characters(&saved).len(), before.len());
         }
     }
 

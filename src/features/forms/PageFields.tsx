@@ -6,7 +6,7 @@
 
 import { useEffect, useId, useRef, useState, type ChangeEvent, type CSSProperties, type KeyboardEvent } from "react";
 
-import { useRadioButton, type RadioDrafts } from "@/features/forms/radioDrafts";
+import { hasDraft, useRadioButton, type FieldDrafts } from "@/features/forms/fieldDrafts";
 import type { FormSource } from "@/features/forms/source";
 import type { PageSize, Rotation } from "@/features/shell/model";
 import { rectToBox, type PageBox } from "@/features/viewer/layout";
@@ -15,20 +15,29 @@ import type { DocumentId, Edit, FormField } from "@/ipc/generated/contract";
 
 const t = strings.forms;
 
-/** What the user made of a field, until the document has it (or it could not be made). */
-function useDraft(server: string) {
-  const [draft, setDraft] = useState<{ value: string; basedOn: string } | null>(null);
-  // A value from the document ends the draft: it became what the draft was, or was replaced.
-  const shown = draft !== null && draft.basedOn === server ? draft.value : server;
+/**
+ * What the user made of a field, until the document has it (or it could not be made). What is being
+ * typed is the user's until they leave the field: no answer to an earlier value takes it away.
+ */
+function useDraft({ field, drafts, snapshot, commit }: ControlProps) {
+  const [typed, setTyped] = useState<string | null>(null);
+  /** What the document has, or is about to have. */
+  const known = drafts.draft(field, snapshot) ?? field.value;
   return {
-    shown,
-    edit: (value: string) => setDraft({ value, basedOn: server }),
-    clear: () => setDraft(null),
+    shown: typed ?? known,
+    edit: (value: string) => setTyped(value),
+    /** Gives up what was typed and not sent. */
+    clear: () => setTyped(null),
+    /** The user is done: sends the value, unless the document has it, or is about to. */
+    send: (value: string | null = typed) => {
+      setTyped(null);
+      if (value !== null && value !== known) drafts.choose(field, value, commit);
+    },
   };
 }
 
 type PageFieldsProps = {
-  radios: RadioDrafts;
+  drafts: FieldDrafts;
   source: FormSource;
   doc: DocumentId;
   index: number;
@@ -54,7 +63,7 @@ type PageFieldsProps = {
 };
 
 export function PageFields({
-  radios,
+  drafts,
   source,
   doc,
   index,
@@ -73,8 +82,8 @@ export function PageFields({
 }: PageFieldsProps) {
   // The fields of the last document that answered: an edit gives the document a new id, and the
   // box the user is in must stay where it is until the new list arrives.
-  const { snapshot } = radios;
-  const [pageFields, setPageFields] = useState<{ fields: FormField[]; snapshot: RadioDrafts["snapshot"] } | null>(null);
+  const { snapshot } = drafts;
+  const [pageFields, setPageFields] = useState<{ fields: FormField[]; snapshot: FieldDrafts["snapshot"] } | null>(null);
 
   useEffect(() => {
     let current = true;
@@ -84,11 +93,9 @@ export function PageFields({
           // Pages of a group may answer at different times. Each keeps its own snapshot.
           if (!current) return;
           // Several writes can finish before the view catches up. An intermediate
-          // page cannot confirm a choice sent on a more recent document.
+          // page cannot confirm a value sent on a more recent document.
           const latest = snapshot.latest?.()?.doc;
-          if (latest !== undefined && latest !== doc) {
-            if (fields.some((field) => field.kind === "radio" && snapshot.choices.has(field.group))) return;
-          }
+          if (latest !== undefined && latest !== doc && hasDraft(snapshot, fields)) return;
           setPageFields({ fields, snapshot });
         },
         // No fields is better than an error for what is only an aid: the page is still there.
@@ -119,8 +126,8 @@ export function PageFields({
           <FieldControl
             key={field.id}
             field={field}
-            radioChoice={radios.draft(field, pageFields.snapshot)}
-            radios={radios}
+            drafts={drafts}
+            snapshot={pageFields.snapshot}
             style={{ left: area.left, top: area.top, width: area.width, height: area.height, fontSize }}
             allowed={allowed}
             commit={(value, started) =>
@@ -141,8 +148,9 @@ export function PageFields({
 }
 
 type ControlProps = {
-  radioChoice?: string;
-  radios: RadioDrafts;
+  drafts: FieldDrafts;
+  /** The values that had been sent when `field` was listed. */
+  snapshot: FieldDrafts["snapshot"];
   field: FormField;
   style: CSSProperties;
   allowed: boolean;
@@ -193,18 +201,9 @@ function FieldControl(props: ControlProps) {
 }
 
 /** A text field: sent when the user leaves it, or presses Enter (Ctrl+Enter in several lines). */
-function TextControl({
-  field,
-  style,
-  allowed,
-  commit,
-  onScript,
-  passwordValue,
-  passwordCleared = false,
-  onPasswordChange,
-  onPassword,
-}: ControlProps) {
-  const { shown: draftShown, edit, clear } = useDraft(field.value);
+function TextControl(props: ControlProps) {
+  const { field, style, allowed, onScript, passwordValue, passwordCleared = false, onPasswordChange, onPassword } = props;
+  const { shown: draftShown, edit, send, clear } = useDraft(props);
   const [localPassword, setLocalPassword] = useState<string | null>(null);
   // Escape gives the draft up: leaving the box then sends nothing.
   const discarding = useRef(false);
@@ -254,8 +253,8 @@ function TextControl({
     if (discarding.current) {
       discarding.current = false;
       clear();
-    } else if (shown !== field.value) {
-      commit(shown).catch(clear);
+    } else {
+      send();
     }
   };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
@@ -288,11 +287,12 @@ function TextControl({
 }
 
 /** A check box or a radio button: sent at once. */
-function ButtonControl({ field, style, allowed, commit, onScript, radioChoice, radios }: ControlProps) {
-  const { register, name, tabIndex, focus } = useRadioButton(radios.buttons, field);
-  const { shown, edit, clear } = useDraft(field.value);
+function ButtonControl(props: ControlProps) {
+  const { field, style, allowed, onScript, drafts } = props;
+  const { register, name, tabIndex, focus } = useRadioButton(drafts.buttons, field);
+  const { shown, send } = useDraft(props);
   const on = field.onValue ?? "";
-  const checked = on !== "" && (radioChoice ?? shown) === on;
+  const checked = on !== "" && shown === on;
   const named = describe(field, allowed);
   // Each radio label also identifies its option.
   if (field.kind === "radio" && on !== "") {
@@ -314,29 +314,18 @@ function ButtonControl({ field, style, allowed, commit, onScript, radioChoice, r
         focus();
         if (field.hasScript) onScript();
       }}
-      onChange={() => {
-        // A radio button is only turned on; a check box is turned either way.
-        if (field.kind === "radio") {
-          radios.choose(field, commit);
-          return;
-        }
-        const next = checked ? "Off" : on;
-        edit(next);
-        commit(next).catch(clear);
-      }}
+      // A radio button is only turned on; a check box is turned either way.
+      onChange={() => send(field.kind === "radio" || !checked ? on : "Off")}
     />
   );
 }
 
 /** A drop-down list (which may also be typed in) or a list box: sent when the user picks. */
-function ChoiceControl({ field, style, allowed, commit, onScript }: ControlProps) {
-  const { shown, edit, clear } = useDraft(field.value);
+function ChoiceControl(props: ControlProps) {
+  const { field, style, allowed, onScript } = props;
+  const { shown, edit, send } = useDraft(props);
   const listId = useId();
   const locked = field.readOnly || !allowed;
-  const send = (value: string) => {
-    edit(value);
-    commit(value).catch(clear);
-  };
   if (field.kind === "combo" && field.editable) {
     return (
       <>
@@ -352,7 +341,7 @@ function ChoiceControl({ field, style, allowed, commit, onScript }: ControlProps
           style={style}
           onFocus={() => field.hasScript && onScript()}
           onChange={(event) => edit(event.target.value)}
-          onBlur={() => shown !== field.value && send(shown)}
+          onBlur={() => send()}
           onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
         />
         <datalist id={listId}>
