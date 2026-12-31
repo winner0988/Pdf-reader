@@ -237,11 +237,11 @@ pub(super) struct HSeg {
 
 #[derive(Clone, Copy)]
 pub(super) struct VSeg {
-    x: f32,
-    y0: f32,
-    y1: f32,
-    width_pt: f32,
-    color: u32,
+    pub(super) x: f32,
+    pub(super) y0: f32,
+    pub(super) y1: f32,
+    pub(super) width_pt: f32,
+    pub(super) color: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -1263,6 +1263,97 @@ fn may_hold_a_table(segs: &[&TextSeg]) -> bool {
         }
     }
     lines.iter().filter(|line| line.1 >= 2).count() >= 3
+}
+
+/// Takes away the divider at `ry` that went with a header or footer, also when it is drawn as two
+/// lines, but not the border of a table that is as close.
+fn strip_rule(raw: &mut RawPage, ry: f32, min_w: f32) {
+    let vlines = &raw.vlines;
+    raw.hlines.retain(|h| {
+        let off = (h.y - ry).abs();
+        (h.x1 - h.x0) < min_w || off > 3.0 || (off > 0.5 && meets_verticals(h, vlines))
+    });
+}
+
+/// Whether at least two vertical lines meet `h` itself, not only a line close to it.
+pub(super) fn meets_verticals(h: &HSeg, vlines: &[VSeg]) -> bool {
+    vlines
+        .iter()
+        .filter(|v| {
+            h.x0 - 1.0 <= v.x && v.x <= h.x1 + 1.0 && v.y0 - 1.0 <= h.y && h.y <= v.y1 + 1.0
+        })
+        .count()
+        >= 2
+}
+
+/// The places of the grids that `detect_bordered_tables` may take for tables: at least three
+/// horizontal and three vertical lines that hang together.
+pub(super) fn grid_boxes(hlines: &[HSeg], vlines: &[VSeg]) -> Vec<Rect> {
+    let mut boxes = Vec::new();
+    if hlines.len() < 3 || vlines.len() < 3 {
+        return boxes;
+    }
+    let mut seen_h = vec![false; hlines.len()];
+    let mut seen_v = vec![false; vlines.len()];
+    for start in 0..hlines.len() {
+        if seen_h[start] {
+            continue;
+        }
+        seen_h[start] = true;
+        let mut hs = vec![start];
+        let mut vs = Vec::new();
+        let mut next = 0;
+        while next < hs.len() {
+            let h = &hlines[hs[next]];
+            next += 1;
+            for (vi, v) in vlines.iter().enumerate() {
+                if seen_v[vi] || !hv_intersect(h, v) {
+                    continue;
+                }
+                seen_v[vi] = true;
+                vs.push(vi);
+                for (hi, other) in hlines.iter().enumerate() {
+                    if !seen_h[hi] && hv_intersect(other, v) {
+                        seen_h[hi] = true;
+                        hs.push(hi);
+                    }
+                }
+            }
+        }
+        // As for a table: a line that meets only one other is no row or column of it.
+        let ys: Vec<f32> = hs
+            .iter()
+            .map(|&hi| &hlines[hi])
+            .filter(|h| {
+                vs.iter()
+                    .filter(|&&vi| hv_intersect(h, &vlines[vi]))
+                    .count()
+                    >= 2
+            })
+            .map(|h| h.y)
+            .collect();
+        let xs: Vec<f32> = vs
+            .iter()
+            .map(|&vi| &vlines[vi])
+            .filter(|v| {
+                hs.iter()
+                    .filter(|&&hi| hv_intersect(&hlines[hi], v))
+                    .count()
+                    >= 2
+            })
+            .map(|v| v.x)
+            .collect();
+        let (ys, xs) = (cluster_coords(&ys, 2.5), cluster_coords(&xs, 2.5));
+        if ys.len() >= 3 && xs.len() >= 3 {
+            boxes.push(Rect {
+                x0: xs[0],
+                y0: ys[0],
+                x1: xs[xs.len() - 1],
+                y1: ys[ys.len() - 1],
+            });
+        }
+    }
+    boxes
 }
 
 /// Detects bordered tables from intersecting horizontal and vertical line segments, supporting
@@ -3744,13 +3835,11 @@ pub(super) fn render_page(
     }
     if let Some(ry) = meta.strip_top_rule_y {
         let min_w = width_pt * 0.40;
-        raw.hlines
-            .retain(|h| !((h.y - ry).abs() <= 3.0 && (h.x1 - h.x0) >= min_w));
+        strip_rule(&mut raw, ry, min_w);
     }
     if let Some(ry) = meta.strip_bot_rule_y {
         let min_w = width_pt * 0.40;
-        raw.hlines
-            .retain(|h| !((h.y - ry).abs() <= 3.0 && (h.x1 - h.x0) >= min_w));
+        strip_rule(&mut raw, ry, min_w);
     }
 
     limit_lines(&mut raw);

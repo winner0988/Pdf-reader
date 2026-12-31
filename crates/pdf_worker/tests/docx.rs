@@ -54,17 +54,33 @@ fn has(bytes: &[u8], needle: &str) -> bool {
 }
 
 fn write_temp_pdf(name: &str, content: &str) -> PathBuf {
-    let objects = [
+    write_temp_pdf_pages(name, &[content])
+}
+
+fn write_temp_pdf_pages(name: &str, pages: &[&str]) -> PathBuf {
+    let kids: Vec<String> = (0..pages.len())
+        .map(|page| format!("{} 0 R", 5 + 2 * page))
+        .collect();
+    let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-        "<< /Type /Pages /Kids [5 0 R] /Count 1 >>".to_owned(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            pages.len()
+        ),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>".to_owned(),
-        format!(
+    ];
+    for (page, content) in pages.iter().enumerate() {
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {} 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>",
+            6 + 2 * page
+        ));
+        objects.push(format!(
             "<< /Length {} >>\nstream\n{content}\nendstream",
             content.len()
-        ),
-    ];
+        ));
+    }
     let mut pdf = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (number, object) in objects.iter().enumerate() {
@@ -594,6 +610,145 @@ fn the_worker_keeps_columns_headers_footers_and_mixed_orientations_when_keep_lay
     assert!(zh_ftr.contains("w:instr=\" PAGE \""));
     assert!(!zh_ftr.contains("w:instr=\" NUMPAGES \""));
     let _ = std::fs::remove_file(zh_path);
+}
+
+/// The border of a table right below a repeating header (or above a footer) is not the divider of
+/// the header: the table keeps all its rows. A divider of its own still goes with the header.
+#[test]
+fn a_table_right_next_to_a_header_or_footer_keeps_its_border() {
+    let text = |x: u32, y: u32, words: &str| format!("BT /F1 10 Tf {x} {y} Td ({words}) Tj ET\n");
+    // Horizontal lines at `ys`, and three vertical ones over all of them.
+    let drawn = |ys: &[u32]| {
+        let (top, bottom) = (ys[0], ys[ys.len() - 1]);
+        let mut out = String::from("0.75 w\n");
+        for y in ys {
+            out += &format!("72 {y} m 540 {y} l S\n");
+        }
+        for x in [72, 280, 540] {
+            out += &format!("{x} {top} m {x} {bottom} l S\n");
+        }
+        out
+    };
+    // The same table as a frame and thin filled bars, as Word writes its borders.
+    let bars = "0.75 w 72 620 468 80 re S\n0 0 0 rg 72 649.5 468 1 re f 279.5 620 1 80 re f\n";
+    let header = |table: &str, extra: &str, page: usize| {
+        text(72, 717, "Repeating Header")
+            + table
+            + extra
+            + &text(80, 670, "Col A")
+            + &text(288, 670, "Col B")
+            + &text(80, 630, &format!("Row of page {page}"))
+            + &text(288, 630, "Val")
+    };
+    let footer = |page: usize| {
+        text(72, 720, &format!("Body of page {page}"))
+            + &drawn(&[150, 100, 58])
+            + &text(80, 120, "Col A")
+            + &text(288, 120, "Col B")
+            + &text(80, 80, &format!("Row of page {page}"))
+            + &text(288, 80, "Val")
+            + &text(72, 42, "Repeating Footer")
+    };
+    // The heading of the table is where a header would be, and the same on every page.
+    let heading = |page: usize| {
+        text(72, 750, "Repeating Header")
+            + &drawn(&[735, 710, 660])
+            + &text(80, 718, "Col A")
+            + &text(288, 718, "Col B")
+            + &text(80, 670, &format!("Row of page {page}"))
+            + &text(288, 670, "Val")
+    };
+    let divider = "0.75 w 72 712 m 540 712 l S\n";
+    let near = "0.75 w 72 703 m 540 703 l S\n";
+    // A small table at the right, at the height of the divider of the header at the left.
+    let beside = |page: usize| {
+        let mut lines = String::from("0.75 w\n72 735 m 350 735 l S\n");
+        for y in [740, 710, 680] {
+            lines += &format!("400 {y} m 540 {y} l S\n");
+        }
+        for x in [400, 470, 540] {
+            lines += &format!("{x} 740 m {x} 680 l S\n");
+        }
+        text(72, 750, "Repeating Header")
+            + &lines
+            + &text(405, 720, "Col A")
+            + &text(475, 720, "Col B")
+            + &text(405, 690, &format!("Row of page {page}"))
+            + &text(490, 690, "Val")
+    };
+    // The left border goes up beside the header, and ends in a short line.
+    let tick = |page: usize| {
+        text(120, 740, "Repeating Header")
+            + &drawn(&[500, 450, 400])
+            + "72 500 m 72 760 l S 72 760 m 90 760 l S\n"
+            + &text(80, 470, "Col A")
+            + &text(288, 470, "Col B")
+            + &text(80, 420, &format!("Row of page {page}"))
+            + &text(288, 420, "Val")
+    };
+    let cases = [
+        (
+            "hdr-near",
+            [1, 2].map(|page| header(&drawn(&[700, 650, 620]), near, page)),
+            "header1",
+            true,
+        ),
+        ("hdr-beside", [1, 2].map(beside), "header1", true),
+        ("hdr-tick", [1, 2].map(tick), "header1", false),
+        (
+            "hdr-lines",
+            [1, 2].map(|page| header(&drawn(&[700, 650, 620]), "", page)),
+            "header1",
+            false,
+        ),
+        (
+            "hdr-bars",
+            [1, 2].map(|page| header(bars, "", page)),
+            "header1",
+            false,
+        ),
+        (
+            "hdr-divider",
+            [1, 2].map(|page| header(&drawn(&[700, 650, 620]), divider, page)),
+            "header1",
+            true,
+        ),
+        ("hdr-heading", [1, 2].map(heading), "header1", false),
+        ("ftr-lines", [1, 2].map(footer), "footer1", false),
+    ];
+    let mut host = host();
+    for (name, pages, part, has_divider) in cases {
+        let pdf = write_temp_pdf_pages(name, &[&pages[0], &pages[1]]);
+        let doc = open(&mut host, &pdf);
+        let (path, file) = new_file(name);
+        host.export_docx(doc, &[0, 1], true, &file)
+            .expect("exported");
+        drop(file);
+        let entries = read_and_check_docx_zip(&std::fs::read(&path).expect("read"));
+        let xml = document_xml(&entries);
+        let (_, part) = entries
+            .iter()
+            .find(|(entry, _)| entry.contains(part))
+            .unwrap_or_else(|| panic!("{name}: no {part}"));
+        assert!(has(part, "Repeating"), "{name}");
+        assert_eq!(has(part, "<w:pBdr>"), has_divider, "{name}");
+        assert_eq!(xml.matches("<w:tbl>").count(), 2, "{name}");
+        assert_eq!(
+            xml.matches("<w:tr>").count() + xml.matches("<w:tr ").count(),
+            4,
+            "{name}"
+        );
+        let table = &xml[xml.find("<w:tbl>").unwrap()..xml.find("</w:tbl>").unwrap()];
+        for cell in ["Col A", "Col B", "Row of page 1", "Val"] {
+            assert!(
+                table.contains(cell),
+                "{name}: {cell} is not in the table: {}",
+                xml
+            );
+        }
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(pdf);
+    }
 }
 
 #[test]
