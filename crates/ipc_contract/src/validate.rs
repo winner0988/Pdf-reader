@@ -2960,6 +2960,11 @@ impl Validate for ExportedFormData {
             self.fields.len(),
             MAX_FORM_DATA_FIELDS,
         )?;
+        check_count(
+            "exported form fields left out",
+            self.several_choices as usize,
+            MAX_FORM_DATA_FIELDS,
+        )?;
         let mut names = HashSet::with_capacity(self.fields.len());
         let mut total_bytes = 0usize;
         for field in &self.fields {
@@ -11377,6 +11382,7 @@ mod tests {
                 },
             ],
             truncated: false,
+            several_choices: 0,
         };
         assert!(
             WorkerResponse::FormDataExport {
@@ -11385,6 +11391,16 @@ mod tests {
             }
             .validate()
             .is_ok()
+        );
+
+        // More left out than fields can be listed.
+        assert!(
+            ExportedFormData {
+                several_choices: MAX_FORM_DATA_FIELDS + 1,
+                ..ok.clone()
+            }
+            .validate()
+            .is_err()
         );
 
         // Empty name rejected.
@@ -11396,6 +11412,7 @@ mod tests {
                     value: "v".to_owned(),
                 }],
                 truncated: false,
+                several_choices: 0,
             }
             .validate()
             .is_err()
@@ -11411,6 +11428,7 @@ mod tests {
                         value: "v".to_owned(),
                     }],
                     truncated: false,
+                    several_choices: 0,
                 }
                 .validate()
                 .is_err(),
@@ -11427,6 +11445,7 @@ mod tests {
                     value: "v".to_owned(),
                 }],
                 truncated: false,
+                several_choices: 0,
             }
             .validate()
             .is_err()
@@ -11439,6 +11458,7 @@ mod tests {
                     value: "bad\u{202E}value".to_owned(),
                 }],
                 truncated: false,
+                several_choices: 0,
             }
             .validate()
             .is_err()
@@ -11460,6 +11480,7 @@ mod tests {
                     },
                 ],
                 truncated: false,
+                several_choices: 0,
             }
             .validate()
             .is_err()
@@ -11474,6 +11495,7 @@ mod tests {
                     value: String::new(),
                 }],
                 truncated: false,
+                several_choices: 0,
             }
             .validate()
             .is_err()
@@ -11486,6 +11508,7 @@ mod tests {
                     value: "a\nb".to_owned(),
                 }],
                 truncated: false,
+                several_choices: 0,
             }
             .validate()
             .is_err()
@@ -11500,6 +11523,7 @@ mod tests {
                     value: "a".repeat(MAX_FIELD_VALUE_BYTES as usize + 1),
                 }],
                 truncated: false,
+                several_choices: 0,
             }
             .validate()
             .is_err()
@@ -11517,6 +11541,7 @@ mod tests {
             ExportedFormData {
                 fields: too_many,
                 truncated: false,
+                several_choices: 0,
             }
             .validate()
             .is_err()

@@ -67,6 +67,56 @@ test("every kind of field is filled in, and the saved copy has the values (B2-09
   }
 });
 
+test("saving during rapid radio changes keeps the last choice after reopening (#960)", async ({ launch }) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-radio-"));
+  try {
+    const file = path.join(folder, "form.pdf");
+    copyFileSync(corpus("benign/form-fields.pdf"), file);
+    const page = await launch(file);
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+    const small = page.getByRole("radio", { name: t.choice("Size", "Small") });
+    const medium = page.getByRole("radio", { name: t.choice("Size", "Medium") });
+
+    // Hold the first edit until all three clicks and Ctrl+S. Forward every call to the real app.
+    const edits = await page.evaluateHandle(() => {
+      const send = window.fetch.bind(window);
+      let count = 0;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      window.fetch = async (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url === "http://ipc.localhost/apply_edit" && ++count === 1) await held;
+        return send(input, init);
+      };
+      return { count: () => count, release };
+    });
+    try {
+      await small.click();
+      await expect.poll(() => edits.evaluate((e) => e.count())).toBe(1);
+      await medium.click();
+      await small.click();
+      await page.keyboard.press("Control+S");
+    } finally {
+      await edits.evaluate((e) => e.release());
+    }
+    await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
+    const count = await edits.evaluate((e) => e.count());
+    await quit(page);
+
+    const reopened = await launch(file);
+    await expect(firstPage(reopened)).toHaveAttribute("data-state", "ready");
+    const selected = reopened.getByRole("radio", { checked: true });
+    await expect(selected).toHaveCount(1);
+    // Checking the value alone would also pass if only the first click were saved.
+    expect({ count, choice: await selected.getAttribute("aria-label") }).toEqual({
+      count: 3,
+      choice: t.choice("Size", "Small"),
+    });
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("closing the window while a value is being typed asks whether to save it (#153)", async ({ launch }) => {
   const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-forms-"));
   try {
