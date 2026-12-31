@@ -2994,6 +2994,36 @@ def malformed_form_fields_not_array() -> bytes:
     return doc.build()
 
 
+def malformed_structure_elements_without_parent() -> bytes:
+    """A tagged page whose parent tree lists elements that have no /P (#963)."""
+    doc = Document("structure-elements-without-parent")
+    doc.reserve_pages(1)
+    tree_root = doc.pdf.reserve()
+    page = doc.page_nums[0]
+    linked = doc.pdf.add(f"<< /Type /StructElem /S /P /P {tree_root} 0 R /Pg {page} 0 R /K 0 >>")
+    orphans = [
+        doc.pdf.add(f"<< /Type /StructElem /S /P /Pg {page} 0 R /K {mcid} >>") for mcid in (1, 2)
+    ]
+    parent_tree = doc.pdf.add(
+        f"<< /Nums [0 [{linked} 0 R {orphans[0]} 0 R {orphans[1]} 0 R]] >>"
+    )
+    doc.pdf.set(
+        tree_root,
+        f"<< /Type /StructTreeRoot /K [{linked} 0 R] /ParentTree {parent_tree} 0 R"
+        " /ParentTreeNextKey 1 >>",
+    )
+    lines = ["Linked paragraph", "First paragraph without a parent", "Second paragraph without a parent"]
+    doc.set_page(0, Page(
+        extra_content="".join(
+            f"/P <</MCID {mcid}>> BDC\nBT /F1 14 Tf 72 {720 - 40 * mcid} Td {pdf_string(line)} Tj ET\nEMC\n"
+            for mcid, line in enumerate(lines)
+        ).encode("latin-1"),
+        extra=" /StructParents 0",
+    ))
+    doc.catalog_extra = f" /StructTreeRoot {tree_root} 0 R /MarkInfo << /Marked true >>"
+    return doc.build()
+
+
 def malformed_form_orphan_widget() -> bytes:
     """Widget annotation on a page that is not listed in /AcroForm /Fields (B7-05, #687, ADR 0030)."""
     doc = Document("form-orphan-widget")
@@ -5469,6 +5499,11 @@ SAMPLES = [
     Sample("malformed/form-dotted-and-duplicate-names.pdf", malformed_form_dotted_and_duplicate_names,
            "AcroForm with dotted (/T containing '.') and duplicate field names (B7-05, #687, ADR 0030).",
            "Opens (1 page); adding duplicate names is rejected and existing fields do not panic.", 1),
+    Sample("malformed/structure-elements-without-parent.pdf", malformed_structure_elements_without_parent,
+           "A tagged page whose parent tree lists two structure elements without /P (#963).",
+           "Opens; 1 page. MuPDF links the elements to the root of the structure tree without leaking memory; "
+           "the fuzz job runs this file under LeakSanitizer.", 1,
+           text=["Linked paragraph", "First paragraph without a parent"]),
     Sample("malformed/not-a-pdf.pdf", lambda: b"This is a plain text file with a .pdf extension.\n",
            "Text file named .pdf.", "Reports not a PDF."),
     Sample("malformed/empty.pdf", lambda: b"", "Zero bytes.", "Reports not a PDF or corrupted."),

@@ -6,6 +6,7 @@
 
 import { useEffect, useId, useRef, useState, type ChangeEvent, type CSSProperties, type KeyboardEvent } from "react";
 
+import { useRadioButton, type RadioDrafts } from "@/features/forms/radioDrafts";
 import type { FormSource } from "@/features/forms/source";
 import type { PageSize, Rotation } from "@/features/shell/model";
 import { rectToBox, type PageBox } from "@/features/viewer/layout";
@@ -27,6 +28,7 @@ function useDraft(server: string) {
 }
 
 type PageFieldsProps = {
+  radios: RadioDrafts;
   source: FormSource;
   doc: DocumentId;
   index: number;
@@ -38,7 +40,7 @@ type PageFieldsProps = {
   /** The author allows filling in forms (MVP-19): without it the fields are only shown. */
   allowed: boolean;
   /** Changes the document; rejects if it could not. */
-  onEdit: (edit: Edit) => Promise<void>;
+  onEdit: (edit: Edit, started?: (doc: DocumentId) => void) => Promise<void>;
   /** The user entered a field that has scripts: they are not run. */
   onScript: () => void;
   /** Per-tab values typed into password fields: never sent to the worker or saved (#864). */
@@ -52,6 +54,7 @@ type PageFieldsProps = {
 };
 
 export function PageFields({
+  radios,
   source,
   doc,
   index,
@@ -70,14 +73,23 @@ export function PageFields({
 }: PageFieldsProps) {
   // The fields of the last document that answered: an edit gives the document a new id, and the
   // box the user is in must stay where it is until the new list arrives.
-  const [fields, setFields] = useState<FormField[]>([]);
+  const { snapshot } = radios;
+  const [pageFields, setPageFields] = useState<{ fields: FormField[]; snapshot: RadioDrafts["snapshot"] } | null>(null);
 
   useEffect(() => {
     let current = true;
     const load = () =>
       source.fields(doc, index).then(
-        (answer) => {
-          if (current) setFields(answer);
+        (fields) => {
+          // Pages of a group may answer at different times. Each keeps its own snapshot.
+          if (!current) return;
+          // Several writes can finish before the view catches up. An intermediate
+          // page cannot confirm a choice sent on a more recent document.
+          const latest = snapshot.latest?.()?.doc;
+          if (latest !== undefined && latest !== doc) {
+            if (fields.some((field) => field.kind === "radio" && snapshot.choices.has(field.group))) return;
+          }
+          setPageFields({ fields, snapshot });
         },
         // No fields is better than an error for what is only an aid: the page is still there.
         () => {},
@@ -89,16 +101,16 @@ export function PageFields({
       current = false;
       window.clearTimeout(timer);
     };
-  }, [source, doc, index, delayMs]);
+  }, [source, doc, index, delayMs, snapshot]);
 
-  if (fields.length === 0) return null;
+  if (!pageFields || pageFields.fields.length === 0) return null;
   return (
     <div
       data-page-fields={index + 1}
       className="pointer-events-none absolute"
       style={{ top: box.top, left, width: box.width, height: box.height }}
     >
-      {fields.map((field) => {
+      {pageFields.fields.map((field) => {
         const area = rectToBox(field.rect, page, rotation, box);
         // About two thirds of the field's height, as a form's own text is, within reason.
         const shown = area.height / Math.max(field.rect.y1 - field.rect.y0, 1);
@@ -107,10 +119,14 @@ export function PageFields({
           <FieldControl
             key={field.id}
             field={field}
+            radioChoice={radios.draft(field, pageFields.snapshot)}
+            radios={radios}
             style={{ left: area.left, top: area.top, width: area.width, height: area.height, fontSize }}
             allowed={allowed}
-            commit={(value) =>
-              field.password ? Promise.resolve() : onEdit({ kind: "setFieldValue", page: index, field: field.id, value })
+            commit={(value, started) =>
+              field.password
+                ? Promise.resolve()
+                : onEdit({ kind: "setFieldValue", page: index, field: field.id, value }, started)
             }
             onScript={onScript}
             passwordValue={field.password ? passwordValues?.get(field.id) : undefined}
@@ -125,11 +141,13 @@ export function PageFields({
 }
 
 type ControlProps = {
+  radioChoice?: string;
+  radios: RadioDrafts;
   field: FormField;
   style: CSSProperties;
   allowed: boolean;
   /** Gives the field `value` in the document; rejects if it could not. */
-  commit: (value: string) => Promise<void>;
+  commit: (value: string, started?: (doc: DocumentId) => void) => Promise<void>;
   onScript: () => void;
   passwordValue?: string;
   passwordCleared?: boolean;
@@ -270,12 +288,13 @@ function TextControl({
 }
 
 /** A check box or a radio button: sent at once. */
-function ButtonControl({ field, style, allowed, commit, onScript }: ControlProps) {
+function ButtonControl({ field, style, allowed, commit, onScript, radioChoice, radios }: ControlProps) {
+  const { register, name, tabIndex, focus } = useRadioButton(radios.buttons, field);
   const { shown, edit, clear } = useDraft(field.value);
   const on = field.onValue ?? "";
-  const checked = on !== "" && shown === on;
+  const checked = on !== "" && (radioChoice ?? shown) === on;
   const named = describe(field, allowed);
-  // Every button of a group has the group's name: each says which choice it is.
+  // Each radio label also identifies its option.
   if (field.kind === "radio" && on !== "") {
     named["aria-label"] = field.label ? t.choice(field.label, on) : on;
   }
@@ -284,15 +303,24 @@ function ButtonControl({ field, style, allowed, commit, onScript }: ControlProps
       {...named}
       type={field.kind === "radio" ? "radio" : "checkbox"}
       // The radio buttons of a group are one stop of Tab, and the arrow keys move between them.
-      name={field.kind === "radio" ? `field-${field.group}` : undefined}
+      ref={register}
+      name={name}
+      tabIndex={tabIndex}
       checked={checked}
       disabled={field.readOnly || !allowed}
       className={`${BASE} border-sky-500/60 accent-sky-600`}
       style={{ ...style, padding: 0 }}
-      onFocus={() => field.hasScript && onScript()}
+      onFocus={() => {
+        focus();
+        if (field.hasScript) onScript();
+      }}
       onChange={() => {
         // A radio button is only turned on; a check box is turned either way.
-        const next = field.kind === "radio" || !checked ? on : "Off";
+        if (field.kind === "radio") {
+          radios.choose(field, commit);
+          return;
+        }
+        const next = checked ? "Off" : on;
         edit(next);
         commit(next).catch(clear);
       }}
