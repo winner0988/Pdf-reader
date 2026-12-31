@@ -943,6 +943,138 @@ describe("sending values one after another (B2-09)", () => {
   });
 });
 
+describe("leaving a field by scrolling its page away (#996)", () => {
+  const COLOUR = field(28, "Colour", { kind: "combo", editable: true, options: [{ value: "red", label: "Red" }], value: "red" });
+
+  /** A form whose first page, with every field, can be scrolled out of what is kept mounted. */
+  async function setupScrolling() {
+    const view = await setup({ live: true });
+    /** What the document has now: each value that is sent changes it. */
+    let fields = [...FIELDS, COLOUR];
+    view.formsApi.getPageFields.mockImplementation(async (_doc, page) => (page === 0 ? fields : []));
+    const apply = view.editing.applyEdit.getMockImplementation()!;
+    view.editing.applyEdit.mockImplementation(async (doc, edit) => {
+      await apply(doc, edit);
+      if (edit.kind === "setFieldValue") {
+        fields = fields.map((each) => (each.id === edit.field ? { ...each, value: edit.value } : each));
+      }
+    });
+    view.main.doc = 6;
+    view.show(6);
+    await waitFor(() => expect(view.box("Colour")).toBeInTheDocument());
+    const canvas = screen.getByRole("main");
+    // Browsers fire `scroll` after scrollTop changes; jsdom does not.
+    const scrollTo = (top: number) =>
+      act(() => {
+        canvas.scrollTop = top;
+        canvas.dispatchEvent(new Event("scroll"));
+      });
+    return {
+      ...view,
+      scrollTo,
+      /** Saves, which waits for every value on its way: the document must be this one by then. */
+      expectSaved: async (doc: number) => {
+        await view.user.keyboard("{Control>}s{/Control}");
+        await waitFor(() => expect(view.saving.save).toHaveBeenCalled());
+        expect(view.saving.save.mock.calls).toEqual([[doc]]);
+      },
+      /** Like the wheel: the focus does not move first, so the field gets no blur event from the user. */
+      scrollAway: () => {
+        scrollTo(6000);
+        expect(screen.queryByLabelText("Your name")).not.toBeInTheDocument();
+      },
+      scrollBack: async () => {
+        scrollTo(0);
+        await screen.findByLabelText("Your name");
+      },
+    };
+  }
+  const sent = (field: number, value: string) => ({ kind: "setFieldValue", page: 0, field, value });
+
+  it.each([
+    { what: "a text field", label: "Your name", id: 6, typed: "Jane Doe" },
+    { what: "a text field with several lines", label: "Notes", id: 7, typed: "one\ntwo" },
+    { what: "a drop-down that can be typed in", label: "Colour", id: 28, typed: "teal" },
+  ])("sends what was typed in $what, once, and still shows it", async ({ label, id, typed }) => {
+    const { editing, main, user, box, show, scrollAway, scrollBack, expectSaved } = await setupScrolling();
+    await user.clear(box(label));
+    await user.type(box(label), typed.replace("\n", "{Enter}"));
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+    scrollAway();
+    await waitFor(() => expect(main.doc).toBe(7));
+    expect(editing.applyEdit.mock.calls).toEqual([[6, sent(id, typed)]]);
+    // Both before and after the page shows the document that has it.
+    await scrollBack();
+    expect(box(label)).toHaveValue(typed);
+    await act(async () => show(main.doc));
+    expect(box(label)).toHaveValue(typed);
+    scrollAway();
+    await expectSaved(7);
+    expect(editing.applyEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends it when another page is turned to, without continuous scrolling", async () => {
+    const { editing, user, scrollTo } = await setupScrolling();
+    await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: strings.menu.continuousScrolling }));
+    await user.type(await screen.findByLabelText("Your name"), "!");
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+    // The wheel at the end of the page turns to the next one, and only that one is kept mounted.
+    scrollTo(6000);
+    act(() => void screen.getByRole("main").dispatchEvent(new WheelEvent("wheel", { deltaY: 100, cancelable: true })));
+    expect(screen.queryByLabelText("Your name")).not.toBeInTheDocument();
+    await waitFor(() => expect(editing.applyEdit.mock.calls).toEqual([[6, sent(6, "Jane!")]]));
+  });
+
+  it("has it saved by Ctrl+S right after", async () => {
+    const { editing, user, box, scrollAway, expectSaved } = await setupScrolling();
+    await user.type(box("Your name"), "!");
+    scrollAway();
+    await expectSaved(7);
+    expect(editing.applyEdit.mock.calls).toEqual([[6, sent(6, "Jane!")]]);
+  });
+
+  it("goes back to what the document has, and says so, when it could not be made", async () => {
+    const { editing, user, box, scrollAway, scrollBack } = await setupScrolling();
+    editing.applyEdit.mockRejectedValueOnce({ code: "invalidArgument", message: "" });
+    await user.type(box("Your name"), "!");
+    scrollAway();
+    expect(await screen.findByText(t.failed)).toBeInTheDocument();
+    await scrollBack();
+    expect(box("Your name")).toHaveValue("Jane");
+  });
+
+  it.each([
+    { what: "was given up with Escape", label: "Your name", keys: "!{Escape}" },
+    { what: "was taken back", label: "Your name", keys: "!{Backspace}" },
+    { what: "is a password (#864)", label: "Secret", keys: "Pass123" },
+    { what: "is nothing", label: "Your name", keys: "{ArrowLeft}" },
+  ])("sends nothing when what was typed $what", async ({ label, keys }) => {
+    const { editing, user, box, scrollAway, scrollBack } = await setupScrolling();
+    await user.type(box(label), keys);
+    scrollAway();
+    await scrollBack();
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+    expect(box("Your name")).toHaveValue("Jane");
+  });
+
+  it("does not send again what leaving the field already sent, when both happen at once", async () => {
+    const { editing, user, box, expectSaved } = await setupScrolling();
+    const name = box("Your name");
+    await user.type(name, "!");
+    const canvas = screen.getByRole("main");
+    // One update of the page for both: the field never shows that it was left.
+    act(() => {
+      name.blur();
+      canvas.scrollTop = 6000;
+      canvas.dispatchEvent(new Event("scroll"));
+    });
+    expect(name).not.toBeInTheDocument();
+    await expectSaved(7);
+    expect(editing.applyEdit.mock.calls).toEqual([[6, sent(6, "Jane!")]]);
+  });
+});
+
 describe("resetting the form (B8-02)", () => {
   const openMenu = async (user: ReturnType<typeof userEvent.setup>) => {
     await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
