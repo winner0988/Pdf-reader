@@ -1265,12 +1265,13 @@ export function ReaderShell({
   // Filling in the form (B2-09); the author's permission to fill in forms covers it, and flattening (MVP-19).
   const fillForms = permissions.fillForms && doc !== undefined && editingApi !== undefined;
   // One value after another: each edit gives the document a new id, which the next one must use.
-  const editField = (edit: Edit): Promise<void> => {
+  const editField = (edit: Edit, started?: (doc: DocumentId) => void): Promise<void> => {
     if (!fillForms) return Promise.reject(new Error("the fields cannot be changed"));
     return edits
       .run(async () => {
         const before = latestDocument();
         if (!before) throw new Error("no document");
+        started?.(before.doc);
         await editingApi!.applyEdit(before.doc, edit);
         // The document the edit made is announced on the open-events channel, which a big
         // document's announcement reaches a moment after the answer: the next edit and saving
@@ -3430,6 +3431,8 @@ export function ReaderShell({
                       onToolDone={() => setTool(null)}
                       formEdit={formEditSession}
                       forms={formSource}
+                      session={document_.session}
+                      latest={latest}
                       onFieldEdit={fillForms ? editField : undefined}
                       onFieldScript={() => showHint(strings.forms.scriptNotRun)}
                       passwordFieldValues={passwordFieldValues}
