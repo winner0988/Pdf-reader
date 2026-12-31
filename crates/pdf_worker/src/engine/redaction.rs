@@ -405,8 +405,41 @@ fn page_number(page: &PdfPage) -> Result<i32, EngineError> {
     Ok(page.object().as_indirect()?)
 }
 
-/// The text of `page` in each of `areas`: the characters whose middle is in the area, a line
-/// after another with a space between.
+/// An advance more than this many times the height of its box is no letter's: it only comes from
+/// a file whose `/Widths` do not fit its glyphs.
+const MAX_ADVANCE_HEIGHTS: f32 = 5.0;
+
+/// Where to look for a character with this `quad` in an area: the middle of its box, and, when its
+/// advance is no letter's (see [`MAX_ADVANCE_HEIGHTS`]), also just after its origin, where it is
+/// drawn: the middle of such a box is far from there. Every other character has one place only:
+/// its origin is on the edge of the box before it, which an area may well end at.
+fn places_of(quad: &mupdf::Quad) -> [Option<(f32, f32)>; 2] {
+    let middle = (
+        (quad.ul.x + quad.ur.x + quad.ll.x + quad.lr.x) / 4.0,
+        (quad.ul.y + quad.ur.y + quad.ll.y + quad.lr.y) / 4.0,
+    );
+    let up = (quad.ul.x - quad.ll.x, quad.ul.y - quad.ll.y);
+    let along = (quad.lr.x - quad.ll.x, quad.lr.y - quad.ll.y);
+    let (height, advance) = (up.0.hypot(up.1), along.0.hypot(along.1));
+    if height <= 0.0 || advance <= height * MAX_ADVANCE_HEIGHTS {
+        return [Some(middle), None];
+    }
+    // A negative advance puts the box before the origin, on the other side of `up`.
+    let forward = if along.0 * up.1 - along.1 * up.0 > 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
+    let step = forward * height / 4.0 / advance;
+    let drawn = (
+        quad.ll.x + up.0 / 2.0 + along.0 * step,
+        quad.ll.y + up.1 / 2.0 + along.1 * step,
+    );
+    [Some(middle), Some(drawn)]
+}
+
+/// The text of `page` in each of `areas`: the characters with one of their places
+/// ([`places_of`]) in the area, a line after another with a space between.
 fn text_in_areas(
     page: &PdfPage,
     areas: &[mupdf::Rect],
@@ -420,11 +453,13 @@ fn text_in_areas(
                 let Some(c) = ch.char() else {
                     continue;
                 };
-                let quad = ch.quad();
-                let x = (quad.ul.x + quad.ur.x + quad.ll.x + quad.lr.x) / 4.0;
-                let y = (quad.ul.y + quad.ur.y + quad.ll.y + quad.lr.y) / 4.0;
+                let places = places_of(&ch.quad());
                 for (index, area) in areas.iter().enumerate() {
-                    if area.x0 <= x && x <= area.x1 && area.y0 <= y && y <= area.y1 {
+                    if places
+                        .iter()
+                        .flatten()
+                        .any(|&(x, y)| area.x0 <= x && x <= area.x1 && area.y0 <= y && y <= area.y1)
+                    {
                         if !in_line[index] && !found[index].is_empty() {
                             found[index].push(' ');
                         }
@@ -861,6 +896,219 @@ mod tests {
             "the element's /ActualText"
         );
         assert!(!has(&bytes, "SECRET-ALPHA-123"));
+    }
+
+    /// The fonts of `odd_widths_page`: one without a font file, which MuPDF replaces, and a Type3
+    /// font whose glyphs are drawn right after their origin. Both take the advances from `/Widths`.
+    #[derive(Clone, Copy, Debug)]
+    enum OddFont {
+        Replaced,
+        Type3,
+    }
+
+    /// A page with "Public line 0" as in `pages`, and under it the letters of SECRETALPHA 20
+    /// points apart (from 72 to 272), in a `font` that says every glyph is `width` wide.
+    fn odd_widths_page(font: OddFont, width: i32) -> Vec<u8> {
+        let mut content =
+            String::from("BT /F1 18 Tf 72 700 Td (Public line 0) Tj ET\nBT /F2 18 Tf 72 650 Td");
+        for (index, letter) in "SECRETALPHA".chars().enumerate() {
+            let step = if index > 0 { "20 0 Td" } else { "" };
+            content.push_str(&format!(" {step} ({letter}) Tj"));
+        }
+        content.push_str(" ET");
+        let widths = vec![width.to_string(); 95].join(" ");
+        let odd = match font {
+            OddFont::Replaced => format!(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /FooSans /FirstChar 32 /LastChar 126 /Widths [{widths}] /FontDescriptor << /Type /FontDescriptor /FontName /FooSans /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /MissingWidth {width} >> >>"
+            ),
+            OddFont::Type3 => {
+                let names: Vec<String> = (32..=126).map(|code| format!("/g{code}")).collect();
+                format!(
+                    "<< /Type /Font /Subtype /Type3 /FontBBox [0 -200 1000 900] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << {} >> /Encoding << /Type /Encoding /Differences [32 {}] >> /FirstChar 32 /LastChar 126 /Widths [{widths}] /ToUnicode 8 0 R >>",
+                    names
+                        .iter()
+                        .map(|name| format!("{name} 7 0 R "))
+                        .collect::<String>(),
+                    names.join(" "),
+                )
+            }
+        };
+        let stream =
+            |data: &str| format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len());
+        pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R /F2 6 0 R >> >> >>".to_owned(),
+            stream(&content),
+            odd,
+            stream(&format!("{width} 0 0 0 600 700 d1 0 0 600 700 re f")),
+            stream(TO_UNICODE),
+        ])
+    }
+
+    /// Codes are their own characters, but `1`, `2` and `3` are presentation forms that have no
+    /// decomposition.
+    const TO_UNICODE: &str = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /S def 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <20> <7E> <0020> endbfrange 3 beginbfchar <31> <FDE2> <32> <FB07> <33> <FDD0> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+
+    /// The letters and digits on the first page of `bytes`.
+    fn letters(bytes: &[u8]) -> String {
+        let doc = PdfDocument::from_bytes(bytes).expect("reopen");
+        let words = super::page_words(&doc.pdf_page(0).expect("page")).expect("words");
+        words.chars().filter(|c| c.is_alphanumeric()).collect()
+    }
+
+    const ODD_WIDTHS: [i32; 5] = [600, -600, -3000, -30_000, 30_000];
+
+    #[test]
+    fn glyphs_are_removed_whatever_advance_the_file_gives_them() {
+        for font in [OddFont::Replaced, OddFont::Type3] {
+            for width in ODD_WIDTHS {
+                let bytes = odd_widths_page(font, width);
+                assert_eq!(
+                    letters(&bytes),
+                    "Publicline0SECRETALPHA",
+                    "{font:?} {width}"
+                );
+                let mut doc = PdfDocument::from_bytes(&bytes).expect("open");
+                doc.add_redaction(0, AREA).expect("mark");
+                doc.apply_redactions().expect("apply");
+                let (saved, check) = saved_check(&doc);
+                assert_eq!(letters(&saved), "Publicline0", "{font:?} {width}");
+                assert_eq!(check.map(|check| check.places), Some(0), "{font:?} {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_glyph_is_removed_where_it_is_drawn_and_its_neighbours_stay() {
+        // Only over the fourth letter as it is drawn, right of its origin (132): the box of a
+        // negative advance is on the other side.
+        let area = Rect {
+            x0: 133.5,
+            x1: 141.0,
+            ..AREA
+        };
+        for font in [OddFont::Replaced, OddFont::Type3] {
+            for width in [600, -600] {
+                let mut doc = PdfDocument::from_bytes(&odd_widths_page(font, width)).expect("open");
+                doc.add_redaction(0, area).expect("mark");
+                doc.apply_redactions().expect("apply");
+                let (saved, check) = saved_check(&doc);
+                assert_eq!(check.map(|check| check.places), Some(0), "{font:?} {width}");
+                let left = letters(&saved);
+                assert!(
+                    left.starts_with("Publicline0SEC"),
+                    "{font:?} {width}: {left}"
+                );
+                assert!(left.ends_with("TALPHA"), "{font:?} {width}: {left}");
+                assert!(!left.contains('R'), "{font:?} {width}: {left}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_check_sees_glyphs_whatever_advance_the_file_gives_them() {
+        // The negative control: the text stays under the box.
+        for font in [OddFont::Replaced, OddFont::Type3] {
+            for width in ODD_WIDTHS {
+                let mut doc = PdfDocument::from_bytes(&odd_widths_page(font, width)).expect("open");
+                doc.add_redaction(0, AREA).expect("mark");
+                doc.apply_redactions_with(ONLY_COVER).expect("apply");
+                assert_eq!(places(&doc), Some(2), "{font:?} {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_area_that_ends_where_the_next_letter_starts_passes_the_check() {
+        // The boxes of a selection: the next letter's origin is on the edge of the area.
+        let bytes = pages(&[SECRET]);
+        let doc = PdfDocument::from_bytes(&bytes).expect("open");
+        let text = doc
+            .pdf_page(0)
+            .expect("page")
+            .to_text_page(mupdf::TextPageFlags::empty())
+            .expect("text");
+        let mut quads = Vec::new();
+        for block in text.blocks() {
+            for line in block.lines() {
+                if line.chars().any(|ch| ch.char() == Some('-')) {
+                    quads.extend(line.chars().map(|ch| ch.quad()));
+                }
+            }
+        }
+        // "SECRET", up to the "-".
+        let area = Rect {
+            x0: quads[0].ul.x,
+            y0: quads[0].ul.y,
+            x1: quads[5].lr.x,
+            y1: quads[5].lr.y,
+        };
+        assert_eq!(area.x1, quads[6].ll.x);
+        let mut doc = PdfDocument::from_bytes(&bytes).expect("open");
+        doc.add_redaction(0, area).expect("mark");
+        doc.apply_redactions().expect("apply");
+        let (saved, check) = saved_check(&doc);
+        assert_eq!(check.map(|check| check.places), Some(0));
+        assert_eq!(letters(&saved), "Publicline0ALPHA123inside");
+    }
+
+    /// A font MuPDF keeps no boxes of single glyphs for (its CJK fallback font) says the box of the
+    /// whole font for each: a letter beside the area, far narrower than that, must not go with it.
+    #[test]
+    fn the_narrow_neighbours_of_a_removed_glyph_stay_in_a_cjk_fallback_font() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/benign/docx-header-footer-zh.pdf");
+        let bytes = std::fs::read(path).expect("corpus");
+        let words = |doc: &PdfDocument| {
+            let page = doc.pdf_page(0).expect("page");
+            super::page_words(&page).expect("words").to_string()
+        };
+        let mut doc = PdfDocument::from_bytes(&bytes).expect("open");
+        let before = words(&doc);
+        let mut area = None;
+        let text = doc
+            .pdf_page(0)
+            .expect("page")
+            .to_text_page(mupdf::TextPageFlags::empty())
+            .expect("text");
+        for block in text.blocks() {
+            for line in block.lines() {
+                for ch in line.chars().filter(|ch| ch.char() == Some('第')) {
+                    let quad = ch.quad();
+                    area.get_or_insert(Rect {
+                        x0: quad.ul.x,
+                        y0: quad.ul.y,
+                        x1: quad.lr.x,
+                        y1: quad.lr.y,
+                    });
+                }
+            }
+        }
+        drop(text);
+        assert!(before.contains("第 1 章節"), "{before}");
+        doc.add_redaction(0, area.expect("第")).expect("mark");
+        doc.apply_redactions().expect("apply");
+        let (saved, check) = saved_check(&doc);
+        assert_eq!(check.map(|check| check.places), Some(0));
+        // Only that letter: the space after it stays.
+        let after = words(&PdfDocument::from_bytes(&saved).expect("reopen"));
+        assert_eq!(after, before.replacen('第', "", 1));
+    }
+
+    #[test]
+    fn presentation_forms_without_a_decomposition_are_read_as_they_are() {
+        let content = odd_widths_page(OddFont::Type3, 600);
+        let content = String::from_utf8(content).expect("ASCII");
+        let bytes = content
+            .replace("(S) Tj", "(1) Tj")
+            .replace("(E) Tj", "(2) Tj");
+        let doc =
+            PdfDocument::from_bytes(bytes.replace("(C) Tj", "(3) Tj").as_bytes()).expect("open");
+        let words = super::page_words(&doc.pdf_page(0).expect("page")).expect("words");
+        let read: String = words.chars().filter(|c| !c.is_whitespace()).collect();
+        assert_eq!(read, "Publicline0\u{fde2}\u{fb07}\u{fdd0}R\u{fb07}TALPHA");
     }
 
     #[test]
