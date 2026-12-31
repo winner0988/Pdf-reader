@@ -124,6 +124,20 @@ describe("states", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("password: cancelling clears the field at once and hands nothing over (#959)", async () => {
+    const onUnlock = vi.fn();
+    const onClose = vi.fn();
+    const { user } = renderShell({ kind: "password", displayName: "機密.pdf", wrong: false }, { onUnlock, onClose });
+    const field = screen.getByLabelText(strings.password.label);
+    await user.type(field, "s3cret");
+    await user.click(screen.getByRole("button", { name: strings.password.cancel }));
+    // Still shown here: the tab is only closed by the main process.
+    expect(field).toBeInTheDocument();
+    expect(field).toHaveValue("");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onUnlock).not.toHaveBeenCalled();
+  });
+
   it("password: says when the last one was wrong", () => {
     renderShell({ kind: "password", displayName: "機密.pdf", wrong: true });
     expect(screen.getByRole("alert")).toHaveTextContent(strings.password.wrong);
