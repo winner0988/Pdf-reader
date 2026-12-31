@@ -9,19 +9,14 @@ type Commit = (value: string, started: (doc: DocumentId) => void) => Promise<voi
 
 export type FieldDrafts = ReturnType<typeof useFieldDrafts>;
 
-/**
- * Check boxes and radio buttons of one field change together, also on different pages (#960). Every
- * other control has its own value. Both are object numbers of the document, so they never clash.
- */
-const keyOf = (field: FormField) => (field.kind === "radio" || field.kind === "checkbox" ? field.group : field.id);
-
 /** Whether one of these fields had been given a value when `snapshot` was taken. */
 export const hasDraft = (snapshot: Snapshot, fields: FormField[]) =>
-  fields.some((field) => snapshot.choices.has(keyOf(field)));
+  fields.some((field) => snapshot.choices.has(field.group));
 
 /**
  * The last value sent for each field, shown until the document has it. After that the document's
- * own value counts for good: an undo must not bring the sent one back.
+ * own value counts for good: an undo must not bring the sent one back. A field has one value for
+ * all its controls (`group`), of any kind and also on different pages (#960).
  */
 export function useFieldDrafts(session?: number, doc?: DocumentId, latest?: () => { doc: DocumentId } | undefined) {
   const [buttons] = useState(createRadioButtons);
@@ -38,7 +33,7 @@ export function useFieldDrafts(session?: number, doc?: DocumentId, latest?: () =
   }
 
   const choose = (field: FormField, value: string, commit: Commit) => {
-    const key = keyOf(field);
+    const key = field.group;
     const choice = { value, token: Symbol() };
     setChoices((current) => new Map(current).set(key, choice));
     // The queue can start this edit on a later document than the one clicked.
@@ -60,7 +55,7 @@ export function useFieldDrafts(session?: number, doc?: DocumentId, latest?: () =
   };
 
   const draft = (field: FormField, snapshot: Snapshot) => {
-    const key = keyOf(field);
+    const key = field.group;
     const choice = choices.get(key);
     if (!choice) return;
     // Only a later document can include this edit or its undo.

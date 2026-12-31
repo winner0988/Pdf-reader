@@ -771,6 +771,99 @@ describe("sending values one after another (B2-09)", () => {
     ]);
   });
 
+  /** Shows a page with only these fields. */
+  async function showOnly(fields: FormField[]) {
+    const view = await setup({ live: true });
+    view.formsApi.getPageFields.mockImplementation(async (_doc, page) => (page === 0 ? fields : []));
+    view.main.doc = 6;
+    view.show(6);
+    await waitFor(() => expect(view.box(fields[0]!.label!)).toBeInTheDocument());
+    return view;
+  }
+
+  it("treats the boxes of one text field as one value in rapid edits", async () => {
+    const { editing, user, box } = await showOnly([
+      field(41, "Name here", { group: 40 }),
+      field(42, "Name there", { group: 40 }),
+    ]);
+    const fill = async (label: string, value: string) => {
+      await user.clear(box(label));
+      await user.type(box(label), value);
+      await user.tab();
+    };
+    const first = holdNextEdit(editing);
+    await fill("Name here", "x");
+    expect(box("Name there")).toHaveValue("x");
+    await fill("Name there", "y");
+    expect(box("Name here")).toHaveValue("y");
+    await fill("Name here", "x");
+    await act(async () => first.finish());
+    expect(editing.applyEdit.mock.calls.map(([, edit]) => edit)).toEqual([
+      { kind: "setFieldValue", page: 0, field: 41, value: "x" },
+      { kind: "setFieldValue", page: 0, field: 42, value: "y" },
+      { kind: "setFieldValue", page: 0, field: 41, value: "x" },
+    ]);
+  });
+
+  it("sends what is typed in a drop-down, and shows the document's value after an undo", async () => {
+    const options = [{ value: "red", label: "Red" }];
+    const colour = (value: string) => [field(43, "Colour", { kind: "combo", editable: true, options, value })];
+    const { editing, main, user, box, formsApi, show } = await showOnly(colour("red"));
+    await user.clear(box("Colour"));
+    await user.type(box("Colour"), "teal{Enter}");
+    expect(editing.applyEdit.mock.calls).toEqual([[6, { kind: "setFieldValue", page: 0, field: 43, value: "teal" }]]);
+    formsApi.getPageFields.mockImplementation(async (doc, page) => (page === 0 ? colour(doc === 7 ? "teal" : "red") : []));
+    await act(async () => show(main.doc));
+    expect(box("Colour")).toHaveValue("teal");
+    main.doc = 8; // Undo.
+    await act(async () => show(main.doc));
+    await waitFor(() => expect(box("Colour")).toHaveValue("red"));
+  });
+
+  it("sends nothing when what was typed is taken back", async () => {
+    const { editing, user, box } = await setup({ live: true });
+    await user.type(box("Notes"), "x{Backspace}");
+    await user.tab();
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+  });
+
+  it("keeps a value that is being applied when the page of the document before it arrives", async () => {
+    const { editing, user, box, formsApi, show } = await setup({ live: true });
+    await user.click(box("I agree"));
+    holdNextEdit(editing);
+    await user.selectOptions(box("Country"), "JP");
+    await waitFor(() => expect(editing.applyEdit).toHaveBeenCalledTimes(2));
+    await act(async () => show(6));
+    await waitFor(() => expect(formsApi.getPageFields).toHaveBeenCalledWith(6, 0));
+    expect(box("Country")).toHaveValue("JP");
+  });
+
+  it("keeps the newest value when an older one of the same field starts to be applied", async () => {
+    const { editing, user, box } = await setup({ live: true });
+    const first = holdNextEdit(editing);
+    holdNextEdit(editing);
+    await user.click(box("I agree"));
+    await user.selectOptions(box("Country"), "JP");
+    await user.selectOptions(box("Country"), "TW");
+    await act(async () => first.finish());
+    await waitFor(() => expect(editing.applyEdit).toHaveBeenCalledTimes(2));
+    expect(box("Country")).toHaveValue("TW");
+  });
+
+  it("skips a page from before the newest values, for every kind of field", async () => {
+    const { editing, main, user, box, formsApi, show } = await setup({ live: true });
+    const first = holdNextEdit(editing);
+    await user.click(box("I agree"));
+    await user.selectOptions(box("Fruit"), "apple");
+    await user.selectOptions(box("Country"), "JP");
+    await act(async () => first.finish());
+    await waitFor(() => expect(main.doc).toBe(8));
+    await act(async () => show(6));
+    await waitFor(() => expect(formsApi.getPageFields).toHaveBeenCalledWith(6, 0));
+    expect(box("Country")).toHaveValue("JP");
+    expect(box("Fruit")).toHaveValue("apple");
+  });
+
   it("waits for the document an edit made to be announced, which can come after the answer", async () => {
     const { editing, user, box } = await setup({ live: true, announceAfterMs: 100 });
     await user.selectOptions(box("Country"), "JP");
