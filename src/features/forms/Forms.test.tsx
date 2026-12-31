@@ -998,7 +998,7 @@ describe("leaving a field by scrolling its page away (#996)", () => {
   ])("sends what was typed in $what, once, and still shows it", async ({ label, id, typed }) => {
     const { editing, main, user, box, show, scrollAway, scrollBack, expectSaved } = await setupScrolling();
     await user.clear(box(label));
-    await user.type(box(label), typed.replace("\n", "{Enter}"));
+    await user.type(box(label), typed.replaceAll("\n", "{Enter}"));
     expect(editing.applyEdit).not.toHaveBeenCalled();
     scrollAway();
     await waitFor(() => expect(main.doc).toBe(7));
