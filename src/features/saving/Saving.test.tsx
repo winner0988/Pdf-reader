@@ -5,9 +5,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { SavingApi } from "@/features/saving/api";
 import { editFailure } from "@/features/saving/messages";
 import { demoDocument } from "@/features/shell/demo";
+import type { SignatureView } from "@/features/signatures/useSignatures";
 import type { ShellState } from "@/features/shell/model";
 import { ReaderShell } from "@/features/shell/ReaderShell";
 import { strings } from "@/i18n";
+import { strings as en } from "@/i18n/en";
+import { strings as zhTw } from "@/i18n/zh-TW";
 import type { SaveResult } from "@/ipc/generated/contract";
 
 const t = strings.saving;
@@ -26,10 +29,10 @@ function fakeSavingApi(overrides: Partial<SavingApi> = {}) {
   } satisfies SavingApi;
 }
 
-function renderShell(api: SavingApi, unsaved: boolean) {
+function renderShell(api: SavingApi, unsaved: boolean, signatures?: SignatureView) {
   const state: ShellState = { kind: "open", document: { ...demoDocument, doc: 5, unsaved } };
   const user = userEvent.setup();
-  render(<ReaderShell state={state} onOpen={vi.fn()} loadingDelayMs={0} savingApi={api} />);
+  render(<ReaderShell state={state} onOpen={vi.fn()} loadingDelayMs={0} savingApi={api} signatures={signatures} />);
   return { user };
 }
 
@@ -70,6 +73,41 @@ describe("saving (B2-02)", () => {
 
     await user.keyboard("{Control>}s{/Control}");
     await waitFor(() => expect(statusText()).toContain(t.savedIncremental));
+    expect(screen.getByRole("status").querySelector("svg")).toBeNull();
+  });
+
+  it("warns in both languages that deleted content stays in a file saved by appending", () => {
+    for (const text of [zhTw.saving.savedIncremental, zhTw.saving.savedIncrementalCertified]) {
+      expect(text).toContain("刪除的內容仍會留在檔案中");
+    }
+    for (const text of [en.saving.savedIncremental, en.saving.savedIncrementalCertified]) {
+      expect(text).toContain("deleted content remains in the file");
+    }
+  });
+
+  it("does not promise that the signature of a certified document is kept", async () => {
+    const api = fakeSavingApi({ save: vi.fn(() => Promise.resolve({ incremental: true, redaction: null })) });
+    const { user } = renderShell(api, true, {
+      status: "ready",
+      report: {
+        signatures: [
+          {
+            status: "valid",
+            signerTrusted: false,
+            reason: null,
+            fieldName: "Signature1",
+            signer: "Test signer",
+            claimedTime: null,
+            certification: "fillForms",
+          },
+        ],
+        truncated: false,
+        hasDocMdp: true,
+      },
+    });
+
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => expect(statusText()).toContain(t.savedIncrementalCertified));
     expect(screen.getByRole("status").querySelector("svg")).toBeNull();
   });
 

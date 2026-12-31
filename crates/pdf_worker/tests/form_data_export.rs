@@ -506,6 +506,7 @@ fn document_without_form_or_with_only_excluded_fields_exports_empty() {
         ExportedFormData {
             fields: Vec::new(),
             truncated: false,
+            several_choices: 0,
         }
     );
 
@@ -529,25 +530,9 @@ fn document_without_form_or_with_only_excluded_fields_exports_empty() {
     };
 }
 
-#[test]
-fn truncates_overlong_values_and_excludes_inherited_password_fields() {
-    use ipc_contract::limits::MAX_FIELD_VALUE_BYTES;
-
-    let overlong = "x".repeat(MAX_FIELD_VALUE_BYTES as usize + 128);
-    let mut out = Vec::new();
-    out.extend_from_slice(b"%PDF-1.7\n");
-    let objs = [
-        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>".to_owned(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 6 0 R] >>".to_owned(),
-        format!(
-            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (huge) /V ({overlong}) /Rect [50 700 260 724] /F 4 >>"
-        ),
-        // Parent sets password flag (bit 14 = 8192), child inherits it.
-        "<< /FT /Tx /Ff 8192 /T (auth) /Kids [6 0 R] >>".to_owned(),
-        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /T (pin) /V (9999) /Rect [50 660 260 684] /F 4 >>"
-            .to_owned(),
-    ];
+/// A PDF file of these objects, numbered from 1; the first one is the catalog.
+fn pdf_of(objs: &[String]) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, body) in objs.iter().enumerate() {
         offsets.push(out.len());
@@ -565,8 +550,74 @@ fn truncates_overlong_values_and_excludes_inherited_password_fields() {
         )
         .as_bytes(),
     );
+    out
+}
 
-    let doc = PdfDocument::from_bytes(&out).expect("open pdf");
+/// None of the formats is written with several values for one field: such a list is left out and
+/// counted, never written as if nothing were chosen.
+#[test]
+fn a_list_with_several_choices_is_counted_and_never_exported_as_empty() {
+    let list = |name: &str, value: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 2097152 /T ({name}) /Rect [10 10 120 90] /F 4 /Opt [[(a) (Alpha)] [(b) (Beta)] [(c) (Gamma)]] {value} >>"
+        )
+    };
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 11 0 R 12 0 R] >> >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 10 0 R 11 0 R 12 0 R] >>".to_owned(),
+        list("two", "/V [(a) (c)]"),
+        list("one_in_array", "/V [(b)]"),
+        list("one", "/V (b)"),
+        list("none", ""),
+        list("empty_array", "/V []"),
+        // The value is on the parent.
+        "<< /FT /Ch /Ff 2097152 /T (group) /V [(a) (b)] /Kids [10 0 R] >>".to_owned(),
+        "<< /Type /Annot /Subtype /Widget /Parent 9 0 R /T (below) /Rect [10 100 120 190] /F 4 /Opt [(a) (b)] >>".to_owned(),
+        // One name twice: written once, and not counted as left out.
+        list("twice", "/V [(a) (b)]"),
+        list("twice", "/V (a)"),
+    ];
+    let doc = PdfDocument::from_bytes(&pdf_of(&objs)).expect("open pdf");
+    let exported = doc.form_data_export().expect("form_data_export");
+    exported.validate().expect("valid");
+    assert!(!exported.truncated);
+    assert_eq!(exported.several_choices, 2);
+    let values: Vec<(&str, &str)> = exported
+        .fields
+        .iter()
+        .map(|field| (field.name.as_str(), field.value.as_str()))
+        .collect();
+    assert_eq!(
+        values,
+        [
+            ("one_in_array", "b"),
+            ("one", "b"),
+            ("none", ""),
+            ("empty_array", ""),
+            ("twice", "a"),
+        ]
+    );
+}
+
+#[test]
+fn truncates_overlong_values_and_excludes_inherited_password_fields() {
+    use ipc_contract::limits::MAX_FIELD_VALUE_BYTES;
+
+    let overlong = "x".repeat(MAX_FIELD_VALUE_BYTES as usize + 128);
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 6 0 R] >>".to_owned(),
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (huge) /V ({overlong}) /Rect [50 700 260 724] /F 4 >>"
+        ),
+        // Parent sets password flag (bit 14 = 8192), child inherits it.
+        "<< /FT /Tx /Ff 8192 /T (auth) /Kids [6 0 R] >>".to_owned(),
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /T (pin) /V (9999) /Rect [50 660 260 684] /F 4 >>"
+            .to_owned(),
+    ];
+    let doc = PdfDocument::from_bytes(&pdf_of(&objs)).expect("open pdf");
     let exported = doc.form_data_export().expect("form_data_export");
     exported.validate().expect("truncated export must validate");
     assert!(exported.truncated);

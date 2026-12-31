@@ -334,6 +334,9 @@ export const strings = {
   saving: {
     saved: "已儲存。",
     savedIncremental: "已儲存。為了保留數位簽章，變更附加在檔案後面：刪除的內容仍會留在檔案中。",
+    /** The same for a document with a certifying signature (B9-03). */
+    savedIncrementalCertified:
+      "已儲存，變更附加在檔案後面：刪除的內容仍會留在檔案中。改了作者不允許的內容會讓認證失效，請到簽章面板查看。",
     /** After redacting (B2-20, ADR 0016, ADR 0038): the saved file was read again. */
     redactionVerified: "已儲存，已遮蔽並驗證：寫出的檔案裡，遮蔽的範圍沒有文字，也找不到被移除的字。",
     redactionFailed: (places: number) =>
@@ -398,6 +401,8 @@ export const strings = {
     exportData: "匯出表單資料…",
     exportDone: (count: number) => `已匯出 ${count} 個表單欄位。`,
     exportTruncated: "（欄位太多或內容過長，其餘未匯出）",
+    exportSeveralChoices: (count: number) => `有 ${count} 個清單選了兩項以上，沒有匯出。`,
+    exportOnlySeveralChoices: "沒有匯出：這份文件的清單都選了兩項以上，匯出的格式一個欄位只能有一個值。",
     exportEmpty: "這份文件沒有可以匯出的表單欄位。",
     exportNoFields: "沒有可匯出的欄位",
     exportFailed: "無法匯出表單資料，請再試一次。",
