@@ -717,30 +717,37 @@ describe("sending values one after another (B2-09)", () => {
     expect(editing.applyEdit).toHaveBeenLastCalledWith(6, { kind: "setFieldValue", page: 0, field: 7, value: "" });
   });
 
-  it.each([
+  /** A field of each kind, and a value to give it. */
+  const KINDS = [
     { label: "I agree", id: 11, value: "Yes" },
     { label: "Country", id: 22, value: "JP" },
     { label: "Fruit", id: 23, value: "apple" },
     { label: "Notes", id: 7, value: "typed" },
-  ])("shows what the document has again after an undo: $label", async ({ label, id, value }) => {
+  ];
+  const valueOf = (control: HTMLInputElement) =>
+    control.type === "checkbox" ? (control.checked ? "Yes" : "Off") : control.value;
+  async function give(user: Awaited<ReturnType<typeof setup>>["user"], control: HTMLElement, value: string) {
+    if (control instanceof HTMLSelectElement) await user.selectOptions(control, value);
+    else if (control instanceof HTMLTextAreaElement) await user.type(control, value);
+    else await user.click(control);
+    await user.tab();
+  }
+
+  it.each(KINDS)("shows what the document has again after an undo: $label", async ({ label, id, value }) => {
     const { editing, main, user, box, formsApi, show } = await setup({ live: true });
     const control = box(label) as HTMLInputElement;
-    const shown = () => (control.type === "checkbox" ? (control.checked ? "Yes" : "Off") : control.value);
-    const before = shown();
+    const before = valueOf(control);
     formsApi.getPageFields.mockImplementation(async (doc, page) => {
       if (page !== 0) return [];
       return doc === 6 ? having(id, value) : FIELDS;
     });
-    if (label === "I agree") await user.click(control);
-    else if (label === "Notes") await user.type(control, value);
-    else await user.selectOptions(control, value);
-    await user.tab();
+    await give(user, control, value);
     await act(async () => show(main.doc));
-    expect(shown()).toBe(value);
+    expect(valueOf(control)).toBe(value);
     main.doc = 7; // Undo.
     await act(async () => show(main.doc));
     await waitFor(() => expect(formsApi.getPageFields).toHaveBeenCalledWith(7, 0));
-    await waitFor(() => expect(shown()).toBe(before));
+    await waitFor(() => expect(valueOf(control)).toBe(before));
     // Only passing through the field must not send the undone value again.
     act(() => control.focus());
     await user.tab();
@@ -850,18 +857,15 @@ describe("sending values one after another (B2-09)", () => {
     expect(box("Country")).toHaveValue("TW");
   });
 
-  it("skips a page from before the newest values, for every kind of field", async () => {
+  it.each(KINDS)("skips a page from before the newest value: $label", async ({ label, id, value }) => {
     const { editing, main, user, box, formsApi, show } = await setup({ live: true });
-    const first = holdNextEdit(editing);
-    await user.click(box("I agree"));
-    await user.selectOptions(box("Fruit"), "apple");
-    await user.selectOptions(box("Country"), "JP");
-    await act(async () => first.finish());
-    await waitFor(() => expect(main.doc).toBe(8));
+    const control = box(label) as HTMLInputElement;
+    main.doc = 7; // Edits elsewhere in the document, which the page has yet to catch up with.
+    await give(user, control, value);
+    expect(editing.applyEdit).toHaveBeenLastCalledWith(7, { kind: "setFieldValue", page: 0, field: id, value });
     await act(async () => show(6));
     await waitFor(() => expect(formsApi.getPageFields).toHaveBeenCalledWith(6, 0));
-    expect(box("Country")).toHaveValue("JP");
-    expect(box("Fruit")).toHaveValue("apple");
+    expect(valueOf(control)).toBe(value);
   });
 
   it("waits for the document an edit made to be announced, which can come after the answer", async () => {
