@@ -51,13 +51,14 @@ strip = true
 # The layer names, structure tags and alternate text a Rust device is given (Page::drawings) no
 # longer panic either when they are not UTF-8, and the appearances MuPDF draws for annotations that
 # have none are limited in detail (#928). Repairing a structure tree no longer leaks (#963).
-# Two upstream fixes of the content filter and of text extraction are applied (4b85a3e5, 148b7226),
-# and a redaction also looks at where a glyph is drawn, not only at its advance.
+# Five upstream fixes of the content filter and of text extraction are applied (4b85a3e5, ab8c1a1b,
+# 37d283e0, 63e3525a, 148b7226), and a redaction also looks at where a glyph is drawn, not only at
+# its advance (#994).
 # OpenJPEG (#539) and Little CMS (#562) fixes are already present in MuPDF 1.28.6.
 # See docs/architecture/mupdf-binding.md. fuzz/Cargo.toml has the same patch and
 # deny.toml allows this one repository. Remove the patches when releases on crates.io
 # of mupdf and mupdf-sys bundle a MuPDF that includes Tesseract 5.5.4 and
 # FreeType 2.15.0 or later.
 [patch.crates-io]
-mupdf = { git = "https://github.com/winner0988/mupdf-rs", rev = "fc307b1a677d14ee7b81b9a4dbd21c2fa1b52ff7" }
-mupdf-sys = { git = "https://github.com/winner0988/mupdf-rs", rev = "fc307b1a677d14ee7b81b9a4dbd21c2fa1b52ff7" }
+mupdf = { git = "https://github.com/winner0988/mupdf-rs", rev = "48a8786619a3fdb0685d756796f48eafd29a651c" }
+mupdf-sys = { git = "https://github.com/winner0988/mupdf-rs", rev = "48a8786619a3fdb0685d756796f48eafd29a651c" }
