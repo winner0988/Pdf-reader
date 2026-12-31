@@ -7,10 +7,18 @@ type Choices = ReadonlyMap<number, Choice>;
 type Snapshot = { doc?: DocumentId; choices: Choices };
 type Commit = (value: string, started: (doc: DocumentId) => void) => Promise<void>;
 
-export type RadioDrafts = ReturnType<typeof useRadioDrafts>;
+export type FieldDrafts = ReturnType<typeof useFieldDrafts>;
 
-/** One choice per group, even when its buttons are on different pages (#960). */
-export function useRadioDrafts(session?: number, doc?: DocumentId, latest?: () => { doc: DocumentId } | undefined) {
+/** Whether one of these fields had been given a value when `snapshot` was taken. */
+export const hasDraft = (snapshot: Snapshot, fields: FormField[]) =>
+  fields.some((field) => snapshot.choices.has(field.group));
+
+/**
+ * The last value sent for each field, shown until the document has it. After that the document's
+ * own value counts for good: an undo must not bring the sent one back. A field has one value for
+ * all its controls (`group`), of any kind and also on different pages (#960).
+ */
+export function useFieldDrafts(session?: number, doc?: DocumentId, latest?: () => { doc: DocumentId } | undefined) {
   const [buttons] = useState(createRadioButtons);
   const [choices, setChoices] = useState<Choices>(() => new Map());
   // A page can mount long after the document changed. Keep the choices at that
@@ -24,34 +32,35 @@ export function useRadioDrafts(session?: number, doc?: DocumentId, latest?: () =
     setBase({ session, doc, choices, latest });
   }
 
-  const choose = (field: FormField, commit: Commit) => {
-    const choice = { value: field.onValue ?? "", token: Symbol() };
-    setChoices((current) => new Map(current).set(field.group, choice));
+  const choose = (field: FormField, value: string, commit: Commit) => {
+    const key = field.group;
+    const choice = { value, token: Symbol() };
+    setChoices((current) => new Map(current).set(key, choice));
     // The queue can start this edit on a later document than the one clicked.
     // A success can arrive even after Undo, so it must not change the draft.
     const started = (sentFrom: DocumentId) => {
       setChoices((current) => {
-        if (current.get(field.group) !== choice) return current;
-        return new Map(current).set(field.group, { ...choice, sentFrom });
+        if (current.get(key) !== choice) return current;
+        return new Map(current).set(key, { ...choice, sentFrom });
       });
     };
     void commit(choice.value, started).catch(() => {
       setChoices((current) => {
-        if (current.get(field.group)?.token !== choice.token) return current;
+        if (current.get(key)?.token !== choice.token) return current;
         const next = new Map(current);
-        next.delete(field.group);
+        next.delete(key);
         return next;
       });
     });
   };
 
   const draft = (field: FormField, snapshot: Snapshot) => {
-    if (field.kind !== "radio") return;
-    const choice = choices.get(field.group);
+    const key = field.group;
+    const choice = choices.get(key);
     if (!choice) return;
     // Only a later document can include this edit or its undo.
     const later = choice.sentFrom !== undefined && choice.sentFrom !== snapshot.doc;
-    if (!later || choice !== snapshot.choices.get(field.group)) return choice.value;
+    if (!later || choice !== snapshot.choices.get(key)) return choice.value;
   };
 
   return { snapshot: base, choose, draft, buttons };
@@ -92,7 +101,7 @@ function createRadioButtons() {
   };
 }
 
-export function useRadioButton(buttons: RadioDrafts["buttons"], field: FormField) {
+export function useRadioButton(buttons: FieldDrafts["buttons"], field: FormField) {
   const key = field.kind === "radio" && !field.readOnly ? `${field.group}:${field.onValue}` : null;
   const [primary, setPrimary] = useState(false);
   const register = useCallback(
