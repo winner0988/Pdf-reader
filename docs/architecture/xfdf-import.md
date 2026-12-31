@@ -45,7 +45,7 @@ sequenceDiagram
 
 ## XML 解析安全規則（`crates/pdf_worker/src/engine/xfdf_import.rs`）
 
-- 模組頂部宣告 `#![forbid(unsafe_code)]`，使用 `quick-xml =0.42.0`（`default-features = false`）事件拉取解析器，以顯式堆疊維護元素層數（不遞迴）。
+- 模組頂部宣告 `#![forbid(unsafe_code)]`，使用 `quick-xml =0.43.0`（`default-features = false`）事件拉取解析器，以顯式堆疊維護元素層數（不遞迴）。
 - **僅接受 UTF-8**：允許 UTF-8 BOM；拒絕 UTF-16 BOM、非 UTF-8 的 XML 宣告 `encoding`，或非法 UTF-8 位元組（`UnsupportedEncoding`）。
 - **拒絕 DTD 與自訂實體**：遇到 `<!DOCTYPE …>` 直接拒絕（`DocTypeForbidden`）；實體參照只允許 XML 預先定義的五個（`&amp;`、`&lt;`、`&gt;`、`&quot;`、`&apos;`）與合法 XML 1.0 字元參照（`&#…;`、`&#x…;`），其他名稱一律拒絕（`EntityForbidden`）。
 - **結構與上限**：標籤必須成對、屬性不可重複、只能有一個根元素 `xfdf`（命名空間為 `http://ns.adobe.com/xfdf/` 或無命名空間）；元素深度上限 `MAX_XFDF_DEPTH`（32）；可匯入註解數上限 `MAX_SOURCE_ANNOTATIONS`（10,000）；解析時累計日誌投影大小上限 `MAX_XFDF_IMPORT_BYTES`（3 MiB）。
