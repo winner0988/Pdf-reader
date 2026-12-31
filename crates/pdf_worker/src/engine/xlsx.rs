@@ -56,6 +56,10 @@ const STYLE_NUMBER: u32 = 3;
 const STYLE_DECIMALS: u32 = 4;
 const STYLE_COMMAS: u32 = 5;
 const STYLE_COMMAS_DECIMALS: u32 = 6;
+const STYLE_LONG: u32 = 7;
+/// Digits of a whole number from which on it has `STYLE_LONG`: Excel's general format shows one of
+/// 12 as `1.23457E+11`.
+const LONG_DIGITS: usize = 11;
 
 /// The standard font of Excel, and lines that wrap and begin at the top of the cell.
 const STYLES: &str = "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\
@@ -63,7 +67,7 @@ const STYLES: &str = "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spre
 <fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>\
 <borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>\
 <cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>\
-<cellXfs count=\"7\">\
+<cellXfs count=\"8\">\
 <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>\
 <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyAlignment=\"1\"><alignment vertical=\"top\" wrapText=\"1\"/></xf>\
 <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" quotePrefix=\"1\" applyAlignment=\"1\"><alignment vertical=\"top\" wrapText=\"1\"/></xf>\
@@ -71,6 +75,7 @@ const STYLES: &str = "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spre
 <xf numFmtId=\"2\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyAlignment=\"1\"><alignment vertical=\"top\"/></xf>\
 <xf numFmtId=\"3\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyAlignment=\"1\"><alignment vertical=\"top\"/></xf>\
 <xf numFmtId=\"4\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyAlignment=\"1\"><alignment vertical=\"top\"/></xf>\
+<xf numFmtId=\"1\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyAlignment=\"1\"><alignment vertical=\"top\"/></xf>\
 </cellXfs>\
 <cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>\
 </styleSheet>";
@@ -116,6 +121,7 @@ fn number(text: &str) -> Option<(String, u32)> {
         (true, Some(fraction)) if fraction.len() == 2 => STYLE_COMMAS_DECIMALS,
         (_, Some(fraction)) if fraction.ends_with('0') => return None,
         (true, None) => STYLE_COMMAS,
+        (false, None) if value.len() >= LONG_DIGITS => STYLE_LONG,
         _ => STYLE_NUMBER,
     };
     if let Some(fraction) = fraction {
@@ -238,12 +244,19 @@ impl Workbook {
             "<worksheet xmlns=\"{MAIN}\"><dimension ref=\"A1:{}\"/><cols>",
             cell_name(rows.max(1) - 1, cols.max(1) - 1)
         );
+        // A number wider than its column would be `####`; the letters on the page can be smaller.
+        let mut numbers = vec![0; cols];
+        for cell in table.cells.iter().filter(|cell| cell.col_span == 1) {
+            if cell.one_piece && number(&cell.text).is_some() {
+                numbers[cell.col] = numbers[cell.col].max(cell.text.len());
+            }
+        }
         for (col, &points) in table.col_widths_pt.iter().enumerate() {
             let _ = write!(
                 xml,
                 "<col min=\"{0}\" max=\"{0}\" width=\"{1:.2}\" customWidth=\"1\"/>",
                 col + 1,
-                column_width(points)
+                column_width(points).max(numbers[col] as f64 + 1.0)
             );
         }
         xml.push_str("</cols><sheetData>");
@@ -841,7 +854,11 @@ mod tests {
             ("-1,234,567.80", ("-1234567.80", STYLE_COMMAS_DECIMALS)),
             ("0.05", ("0.05", STYLE_DECIMALS)),
             ("1.005", ("1.005", STYLE_NUMBER)),
-            ("123456789012345", ("123456789012345", STYLE_NUMBER)),
+            ("1234567890", ("1234567890", STYLE_NUMBER)),
+            ("12345678901", ("12345678901", STYLE_LONG)),
+            ("-123456789012", ("-123456789012", STYLE_LONG)),
+            ("123456789012345", ("123456789012345", STYLE_LONG)),
+            ("123,456,789,012", ("123456789012", STYLE_COMMAS)),
             ("0.000000000000012", ("0.000000000000012", STYLE_NUMBER)),
         ] {
             let found = number(shown);
@@ -1164,13 +1181,30 @@ endcmap end end",
         ] {
             assert!(xml.contains(cell), "{cell}");
         }
-        // The formats `0.00`, `#,##0` and `#,##0.00`, which have these numbers everywhere.
+        // The formats `0.00`, `#,##0`, `#,##0.00` and `0`, which have these numbers everywhere.
         let formats: Vec<String> = elements(format!("{XML_HEADER}{STYLES}").as_bytes())
             .into_iter()
             .filter(|(name, attributes, _)| name == "xf" && attributes.contains_key("xfId"))
             .map(|(_, attributes, _)| attributes["numFmtId"].clone())
             .collect();
-        assert_eq!(formats, ["0", "0", "0", "0", "2", "3", "4"]);
+        assert_eq!(formats, ["0", "0", "0", "0", "2", "3", "4", "1"]);
+    }
+
+    #[test]
+    fn a_number_is_not_wider_than_its_column() {
+        // The columns are too narrow for these in Excel's letters.
+        let small = |show: &str| format!("/F1 5 Tf ({show}) Tj");
+        let shown = ["123456789012345", "1,234,567.80", "Long words", "12"].map(small);
+        let texts: Vec<_> = (shown.iter().enumerate())
+            .map(|(col, show)| (col, 0, show.as_str()))
+            .collect();
+        let content = grid(&[72, 128, 184, 240, 296], &[700, 670, 640], &texts);
+        let bytes = export(&pdf_of(&[(612, 792, &content)]), &[0], &chinese()).unwrap();
+        let sheet = &read_back(&bytes)[0];
+        assert_eq!(sheet.cells["A1"], Value::Number(123_456_789_012_345.0));
+        assert_eq!(sheet.cells["B1"], Value::Number(1_234_567.8));
+        // The others are as wide as on the page, 56 points.
+        assert_eq!(sheet.widths, [16.0, 13.0, 9.95, 9.95]);
     }
 
     /// Text at `(x, y, text)`, 10 points high.
