@@ -192,10 +192,20 @@ fn tiling_patterns_that_cannot_finish_report_limit_exceeded_at_once() {
     }
 }
 
-/// A Letter page filled with a tiling pattern: a tile of `width` x `height` points that has
-/// `content` and is repeated every `step` points.
-fn tiled_page(width: u32, height: u32, step: &str, resources: &str, content: &str) -> Vec<u8> {
-    let page = "/Pattern cs /P1 scn 0 0 612 792 re f";
+/// A tiling pattern: a tile of `width` x `height` units that has `content` and is repeated every
+/// `step` units.
+fn pattern(width: u32, height: u32, step: &str, resources: &str, content: &str) -> String {
+    format!(
+        "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 \
+         /BBox [0 0 {width} {height}] /XStep {step} /YStep {step} /Resources << {resources} >> \
+         /Length {} >>\nstream\n{content}\nendstream",
+        content.len()
+    )
+}
+
+/// A Letter page filled `fills` times with `pattern`.
+fn tiled_page(fills: usize, pattern: String) -> Vec<u8> {
+    let page = format!("/Pattern cs /P1 scn {}", "0 0 612 792 re f ".repeat(fills));
     common::build_pdf(&[
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
@@ -203,27 +213,56 @@ fn tiled_page(width: u32, height: u32, step: &str, resources: &str, content: &st
          /Resources << /Pattern << /P1 5 0 R >> >> >>"
             .to_owned(),
         format!("<< /Length {} >>\nstream\n{page}\nendstream", page.len()),
-        format!(
-            "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 \
-             /BBox [0 0 {width} {height}] /XStep {step} /YStep {step} /Resources << {resources} >> \
-             /Length {} >>\nstream\n{content}\nendstream",
-            content.len()
-        ),
+        pattern,
     ])
 }
 
-/// What the estimates let through is stopped by the clock, in both loops (#672): opaque tiles at
-/// the scale of a thumbnail, and content that takes long and is run once per repeat. Without it
-/// both renders run into the timeout of 30 s, which ends the worker.
+/// A Letter page with a letter of a Type 3 font that is filled with `pattern`.
+fn type3_page(pattern: String) -> Vec<u8> {
+    let page = "BT /T3 200 Tf 20 300 Td (A) Tj ET";
+    let glyph = "1000 0 d0 /Pattern cs /P1 scn 0 0 1000 1000 re f";
+    common::build_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+         /Resources << /Font << /T3 6 0 R >> >> >>"
+            .to_owned(),
+        format!("<< /Length {} >>\nstream\n{page}\nendstream", page.len()),
+        pattern,
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+         /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 65 /Widths [1000] \
+         /Encoding << /Differences [65 /a] >> /CharProcs << /a 7 0 R >> \
+         /Resources << /Pattern << /P1 5 0 R >> >> >>"
+            .to_owned(),
+        format!("<< /Length {} >>\nstream\n{glyph}\nendstream", glyph.len()),
+    ])
+}
+
+/// What the estimates let through is stopped by the clock (#672): opaque tiles at the scale of a
+/// thumbnail; content that takes long and is run once per repeat; many fills that take a moment
+/// each; and a pattern in a glyph of a Type 3 font, which is drawn from a display list and must
+/// neither come out as half a glyph nor be kept in the cache. Without the clock these renders run
+/// into the timeout of 30 s, which ends the worker.
 #[test]
 fn tiling_patterns_that_take_too_long_are_stopped() {
-    let opaque = tiled_page(612, 792, "0.1", "", "0.8 g 0 0 612 792 re f");
     let long_content = format!("/G gs {}", "0.5 g 0 0 1 1 re f ".repeat(2000));
     let multiply = "/ExtGState << /G << /Type /ExtGState /BM /Multiply >> >>";
-    let long = tiled_page(1, 1, "1", multiply, &long_content);
+    let page_sized = |step| pattern(612, 792, step, "", "0.8 g 0 0 612 792 re f");
+    let glyph_sized = pattern(1000, 1000, "0.5", "", "0.8 g 0 0 1000 1000 re f");
+    let cases = [
+        ("opaque", tiled_page(1, page_sized("0.1")), 0.209),
+        (
+            "long-content",
+            tiled_page(1, pattern(1, 1, "1", multiply, &long_content)),
+            1.0,
+        ),
+        ("many-fills", tiled_page(100_000, page_sized("300")), 0.5),
+        ("type3", type3_page(glyph_sized), 1.0),
+    ];
 
     std::thread::scope(|scope| {
-        for (name, pdf, scale) in [("opaque", &opaque, 0.209), ("long-content", &long, 1.0)] {
+        for (name, pdf, scale) in &cases {
+            let scale = *scale;
             scope.spawn(move || {
                 let file = common::temp_pdf(&format!("tiling-{name}"), pdf);
                 let mut host = WorkerHost::new(
