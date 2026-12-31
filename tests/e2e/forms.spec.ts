@@ -117,6 +117,31 @@ test("saving during rapid radio changes keeps the last choice after reopening (#
   }
 });
 
+test("undoing what was filled in shows what the document has again (#990)", async ({ launch }) => {
+  // Nothing is saved: the corpus file itself is never written.
+  const page = await launch(corpus("benign/form-fields.pdf"));
+  await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+  const agree = box(page, "I agree");
+  const country = box(page, "Country");
+  /** Changes the document, and waits until the page shows the new one. */
+  const change = async (act: () => Promise<unknown>) => {
+    const before = await firstPage(page).getAttribute("data-doc");
+    await act();
+    await expect(firstPage(page)).not.toHaveAttribute("data-doc", before ?? "");
+  };
+  const undo = () => change(() => page.keyboard.press("Control+z"));
+  await change(() => country.selectOption("JP"));
+  await change(() => agree.check());
+  await expect(unsaved(page, "form-fields\\.pdf")).toBeVisible();
+  await undo();
+  await expect(agree).not.toBeChecked();
+  await expect(country).toHaveValue("JP");
+  await undo();
+  await expect(country).toHaveValue("TW");
+  await expect(agree).not.toBeChecked();
+  await expect(page.getByRole("tab", { name: "form-fields.pdf", exact: true })).toBeVisible();
+});
+
 test("closing the window while a value is being typed asks whether to save it (#153)", async ({ launch }) => {
   const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-forms-"));
   try {

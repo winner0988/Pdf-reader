@@ -655,6 +655,122 @@ describe("sending values one after another (B2-09)", () => {
     expect(medium).not.toBeChecked();
   });
 
+  /** The fields as the document has them once `id` has `value`. */
+  const having = (id: number, value: string) => FIELDS.map((each) => (each.id === id ? { ...each, value } : each));
+
+  /** Holds back the fields of document 6, the one the first edit makes. */
+  function holdFirstReply(formsApi: Awaited<ReturnType<typeof setup>>["formsApi"]) {
+    let answer!: (fields: FormField[]) => void;
+    const first = new Promise<FormField[]>((resolve) => { answer = resolve; });
+    formsApi.getPageFields.mockImplementation((doc, page) => {
+      if (page !== 0) return Promise.resolve([]);
+      return doc === 6 ? first : Promise.resolve(FIELDS);
+    });
+    return answer;
+  }
+
+  it("keeps a check box as the user left it when an older page reply arrives", async () => {
+    const { editing, main, user, box, formsApi, show } = await setup({ live: true });
+    const agree = box("I agree");
+    const answer = holdFirstReply(formsApi);
+    await user.click(agree);
+    show(main.doc);
+    await waitFor(() => expect(formsApi.getPageFields).toHaveBeenCalledWith(6, 0));
+    await user.click(agree);
+    await act(async () => answer(having(11, "Yes")));
+    expect(agree).not.toBeChecked();
+    await user.click(agree);
+    expect(editing.applyEdit).toHaveBeenLastCalledWith(7, { kind: "setFieldValue", page: 0, field: 11, value: "Yes" });
+  });
+
+  it("keeps a drop-down as the user left it when an older page reply arrives", async () => {
+    const { main, user, box, formsApi, show } = await setup({ live: true });
+    const answer = holdFirstReply(formsApi);
+    await user.selectOptions(box("Country"), "JP");
+    show(main.doc);
+    await waitFor(() => expect(formsApi.getPageFields).toHaveBeenCalledWith(6, 0));
+    await user.selectOptions(box("Country"), "TW");
+    await act(async () => answer(having(22, "JP")));
+    expect(box("Country")).toHaveValue("TW");
+  });
+
+  it("keeps what is being typed when the value sent before it arrives", async () => {
+    const { editing, main, user, box, formsApi, show } = await setup({ live: true });
+    const answer = holdFirstReply(formsApi);
+    await user.type(box("Notes"), "one");
+    await user.tab();
+    show(main.doc);
+    await waitFor(() => expect(formsApi.getPageFields).toHaveBeenCalledWith(6, 0));
+    await user.type(box("Notes"), " two");
+    await act(async () => answer(having(7, "one")));
+    expect(box("Notes")).toHaveValue("one two");
+    await user.tab();
+    expect(editing.applyEdit).toHaveBeenLastCalledWith(6, { kind: "setFieldValue", page: 0, field: 7, value: "one two" });
+  });
+
+  it("sends a value typed back to what the page still lists", async () => {
+    const { editing, user, box } = await setup({ live: true });
+    await user.type(box("Notes"), "one");
+    await user.tab();
+    await user.clear(box("Notes"));
+    await user.tab();
+    expect(editing.applyEdit).toHaveBeenLastCalledWith(6, { kind: "setFieldValue", page: 0, field: 7, value: "" });
+  });
+
+  it.each([
+    { label: "I agree", id: 11, value: "Yes" },
+    { label: "Country", id: 22, value: "JP" },
+    { label: "Fruit", id: 23, value: "apple" },
+    { label: "Notes", id: 7, value: "typed" },
+  ])("shows what the document has again after an undo: $label", async ({ label, id, value }) => {
+    const { editing, main, user, box, formsApi, show } = await setup({ live: true });
+    const control = box(label) as HTMLInputElement;
+    const shown = () => (control.type === "checkbox" ? (control.checked ? "Yes" : "Off") : control.value);
+    const before = shown();
+    formsApi.getPageFields.mockImplementation(async (doc, page) => {
+      if (page !== 0) return [];
+      return doc === 6 ? having(id, value) : FIELDS;
+    });
+    if (label === "I agree") await user.click(control);
+    else if (label === "Notes") await user.type(control, value);
+    else await user.selectOptions(control, value);
+    await user.tab();
+    await act(async () => show(main.doc));
+    expect(shown()).toBe(value);
+    main.doc = 7; // Undo.
+    await act(async () => show(main.doc));
+    await waitFor(() => expect(formsApi.getPageFields).toHaveBeenCalledWith(7, 0));
+    await waitFor(() => expect(shown()).toBe(before));
+    // Only passing through the field must not send the undone value again.
+    act(() => control.focus());
+    await user.tab();
+    expect(editing.applyEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats the check boxes of one field as one choice in rapid clicks", async () => {
+    const { editing, main, user, box, formsApi, show } = await setup({ live: true });
+    const pair = [
+      field(31, "Agree", { kind: "checkbox", group: 30, value: "Off", onValue: "yes" }),
+      field(32, "Disagree", { kind: "checkbox", group: 30, value: "Off", onValue: "no" }),
+    ];
+    formsApi.getPageFields.mockImplementation(async (_doc, page) => (page === 0 ? pair : []));
+    main.doc = 6;
+    show(main.doc);
+    await waitFor(() => expect(box("Agree")).toBeInTheDocument());
+    const first = holdNextEdit(editing);
+    await user.click(box("Agree"));
+    await user.click(box("Disagree"));
+    expect(box("Agree")).not.toBeChecked();
+    await user.click(box("Agree"));
+    expect(box("Disagree")).not.toBeChecked();
+    await act(async () => first.finish());
+    expect(editing.applyEdit.mock.calls.map(([, edit]) => edit)).toEqual([
+      { kind: "setFieldValue", page: 0, field: 31, value: "yes" },
+      { kind: "setFieldValue", page: 0, field: 32, value: "no" },
+      { kind: "setFieldValue", page: 0, field: 31, value: "yes" },
+    ]);
+  });
+
   it("waits for the document an edit made to be announced, which can come after the answer", async () => {
     const { editing, user, box } = await setup({ live: true, announceAfterMs: 100 });
     await user.selectOptions(box("Country"), "JP");
@@ -745,6 +861,22 @@ describe("resetting the form (B8-02)", () => {
     await user.click(within(dialog).getByRole("button", { name: t.resetDialog.confirm }));
     await waitFor(() => expect(editing.applyEdit).toHaveBeenCalledWith(5, { kind: "resetForm" }));
     expect(await screen.findByText(t.resetDone)).toBeInTheDocument();
+  });
+
+  it("shows the cleared fields, not what was filled in before", async () => {
+    const { editing, main, user, box, formsApi, show } = await setup({ live: true });
+    formsApi.getPageFields.mockImplementation(async (doc, page) => {
+      if (page !== 0) return [];
+      return doc === 6 ? FIELDS.map((each) => (each.id === 11 ? { ...each, value: "Yes" } : each)) : FIELDS;
+    });
+    await user.click(box("I agree"));
+    await act(async () => show(main.doc));
+    await user.click(await openMenu(user));
+    const dialog = await screen.findByRole("dialog", { name: t.resetDialog.title });
+    await user.click(within(dialog).getByRole("button", { name: t.resetDialog.confirm }));
+    await waitFor(() => expect(editing.applyEdit).toHaveBeenLastCalledWith(6, { kind: "resetForm" }));
+    await act(async () => show(main.doc));
+    await waitFor(() => expect(box("I agree")).not.toBeChecked());
   });
 
   it("can be cancelled without applying an edit", async () => {
