@@ -122,7 +122,7 @@ async function setup({
     exportPages: vi.fn<ExportApi["exportPages"]>(),
     cancel: vi.fn<ExportApi["cancel"]>(() => Promise.resolve()),
     exportFormData: vi.fn<NonNullable<ExportApi["exportFormData"]>>(() =>
-      Promise.resolve({ kind: "written", count: 10, truncated: false }),
+      Promise.resolve({ kind: "written", count: 10, truncated: false, severalChoices: 0 }),
     ),
     pickFormDataImport: vi.fn<NonNullable<ExportApi["pickFormDataImport"]>>(() =>
       Promise.resolve({ kind: "cancelled" }),
@@ -858,9 +858,25 @@ describe("exporting form data (B9-05)", () => {
 
   it("announces truncation when the exported field list or values were truncated", async () => {
     const { exportApi, user } = await setup();
-    exportApi.exportFormData.mockResolvedValueOnce({ kind: "written", count: 10000, truncated: true });
+    exportApi.exportFormData.mockResolvedValueOnce({ kind: "written", count: 10000, truncated: true, severalChoices: 0 });
     await user.click(await openMenu(user));
     expect(await screen.findByText(`${t.exportDone(10000)}${t.exportTruncated}`)).toBeInTheDocument();
+  });
+
+  it("warns of lists with several choices, which are not in the file", async () => {
+    const { exportApi, user } = await setup();
+    exportApi.exportFormData.mockResolvedValueOnce({ kind: "written", count: 3, truncated: false, severalChoices: 2 });
+    await user.click(await openMenu(user));
+    expect(await screen.findByText(`${t.exportDone(3)}${t.exportSeveralChoices(2)}`)).toBeInTheDocument();
+    expect(screen.getByRole("status").querySelector("svg")).toBeNull();
+  });
+
+  it("says why nothing is exported when every list has several choices, and can be tried again", async () => {
+    const { exportApi, user } = await setup();
+    exportApi.exportFormData.mockResolvedValueOnce({ kind: "empty", severalChoices: 2 });
+    await user.click(await openMenu(user));
+    expect(await screen.findByText(t.exportOnlySeveralChoices)).toBeInTheDocument();
+    expect(await openMenu(user)).not.toHaveAttribute("aria-disabled", "true");
   });
 
   it("commits pending field edits before calling exportFormData with the latest doc id", async () => {
@@ -891,7 +907,7 @@ describe("exporting form data (B9-05)", () => {
 
   it("announces empty and disables the menu item when there are no exportable fields", async () => {
     const { exportApi, user } = await setup();
-    exportApi.exportFormData.mockResolvedValueOnce({ kind: "empty" });
+    exportApi.exportFormData.mockResolvedValueOnce({ kind: "empty", severalChoices: 0 });
     await user.click(await openMenu(user));
     expect(await screen.findByText(t.exportEmpty)).toBeInTheDocument();
 
