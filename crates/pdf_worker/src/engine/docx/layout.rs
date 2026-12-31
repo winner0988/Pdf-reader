@@ -751,6 +751,20 @@ fn extract_page_raw(
                     };
 
                     for (at, ch) in line.chars().enumerate() {
+                        // Before the letter is looked at: one that is not shown can be the first of
+                        // a cell too.
+                        if starts.contains(&at) {
+                            let unseen_before = acc.spans.is_empty() && acc.doubtful;
+                            acc.end_at_ink();
+                            acc.flush(&mut segs);
+                            acc.reset_bounds();
+                            acc.doubtful = unseen_before;
+                            if segs.len() > MAX_LAYOUT_TEXT_SEGMENTS {
+                                return Ok(None);
+                            }
+                            prev_char = None;
+                            doubts = Doubts::default();
+                        }
                         let c = match (ch.char(), purpose) {
                             (Some(c), _) if is_kept(c) => c,
                             (_, Purpose::Word) => continue,
@@ -788,16 +802,6 @@ fn extract_page_raw(
 
                         if purpose == Purpose::Tables && c.is_whitespace() && acc.spans.is_empty() {
                             continue;
-                        }
-                        if starts.contains(&at) {
-                            acc.end_at_ink();
-                            acc.flush(&mut segs);
-                            acc.reset_bounds();
-                            if segs.len() > MAX_LAYOUT_TEXT_SEGMENTS {
-                                return Ok(None);
-                            }
-                            prev_char = None;
-                            doubts = Doubts::default();
                         }
                         if !vertical && let Some((pc, px1)) = prev_char {
                             let gap = gx0 - px1;
@@ -1194,6 +1198,12 @@ fn hv_intersect(h: &HSeg, v: &VSeg) -> bool {
     h.x0 - 4.0 <= v.x && v.x <= h.x1 + 4.0 && v.y0 - 4.0 <= h.y && h.y <= v.y1 + 4.0
 }
 
+/// Whether two lines in the same direction, each at a place across it and from one end to the other,
+/// are parts of one: as near to each other as the lines of a table that cross.
+fn goes_on_in_line(one: (f32, f32, f32), two: (f32, f32, f32)) -> bool {
+    (one.0 - two.0).abs() <= 2.5 && one.1 - 4.0 <= two.2 && two.1 - 4.0 <= one.2
+}
+
 fn find_root(parent: &mut [usize], mut x: usize) -> usize {
     while parent[x] != x {
         parent[x] = parent[parent[x]];
@@ -1379,6 +1389,24 @@ fn detect_bordered_tables(
         for (vi, v) in page.vlines.iter().enumerate() {
             if hv_intersect(h, v) {
                 union_roots(&mut parent, hi, nh + vi);
+            }
+        }
+    }
+    if grids != Grids::Word {
+        // Borders drawn cell by cell: where cells of all columns go on over a row, no line across
+        // holds the pieces of the lines down together. What is above would be lost.
+        for (a, one) in page.vlines.iter().enumerate() {
+            for (b, two) in page.vlines.iter().enumerate().skip(a + 1) {
+                if goes_on_in_line((one.x, one.y0, one.y1), (two.x, two.y0, two.y1)) {
+                    union_roots(&mut parent, nh + a, nh + b);
+                }
+            }
+        }
+        for (a, one) in page.hlines.iter().enumerate() {
+            for (b, two) in page.hlines.iter().enumerate().skip(a + 1) {
+                if goes_on_in_line((one.y, one.x0, one.x1), (two.y, two.x0, two.x1)) {
+                    union_roots(&mut parent, a, b);
+                }
             }
         }
     }
@@ -1693,11 +1721,12 @@ type Piece<'a> = (usize, usize, &'a TextSeg);
 
 /// Conservatively checks whether a consecutive run of multi-segment rows forms a borderless table.
 /// Prefers returning `Ok(None)` (leave as paragraphs) whenever the structure looks like two-column
-/// prose or lacks clean column alignment. `singles` are lines of one piece among or next to the rows
-/// (none for Word): they take no part in the decision, and are a row each of the table.
+/// prose or lacks clean column alignment. `others` are lines among or next to the rows (none for
+/// Word) with their pieces from left to right: they take no part in the decision, and are a row each
+/// of the table.
 fn try_detect_borderless_table(
     segs: &[TextSeg],
-    singles: &[&TextSeg],
+    others: &[Vec<&TextSeg>],
     page_w: f32,
 ) -> Result<Option<(TableDoc, rows::Columns)>, LayoutLimitExceeded> {
     if segs.len() < 6 {
@@ -1723,7 +1752,7 @@ fn try_detect_borderless_table(
     if y_rows.len() < 3 {
         return Ok(None);
     }
-    let rows_n = y_rows.len() + singles.len();
+    let rows_n = y_rows.len() + others.len();
     if rows_n > MAX_TABLE_ROWS {
         return Err(LayoutLimitExceeded);
     }
@@ -1874,16 +1903,14 @@ fn try_detect_borderless_table(
         taken: col_min_x0.into_iter().zip(col_max_x1).collect(),
     };
     let col_starts = &columns.starts;
-    if !singles.is_empty() {
-        for &seg in singles {
-            let over = columns.under(seg);
-            let piece = (over.start, over.len(), seg);
-            row_assignments.push((seg.baseline_y, vec![piece]));
+    if !others.is_empty() {
+        for row in others {
+            row_assignments.push((row[0].baseline_y, columns.cells_of(row)));
         }
         row_assignments.sort_by(|a, b| a.0.total_cmp(&b.0));
     }
 
-    let all = || segs.iter().chain(singles.iter().copied());
+    let all = || segs.iter().chain(others.iter().flatten().copied());
     let gx0 = all().map(|s| s.x0).fold(f32::INFINITY, f32::min);
     let gx1 = all().map(|s| s.x1).fold(f32::NEG_INFINITY, f32::max);
     let gy0 = all().map(|s| s.y0).fold(f32::INFINITY, f32::min);
@@ -1902,12 +1929,12 @@ fn try_detect_borderless_table(
         // The columns a cell goes over are its own, and have none.
         let mut buckets: Vec<Option<(usize, Vec<TextSeg>)>> = vec![Some((1, Vec::new())); cols_n];
         for (ci, span, seg) in assigned {
-            if span > 1 {
-                buckets[ci..ci + span].fill(None);
-                buckets[ci] = Some((span, Vec::new()));
-            }
-            if let Some((_, csegs)) = &mut buckets[ci] {
-                csegs.push(seg.clone());
+            match &mut buckets[ci] {
+                Some((over, csegs)) if *over == span => csegs.push(seg.clone()),
+                _ => {
+                    buckets[ci..ci + span].fill(None);
+                    buckets[ci] = Some((span, vec![seg.clone()]));
+                }
             }
         }
         let cells: Vec<TableCell> = buckets

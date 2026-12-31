@@ -195,6 +195,13 @@ export function ExportDialog({
     );
   };
 
+  /** Another format: what was wrong with the last one is not wrong with it. */
+  const choose = (next: ExportFormat["kind"]) => {
+    if (next === kind) return;
+    setKind(next);
+    setProblem(null);
+  };
+
   const message =
     problem === "invalid"
       ? strings.print.invalid(pageCount)
@@ -225,11 +232,11 @@ export function ExportDialog({
               {t.format}
             </legend>
             <label className="flex items-center gap-2">
-              <input type="radio" name="format" checked={kind === "text"} onChange={() => setKind("text")} />
+              <input type="radio" name="format" checked={kind === "text"} onChange={() => choose("text")} />
               {t.text}
             </label>
             <label className="flex items-center gap-2">
-              <input type="radio" name="format" checked={kind === "docx"} onChange={() => setKind("docx")} />
+              <input type="radio" name="format" checked={kind === "docx"} onChange={() => choose("docx")} />
               {t.docx}
             </label>
             {kind === "docx" && (
@@ -269,7 +276,7 @@ export function ExportDialog({
                 name="format"
                 aria-describedby={kind === "xlsx" ? xlsxNoteId : undefined}
                 checked={kind === "xlsx"}
-                onChange={() => setKind("xlsx")}
+                onChange={() => choose("xlsx")}
               />
               {t.xlsx}
             </label>
@@ -279,7 +286,7 @@ export function ExportDialog({
               </p>
             )}
             <label className="flex items-center gap-2">
-              <input type="radio" name="format" checked={kind === "markdown"} onChange={() => setKind("markdown")} />
+              <input type="radio" name="format" checked={kind === "markdown"} onChange={() => choose("markdown")} />
               {t.markdown}
             </label>
             {kind === "markdown" && (
@@ -300,11 +307,11 @@ export function ExportDialog({
               </>
             )}
             <label className="flex items-center gap-2">
-              <input type="radio" name="format" checked={kind === "png"} onChange={() => setKind("png")} />
+              <input type="radio" name="format" checked={kind === "png"} onChange={() => choose("png")} />
               {t.png}
             </label>
             <label className="flex items-center gap-2">
-              <input type="radio" name="format" checked={kind === "jpg"} onChange={() => setKind("jpg")} />
+              <input type="radio" name="format" checked={kind === "jpg"} onChange={() => choose("jpg")} />
               {t.jpg}
             </label>
             <label className="flex items-center gap-2">
@@ -313,7 +320,7 @@ export function ExportDialog({
                 name="format"
                 disabled={encrypted}
                 checked={kind === "pdf"}
-                onChange={() => setKind("pdf")}
+                onChange={() => choose("pdf")}
               />
               {t.pdf}
             </label>
@@ -324,7 +331,7 @@ export function ExportDialog({
                 aria-labelledby={perFileLabelId}
                 disabled={encrypted}
                 checked={kind === "pdfEvery"}
-                onChange={() => setKind("pdfEvery")}
+                onChange={() => choose("pdfEvery")}
               />
               <span id={perFileLabelId}>{t.pdfEvery}</span>
               <input
@@ -336,9 +343,9 @@ export function ExportDialog({
                 disabled={encrypted}
                 className="h-8 w-16 rounded-md border border-input bg-background px-2 outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 disabled:opacity-50"
                 value={perFile}
-                onFocus={() => setKind("pdfEvery")}
+                onFocus={() => choose("pdfEvery")}
                 onChange={(event) => {
-                  setKind("pdfEvery");
+                  choose("pdfEvery");
                   setPerFile(event.target.value);
                   setProblem(null);
                 }}

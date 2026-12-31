@@ -309,6 +309,10 @@ impl Workbook {
         self.shared.push_str("<si><t xml:space=\"preserve\">");
         write_text(text, &mut self.shared);
         self.shared.push_str("</t></si>");
+        // Here too: a table can have far more text than a workbook may.
+        if self.bytes + self.shared.len() > self.limit {
+            return Err(EngineError::OutputTooLarge);
+        }
         let number = self.numbers.len();
         self.numbers.insert(text.to_owned(), number);
         Ok(number)
@@ -1091,6 +1095,39 @@ endcmap end end",
     }
 
     #[test]
+    fn a_letter_that_is_not_shown_does_not_join_the_cells_at_a_border() {
+        for letter in ["200B", "FEFF", "200E", "202E"] {
+            // Drawn almost without a width: the first of the second cell, the last of the first
+            // cell, and on the border.
+            for (show, first, second) in [
+                (
+                    "[(1234) -400] TJ 0.01 Tz (A) Tj 100 Tz (567) Tj",
+                    Value::Number(1234.0),
+                    text("567"),
+                ),
+                (
+                    "(1234) Tj 0.01 Tz (A) Tj 100 Tz [-400 (567)] TJ",
+                    text("1234"),
+                    Value::Number(567.0),
+                ),
+                (
+                    "[(1234) -200] TJ 0.01 Tz (A) Tj 100 Tz [-200 (567)] TJ",
+                    Value::Number(1234.0),
+                    text("567"),
+                ),
+            ] {
+                let mut content = grid(&[60, 120, 180, 240], &[720, 700, 680], &[(2, 1, "(z) Tj")]);
+                let x = 118.0 - 4.0 * 5.56;
+                let _ = writeln!(content, "BT /F1 10 Tf {x} 706 Td {show} ET");
+                let pdf = pdf_with_letters(&content, &[letter]);
+                let sheet = &read_back(&export(&pdf, &[0], &chinese()).unwrap())[0];
+                assert_eq!(sheet.cells.get("A1"), Some(&first), "{letter}: {show}");
+                assert_eq!(sheet.cells.get("B1"), Some(&second), "{letter}: {show}");
+            }
+        }
+    }
+
+    #[test]
     fn a_number_that_goes_over_a_border_is_whole_and_text() {
         for (x, show) in [
             // No space at the border, which is in a digit or between two.
@@ -1213,6 +1250,116 @@ endcmap end end",
     }
 
     #[test]
+    fn totals_with_only_some_of_the_columns_are_in_the_table() {
+        let mut table = PLACES.to_vec();
+        table.push(["", "(no tax)", ""]);
+        table.push(["", "Subtotal", "18"]);
+        table.push(["Other costs", "", ""]);
+        table.push(["Total", "", "18"]);
+        let sheets = sheets_of(&rows(700.0, &table));
+        assert_eq!(sheets.len(), 1);
+        assert_eq!((sheets[0].rows, sheets[0].widths.len()), (8, 3));
+        assert_eq!(sheets[0].text("B6"), "Subtotal");
+        assert_eq!(sheets[0].text("A8"), "Total");
+        assert_eq!(sheets[0].cells["C8"], Value::Number(18.0));
+        assert_eq!(sheets[0].cells.len(), 12 + 6);
+
+        // Above the table: two lines, neither with all the columns of the other.
+        let mut table = vec![
+            ["", "Where", "Sum"],
+            ["2026", "", ""],
+            ["Part", "", "Net"],
+            ["All", "", ""],
+        ];
+        table.extend(PLACES);
+        let sheets = sheets_of(&rows(700.0, &table));
+        assert_eq!(sheets.len(), 1);
+        assert_eq!(sheets[0].rows, 8);
+        assert_eq!(
+            (sheets[0].text("B1"), sheets[0].text("C3")),
+            ("Where", "Net")
+        );
+
+        // The name is just before the sum and in no column, next to the rows or after a line.
+        for (y, cell) in [(636.0, "5"), (620.0, "6")] {
+            let mut texts = vec![(340.0, y, "Total"), (400.0, y, "18")];
+            if y < 636.0 {
+                texts.push((60.0, 636.0, "Other costs"));
+            }
+            let sheets = sheets_of(&(rows(700.0, &PLACES) + &lines(&texts)));
+            assert_eq!(sheets.len(), 1);
+            assert_eq!(sheets[0].text(&format!("B{cell}")), "Total");
+            assert_eq!(sheets[0].cells[&format!("C{cell}")], Value::Number(18.0));
+        }
+    }
+
+    #[test]
+    fn a_line_that_does_not_stand_in_the_columns_does_not_lose_the_table() {
+        // The name of the total goes over the second column, which is empty there.
+        let mut table = PLACES.to_vec();
+        table.push(["The sum of all places of the region", "", "18"]);
+        let total = rows(700.0, &table);
+        let sheets = sheets_of(&total);
+        assert_eq!(sheets.len(), 1);
+        assert_eq!((sheets[0].rows, sheets[0].widths.len()), (5, 3));
+        assert_eq!(sheets[0].merges, ["A5:B5"]);
+        assert_eq!(sheets[0].text("A5"), "The sum of all places of the region");
+        assert_eq!(sheets[0].cells["C5"], Value::Number(18.0));
+        assert_eq!(sheets[0].text("B4"), "Paris");
+
+        // Not only on a page where nothing else is a table, which would be an error.
+        let above = grid(&[60, 160, 260], &[780, 756, 732], &[(0, 0, "(Box) Tj")]);
+        let sheets = sheets_of(&(above + &total));
+        assert_eq!(sheets.len(), 2);
+        assert_eq!(sheets[1].rows, 5);
+
+        // A head in the middle of two columns.
+        let head = lines(&[
+            (60.0, 716.0, "Place"),
+            (265.0, 716.0, "The city and what it sold"),
+        ]);
+        let sheets = sheets_of(&(head + &rows(700.0, &PLACES)));
+        assert_eq!(sheets.len(), 1);
+        assert_eq!((sheets[0].rows, sheets[0].text("A1")), (5, "Place"));
+        assert!(
+            (sheets[0].cells.values()).any(|value| *value == text("The city and what it sold"))
+        );
+
+        // Pieces under the same column are in one cell, and none is lost.
+        let odd = lines(&[
+            (60.0, 636.0, "The sum of all places of"),
+            (200.0, 636.0, "the region"),
+            (270.0, 636.0, "and more"),
+            (400.0, 636.0, "18"),
+        ]);
+        let sheets = sheets_of(&(rows(700.0, &PLACES) + &odd));
+        let last: String = (sheets[0].cells.iter())
+            .filter(|(name, _)| name.ends_with('5'))
+            .map(|(_, value)| format!("{value:?}"))
+            .collect();
+        for words in ["The sum of all places of", "the region", "and more", "18"] {
+            assert!(last.contains(words), "{words}: {last}");
+        }
+    }
+
+    #[test]
+    fn as_many_lines_out_of_the_columns_as_in_them_are_no_table() {
+        let wide = ["The sum of all places of the region", "", "18"];
+        let mut table = PLACES[..3].to_vec();
+        table.extend([wide, wide]);
+        assert_eq!(sheets_of(&rows(700.0, &table))[0].rows, 5);
+        table.push(wide);
+        assert!(matches!(
+            export(
+                &pdf_of(&[(612, 792, &rows(700.0, &table))]),
+                &[0],
+                &chinese()
+            ),
+            Err(EngineError::NoTables)
+        ));
+    }
+
+    #[test]
     fn the_text_around_a_table_without_borders_is_not_in_it() {
         let long = "This paragraph is next to the table and goes on over all of its columns, so it is text.";
         for around in [
@@ -1295,6 +1442,67 @@ endcmap end end",
             (sheets[2].text("A1"), sheets[2].text("A2")),
             ("Upper", "Lower")
         );
+    }
+
+    #[test]
+    fn borders_drawn_cell_by_cell_hold_together_without_a_line_across() {
+        // In the first two rows, the left cell goes over two rows and columns, and the right one
+        // over two rows: no line across is at 710, where the lines down are in two pieces.
+        let segments = |pieces: &[(u32, u32, u32, u32)]| {
+            let mut content = String::from("0.75 w 0 0 0 RG\n");
+            for (x0, y0, x1, y1) in pieces {
+                let _ = writeln!(content, "{x0} {y0} m {x1} {y1} l S");
+            }
+            content
+        };
+        let texts = lines(&[
+            (66.0, 720.0, "Both"),
+            (306.0, 720.0, "Right"),
+            (66.0, 666.0, "One"),
+            (186.0, 666.0, "Two"),
+            (306.0, 666.0, "3"),
+            (66.0, 636.0, "Four"),
+        ]);
+        let across = [
+            (60, 740, 300, 740),
+            (300, 740, 420, 740),
+            (60, 680, 420, 680),
+            (60, 650, 420, 650),
+            (60, 620, 420, 620),
+        ];
+        for cut in [710, 708, 712] {
+            // The lines down end at 710, and go on there or two points away.
+            let mut down = Vec::new();
+            for x in [60, 300, 420] {
+                down.extend([(x, 740, x, 710), (x, cut, x, 680), (x, 680, x, 620)]);
+            }
+            down.push((180, 680, 180, 620));
+            let sheets = sheets_of(&(segments(&across) + &segments(&down) + &texts));
+            assert_eq!(sheets.len(), 1, "{cut}");
+            let sheet = &sheets[0];
+            assert_eq!((sheet.rows, sheet.widths.len()), (3, 3), "{cut}");
+            assert_eq!(sheet.merges, ["A1:B1"], "{cut}");
+            assert_eq!((sheet.text("A1"), sheet.text("C1")), ("Both", "Right"));
+            assert_eq!(sheet.cells["C2"], Value::Number(3.0));
+        }
+
+        // The same with rows and columns the other way round: no line down is at 180.
+        let mut pieces = vec![
+            (60, 740, 60, 620),
+            (300, 740, 300, 620),
+            (420, 740, 420, 620),
+        ];
+        for y in [740, 680, 620] {
+            pieces.extend([(60, y, 180, y), (180, y, 300, y), (300, y, 420, y)]);
+        }
+        let sheets = sheets_of(&(segments(&pieces) + &texts));
+        assert_eq!(sheets.len(), 1);
+        assert_eq!((sheets[0].rows, sheets[0].widths.len()), (2, 2));
+
+        // Two tables one below the other stay two.
+        let two = grid(&[60, 160, 260], &[740, 716, 692], &[(0, 0, "(Up) Tj")])
+            + &grid(&[60, 160, 260], &[682, 658, 634], &[(0, 0, "(Down) Tj")]);
+        assert_eq!(sheets_of(&two).len(), 2);
     }
 
     #[test]
@@ -1545,6 +1753,12 @@ endcmap end end",
         assert!(is_too_large(
             small.add("b".into(), &one_cell(&"y".repeat(4_000)))
         ));
+        // It ends at the cell that is too much, not at the end of the table.
+        let texts: Vec<String> = (0..100).map(|n| format!("{n:0>1000}")).collect();
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let mut small = Workbook::new(4_000);
+        assert!(is_too_large(small.add("a".into(), &table(100, 1, &texts))));
+        assert!(small.shared.len() < 6_000, "{}", small.shared.len());
         // The sheets fit, but not with the parts around them.
         let mut tight = Workbook::new(1_000);
         tight.add("a".into(), &one_cell("x")).unwrap();

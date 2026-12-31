@@ -447,6 +447,7 @@ describe("export (B2-04)", () => {
 
     // The limit of another format is not about tables.
     await user.click(within(dialog).getByRole("radio", { name: t.docx }));
+    expect(within(dialog).queryByRole("alert")).toBeNull();
     await start();
     await fake.fail({ code: "limitExceeded", message: "" });
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(t.failed);
