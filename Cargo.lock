@@ -2046,7 +2046,7 @@ dependencies = [
 [[package]]
 name = "mupdf"
 version = "0.8.0"
-source = "git+https://github.com/winner0988/mupdf-rs?rev=a301fcf26414a5c6d9deba418725eb29a0771710#a301fcf26414a5c6d9deba418725eb29a0771710"
+source = "git+https://github.com/winner0988/mupdf-rs?rev=45c52952c80c490a761a22a426fc543b608df284#45c52952c80c490a761a22a426fc543b608df284"
 dependencies = [
  "bitflags",
  "mupdf-fonts-droid",
@@ -2065,7 +2065,7 @@ checksum = "762db7ec55fe4d5f8928b08f8ed5bb2885077f87e8ef37aaaae1c7a1edcd2369"
 [[package]]
 name = "mupdf-sys"
 version = "0.8.0"
-source = "git+https://github.com/winner0988/mupdf-rs?rev=a301fcf26414a5c6d9deba418725eb29a0771710#a301fcf26414a5c6d9deba418725eb29a0771710"
+source = "git+https://github.com/winner0988/mupdf-rs?rev=45c52952c80c490a761a22a426fc543b608df284#45c52952c80c490a761a22a426fc543b608df284"
 dependencies = [
  "bindgen",
  "cc",

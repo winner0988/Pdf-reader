@@ -34,7 +34,7 @@
 ### `mupdf-sys` 的來源
 
 - **為什麼用 fork**：crates.io 停在 0.8.0，內附的是 1.27.2。第一次建置時 cargo 要下載 MuPDF 與它所有第三方函式庫的 git 歷史（約 850 MB），之後存在 `~/.cargo/git`。
-- **分支與 commit**：來源是 <https://github.com/winner0988/mupdf-rs> 的分支 `fix/pdf-reader-tiling-time-text-align`（接在 `fix/pdf-reader-structure-parent-leak` 的 `7bb93b29e1b0eda481842c51aa3df053358b8f52` 之後，後者接在 `fix/pdf-reader-device-names-appearance-loops` 的 `4ba654f52147af6d70c31d96a397574b60de3f69` 之後，後者接在 `pdf-reader-238-form-scripts` 的 `612fe5514e0627e209a3687dec0d3bacece39064` 之後；`pdf-reader-238-form-scripts` 由 `v0.8.0-mupdf-1.28` 的 `3add151ab69942749e794e46358a02f8d34a2f45` 分出），commit 為 `a301fcf26414a5c6d9deba418725eb29a0771710`。它帶了：
+- **分支與 commit**：來源是 <https://github.com/winner0988/mupdf-rs> 的分支 `fix/pdf-reader-tiling-time-text-align`（接在 `fix/pdf-reader-structure-parent-leak` 的 `7bb93b29e1b0eda481842c51aa3df053358b8f52` 之後，後者接在 `fix/pdf-reader-device-names-appearance-loops` 的 `4ba654f52147af6d70c31d96a397574b60de3f69` 之後，後者接在 `pdf-reader-238-form-scripts` 的 `612fe5514e0627e209a3687dec0d3bacece39064` 之後；`pdf-reader-238-form-scripts` 由 `v0.8.0-mupdf-1.28` 的 `3add151ab69942749e794e46358a02f8d34a2f45` 分出），commit 為 `45c52952c80c490a761a22a426fc543b608df284`。它帶了：
   - 子模組指到 MuPDF 1.28.7（`7f219ad862f17bb33eb1f4f716a8c03c1b588d9e`，#799）；
   - `src/page.rs` 補上 `table_hunt_options`（`vertically_collapse_bordered_cells: 0`，行為與 1.27.2 相同）；
   - 根目錄 `Cargo.toml` 的字型 crate 拿掉 `path`，改從 crates.io 取；
@@ -50,7 +50,7 @@
   - tiling pattern 的兩個上限（#550），也是我們自己寫的（上游的 1.28.x 與 master 到 2026-11-22 都還沒有）。碰到上限的頁面馬上以 `FZ_ERROR_LIMIT` 失敗，不必等 worker 30 秒的繪製時限；找不到未修正、也找不到修正後的寫法時，建置失敗：
     - `source/fitz/draw-device.c` 的 `fz_draw_end_tile`：1.28 會把在頁面上移動不到 1/16 像素的步距加倍，但格子大、步距小時，每重複一次仍要貼一次整格。進迴圈之前先估計要畫多少（像素 + 8 × 列數 + 64 × 重複次數；權重都低於最便宜的情況、也就是全透明格子量到的成本），超過 2^38 就拒絕。被拒絕的 pattern 在開發機上估計至少要畫 45 秒，本來就會撞到 30 秒的時限。反過來，沒被拒絕的仍可能畫很久，例如縮圖的小倍率與不透明的格子，由下面的期限擋下；
     - `source/pdf/pdf-op-run.c` 的 `pdf_show_pattern`：pattern 的資源裡有混合模式（或裝置要求不用 tile）時，MuPDF 每重複一次就把 pattern 的內容跑一次，這條路沒有任何步距的保護。重複超過 2^26 次就拒絕：內容是空的，在開發機上每次也要 1.4 µs，2^26 次至少 90 秒；
-    - 期限（#672）：估計擋不下的，兩個迴圈都看經過的時間，超過 10 秒就同樣以 `FZ_ERROR_LIMIT` 停下。時間記在 `fz_draw_device` 與 `pdf_run_processor` 上，同一個裡的圖樣合併計算；貼格子的迴圈約每 1600 萬像素看一次時鐘（跨圖樣累計），跑內容的迴圈每次重複之前看。`fz_run_display_list`、字形快取（`draw-glyph.c`）與 Type3 字型的載入（`pdf-type3.c`）本來會吞掉錯誤、畫一半就當成完成，現在放行這一個錯誤，其他錯誤照舊。代價是要 10 秒以上才畫得完的圖樣也會被拒絕，而且結果會隨電腦快慢而不同（負責人 2026-12-27 決定）。這些仍可能等到 worker 30 秒的時限：頁面內容、每個註解、每個表單欄位與每個 Type3 字形各算各的 10 秒，好幾個都慢但都沒超過時會加起來；單獨一次重複就要跑很久的內容。擷取文字與搜尋也會跑內容，遇到同樣的期限時回報 `corrupted`；
+    - 期限（#672）：估計擋不下的，兩個迴圈都看經過的時間，超過 10 秒就同樣以 `FZ_ERROR_LIMIT` 停下。時間記在 `fz_draw_device` 與 `pdf_run_processor` 上，同一個裡的圖樣合併計算；貼格子的迴圈約每 1600 萬像素看一次時鐘（跨圖樣累計），跑內容的迴圈每次重複之前看。`fz_run_display_list` 與字形快取（`draw-glyph.c`）本來會吞掉錯誤、畫一半就當成完成，現在放行這一個錯誤，其他錯誤照舊。內容只是記進 display list 時不套用期限：Type3 字型就是這樣載入的，載入失敗會默默換成別的字型；編輯頁面文字與建立 PDF 時的檢查也是。代價是要 10 秒以上才畫得完的圖樣也會被拒絕，而且結果會隨電腦快慢而不同（負責人 2026-12-27 決定）。這些仍可能等到 worker 30 秒的時限：頁面內容、每個註解、每個表單欄位與每個 Type3 字形各算各的 10 秒，好幾個都慢但都沒超過時會加起來；載入很慢的 Type3 字型；單獨一次重複就要跑很久的內容。擷取文字與搜尋也會跑內容，遇到同樣的期限時回報 `corrupted`；
     - worker 把繪製時的 `FZ_ERROR_LIMIT` 回報成 `LimitExceeded`（`crates/pdf_worker/src/serve.rs` 的 `render_error_code`）；
   - `mupdf-sys/msbuild.rs` 連結 `advapi32`；
   - 內容過濾的安全包裝（#748，ADR 0036「fork」，給編輯頁面上原有的文字用），沒有改 MuPDF 的原始碼：
@@ -86,7 +86,7 @@
   - 文字頁面節點的對齊（#882）：`mupdf-sys/build.rs` 對每個平台定義 `FZ_POINTER_ALIGN_MOD=8`。GCC 與 Clang 在 x86-64 上建置時，MuPDF 預設只對齊到 4 位元組；開 `COLLECT_STRUCTURE` 或 `SEGMENT` 時，結構名稱後面的節點就沒有對齊，而 `mupdf` crate 的迭代器會對它們建立參考，這是未定義行為。Windows 的 MSVC 建置本來就是 8，app 不受影響。
 - **已移除的建置期修補**：OpenJPEG（#539）與 lcms2（#562）的修正已經在 1.28.6 內附的版本裡，建置期修補已經拿掉。
 - **舊分支保留**：`v0.8.0-bundled-fixes`（`1989036c0019c1b7f23ccf075024e3997a66c1bc`）保留不動。
-- 根目錄與 `fuzz/` 的 `Cargo.toml` 以 `[patch.crates-io]` 指向同一個 `rev`（`a301fcf26414a5c6d9deba418725eb29a0771710`），`deny.toml` 的 `allow-git` 允許此 repository。
+- 根目錄與 `fuzz/` 的 `Cargo.toml` 以 `[patch.crates-io]` 指向同一個 `rev`（`45c52952c80c490a761a22a426fc543b608df284`），`deny.toml` 的 `allow-git` 允許此 repository。
 - **什麼時候可以拿掉 fork**：MuPDF 內附的 Tesseract 到 5.5.4 以上時，Tesseract 的修補與上面的檢查都拿掉；MuPDF 內附的 FreeType 到 2.15.0 以上時，FreeType 的修補拿掉；crates.io 上的 `mupdf`、`mupdf-sys` 也帶了這樣的 MuPDF 時，在升級的 PR 裡刪除兩個 `Cargo.toml` 的 `[patch.crates-io]` 與 `deny.toml` 的 `allow-git`，這一節改回 crates.io。
   - fork 也以 `FZ_ENABLE_MD=0` 關掉 Markdown 讀取器（#572）：crates.io 的 `mupdf-sys` 也要能關掉它，才能拿掉 fork，否則 `markdown_reader_is_compiled_out` 會失敗。
   - 文字擷取的修補（#628、#629、#638、#678）也要上游修好才能拿掉，否則 `crates/pdf_worker/tests/text.rs` 的 `text_that_is_drawn_and_clipped_comes_out_once`、`a_text_object_that_clips_and_then_draws_keeps_its_clip`、`a_clipped_glyph_that_stands_for_two_letters_gives_both` 與 `glyph_names_give_the_characters_they_stand_for` 會失敗。

@@ -299,3 +299,42 @@ fn tiling_patterns_that_take_too_long_are_stopped() {
         }
     });
 }
+
+/// Loading a Type 3 font runs the patterns of its glyphs too, and a font that fails to load is
+/// replaced by another one without an error. So the clock leaves the loading alone (#672): this
+/// one takes longer than the 10 s on a computer of 2026, and the page must still show its glyph,
+/// a square, and not a letter of the other font.
+#[test]
+fn a_type3_font_that_takes_long_to_load_is_not_replaced() {
+    let content = format!("/G gs 0 0 5 5 re f {}", "0 0 m 5 5 l n ".repeat(600));
+    let multiply = "/ExtGState << /G << /Type /ExtGState /BM /Multiply >> >>";
+    let file = common::temp_pdf(
+        "tiling-type3-load",
+        &type3_page(pattern(5, 5, "5", multiply, &content)),
+    );
+    let mut host = WorkerHost::new(
+        Path::new(env!("CARGO_BIN_EXE_pdf_worker")),
+        HostConfig {
+            request_timeout: Duration::from_secs(180),
+            ..HostConfig::default()
+        },
+    );
+    let (doc, _) = host.open(file.as_ref()).expect("open");
+    let rendered = host.request(|request| WorkerRequest::Render {
+        request,
+        doc,
+        page_index: 0,
+        scale: 0.25,
+        rotation: Rotation::None,
+    });
+    let Ok(WorkerResponse::Rendered { raster, .. }) = rendered else {
+        panic!("expected a page, got: {rendered:?}");
+    };
+    // The square is 200 pt wide, with its lower left corner at (20, 300): look near each corner.
+    for (x, y) in [(30.0, 490.0), (210.0, 490.0), (30.0, 310.0), (210.0, 310.0)] {
+        let (column, row) = ((x * 0.25) as usize, ((792.0 - y) * 0.25) as usize);
+        let at = (row * raster.width as usize + column) * 4;
+        let pixel = &raster.pixels[at..at + 3];
+        assert!(pixel.iter().all(|c| *c < 128), "at ({x}, {y}): {pixel:?}");
+    }
+}
