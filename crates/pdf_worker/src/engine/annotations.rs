@@ -1890,19 +1890,26 @@ fn classify_page_annotations(page: &PdfPage) -> Result<PageReplies, Error> {
     })
 }
 
+/// The replies and review states on `page`, which are never drawn (ADR 0035 Option 5A).
+pub(super) fn hidden_replies(page: &PdfPage) -> Result<HashSet<i32>, Error> {
+    let classified = classify_page_annotations(page)?;
+    let mut hidden = classified.review_states;
+    hidden.extend(classified.reply_root.into_keys());
+    Ok(hidden)
+}
+
 /// Marks every reply and review state on `page` as hidden in MuPDF memory so that rendering
 /// (whole page, thumbnails, print, region zoom, PNG/JPEG export) omits them (ADR 0035 Option 5A).
 /// Must be called on the loaded `PdfPage` right before rendering because the flag lives on each
 /// loaded `pdf_annot` instance, never in the PDF file.
 pub(super) fn hide_replies_on_page(page: &PdfPage) -> Result<(), Error> {
-    let classified = classify_page_annotations(page)?;
-    if classified.reply_root.is_empty() && classified.review_states.is_empty() {
+    let hidden = hidden_replies(page)?;
+    if hidden.is_empty() {
         return Ok(());
     }
     for mut annot in page.annotations() {
         if let Ok(xref) = annot.xref()
-            && (classified.reply_root.contains_key(&xref)
-                || classified.review_states.contains(&xref))
+            && hidden.contains(&xref)
         {
             annot.set_hidden_for_editing(true)?;
         }

@@ -514,7 +514,7 @@ export function ReaderShell({
   const [redactionMarks, setRedactionMarks] = useState<RedactionMarkItem[]>([]);
   const [redactionConfirmOpen, setRedactionConfirmOpen] = useState(false);
   const [findPersonalDataOpen, setFindPersonalDataOpen] = useState(false);
-  const [flattenOpen, setFlattenOpen] = useState(false);
+  const [flattenOpen, setFlattenOpen] = useState<"form" | "annotations" | null>(null);
   const [resetFormTarget, setResetFormTarget] = useState<{ count: number; hasDocumentFields: boolean } | null>(null);
   /** Form Edit Mode (B7-05, #687, ADR 0030): create, move, resize, delete fields & reorder Tab order. */
   const [formEditMode, setFormEditMode] = useState(false);
@@ -630,7 +630,7 @@ export function ReaderShell({
     setRedactionSummary(null);
     setRedactionMarks([]);
     setRedactionConfirmOpen(false);
-    setFlattenOpen(false);
+    setFlattenOpen(null);
     setResetFormTarget(null);
     setFormEditMode(false);
     setFormPlacingKind(null);
@@ -1292,7 +1292,7 @@ export function ReaderShell({
   }, []);
   // Flattened, the document is to be saved as another file: where is asked next (by the system).
   const flatten = () => {
-    setFlattenOpen(false);
+    setFlattenOpen(null);
     editField({ kind: "flattenForm" }).then(
       () => {
         setPasswordFieldValues(new Map());
@@ -1301,6 +1301,28 @@ export function ReaderShell({
       },
       () => showHint(strings.forms.flattenFailed),
     );
+  };
+  // As flattening the form: where to save is asked next (B12-01).
+  const flattenAnnotations = () => {
+    setFlattenOpen(null);
+    edits
+      .run(async () => {
+        const before = latestDocument();
+        if (!editingApi || !before) throw new Error("no document");
+        await editingApi.applyEdit(before.doc, { kind: "flattenAnnotations" });
+        // Saving needs the document the edit made, as in `editField`.
+        if (latest) await until(() => latest()?.doc !== before.doc);
+      })
+      .then(saveAs, (error: unknown) => {
+        const code = errorCodeOf(error);
+        showHint(
+          code === "invalidArgument"
+            ? strings.annotations.flattenNothing
+            : code === "limitExceeded"
+              ? strings.pages.saveFirst
+              : strings.annotations.flattenFailed,
+        );
+      });
   };
   const openResetForm = async () => {
     const currentDoc = latestDocument()?.doc ?? doc;
@@ -1982,7 +2004,7 @@ export function ReaderShell({
         printJob !== null ||
         redactionConfirmOpen ||
         findPersonalDataOpen ||
-        flattenOpen ||
+        flattenOpen !== null ||
         resetFormTarget !== null ||
         importFormDataOutcome !== null ||
         formXfaDialogOpen
@@ -2285,6 +2307,15 @@ export function ReaderShell({
           : !(permissions.modify && permissions.annotate)
             ? strings.forms.editMode.notAllowed
             : undefined;
+
+  const flattenAnnotationsBlocked =
+    doc === undefined || editingApi === undefined
+      ? undefined
+      : isSigned
+        ? strings.annotations.flattenSigned
+        : !(permissions.modify && permissions.annotate)
+          ? strings.permissions.notAllowed
+          : undefined;
 
   const exitFormEditMode = useCallback(() => {
     setFormEditMode(false);
@@ -2687,7 +2718,7 @@ export function ReaderShell({
 
   const confirmApplyRedactions = async () => {
     setRedactionConfirmOpen(false);
-    setFlattenOpen(false);
+    setFlattenOpen(null);
     setResetFormTarget(null);
     if (!editingApi || doc === undefined) return;
     try {
@@ -2912,8 +2943,13 @@ export function ReaderShell({
     editFormFieldsBlocked: editFormFieldsBlocked,
     flatten:
       document_?.hasForm && editingApi !== undefined
-        ? { onClick: fillForms ? () => setFlattenOpen(true) : undefined }
+        ? { onClick: fillForms ? () => setFlattenOpen("form") : undefined }
         : undefined,
+    onFlattenAnnotations:
+      doc !== undefined && editingApi !== undefined && flattenAnnotationsBlocked === undefined
+        ? () => setFlattenOpen("annotations")
+        : undefined,
+    flattenAnnotationsBlocked,
     onResetForm:
       document_?.hasForm && fillForms && formSource ? () => void openResetForm() : undefined,
     resetFormBlocked:
@@ -3669,7 +3705,13 @@ export function ReaderShell({
           copyText={copyText}
         />
       )}
-      {flattenOpen && <FlattenDialog onConfirm={flatten} onCancel={() => setFlattenOpen(false)} />}
+      {flattenOpen !== null && (
+        <FlattenDialog
+          what={flattenOpen}
+          onConfirm={flattenOpen === "form" ? flatten : flattenAnnotations}
+          onCancel={() => setFlattenOpen(null)}
+        />
+      )}
       <FormEditBlockedDialog open={formXfaDialogOpen} onClose={() => setFormXfaDialogOpen(false)} />
       {resetFormTarget !== null && (
         <ResetFormDialog

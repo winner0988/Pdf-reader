@@ -1688,6 +1688,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         WorkerRequest::Edit {
             request,
             doc,
+            edit: WorkerEdit::FlattenAnnotations,
+        },
+        WorkerRequest::Edit {
+            request,
+            doc,
             edit: WorkerEdit::ResetForm,
         },
         WorkerRequest::Edit {

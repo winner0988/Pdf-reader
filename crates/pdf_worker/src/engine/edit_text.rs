@@ -2522,7 +2522,7 @@ fn simple_text(
 /// The resources of the page to add to: its own dictionary (a copy when it is shared through an
 /// indirect object, or when the page takes it from the page tree). The dictionary given is the
 /// one in the page: `PdfObject::clone` copies deeply, so what is put is fetched again.
-fn writable_resources(
+pub(super) fn writable_resources(
     doc: &mut MuPdfDocument,
     page_object: &mut PdfObject,
 ) -> Result<PdfObject, EngineError> {

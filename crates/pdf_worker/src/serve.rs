@@ -1256,6 +1256,7 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
             document.set_field_value(*page, *field, value)?;
         }
         WorkerEdit::FlattenForm => document.flatten_form()?,
+        WorkerEdit::FlattenAnnotations => document.flatten_annotations()?,
         WorkerEdit::ResetForm => document.reset_form()?,
         WorkerEdit::AddRedaction { page, rect } => document.add_redaction(*page, *rect)?,
         WorkerEdit::AddRedactionGroup { page, rects } => {

@@ -579,6 +579,17 @@ export const strings: Strings = {
     },
   },
   annotations: {
+    flatten: "Flatten annotations…",
+    flattenNothing: "This document has no annotations to flatten.",
+    flattenFailed: "Could not flatten the annotations. Try again.",
+    flattenSigned: "Signed",
+    flattenDialog: {
+      title: "Flatten Annotations",
+      description:
+        "The annotations you see on the pages become part of the pages: they can no longer be moved, changed or deleted. A note keeps only its icon; its text and replies are removed. Links, form fields, redaction marks, attachments, media and hidden annotations stay as they are. You can undo this (Ctrl+Z), or save as another file and keep the original.",
+      confirm: "Flatten and Save As…",
+      cancel: "Cancel",
+    },
     highlight: "Highlight",
     underline: "Underline",
     strikeOut: "Strikethrough",
@@ -2663,6 +2674,7 @@ export const strings: Strings = {
         "invisible text layer",
       ],
       flatten: ["flatten form", "flatten fields"],
+      flattenAnnotations: ["flatten annotations", "flatten comments", "flatten markup", "burn in annotations"],
       editFormFields: ["edit form fields", "prepare form", "add form field", "tab order", "form editor"],
       resetForm: ["clear form", "reset form", "reset fields", "clear fields"],
       importFormData: ["import form data", "import form", "fdf", "xfdf", "xml", "csv"],
