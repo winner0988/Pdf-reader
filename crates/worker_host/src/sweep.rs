@@ -383,6 +383,8 @@ pub struct DifferentialReport {
     pub differences: Vec<PageDifference>,
     pub unused_approvals: Vec<ApprovedEntry>,
     pub new_files: Vec<String>,
+    /// The corpora of the baseline that were not to be compared, with their pages there.
+    pub not_compared: Vec<(String, usize)>,
     pub baseline_available: bool,
 }
 
@@ -404,6 +406,18 @@ impl DifferentialReport {
             self.unapproved_count,
             self.unused_approvals.len(),
         ));
+
+        if !self.not_compared.is_empty() {
+            let corpora: Vec<_> = self
+                .not_compared
+                .iter()
+                .map(|(corpus, pages)| format!("`{corpus}` {pages} 頁"))
+                .collect();
+            md.push_str(&format!(
+                "- **這次沒有掃、所以沒有比對的語料**：{}（不算差異）\n\n",
+                corpora.join("、")
+            ));
+        }
 
         if !self.new_files.is_empty() {
             md.push_str(&format!(
@@ -789,18 +803,48 @@ pub fn compare_page_hashes(
         differences,
         unused_approvals,
         new_files,
+        not_compared: Vec::new(),
         baseline_available: true,
     }
 }
 
 /// Collects current page hashes and withheld file identifiers from scan results
 /// and compares them against baseline records.
+///
+/// A pull request sweeps only some of the corpora in the baseline, and names them in
+/// `compare_only`: the others are counted in `not_compared`, and are no differences (#1019). With
+/// no names every corpus is compared, and one that is missing altogether fails the sweep. So does,
+/// with names, a corpus that was swept and is in the baseline, but was not named.
 pub fn compare_results_against_baseline(
     baseline_records: &[PageHashRecord],
     results: &[FileResult],
-    approvals: Vec<ApprovedEntry>,
+    mut approvals: Vec<ApprovedEntry>,
     withhold_names: bool,
-) -> DifferentialReport {
+    compare_only: &[String],
+) -> Result<DifferentialReport, String> {
+    let compared = |corpus: &String| compare_only.is_empty() || compare_only.contains(corpus);
+    let mut not_compared: BTreeMap<&String, usize> = BTreeMap::new();
+    for record in baseline_records {
+        if !compared(&record.corpus) {
+            *not_compared.entry(&record.corpus).or_default() += 1;
+        }
+    }
+    if let Some(result) = results
+        .iter()
+        .find(|result| not_compared.contains_key(&result.corpus))
+    {
+        return Err(format!(
+            "{} was swept and is in the baseline: name it in --compare-only too",
+            result.corpus
+        ));
+    }
+    approvals.retain(|approval| compared(&approval.corpus));
+    let baseline_records: Vec<_> = baseline_records
+        .iter()
+        .filter(|record| compared(&record.corpus))
+        .cloned()
+        .collect();
+
     let mut current_records = Vec::new();
     let mut withheld_files = BTreeSet::new();
     for r in results {
@@ -810,12 +854,17 @@ pub fn compare_results_against_baseline(
             current_records.extend(r.page_hashes.clone());
         }
     }
-    compare_page_hashes(
-        baseline_records,
+    let mut report = compare_page_hashes(
+        &baseline_records,
         &current_records,
         approvals,
         &withheld_files,
-    )
+    );
+    report.not_compared = not_compared
+        .into_iter()
+        .map(|(corpus, pages)| (corpus.clone(), pages))
+        .collect();
+    Ok(report)
 }
 
 /// Result of scanning one PDF file.
@@ -1229,6 +1278,13 @@ impl SweepSummary {
             out.push_str(&format!(
                 "    \"withheld_files\": {},\n",
                 diff.withheld_files_count
+            ));
+            out.push_str(&format!(
+                "    \"not_compared_pages\": {},\n",
+                diff.not_compared
+                    .iter()
+                    .map(|(_, pages)| pages)
+                    .sum::<usize>()
             ));
             out.push_str(&format!(
                 "    \"unused_approvals\": {}\n",
@@ -1657,6 +1713,7 @@ pub fn run_sweep(
     withhold_names: bool,
     baseline_dir: Option<&Path>,
     approved_file: Option<&Path>,
+    compare_only: &[String],
 ) -> Result<SweepSummary, String> {
     if !corpus_dir.is_dir() {
         return Err(format!(
@@ -1672,6 +1729,14 @@ pub fn run_sweep(
 
     if targets.is_empty() {
         return Err(format!("no PDF files found in {}", corpus_dir.display()));
+    }
+    if let Some(missing) = compare_only
+        .iter()
+        .find(|corpus| !targets.iter().any(|target| target.corpus == **corpus))
+    {
+        return Err(format!(
+            "no PDF files of {missing}, which is to be compared"
+        ));
     }
     if let Some(expected) = expect_files
         && targets.len() != expected
@@ -1795,7 +1860,8 @@ pub fn run_sweep(
                     &results,
                     approvals,
                     withhold_names,
-                );
+                    compare_only,
+                )?;
                 diff_report = Some(report);
             }
         }
@@ -1863,6 +1929,7 @@ pub fn run_cli() -> Result<(), String> {
     let mut withhold_names = false;
     let mut baseline_dir = None;
     let mut approved_file = None;
+    let mut compare_only = Vec::new();
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -1902,9 +1969,13 @@ pub fn run_cli() -> Result<(), String> {
                 let val = args.next().ok_or("--approved requires a file path")?;
                 approved_file = Some(PathBuf::from(val));
             }
+            "--compare-only" => {
+                let val = args.next().ok_or("--compare-only requires a corpus name")?;
+                compare_only.push(val);
+            }
             "-h" | "--help" => {
                 println!(
-                    "Usage: corpus_sweep <corpus_dir> <output_dir> [--file-seconds 60] [--expect-files N] [--worker <path>] [--corpus <name>] [--withhold-names] [--baseline <dir>] [--approved <tsv>]"
+                    "Usage: corpus_sweep <corpus_dir> <output_dir> [--file-seconds 60] [--expect-files N] [--worker <path>] [--corpus <name>] [--withhold-names] [--baseline <dir>] [--approved <tsv>] [--compare-only <name>]..."
                 );
                 return Ok(());
             }
@@ -1919,7 +1990,7 @@ pub fn run_cli() -> Result<(), String> {
 
     if positional.len() < 2 {
         return Err(
-            "usage: corpus_sweep <corpus_dir> <output_dir> [--file-seconds 60] [--expect-files N] [--baseline <dir>] [--approved <tsv>]"
+            "usage: corpus_sweep <corpus_dir> <output_dir> [--file-seconds 60] [--expect-files N] [--baseline <dir>] [--approved <tsv>] [--compare-only <name>]..."
                 .into(),
         );
     }
@@ -1941,6 +2012,7 @@ pub fn run_cli() -> Result<(), String> {
         withhold_names,
         baseline_dir.as_deref(),
         approved_file.as_deref(),
+        &compare_only,
     )?;
 
     Ok(())
@@ -2641,7 +2713,8 @@ mod tests {
             },
         ];
 
-        let report = compare_results_against_baseline(&baseline, &results, Vec::new(), true);
+        let report =
+            compare_results_against_baseline(&baseline, &results, Vec::new(), true, &[]).unwrap();
         assert_eq!(report.withheld_files_count, 1);
         assert_eq!(report.unapproved_count, 1);
         assert!(report.differences.is_empty());
@@ -2694,7 +2767,8 @@ mod tests {
             },
         ];
         let report_with_wildcards =
-            compare_results_against_baseline(&baseline, &results, wildcard_approvals, true);
+            compare_results_against_baseline(&baseline, &results, wildcard_approvals, true, &[])
+                .unwrap();
         assert_eq!(report_with_wildcards.withheld_files_count, 1);
         assert_eq!(report_with_wildcards.unapproved_count, 1);
         assert!(report_with_wildcards.differences.is_empty());
@@ -2758,7 +2832,8 @@ mod tests {
             },
         ];
 
-        let report = compare_results_against_baseline(&baseline, &results, Vec::new(), false);
+        let report =
+            compare_results_against_baseline(&baseline, &results, Vec::new(), false, &[]).unwrap();
         assert_eq!(report.withheld_files_count, 0);
         assert_eq!(report.unapproved_count, 4);
         assert_eq!(report.differences.len(), 4);
@@ -2770,5 +2845,122 @@ mod tests {
             "without --withhold-names, summary.md should list the path:\n{md}"
         );
         assert!(!md.contains("名稱不公開"));
+    }
+
+    /// One page of `corpus`, drawn as `render`, and the result of the file it is in.
+    fn page_of(corpus: &str, file: &str, render: &str) -> (PageHashRecord, FileResult) {
+        let record = PageHashRecord {
+            corpus: corpus.into(),
+            relative_path: file.into(),
+            page_index: 0,
+            render_hash: render.into(),
+            text_hash: "text".into(),
+            dhash: "0000000000000001".into(),
+        };
+        let result = FileResult {
+            corpus: corpus.into(),
+            relative_path: file.into(),
+            bytes: 100,
+            pages: Some(1),
+            result: SweepResultKind::Ok,
+            stage: SweepStage::Render,
+            page_index: None,
+            error_code: None,
+            elapsed_ms: 1,
+            peak_memory_bytes: None,
+            page_hashes: vec![record.clone()],
+        };
+        (record, result)
+    }
+
+    fn approval_of(corpus: &str) -> ApprovedEntry {
+        ApprovedEntry {
+            corpus: corpus.into(),
+            relative_path: "*".into(),
+            page: None,
+            kind: DiffKind::Render,
+            reason: "reason".into(),
+            pr: "#1".into(),
+            line_number: 1,
+            match_count: 0,
+        }
+    }
+
+    #[test]
+    fn corpora_a_pull_request_does_not_sweep_are_no_differences() {
+        let (small, small_result) = page_of("pdf-differences", "a.pdf", "same");
+        let (_, own_result) = page_of("tests-corpus", "b.pdf", "own");
+        let (big, _) = page_of("pdfjs", "c.pdf", "big");
+        let (other, _) = page_of("qpdf", "d.pdf", "other");
+        let baseline = [small, big.clone(), other, big];
+        let results = [small_result, own_result];
+        let only = ["pdf-differences".to_owned()];
+        let compare = |only: &[String]| {
+            let approvals = vec![approval_of("pdfjs")];
+            compare_results_against_baseline(&baseline, &results, approvals, true, only).unwrap()
+        };
+
+        let report = compare(&only);
+        assert_eq!(report.unapproved_count, 0);
+        assert_eq!(report.baseline_page_count, 1);
+        // An approval for a corpus that was not swept is not one to take out.
+        assert!(report.unused_approvals.is_empty());
+        assert_eq!(report.new_files, ["tests-corpus/b.pdf"]);
+        assert_eq!(
+            report.not_compared,
+            [("pdfjs".to_owned(), 2), ("qpdf".to_owned(), 1)]
+        );
+        let summary = SweepSummary::from_results(&results, 1);
+        let md = summary.generate_markdown(true, Some(&report));
+        assert!(md.contains("`pdfjs` 2 頁、`qpdf` 1 頁"), "{md}");
+        let json = summary.generate_json(Some(&report));
+        assert!(json.contains("\"not_compared_pages\": 3"), "{json}");
+
+        // The weekly sweep names none: a corpus that is not there fails it.
+        let report = compare(&[]);
+        assert!(report.not_compared.is_empty());
+        // `qpdf` with its text and its picture, and the text of `pdfjs`: its picture is approved.
+        assert_eq!(report.unapproved_count, 3);
+    }
+
+    #[test]
+    fn a_named_corpus_is_compared_as_strictly_as_ever() {
+        let only = ["pdf-differences".to_owned()];
+        let (before, _) = page_of("pdf-differences", "a.pdf", "before");
+        let (gone, _) = page_of("pdf-differences", "gone.pdf", "gone");
+        let (_, after) = page_of("pdf-differences", "a.pdf", "after");
+        let report =
+            compare_results_against_baseline(&[before, gone], &[after], Vec::new(), true, &only)
+                .unwrap();
+        let found: Vec<_> = report
+            .differences
+            .iter()
+            .map(|difference| (difference.relative_path.as_str(), difference.kind))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("a.pdf", DiffKind::Render),
+                ("gone.pdf", DiffKind::Render),
+                ("gone.pdf", DiffKind::Text)
+            ]
+        );
+        assert_eq!(report.unapproved_count, 3);
+    }
+
+    #[test]
+    fn a_corpus_that_was_swept_cannot_be_left_out_of_the_comparison() {
+        let only = ["pdf-differences".to_owned()];
+        let (small, small_result) = page_of("pdf-differences", "a.pdf", "same");
+        let (big, big_result) = page_of("pdfjs", "c.pdf", "big");
+        let error = compare_results_against_baseline(
+            &[small, big],
+            &[small_result, big_result],
+            Vec::new(),
+            true,
+            &only,
+        )
+        .unwrap_err();
+        assert!(error.starts_with("pdfjs "), "{error}");
     }
 }

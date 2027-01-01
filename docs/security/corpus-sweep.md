@@ -74,7 +74,7 @@ cargo build --release --locked -p worker_host --bin corpus_sweep --features swee
 ### 3. 執行掃描
 
 ```bash
-target/release/corpus_sweep <語料資料夾> <輸出資料夾> [--worker <路徑>] [--file-seconds N] [--expect-files N] [--corpus <名字>] [--withhold-names]
+target/release/corpus_sweep <語料資料夾> <輸出資料夾> [--worker <路徑>] [--file-seconds N] [--expect-files N] [--corpus <名字>] [--withhold-names] [--baseline <資料夾>] [--approved <TSV>] [--compare-only <語料名稱>]...
 ```
 
 例如：
@@ -96,6 +96,7 @@ target/release/corpus_sweep corpus-files sweep-output --worker target/release/pd
 - **PR 煙霧測試 (Smoke Test)**：針對修改 `crates/worker_host/Cargo.toml`、`crates/worker_host/src/sweep.rs`、`crates/worker_host/src/bin/corpus_sweep.rs`、`tests/corpus-sweep/`、`scripts/corpus-sweep/` 或該 workflow 本身的 PR，執行快速煙霧測試：
   - 掃描 repo 內建的 `tests/corpus/` 與體積較小的 `pdf-differences`（共 37 個檔案）。
   - 確保掃描器本身功能健全且能正確產生報告。
+  - 只有 `pdf-differences` 和基準比對（`--compare-only pdf-differences`）。基準來自每週的完整掃描，`pdfjs` 與 `qpdf` 這裡沒有下載，報告只列出它們的頁數，不算差異。
 - **產出上傳與隱私防護**：
   - PR 與排程皆固定帶有 `--withhold-names` 旗標。CI 上 `worker_crashed`、`protocol_violation`、`worker_timeout`、`file_timeout` 僅顯示數量，不包含具體檔案名稱與細節。
   - 摘要報告直接印於工作記錄（Run Log）中。
@@ -137,6 +138,8 @@ target/release/corpus_sweep corpus-files sweep-output --worker target/release/pd
    - CI 會自動查詢 `main` 分支上一次成功的排程掃描 artifact 作為基準；手動執行時亦可透過 `workflow_dispatch` 的 `baseline_run` 參數指定特定 run ID。
    - 找不到具備雜湊記錄的基準時（例如初次啟用或 artifact 過期），掃描印出「沒有基準，這次只記錄」並如常完成，不算失敗。
    - 基準中存在但本次掃描缺失的頁面（例如開檔失敗、頁數減少、Worker 崩潰或逾時）亦視為變更。
+   - 排程與手動的完整掃描比對基準中的每個語料：少了一整個語料，就有那麼多差異，掃描失敗。
+   - 只掃一部分語料時，用 `--compare-only <語料名稱>`（可以重複）寫明要比對哪些；沒有寫的語料不算差異。寫了但沒有檔案的語料，以及有掃、基準裡也有、卻沒有寫的語料，都會讓掃描直接失敗，不會悄悄略過比對。
    - 帶有 `--withhold-names` 旗標時，若基準中有的檔案在本次掃描發生崩潰、逾時或協定錯誤而被隱藏名稱，差異比對報告不會列出該檔案的路徑、頁碼或雜湊，僅顯示異常檔案的數目（例如「N 個檔案這次異常，名稱不公開」），但仍計入未核准差異並使掃描失敗；未帶 `--withhold-names` 時則照常列出路徑。
    - 基準中不存在的新檔案（例如 PR 煙霧測試額外放入的 `tests-corpus`）僅記錄，不列入失敗。
 

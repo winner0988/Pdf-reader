@@ -116,6 +116,10 @@ jobs:
           if [ -f tests/corpus-sweep/approved-differences.tsv ]; then
             extra_flags+=(--approved tests/corpus-sweep/approved-differences.tsv)
           fi
+          # The baseline is a whole weekly sweep. Of its corpora a pull request sweeps only this one.
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            extra_flags+=(--compare-only pdf-differences)
+          fi
           target/release/corpus_sweep corpus-files sweep-output --withhold-names "${extra_flags[@]}"
       - name: Print summary report
         if: always()
