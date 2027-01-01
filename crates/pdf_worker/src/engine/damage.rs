@@ -10,6 +10,9 @@
 //! So every object is read before the first edit, when there is nothing to lose yet, and before a
 //! copy is written. A document that has the same pages and fields after the repair goes on as
 //! usual; one that has not is refused with [`EngineError::Damaged`], and its file is left alone.
+//!
+//! A file that was cut short also has references to objects that are not there any more. They are
+//! cut before the first edit, or they would point to what the edits add (#1026).
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -19,6 +22,7 @@ use std::hash::{Hash as _, Hasher as _};
 use mupdf::pdf::{PdfDocument as MuPdfDocument, PdfObject};
 
 use super::{EngineError, PdfDocument};
+use crate::unlink::unlink_missing;
 
 /// The most nodes of the page tree and of the field tree that are looked at, each.
 const MAX_TREE_NODES: usize = 200_000;
@@ -37,6 +41,8 @@ pub(super) struct Damage {
     /// MuPDF had repaired the document by the time it was open.
     repaired_at_open: bool,
     edited: Cell<bool>,
+    /// The references to objects that are not there have been cut.
+    unlinked: Cell<bool>,
     /// A repair took something away: stays so until the document is opened again.
     lost: Cell<bool>,
 }
@@ -49,6 +55,7 @@ impl Damage {
             settled: Cell::new(true),
             repaired_at_open: false,
             edited: Cell::new(false),
+            unlinked: Cell::new(false),
             lost: Cell::new(false),
         }
     }
@@ -66,6 +73,7 @@ impl Damage {
             settled: Cell::new(repaired),
             repaired_at_open: repaired,
             edited: Cell::new(false),
+            unlinked: Cell::new(false),
             lost: Cell::new(false),
         }
     }
@@ -76,11 +84,18 @@ impl PdfDocument {
     /// object, and appending is not possible once it was repaired: it is not provoked there. When
     /// something else has provoked it, the edit is refused, as [`Self::before_save`] would refuse
     /// to save it.
+    ///
+    /// For the same reason the references to missing objects stay in a signed document, unless it
+    /// is written whole anyway: cutting them would change what was signed.
     pub fn before_edit(&self) -> Result<(), EngineError> {
         let signed = self.is_signed();
         self.refuse_lost(!signed)?;
         if signed && self.repaired_since_open() {
             return Err(EngineError::Damaged);
+        }
+        if (!signed || self.damage.repaired_at_open) && !self.damage.unlinked.get() {
+            unlink_missing(&self.doc)?;
+            self.damage.unlinked.set(true);
         }
         self.damage.edited.set(true);
         Ok(())
