@@ -36,7 +36,8 @@ const FIELD: FormField = {
 const info = (doc: number, unsaved: boolean): DocumentInfo => ({
   doc,
   displayName: "form.pdf",
-  pages: [{ widthPt: 612, heightPt: 792 }],
+  // The form is on the first page; the others are there to scroll to.
+  pages: Array.from({ length: 8 }, () => ({ widthPt: 612, heightPt: 792 })),
   hasOutline: false,
   hasForm: true,
   security: { findings: [], scanComplete: true, remoteAddresses: [] },
@@ -111,7 +112,15 @@ async function openForm() {
   act(() => canvas.dispatchEvent(new Event("scroll")));
   const user = userEvent.setup();
   const name = await screen.findByRole("textbox", { name: "Your name" });
-  return { api, editingApi, savingApi, push, user, name };
+  /** Scrolls the page with the field out of what is kept mounted, without leaving the field first. */
+  const scrollAway = () => {
+    act(() => {
+      canvas.scrollTop = 6000;
+      canvas.dispatchEvent(new Event("scroll"));
+    });
+    expect(name).not.toBeInTheDocument();
+  };
+  return { api, editingApi, savingApi, push, user, name, scrollAway };
 }
 
 const t = strings.saving;
@@ -123,6 +132,16 @@ describe("closing a tab while a field is being typed in (B2-09)", () => {
     await user.keyboard("{Control>}w{/Control}");
     expect(await screen.findByRole("dialog", { name: t.askTitle })).toHaveTextContent(t.askOne("form.pdf"));
     expect(editingApi.applyEdit).toHaveBeenCalledWith(9, { kind: "setFieldValue", page: 0, field: 6, value: "Jane!" });
+    expect(api.close).not.toHaveBeenCalled();
+  });
+
+  it("asks about a value whose page was scrolled away while it was being typed (#996)", async () => {
+    const { api, editingApi, user, name, scrollAway } = await openForm();
+    await user.type(name, "!");
+    scrollAway();
+    await user.keyboard("{Control>}w{/Control}");
+    expect(await screen.findByRole("dialog", { name: t.askTitle })).toHaveTextContent(t.askOne("form.pdf"));
+    expect(editingApi.applyEdit.mock.calls).toEqual([[9, { kind: "setFieldValue", page: 0, field: 6, value: "Jane!" }]]);
     expect(api.close).not.toHaveBeenCalled();
   });
 
@@ -170,6 +189,20 @@ describe("closing the window while a field is being typed in (#153)", () => {
     expect(editingApi.applyEdit).toHaveBeenCalledWith(9, { kind: "setFieldValue", page: 0, field: 6, value: "Jane!" });
     expect(savingApi.closeWindow).toHaveBeenCalledTimes(1);
     expect(savingApi.closeWindow).toHaveBeenCalledWith(false);
+  });
+
+  it("sends a value first whose page was scrolled away while it was being typed (#996)", async () => {
+    const { editingApi, savingApi, push, user, name, scrollAway } = await openForm();
+    let sentBefore = 0;
+    savingApi.closeWindow.mockImplementationOnce(() => {
+      sentBefore = editingApi.applyEdit.mock.calls.length;
+      return Promise.resolve();
+    });
+    await user.type(name, "!");
+    scrollAway();
+    push({ kind: "closeRequested", tabs: [] });
+    await waitFor(() => expect(savingApi.closeWindow).toHaveBeenCalledWith(false));
+    expect(sentBefore).toBe(1);
   });
 
   it("saves the document the value made when the user says so, then closes the window", async () => {

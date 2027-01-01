@@ -86,6 +86,7 @@ the folder holds: ${readdirSync(folder).join(", ")}`).toBe(true);
       "_rels/.rels",
       "word/document.xml",
       "word/styles.xml",
+      "word/settings.xml",
       "word/_rels/document.xml.rels",
     ]);
     // Every part is XML the browser's own parser takes, and the words are in the document, in both
