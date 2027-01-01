@@ -560,6 +560,21 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                 doc,
                 &edits,
                 password.as_ref(),
+                false,
+            )),
+            WorkerRequest::Reopen {
+                request,
+                doc,
+                edits,
+                password,
+            } => Some(revert(
+                &mut documents,
+                &originals,
+                request,
+                doc,
+                &edits,
+                password.as_ref(),
+                true,
             )),
             WorkerRequest::Rebase { request, doc, file } => Some(if documents.contains_key(&doc) {
                 match read_limited(handle::take_file(file), MAX_DOCUMENT_BYTES) {
@@ -568,7 +583,7 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                         // The file that was checked has taken the document's file's place: what
                         // the redactions removed is not needed any more (B2-20).
                         if let Some(document) = documents.get_mut(&doc) {
-                            document.forget_removed();
+                            document.rebased();
                         }
                         WorkerResponse::Rebased { request }
                     }
@@ -1153,6 +1168,9 @@ fn page_sizes(document: &PdfDocument) -> Result<Vec<PageSize>, PageSizesError> {
 /// Opens `doc` again from the bytes it was opened from (or last saved to) and applies `edits` in
 /// order (undo, ADR 0013); a document opened with a password needs it again. The document is
 /// replaced only once every edit is applied: until then, and if one fails, it stays as it was.
+///
+/// With `same`, the edits are the ones it has (`WorkerRequest::Reopen`): it must be the same
+/// again, and what is not in the file goes over to it.
 fn revert(
     documents: &mut HashMap<DocumentId, PdfDocument>,
     originals: &HashMap<DocumentId, Vec<u8>>,
@@ -1160,6 +1178,7 @@ fn revert(
     doc: DocumentId,
     edits: &[WorkerEdit],
     password: Option<&Password>,
+    same: bool,
 ) -> WorkerResponse {
     if !documents.contains_key(&doc) {
         return error(
@@ -1189,6 +1208,21 @@ fn revert(
     }
     match page_sizes(&document) {
         Ok(pages) => {
+            if same && let Some(before) = documents.get_mut(&doc) {
+                match document.take_view(before) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return error(
+                            request,
+                            WorkerErrorCode::Internal,
+                            "the document is not the same when opened again",
+                        );
+                    }
+                    Err(engine) => {
+                        return engine_error(request, &engine, WorkerErrorCode::Internal);
+                    }
+                }
+            }
             let page_labels = document.page_labels().unwrap_or(None);
             documents.insert(doc, document);
             WorkerResponse::Edited {
@@ -2505,9 +2539,8 @@ fn engine_error_code(engine: &EngineError, other: WorkerErrorCode) -> WorkerErro
             std::io::ErrorKind::FileTooLarge => WorkerErrorCode::LimitExceeded,
             _ => WorkerErrorCode::Unwritable,
         },
-        EngineError::Encode(_) | EngineError::EditNotVerified(_) | EngineError::AlreadyAppended => {
-            WorkerErrorCode::Internal
-        }
+        EngineError::AlreadyWritten => WorkerErrorCode::ReopenFirst,
+        EngineError::Encode(_) | EngineError::EditNotVerified(_) => WorkerErrorCode::Internal,
         EngineError::MuPdf(_) => other,
     }
 }

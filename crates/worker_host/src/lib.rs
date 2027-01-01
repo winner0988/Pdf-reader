@@ -1117,7 +1117,9 @@ pub fn is_expected_response(request: &WorkerRequest, response: &WorkerResponse) 
         WorkerRequest::SearchPage { .. } => {
             matches!(response, WorkerResponse::PageSearched { .. })
         }
-        WorkerRequest::Edit { .. } | WorkerRequest::Revert { .. } => {
+        WorkerRequest::Edit { .. }
+        | WorkerRequest::Revert { .. }
+        | WorkerRequest::Reopen { .. } => {
             matches!(response, WorkerResponse::Edited { .. })
         }
         WorkerRequest::Save { .. }

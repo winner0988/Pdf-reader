@@ -1725,7 +1725,9 @@ pub enum WorkerRequest {
     },
     /// Writes the document, with its edits, to `file`: a write-only handle to a new temporary
     /// file the main process created (ADR 0013). A signed document is appended to, to keep its
-    /// signatures valid; any other is rewritten without its unused objects.
+    /// signatures valid; any other is rewritten without its unused objects. Refused with
+    /// `ReopenFirst`, and nothing written, when a signed document was saved or exported before
+    /// since it was opened: its next update would not fit its file.
     Save {
         request: RequestId,
         doc: DocumentId,
@@ -1852,6 +1854,18 @@ pub enum WorkerRequest {
         doc: DocumentId,
         edits: Vec<WorkerEdit>,
         /// For a document opened with a password: the user typed it again (#94). Not kept.
+        password: Option<Password>,
+    },
+    /// As `Revert`, with the very edits the document has: it stays as it is, with the text
+    /// recognised on its pages and the layers that are shown, but opened from its file as that is
+    /// now. Asked for when `Save` was refused with `ReopenFirst`. Answered by `Edited`; if its
+    /// pages or the numbers of its objects would not be the same, by `Internal`, and the document
+    /// is not replaced.
+    Reopen {
+        request: RequestId,
+        doc: DocumentId,
+        edits: Vec<WorkerEdit>,
+        /// As in `Revert`.
         password: Option<Password>,
     },
     /// Keeps the bytes of `file`, read-only, as the ones undo opens `doc` again from: the file
@@ -2683,6 +2697,8 @@ pub enum WorkerErrorCode {
     DiskFull,
     /// Saving: the file could not be written for another reason.
     Unwritable,
+    /// Saving: the document has to be opened again first (`WorkerRequest::Reopen`).
+    ReopenFirst,
     /// The document is signed, and the request would write into its file (B3-05, ADR 0010).
     Signed,
     /// A text box cannot be set in the font (B2-28).
@@ -2722,7 +2738,7 @@ impl From<WorkerErrorCode> for ErrorCode {
             },
             WorkerErrorCode::UnsupportedText => ErrorCode::TextNotSupported,
             WorkerErrorCode::PictureNotCleaned => ErrorCode::PictureNotCleaned,
-            WorkerErrorCode::Internal => ErrorCode::Internal,
+            WorkerErrorCode::ReopenFirst | WorkerErrorCode::Internal => ErrorCode::Internal,
         }
     }
 }
