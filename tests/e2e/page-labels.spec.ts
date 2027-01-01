@@ -169,7 +169,9 @@ test("deleting a labelled cover leaves the other pages their own labels (#1007)"
     await quit(page);
 
     // The label of the page that is gone is not in the file either.
-    expect(readFileSync(copy).toString("latin1")).not.toContain("Cover");
+    const bytes = readFileSync(copy).toString("latin1");
+    expect(bytes).toContain("(A-)");
+    expect(bytes).not.toContain("Cover");
     const reopened = await launch(copy);
     await reopened.getByRole("tab", { name: strings.sidebar.thumbnailsTab }).click();
     await expect(labelled(reopened, "A-1", 1, 9)).toBeVisible();

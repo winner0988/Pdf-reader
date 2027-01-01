@@ -132,8 +132,9 @@ fn read_entries(root: &PdfObject, page_count: usize) -> Result<Option<Entries>, 
             if let Ok(Some(value)) = node.get_dict(key)
                 && !value.is_null()?
             {
-                lists += 1;
-                entries.passed_over |= !value.is_array()?;
+                let list = value.is_array()?;
+                entries.passed_over |= !list;
+                lists += usize::from(list && value.len()? > 0);
             }
         }
         // A node has one of them: which comes first is anyone's guess.
@@ -1014,6 +1015,13 @@ mod tests {
         ));
     }
 
+    /// Whether there are labels of no page, or two for one, which readers could take either way.
+    fn has_unused(doc: &crate::engine::PdfDocument) -> bool {
+        let count = doc.page_count().unwrap() as usize;
+        let root = doc.doc.catalog().unwrap().get_dict("PageLabels").unwrap();
+        root.is_some_and(|root| read_entries(&root, count).unwrap().unwrap().unused)
+    }
+
     /// The labels the document has now, which MuPDF reads in the same way, and in the saved file.
     fn labels_everywhere(doc: &crate::engine::PdfDocument) -> Vec<String> {
         let count = doc.page_count().unwrap() as usize;
@@ -1023,9 +1031,7 @@ mod tests {
             .map(|page| doc.doc.page_label(page).unwrap())
             .collect();
         assert_eq!(now, mupdf);
-        // No page starts two sections, which readers could take either way.
-        let root = doc.doc.catalog().unwrap().get_dict("PageLabels").unwrap();
-        assert!(!read_entries(&root.unwrap(), count).unwrap().unwrap().unused);
+        assert!(!has_unused(doc));
         let mut saved = Vec::new();
         doc.doc.write_to(&mut saved).expect("save");
         assert_eq!(open_and_read_labels(&saved), doc.page_labels().unwrap());
@@ -1095,16 +1101,66 @@ mod tests {
 
     #[test]
     fn pages_moved_together_take_the_labels_of_where_they_land() {
-        let cover = "<< /Nums [ 0 << /P (Cover) >> 1 << /S /D >> ] >>";
-        let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(5, cover)).unwrap();
-        doc.move_pages(&[0, 2], 0).unwrap();
-        // Before the first section, pages have plain numbers.
-        assert_eq!(labels_everywhere(&doc), ["1", "2", "1", "2", "3"]);
+        // Every page has a section of its own. Each choice of pages, to each place.
+        const PAGES: u32 = 6;
+        let sections: String = (0..PAGES)
+            .map(|page| format!("{page} << /P (page {page}) >> "))
+            .collect();
+        let bytes = make_pdf(PAGES as usize, &format!("<< /Nums [ {sections}] >>"));
+        for choice in 1..1u32 << PAGES {
+            let (moved, others): (Vec<u32>, Vec<u32>) =
+                (0..PAGES).partition(|page| choice & 1 << page != 0);
+            for before in 0..=PAGES {
+                let start = others.iter().filter(|&&page| page < before).count();
+                let mut order = others.clone();
+                order.splice(start..start, moved.iter().copied());
+                // The pages before which the same ones are left are where they were.
+                let stays = |page: u32| {
+                    !moved.contains(&page)
+                        || others.iter().filter(|&&other| other < page).count() == start
+                };
+                let mut expected: Vec<String> = Vec::new();
+                for (&page, number) in order.iter().zip(1..) {
+                    expected.push(match expected.last() {
+                        _ if stays(page) => format!("page {page}"),
+                        Some(label) if label.starts_with("page") => label.clone(),
+                        // Before the first section, pages have plain numbers.
+                        _ => format!("{number}"),
+                    });
+                }
+                let mut doc = crate::engine::PdfDocument::from_bytes(&bytes).unwrap();
+                doc.move_pages(&moved, before).unwrap();
+                assert_eq!(
+                    labels_everywhere(&doc),
+                    expected,
+                    "{moved:?} before {before}"
+                );
+            }
+        }
+    }
 
-        let plate = "<< /Nums [ 0 << /S /D >> 2 << /P (Plate) >> 3 << /S /D /St 4 >> ] >>";
-        let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(6, plate)).unwrap();
-        doc.move_pages(&[2, 4], 2).unwrap();
-        assert_eq!(labels_everywhere(&doc), ["1", "2", "3", "4", "4", "5"]);
+    #[test]
+    fn labels_of_no_page_at_all_are_as_good_as_none() {
+        let past = "<< /Nums [ 5 << /P (Confidential) >> ] >>";
+        let opened = || crate::engine::PdfDocument::from_bytes(&make_pdf(3, past)).unwrap();
+        let mut doc = opened();
+        doc.insert_blank_page(0, 0).unwrap();
+        assert!(!doc.has_page_labels().unwrap());
+        let mut doc = opened();
+        doc.move_pages(&[2], 0).unwrap();
+        assert!(!doc.has_page_labels().unwrap());
+        let mut doc = opened();
+        doc.insert_pages(0, &make_pdf(2, "null"), &[]).unwrap();
+        assert!(!doc.has_page_labels().unwrap());
+    }
+
+    #[test]
+    fn an_empty_list_next_to_the_labels_is_no_damage() {
+        let tree = "<< /Kids [] /Nums [ 0 << /S /r >> ] >>";
+        let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(3, tree)).unwrap();
+        doc.set_page_labels(2, 1, PageLabelStyle::None, "Back", 1)
+            .unwrap();
+        assert_eq!(labels_everywhere(&doc), ["i", "ii", "Back"]);
     }
 
     #[test]
@@ -1163,6 +1219,7 @@ mod tests {
                     }
                 };
                 steps.push(step);
+                assert!(!has_unused(&doc), "{steps:?}");
                 let count = doc.page_count().unwrap();
                 let shown = doc.page_labels().unwrap();
                 for page in 0..count as usize {

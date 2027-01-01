@@ -1097,30 +1097,30 @@ impl PdfDocument {
         let len = moved.len() as u32;
         // Where they start once in place: after the pages that stay and come before `before`.
         let start = before - moved.iter().filter(|&&page| page < before).count() as u32;
+        // Those that are there already stay, and keep their labels (#1007).
+        let away: Vec<(u32, u32)> = (0..len)
+            .map(|index| (moved[index as usize], index))
+            .filter(|(page, index)| page - index != start)
+            .collect();
+        let len = away.len() as u32;
         // Each page first goes to the end, in order: the ones already there were before it, so
-        // it is `index` places nearer the start than it was. Then the block goes to its place.
-        let steps = moved
-            .iter()
-            .enumerate()
-            .map(|(index, &page)| (page - index as u32, count - 1))
-            .chain((0..len).map(|index| (count - len + index, start + index)))
+        // it is that many places nearer the start than it was. Then each goes to its place.
+        let steps = (0..)
+            .zip(&away)
+            .map(|(gone, &(page, _))| (page - gone, count - 1))
+            .chain(
+                (0..)
+                    .zip(&away)
+                    .map(|(placed, &(_, index))| (count - len + placed, start + index)),
+            )
             .filter(|(from, to)| from != to);
         let mut done = Vec::new();
-        let mut in_place = false;
         for (from, to) in steps {
-            let mut step = Ok(());
-            // The first page put in its place: a section whose pages were all taken away must not
-            // get it (#1007).
-            if from > to && !in_place {
-                in_place = true;
-                step = self.strip_unwanted_page_labels(had_page_labels);
-            }
-            let step = step.and_then(|()| Ok(self.doc.move_page(from as usize, to as usize)?));
-            if let Err(error) = step {
+            if let Err(error) = self.doc.move_page(from as usize, to as usize) {
                 for &(from, to) in done.iter().rev() {
                     let _ = self.doc.move_page(to as usize, from as usize);
                 }
-                return Err(error);
+                return Err(error.into());
             }
             done.push((from, to));
         }
@@ -1441,11 +1441,10 @@ impl PdfDocument {
     /// an earlier version left in files, are taken out first: a page put where they start would
     /// get them (#1007).
     fn page_labels_to_keep(&mut self) -> Result<bool, EngineError> {
-        let had = self.has_page_labels()?;
-        if had {
+        if self.has_page_labels()? {
             page_labels::drop_empty_sections(&self.doc, self.page_count()?)?;
         }
-        Ok(had)
+        self.has_page_labels()
     }
 
     /// When inserting or moving pages (especially before the first page), MuPDF creates a
