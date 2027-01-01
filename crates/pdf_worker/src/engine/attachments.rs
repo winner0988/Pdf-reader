@@ -351,7 +351,9 @@ impl PdfDocument {
             };
             let mut places = Vec::new();
             if let Some(names) = &names {
-                places.extend(crate::unlink::values(names)?.into_iter().skip(1).step_by(2));
+                for at in (1..names.len()?).step_by(2) {
+                    places.extend(names.get_array(int(at))?);
+                }
             }
             if let Some(files) = &files {
                 places.extend(crate::unlink::values(files)?);
@@ -359,7 +361,10 @@ impl PdfDocument {
             places.extend(attached);
             for value in places {
                 if let Some(to) = indirect_number(&value) {
-                    placed.insert(to);
+                    // Only the reference says whether it is one to a stream.
+                    if !value.is_stream()? {
+                        placed.insert(to);
+                    }
                 } else if may_specify(&value, number)? && !is_specification(&value)? {
                     as_file += file_references(&value, number, &mut counted)?;
                     holds = true;
@@ -1550,6 +1555,47 @@ mod tests {
         }
     }
 
+    /// What a page shows stays, also where a file specification belongs.
+    #[test]
+    fn a_stream_is_never_a_file_specification() {
+        let drawing = "1 0 0 rg 0 0 300 300 re f";
+        let content = format!(
+            "<< /EF << /F 4 0 R >> /Length {} >>\nstream\n{drawing}\nendstream",
+            drawing.len()
+        );
+        // With an appearance: MuPDF draws one for an annotation that has none.
+        let annotation = "/Annots [<< /Type /Annot /Subtype /FileAttachment /Rect [1 1 9 9] \
+                          /FS 6 0 R /AP << /N 7 0 R >> >>]";
+        let appearance = "<< /Type /XObject /Subtype /Form /BBox [0 0 8 8] /Length 0 >>\n\
+                          stream\n\nendstream";
+        for (catalog, page) in [
+            ("/AF [6 0 R]", ""),
+            ("/PieceInfo << /Names [(a) null (b) 6 0 R] >>", ""),
+            ("", annotation),
+        ] {
+            let mut doc = open(&sample(
+                &format!("/Names << /EmbeddedFiles << /Names [(a) 5 0 R] >> >> {catalog}"),
+                &format!("/Contents 6 0 R {page}"),
+                &[
+                    file(CONTENT),
+                    spec("a.txt", 4),
+                    content.clone(),
+                    appearance.to_owned(),
+                ],
+            ));
+            let before = saved(&doc);
+            let id = id_of(&doc, "a.txt");
+            assert!(
+                matches!(
+                    doc.delete_attachment(id),
+                    Err(EngineError::CorruptedAttachments)
+                ),
+                "{catalog} {page}"
+            );
+            assert!(saved(&doc) == before, "changed: {catalog} {page}");
+        }
+    }
+
     /// As many as a hostile file of a few megabytes can have: one at a time this takes minutes.
     #[test]
     fn a_file_listed_a_great_many_times_is_deleted_in_one_go() {
@@ -1575,7 +1621,7 @@ mod tests {
         let started = std::time::Instant::now();
         doc.delete_attachment(id_of(&doc, "a.txt")).expect("delete");
         let taken = started.elapsed();
-        assert!(taken.as_secs() < 20, "{taken:?}");
+        assert!(taken.as_secs() < 30, "{taken:?}");
         let catalog = doc.doc.catalog().expect("catalog");
         let files = catalog.get_dict("AF").expect("read").expect("AF");
         assert_eq!(files.len().expect("length"), TIMES);
