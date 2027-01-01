@@ -2157,6 +2157,14 @@ fn refuses_inline_image_on_memory_ocr_scanned_page() {
     );
 
     let before_save = saved(&mut host, doc, "scanned-ocr-inline-before");
+    // As the main process does before an edit once the document was written.
+    host.request(|request| WorkerRequest::Reopen {
+        request,
+        doc,
+        edits: Vec::new(),
+        password: None,
+    })
+    .expect("open again");
     let model = prepared(&mut host, "PRIVACY NOTICE");
     assert_eq!(
         refused(edit_with_ocr(
