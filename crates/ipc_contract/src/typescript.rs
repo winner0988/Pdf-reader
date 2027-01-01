@@ -121,6 +121,7 @@ pub fn bindings() -> String {
         CalloutLine,
         Edit,
         TextMarkKind,
+        PageLabelStyle,
         HighlightColor,
         HighlightMark,
         InkColor,
@@ -323,7 +324,7 @@ pub fn bindings() -> String {
         ScanCreateResult,
     );
 
-    let limits: [(&str, String); 127] = [
+    let limits: [(&str, String); 128] = [
         ("maxPageCount", MAX_PAGE_COUNT.to_string()),
         ("maxSourceBytes", MAX_SOURCE_BYTES.to_string()),
         ("maxSourcesBytes", MAX_SOURCES_BYTES.to_string()),
@@ -342,6 +343,7 @@ pub fn bindings() -> String {
         ("maxRemoteAddresses", MAX_REMOTE_ADDRESSES.to_string()),
         ("maxTextBytes", MAX_TEXT_BYTES.to_string()),
         ("maxPageLabelBytes", MAX_PAGE_LABEL_BYTES.to_string()),
+        ("maxPageLabelStart", MAX_PAGE_LABEL_START.to_string()),
         ("maxQueryBytes", MAX_QUERY_BYTES.to_string()),
         ("maxPasswordBytes", MAX_PASSWORD_BYTES.to_string()),
         ("maxNewPasswordBytes", MAX_NEW_PASSWORD_BYTES.to_string()),

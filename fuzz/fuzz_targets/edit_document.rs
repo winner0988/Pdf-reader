@@ -14,10 +14,10 @@ use ipc_contract::types::{
     AnnotationId, AnnotationImportId, BookmarkId, CalloutLine, Certification, CropMargins, Edit,
     EditableLinesPage, FieldBorderStyle, FieldColor, FieldFont, FieldId, FieldKind, FieldMaxLen,
     FieldOption, FieldPropertiesPatch, FormDataImportId, HighlightColor, HighlightMark, InkColor,
-    InkWidth, LinkId, NewFieldKind, NewFieldProperties, NewLinkTarget, PageCorner, PageMarkPages,
-    PageMarkPosition, PageMarks, PageNumberFormat, PageNumberMark, Point, Quad, Rect, Restrictions,
-    Rgb, Rotation, SanitizeOptions, Shape, SourceId, StampImageId, StampName, SymbolKind,
-    TextAlign, TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark, WatermarkContent,
+    InkWidth, LinkId, NewFieldKind, NewFieldProperties, NewLinkTarget, PageCorner, PageLabelStyle,
+    PageMarkPages, PageMarkPosition, PageMarks, PageNumberFormat, PageNumberMark, Point, Quad,
+    Rect, Restrictions, Rgb, Rotation, SanitizeOptions, Shape, SourceId, StampImageId, StampName,
+    SymbolKind, TextAlign, TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark, WatermarkContent,
     WatermarkPages, WatermarkPlace,
 };
 use ipc_contract::validate::Validate;
@@ -168,7 +168,7 @@ fuzz_target!(|data: &[u8]| {
     let mut applied_edits = Vec::new();
 
     for _ in 0..num_edits {
-        let kind = u.int_in_range(0..=50).unwrap_or(0);
+        let kind = u.int_in_range(0..=52).unwrap_or(0);
         let p = (u.int_in_range(0..=255).unwrap_or(0) as u32) % page_count;
 
         let edit = match kind {
@@ -889,6 +889,21 @@ fuzz_target!(|data: &[u8]| {
             48 => Edit::ImportFormData {
                 import: FormDataImportId(1),
             },
+            51 => Edit::SetPageLabels {
+                first: p,
+                count: u.int_in_range(1..=4).unwrap_or(1),
+                style: match u.int_in_range(0..=5).unwrap_or(0) {
+                    0 => PageLabelStyle::Decimal,
+                    1 => PageLabelStyle::LowerRoman,
+                    2 => PageLabelStyle::UpperRoman,
+                    3 => PageLabelStyle::LowerAlpha,
+                    4 => PageLabelStyle::UpperAlpha,
+                    _ => PageLabelStyle::None,
+                },
+                prefix: ["", "A-", "附錄 "][u.int_in_range(0..=2).unwrap_or(0)].to_owned(),
+                start: u.int_in_range(1..=5_000).unwrap_or(1),
+            },
+            52 => Edit::RemovePageLabels,
             50 => {
                 // What the page suggests, as the app sends it back; else two made-up fields.
                 let detected = match document.detect_form_fields(p) {

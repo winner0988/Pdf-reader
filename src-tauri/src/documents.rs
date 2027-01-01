@@ -4214,6 +4214,22 @@ fn pages_after(
                 .map_err(invalid_argument)?;
             return Ok(page_count);
         }
+        // Labels are part of the catalog, not of a page: bit 4 (modify) as well (#1007).
+        Edit::SetPageLabels { first, count, .. } => {
+            if !permissions.modify {
+                return Err(not_allowed());
+            }
+            if first.saturating_add(*count) > page_count {
+                return Err(invalid_argument("no such pages to label"));
+            }
+            return Ok(page_count);
+        }
+        Edit::RemovePageLabels => {
+            if !permissions.modify {
+                return Err(not_allowed());
+            }
+            return Ok(page_count);
+        }
         Edit::AddRedaction { page, .. } | Edit::AddRedactionGroup { page, .. } => {
             if !permissions.modify {
                 return Err(not_allowed());
@@ -4437,6 +4453,8 @@ fn pages_after(
         | Edit::DeleteBookmark { .. }
         | Edit::MoveBookmark { .. }
         | Edit::CropPages { .. }
+        | Edit::SetPageLabels { .. }
+        | Edit::RemovePageLabels
         | Edit::AddWatermark { .. }
         | Edit::AddLink { .. }
         | Edit::SetLinkTarget { .. }
@@ -5734,9 +5752,9 @@ mod with_worker {
     use ipc_contract::limits::MAX_RASTER_PIXELS;
     use ipc_contract::types::{
         AnnotationId, AnnotationKind, CropMargins, FieldId, HighlightColor, HighlightMark,
-        InkColor, InkWidth, Point, Quad, Rect, RequestId, Rgb, Rotation, Shape, StampImageId,
-        StampName, SymbolKind, TextAlign, TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark,
-        WatermarkContent, WatermarkPages, WatermarkPlace,
+        InkColor, InkWidth, PageLabelStyle, Point, Quad, Rect, RequestId, Rgb, Rotation, Shape,
+        StampImageId, StampName, SymbolKind, TextAlign, TextBoxModelId, TextBoxStyle, TextMarkKind,
+        Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
     };
 
     use super::*;
@@ -9130,6 +9148,44 @@ mod with_worker {
         assert!(first_page_says(&documents, doc).contains("WATERMARK-TEST"));
 
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn page_labels_need_the_permission_to_modify_and_pages_that_exist() {
+        let labels = |first, count| Edit::SetPageLabels {
+            first,
+            count,
+            style: PageLabelStyle::LowerRoman,
+            prefix: String::new(),
+            start: 1,
+        };
+        let only_assemble = DocumentPermissions {
+            assemble: true,
+            modify: false,
+            ..DocumentPermissions::ALL
+        };
+        for edit in [labels(0, 1), Edit::RemovePageLabels] {
+            assert_eq!(
+                pages_after(&edit, 3, only_assemble, &|_| None)
+                    .unwrap_err()
+                    .message,
+                not_allowed().message
+            );
+            assert_eq!(
+                pages_after(&edit, 3, DocumentPermissions::ALL, &|_| None).unwrap(),
+                3
+            );
+        }
+        for (first, count) in [(0, 4), (3, 1), (u32::MAX, 2)] {
+            assert_eq!(
+                pages_after(&labels(first, count), 3, DocumentPermissions::ALL, &|_| {
+                    None
+                })
+                .unwrap_err()
+                .code,
+                ErrorCode::InvalidArgument
+            );
+        }
     }
 
     #[test]

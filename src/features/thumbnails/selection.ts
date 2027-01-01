@@ -6,7 +6,16 @@ import type { Edit } from "@/ipc/generated/contract";
 /** The edits the thumbnails make: to pages, not to annotations (B2-07). */
 export type PageEdit = Extract<
   Edit,
-  { kind: "rotatePages" | "deletePages" | "movePages" | "insertBlankPage" | "cropPages" }
+  {
+    kind:
+      | "rotatePages"
+      | "deletePages"
+      | "movePages"
+      | "insertBlankPage"
+      | "cropPages"
+      | "setPageLabels"
+      | "removePageLabels";
+  }
 >;
 
 /** Selected pages, ascending, and the page a Shift+click or Shift+arrow extends from. */
@@ -62,7 +71,7 @@ export function movesNothing(pages: readonly number[], before: number): boolean 
 
 /**
  * What is selected once `edit` is applied: the same pages turned, the pages moved where they went,
- * the page inserted; nothing once pages are deleted.
+ * the page inserted, the pages that got labels; nothing once pages are deleted.
  */
 export function selectionAfter(edit: PageEdit): Selection {
   switch (edit.kind) {
@@ -77,7 +86,10 @@ export function selectionAfter(edit: PageEdit): Selection {
     }
     case "insertBlankPage":
       return selectOnly(edit.at);
+    case "setPageLabels":
+      return { pages: range(edit.first, edit.first + edit.count), anchor: edit.first };
     case "deletePages":
+    case "removePageLabels":
       return NO_SELECTION;
   }
 }

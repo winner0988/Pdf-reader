@@ -14,7 +14,7 @@ use crate::ocr::is_language_name;
 use crate::text::{
     classify_uri, is_clean_copy_text, is_clean_display_text, is_clean_page_label,
     is_forbidden_label_char, is_invisible_format, is_note_text, is_valid_xfdf_font_family,
-    is_web_address,
+    is_web_address, page_label,
 };
 use crate::types::{
     AccessibilityCheckItem, AccessibilityReport, AccessibilityStatus, AddSignatureImageArgs,
@@ -27,9 +27,9 @@ use crate::types::{
     FindPersonalDataQuery, FindingKind, FontImport, FontInfo, FormField, IndexSearchArgs,
     IndexSearchEvent, IndexSnippet, IpcError, LayerEntry, LayerEntryKind, LayersResult, LineEnds,
     LinkTarget, NewFieldKind, NewFieldProperties, NewLinkTarget, OcrLanguages, OcrProgress,
-    OpenEvent, OutlineItem, OutlineResult, PageAnnotation, PageFieldProperties, PageLink,
-    PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize,
-    PageText, Password, PdfDate, PersonalDataMatch, PersonalDataMatches, Point,
+    OpenEvent, OutlineItem, OutlineResult, PageAnnotation, PageFieldProperties, PageLabelStyle,
+    PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs, PageNumberFormat,
+    PageSize, PageText, Password, PdfDate, PersonalDataMatch, PersonalDataMatches, Point,
     PrepareSignatureStampArgs, PrepareTextBoxArgs, Quad, RasterRegion, RecentFile, Rect,
     RedactionSummary, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, Restrictions, Rotation,
     SanitizeArgs, SanitizeOptions, SanitizeReport, SanitizeResult, SaveAttachmentResult,
@@ -654,6 +654,55 @@ fn check_page_labels(labels: Option<&[String]>, page_count: usize) -> Result<(),
             return Err(ValidationError::Invalid {
                 what: "page_labels",
                 reason: "contains invalid or oversized label",
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The labels a user gives pages (#1007): every one of them non-empty, free of the characters
+/// that are cleaned out of a file's labels, and no longer than one of those.
+fn check_new_page_labels(
+    first: u32,
+    count: u32,
+    style: PageLabelStyle,
+    prefix: &str,
+    start: u32,
+) -> Result<(), ValidationError> {
+    if count == 0 || first.saturating_add(count) > MAX_PAGE_COUNT {
+        return Err(ValidationError::OutOfRange {
+            what: "pages to label",
+        });
+    }
+    if start == 0 || start > MAX_PAGE_LABEL_START {
+        return Err(ValidationError::OutOfRange {
+            what: "first number of the labels",
+        });
+    }
+    if !is_clean_page_label(prefix) {
+        return Err(ValidationError::Invalid {
+            what: "prefix of the labels",
+            reason: "too long, or has characters a label cannot have",
+        });
+    }
+    if style == PageLabelStyle::None && prefix.trim().is_empty() {
+        return Err(ValidationError::Invalid {
+            what: "prefix of the labels",
+            reason: "a label without a number needs one",
+        });
+    }
+    // Every label: a Roman number can be longer than the ones after it.
+    let numbers = u64::from(start)..u64::from(start) + u64::from(count);
+    for number in numbers {
+        if page_label(style, prefix, number).len() > MAX_PAGE_LABEL_BYTES
+            || (matches!(
+                style,
+                PageLabelStyle::LowerAlpha | PageLabelStyle::UpperAlpha
+            ) && number > 26 * MAX_PAGE_LABEL_BYTES as u64)
+        {
+            return Err(ValidationError::Invalid {
+                what: "labels",
+                reason: "a label would be too long",
             });
         }
     }
@@ -3410,6 +3459,14 @@ impl Validate for Edit {
                 check_page_list("pages to crop", pages)?;
                 margins.validate()
             }
+            Edit::SetPageLabels {
+                first,
+                count,
+                style,
+                prefix,
+                start,
+            } => check_new_page_labels(*first, *count, *style, prefix, *start),
+            Edit::RemovePageLabels => Ok(()),
             Edit::AddWatermark {
                 pages,
                 watermark,
@@ -7845,6 +7902,61 @@ mod tests {
         }
         .validate();
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn page_labels_are_checked_before_they_are_written() {
+        let labels = |first, count, style, prefix: &str, start| {
+            Edit::SetPageLabels {
+                first,
+                count,
+                style,
+                prefix: prefix.to_owned(),
+                start,
+            }
+            .validate()
+            .is_ok()
+        };
+        use PageLabelStyle::{Decimal, LowerAlpha, LowerRoman, None as NoNumber};
+        assert!(labels(0, 4, LowerRoman, "", 1));
+        assert!(labels(2, 1, NoNumber, "封面", 1));
+        assert!(labels(0, MAX_PAGE_COUNT, Decimal, "A-", 1));
+        assert!(Edit::RemovePageLabels.validate().is_ok());
+        // No pages, or more than a document has.
+        assert!(!labels(0, 0, Decimal, "", 1));
+        assert!(!labels(1, MAX_PAGE_COUNT, Decimal, "", 1));
+        assert!(!labels(u32::MAX, u32::MAX, Decimal, "", 1));
+        // Numbers start at 1.
+        assert!(!labels(0, 1, Decimal, "", 0));
+        assert!(labels(0, 1, Decimal, "", MAX_PAGE_LABEL_START));
+        assert!(!labels(0, 1, Decimal, "", MAX_PAGE_LABEL_START + 1));
+        // A label says something, and only what can be seen.
+        assert!(!labels(0, 1, NoNumber, "", 1));
+        assert!(!labels(0, 1, NoNumber, "  ", 1));
+        assert!(!labels(0, 1, Decimal, "a\n", 1));
+        assert!(!labels(0, 1, Decimal, "a\u{202E}", 1));
+        // The longest label counts, wherever it is: 64 bytes are the most.
+        assert!(labels(0, 9, Decimal, &"x".repeat(63), 1));
+        assert!(!labels(0, 10, Decimal, &"x".repeat(63), 1));
+        assert!(labels(0, 7, LowerRoman, &"x".repeat(61), 1));
+        assert!(!labels(0, 10, LowerRoman, &"x".repeat(61), 1)); // viii, then ix and x
+        assert!(labels(0, 1, LowerAlpha, "", 26 * 64));
+        assert!(!labels(0, 2, LowerAlpha, "", 26 * 64));
+
+        assert_eq!(
+            serde_json::from_value::<Edit>(serde_json::json!({
+                "kind": "setPageLabels", "first": 0, "count": 4, "style": "lowerRoman",
+                "prefix": "", "start": 1
+            }))
+            .unwrap(),
+            Edit::SetPageLabels {
+                first: 0,
+                count: 4,
+                style: LowerRoman,
+                prefix: String::new(),
+                start: 1
+            }
+        );
     }
 
     #[test]

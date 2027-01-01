@@ -4,6 +4,7 @@
 //! that was not.
 
 use crate::limits::{MAX_FONT_NAME_BYTES, MAX_PAGE_LABEL_BYTES, MAX_TEXT_BYTES, MAX_URI_BYTES};
+use crate::types::PageLabelStyle;
 use crate::types::{BlockedAction, LinkTarget};
 
 /// Characters that change how surrounding text is displayed without being visible themselves:
@@ -365,6 +366,67 @@ fn decode_pdf_string(raw: &[u8]) -> String {
         }
         _ => raw.iter().map(|&byte| char::from(byte)).collect(),
     }
+}
+
+/// The label of a page whose number is `number`: `prefix`, then the number in `style` (#1007).
+/// A label of letters has at most [`MAX_PAGE_LABEL_BYTES`] of them.
+pub fn page_label(style: PageLabelStyle, prefix: &str, number: u64) -> String {
+    let number = match style {
+        PageLabelStyle::Decimal => number.to_string(),
+        PageLabelStyle::UpperRoman => format_roman(number, true),
+        PageLabelStyle::LowerRoman => format_roman(number, false),
+        PageLabelStyle::UpperAlpha => format_alpha(number, true, MAX_PAGE_LABEL_BYTES),
+        PageLabelStyle::LowerAlpha => format_alpha(number, false, MAX_PAGE_LABEL_BYTES),
+        PageLabelStyle::None => String::new(),
+    };
+    format!("{prefix}{number}")
+}
+
+/// Formats `n` as a Roman numeral for numbers 1..=3999.
+/// For 0 or numbers > 3999, falls back to decimal representation.
+fn format_roman(mut n: u64, uppercase: bool) -> String {
+    if n == 0 || n > 3999 {
+        return n.to_string();
+    }
+    const ROMAN_TABLE: &[(u64, &str, &str)] = &[
+        (1000, "M", "m"),
+        (900, "CM", "cm"),
+        (500, "D", "d"),
+        (400, "CD", "cd"),
+        (100, "C", "c"),
+        (90, "XC", "xc"),
+        (50, "L", "l"),
+        (40, "XL", "xl"),
+        (10, "X", "x"),
+        (9, "IX", "ix"),
+        (5, "V", "v"),
+        (4, "IV", "iv"),
+        (1, "I", "i"),
+    ];
+
+    let mut out = String::new();
+    for &(val, upper, lower) in ROMAN_TABLE {
+        while n >= val {
+            out.push_str(if uppercase { upper } else { lower });
+            n -= val;
+        }
+    }
+    out
+}
+
+/// Formats `n` using alphabetic numbering (1..26 => A..Z, 27..52 => AA..ZZ, etc.).
+/// Execution time and allocation are bounded by `max_bytes` even if `n` is large.
+fn format_alpha(n: u64, uppercase: bool, max_bytes: usize) -> String {
+    if n == 0 {
+        return "0".to_string();
+    }
+    let zero_based = n - 1;
+    let letter_idx = (zero_based % 26) as u8;
+    let base_char = if uppercase { b'A' } else { b'a' };
+    let ch = (base_char + letter_idx) as char;
+    let count = (zero_based / 26) + 1;
+    let repeat = (count.min(max_bytes as u64)) as usize;
+    std::iter::repeat_n(ch, repeat).collect()
 }
 
 #[cfg(test)]

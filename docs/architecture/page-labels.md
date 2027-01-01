@@ -41,6 +41,32 @@ PDF 的 `/PageLabels` 結構為 Number Tree。為了防範惡意構造的文件�
 
 MuPDF 在多頁文件的第一頁前面插入頁面時，會替原本沒有頁碼標籤的文件建一個 `/PageLabels`；我們在編輯後把它拿掉，讓沒有標籤的文件維持沒有標籤。原本就有標籤的文件則依 MuPDF 的規則，標籤跟著頁面走。
 
+## 修改標籤（#1007）
+
+兩個編輯（`Edit`），和其他編輯一樣可以復原、重做，也寫進當機還原的日誌：
+
+- `setPageLabels { first, count, style, prefix, start }`：從 `first` 起的 `count` 頁改用 `prefix` 加上 `style` 的數字，從 `start` 開始數。
+- `removePageLabels`：拿掉 `/PageLabels`。標籤樹已經損壞時也可以。
+
+**寫法**（`engine/page_labels.rs` 的 `set_page_labels`）：讀出原本的每一段，把整棵樹重寫成一個 `/Nums` 陣列。
+
+- 範圍以外的段落沿用原本的標籤字典，不從顯示用的文字重做，所以前綴一個字也不變。
+- 範圍切在一段的中間時，在範圍之後補一段，編號接著原本的數下去。
+- 原本沒有說明前面幾頁時，補上第 0 頁的十進位段落：規格要求樹從第 0 頁開始，讀取時也把這些頁當成實體頁碼。
+- 改完之後每一頁的標籤都等於實體頁碼時，拿掉 `/PageLabels`。
+- 改之前先用 `check_page_labels` 檢查；損壞，或超過讀取上限（讀不完就會弄丟後面的標籤）時，以 `CorruptedPageLabels` 拒絕，文件不變。
+
+**檢查**（`Edit::validate`，主行程）：
+
+- 頁面範圍不可為空，且在文件之內；需要 `/P` 第 4 位元（修改）。
+- 起始數字是 1 到 `MAX_PAGE_LABEL_START`（999,999）。
+- 前綴不可有上面列的控制、隱形與雙向字元；不編號時前綴不可空白。
+- 範圍內每一頁的標籤都不可超過 `MAX_PAGE_LABEL_BYTES`。每一頁都算，因為羅馬數字的長度不是越來越長（viii 比 ix 長）。
+
+標籤的寫法只有一份：`ipc_contract::text::page_label`，worker 讀取與契約檢查都用它。前端的 `features/thumbnails/pageLabels.ts` 是給對話框預覽用的對應版本。
+
+畫面是縮圖右鍵選單的「頁碼標籤…」（`PageLabelsDialog.tsx`）。
+
 ## 前端互動
 
 1. **頁碼輸入框（Toolbar）**：

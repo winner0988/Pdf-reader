@@ -1389,6 +1389,14 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
             document.move_bookmark(*id, *parent, *index)?;
         }
         WorkerEdit::CropPages { pages, margins } => document.crop_pages(pages, *margins)?,
+        WorkerEdit::SetPageLabels {
+            first,
+            count,
+            style,
+            prefix,
+            start,
+        } => document.set_page_labels(*first, *count, *style, prefix, *start)?,
+        WorkerEdit::RemovePageLabels => document.remove_page_labels()?,
         WorkerEdit::AddWatermark {
             pages,
             watermark,

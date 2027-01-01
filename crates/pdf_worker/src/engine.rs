@@ -14,9 +14,9 @@ use ipc_contract::limits::{
 };
 use ipc_contract::raster::check_region;
 use ipc_contract::types::{
-    BlockedAction, BookmarkId, DocumentPermissions, ImageQuality, PageSize, PageText as TextLayer,
-    Point, Quad, RasterRegion, Restrictions, Rotation, SanitizeOptions, SanitizeReport,
-    SecurityReport,
+    BlockedAction, BookmarkId, DocumentPermissions, ImageQuality, PageLabelStyle, PageSize,
+    PageText as TextLayer, Point, Quad, RasterRegion, Restrictions, Rotation, SanitizeOptions,
+    SanitizeReport, SecurityReport,
 };
 use ipc_contract::worker::{InsertedTextBox, SourceTextBox};
 use mupdf::pdf::{
@@ -1384,6 +1384,38 @@ impl PdfDocument {
             }
         }
 
+        Ok(())
+    }
+
+    /// Labels the `count` pages from `first` on `prefix` and a number in `style`, counting from
+    /// `start`; the other pages keep their labels (#1007). Labels that say no more than the
+    /// pages' own numbers are left out of the document.
+    pub fn set_page_labels(
+        &mut self,
+        first: u32,
+        count: u32,
+        style: PageLabelStyle,
+        prefix: &str,
+        start: u32,
+    ) -> Result<(), EngineError> {
+        let page_count = self.page_count()?;
+        let end = first
+            .checked_add(count)
+            .filter(|&end| count > 0 && end <= page_count);
+        if end.is_none() {
+            return Err(EngineError::PageOutOfRange(first.saturating_add(count)));
+        }
+        self.check_page_labels()?;
+        page_labels::set_page_labels(&self.doc, page_count, first, count, (style, prefix, start))?;
+        if self.page_labels()?.is_none() {
+            self.remove_page_labels()?;
+        }
+        Ok(())
+    }
+
+    /// Takes the document's own page labels out (#1007), a damaged tree of them too.
+    pub fn remove_page_labels(&mut self) -> Result<(), EngineError> {
+        self.doc.catalog()?.dict_delete("PageLabels")?;
         Ok(())
     }
 
