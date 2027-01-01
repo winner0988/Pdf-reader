@@ -3,7 +3,7 @@
  * the dialogs, so that what happens only now and then with the app happens every time.
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -15,7 +15,8 @@ type Shown = { chosen: string; boxAnswered: boolean };
 
 let folder: string;
 test.beforeEach(() => {
-  folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-dialog-"));
+  // In full: the dialog gives long names, and the temporary folder may be a short one (RUNNER~1).
+  folder = realpathSync.native(mkdtempSync(path.join(tmpdir(), "pdf-reader-dialog-")));
 });
 test.afterEach(() => {
   rmSync(folder, { recursive: true, force: true });
