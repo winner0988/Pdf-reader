@@ -1387,7 +1387,10 @@ fn invalid_edits_signed_and_xfa_documents_are_refused_without_modifying_document
     // 7. Signed document refused
     let signed_bytes = corpus_bytes("benign/signed.pdf");
     let mut signed = PdfDocument::from_bytes(&signed_bytes).expect("open signed");
-    let signed_before = bytes_without_id(&save_pdf(&signed));
+    // Written by another one: a signed document is opened again before it is written once more.
+    let signed_before = bytes_without_id(&save_pdf(
+        &PdfDocument::from_bytes(&signed_bytes).expect("open signed"),
+    ));
     assert!(
         signed
             .add_field(

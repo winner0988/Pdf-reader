@@ -276,7 +276,8 @@ impl Page<'_> {
         }
         Ok(Some(Candidate {
             kind: Kind::Text,
-            rect: inset(&rect, 1.0),
+            // A box of exactly the smallest height can round to just under a field's smallest.
+            rect: at_least(&inset(&rect, 1.0), MIN_FIELD_SIDE_PT),
             label,
         }))
     }
@@ -1081,6 +1082,19 @@ mod tests {
             let grown = at_least(&rect(at, at, at + 6.1, at + 6.1), MIN_FIELD_SIDE_PT);
             assert!(width(&grown) >= MIN_FIELD_SIDE_PT, "{at}");
             assert!(height(&grown) >= MIN_FIELD_SIDE_PT, "{at}");
+        }
+    }
+
+    /// A box just high enough, wherever it is: made smaller by a point on each side, it can round
+    /// to just under the height that a field must have.
+    #[test]
+    fn the_smallest_box_gives_a_field_that_is_high_enough() {
+        for n in 0..4_000 {
+            let top = 1.0 + 0.0173 * n as f32;
+            let shapes = page().frame(120.0, top, 300.0, top + 10.0);
+            for field in detect(&shapes).unwrap() {
+                assert!(height(&field.rect) >= MIN_FIELD_SIDE_PT, "{top}");
+            }
         }
     }
 

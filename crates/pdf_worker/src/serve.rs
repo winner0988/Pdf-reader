@@ -549,6 +549,11 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     WorkerErrorCode::UnknownDocument,
                     "unknown document",
                 ),
+                Some(document) if document.reopen_first() => engine_error(
+                    request,
+                    &EngineError::AlreadyWritten,
+                    WorkerErrorCode::Internal,
+                ),
                 Some(document) => match apply(document, &edit) {
                     Ok(()) => match page_sizes(document) {
                         Ok(pages) => {
@@ -576,6 +581,21 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                 doc,
                 &edits,
                 password.as_ref(),
+                false,
+            )),
+            WorkerRequest::Reopen {
+                request,
+                doc,
+                edits,
+                password,
+            } => Some(revert(
+                &mut documents,
+                &originals,
+                request,
+                doc,
+                &edits,
+                password.as_ref(),
+                true,
             )),
             WorkerRequest::Rebase { request, doc, file } => Some(if documents.contains_key(&doc) {
                 match read_limited(handle::take_file(file), MAX_DOCUMENT_BYTES) {
@@ -584,7 +604,7 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                         // The file that was checked has taken the document's file's place: what
                         // the redactions removed is not needed any more (B2-20).
                         if let Some(document) = documents.get_mut(&doc) {
-                            document.forget_removed();
+                            document.rebased();
                         }
                         WorkerResponse::Rebased { request }
                     }
@@ -638,7 +658,7 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     WorkerErrorCode::UnknownDocument,
                     "unknown document",
                 ),
-                Some(document) => save(document, request, file),
+                Some(document) => save(document, originals.get(&doc), request, file),
             }),
             WorkerRequest::PrivacyCopy {
                 request,
@@ -1169,6 +1189,9 @@ fn page_sizes(document: &PdfDocument) -> Result<Vec<PageSize>, PageSizesError> {
 /// Opens `doc` again from the bytes it was opened from (or last saved to) and applies `edits` in
 /// order (undo, ADR 0013); a document opened with a password needs it again. The document is
 /// replaced only once every edit is applied: until then, and if one fails, it stays as it was.
+///
+/// With `same`, the edits are the ones it has (`WorkerRequest::Reopen`): it must be the same
+/// again, and what is not in the file goes over to it.
 fn revert(
     documents: &mut HashMap<DocumentId, PdfDocument>,
     originals: &HashMap<DocumentId, Vec<u8>>,
@@ -1176,6 +1199,7 @@ fn revert(
     doc: DocumentId,
     edits: &[WorkerEdit],
     password: Option<&Password>,
+    same: bool,
 ) -> WorkerResponse {
     if !documents.contains_key(&doc) {
         return error(
@@ -1205,6 +1229,26 @@ fn revert(
     }
     match page_sizes(&document) {
         Ok(pages) => {
+            if same && let Some(before) = documents.get_mut(&doc) {
+                let taken = if page_sizes(before).is_ok_and(|before| before == pages) {
+                    document.take_view(before)
+                } else {
+                    Ok(false)
+                };
+                match taken {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return error(
+                            request,
+                            WorkerErrorCode::Internal,
+                            "the document is not the same when opened again",
+                        );
+                    }
+                    Err(engine) => {
+                        return engine_error(request, &engine, WorkerErrorCode::Internal);
+                    }
+                }
+            }
             let page_labels = document.page_labels().unwrap_or(None);
             documents.insert(doc, document);
             WorkerResponse::Edited {
@@ -1219,6 +1263,13 @@ fn revert(
 
 /// Applies an edit to the document in memory (ADR 0013).
 pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), EngineError> {
+    let (objects, stale) = (document.object_count(), document.is_stale());
+    let result = make(document, edit);
+    document.edit_tried(objects, stale, result.is_ok());
+    result
+}
+
+fn make(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), EngineError> {
     match edit {
         WorkerEdit::RotatePages { pages, degrees } => document.rotate_pages(pages, *degrees)?,
         WorkerEdit::DeletePages { pages } => document.delete_pages(pages)?,
@@ -1540,7 +1591,13 @@ fn prepare_stamp_image(request: RequestId, file: FileHandle) -> WorkerResponse {
 
 /// Writes the document to the write-only handle `file` (ADR 0013). The handle is closed when
 /// this returns; the main process checks the file before it replaces anything with it.
-fn save(document: &PdfDocument, request: RequestId, file: FileHandle) -> WorkerResponse {
+/// `original`: the bytes of its file.
+fn save(
+    document: &PdfDocument,
+    original: Option<&Vec<u8>>,
+    request: RequestId,
+    file: FileHandle,
+) -> WorkerResponse {
     let Some(mut file) = handle::take_file(file) else {
         return error(
             request,
@@ -1548,6 +1605,23 @@ fn save(document: &PdfDocument, request: RequestId, file: FileHandle) -> WorkerR
             "invalid file handle",
         );
     };
+    if let Some(original) = original
+        && document.is_its_file()
+    {
+        return match std::io::Write::write_all(&mut file, original) {
+            Ok(()) => WorkerResponse::Saved {
+                request,
+                bytes: original.len() as u64,
+                incremental: true,
+                redaction: None,
+            },
+            Err(error) => engine_error(
+                request,
+                &EngineError::Write(error),
+                WorkerErrorCode::Internal,
+            ),
+        };
+    }
     match document.save_checked(&mut file) {
         Ok(written) => WorkerResponse::Saved {
             request,
@@ -2521,6 +2595,7 @@ fn engine_error_code(engine: &EngineError, other: WorkerErrorCode) -> WorkerErro
             std::io::ErrorKind::FileTooLarge => WorkerErrorCode::LimitExceeded,
             _ => WorkerErrorCode::Unwritable,
         },
+        EngineError::AlreadyWritten => WorkerErrorCode::ReopenFirst,
         EngineError::Encode(_) | EngineError::EditNotVerified(_) => WorkerErrorCode::Internal,
         EngineError::MuPdf(_) => other,
     }

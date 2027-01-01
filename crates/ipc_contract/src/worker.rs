@@ -190,6 +190,9 @@ pub struct ExportedFormField {
 pub struct ExportedFormData {
     pub fields: Vec<ExportedFormField>,
     pub truncated: bool,
+    /// List boxes with several choices made: none of the file formats is written with more than one
+    /// value per field, so they are left out of `fields` and counted here.
+    pub several_choices: u32,
 }
 
 /// One place on a page where a form field is shown and filled in (B9-05, #905, ADR 0042).
@@ -1721,7 +1724,10 @@ pub enum WorkerRequest {
         /// Stop after this many hits on the page.
         max_hits: u32,
     },
-    /// Changes the document in memory (ADR 0013); the file is only written by `Save`.
+    /// Changes the document in memory (ADR 0013); the file is only written by `Save`. Refused
+    /// with `ReopenFirst`, and nothing changed, when the document was saved or exported since it
+    /// was opened, or an edit failed after it added objects: made again from its file, the edits
+    /// would not give the same objects. Asked again without `Reopen`, the edit is made all the same.
     Edit {
         request: RequestId,
         doc: DocumentId,
@@ -1729,7 +1735,10 @@ pub enum WorkerRequest {
     },
     /// Writes the document, with its edits, to `file`: a write-only handle to a new temporary
     /// file the main process created (ADR 0013). A signed document is appended to, to keep its
-    /// signatures valid; any other is rewritten without its unused objects.
+    /// signatures valid; any other is rewritten without its unused objects. Refused with
+    /// `ReopenFirst`, and nothing written, when a signed document was saved or exported before
+    /// since it was opened: its next update would not fit its file. One without edits is its file as
+    /// it is.
     Save {
         request: RequestId,
         doc: DocumentId,
@@ -1856,6 +1865,18 @@ pub enum WorkerRequest {
         doc: DocumentId,
         edits: Vec<WorkerEdit>,
         /// For a document opened with a password: the user typed it again (#94). Not kept.
+        password: Option<Password>,
+    },
+    /// As `Revert`, with the very edits the document has: it stays as it is, with the text
+    /// recognised on its pages and the layers that are shown, but opened from its file as that is
+    /// now. Asked for when `Edit` or `Save` was refused with `ReopenFirst`. Answered by `Edited`; if
+    /// its pages, annotations, fields or bookmarks would not have the same numbers, by `Internal`,
+    /// and the document is not replaced.
+    Reopen {
+        request: RequestId,
+        doc: DocumentId,
+        edits: Vec<WorkerEdit>,
+        /// As in `Revert`.
         password: Option<Password>,
     },
     /// Keeps the bytes of `file`, read-only, as the ones undo opens `doc` again from: the file
@@ -2692,6 +2713,8 @@ pub enum WorkerErrorCode {
     DiskFull,
     /// Saving: the file could not be written for another reason.
     Unwritable,
+    /// Editing or saving: the document has to be opened again first (`WorkerRequest::Reopen`).
+    ReopenFirst,
     /// The document is signed, and the request would write into its file (B3-05, ADR 0010).
     Signed,
     /// A text box cannot be set in the font (B2-28).
@@ -2731,7 +2754,7 @@ impl From<WorkerErrorCode> for ErrorCode {
             },
             WorkerErrorCode::UnsupportedText => ErrorCode::TextNotSupported,
             WorkerErrorCode::PictureNotCleaned => ErrorCode::PictureNotCleaned,
-            WorkerErrorCode::Internal => ErrorCode::Internal,
+            WorkerErrorCode::ReopenFirst | WorkerErrorCode::Internal => ErrorCode::Internal,
         }
     }
 }
@@ -3725,6 +3748,7 @@ mod tests {
                     value: "林小明".to_owned(),
                 }],
                 truncated: false,
+                several_choices: 0,
             },
         };
         let resp_bytes = postcard::to_stdvec(&response).unwrap();

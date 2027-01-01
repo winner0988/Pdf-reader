@@ -4,7 +4,7 @@
 //! docs/architecture/mupdf-binding.md), so no PDF script can run even if something asked for it.
 //! Nothing in this crate may call `PdfDocument::enable_js`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 
@@ -210,6 +210,9 @@ pub enum EngineError {
     InvalidRegion,
     #[error("could not write the file: {0}")]
     Write(io::Error),
+    /// Nothing can be appended to a document that was written since it was opened.
+    #[error("the document was already written since it was opened")]
+    AlreadyWritten,
     #[error("could not encode the image: {0}")]
     Encode(String),
     #[error("an encrypted document has no privacy export: its copy could not be encrypted again")]
@@ -351,6 +354,18 @@ pub struct PdfDocument {
     /// Which redaction marks belong to the same personal data item (Issue #330): kept only in
     /// memory, never written into the PDF.
     redaction_groups: redaction::RedactionGroups,
+    /// The document is to be opened again before it changes once more: it was written since it
+    /// was opened, as itself or as a copy, or an edit failed after it added objects.
+    ///
+    /// MuPDF takes its changes as written after any write, but still has the file as it was: an
+    /// update appended after that would leave them out, and could point to a place in a file it
+    /// is not appended to. And what it added before, such as a font or a picture, it does not add
+    /// again: with the same edits made on the file opened anew, objects would have other numbers.
+    stale: Cell<bool>,
+    /// `reopen_first` asked for that.
+    asked: Cell<bool>,
+    /// An edit was made since the document was opened, or since its file was replaced.
+    edited: bool,
 }
 
 impl PdfDocument {
@@ -363,6 +378,9 @@ impl PdfDocument {
             removed: redaction::Removed::default(),
             text_cache: RefCell::new(crate::text_cache::TextCache::new()),
             redaction_groups: redaction::RedactionGroups::default(),
+            stale: Cell::new(false),
+            asked: Cell::new(false),
+            edited: false,
         })
     }
 
@@ -397,6 +415,9 @@ impl PdfDocument {
             removed: redaction::Removed::default(),
             text_cache: RefCell::new(crate::text_cache::TextCache::new()),
             redaction_groups: redaction::RedactionGroups::default(),
+            stale: Cell::new(false),
+            asked: Cell::new(false),
+            edited: false,
         })
     }
 
@@ -1476,11 +1497,132 @@ impl PdfDocument {
         .unwrap_or(false)
     }
 
+    /// Writes the open document to `out`, as `write_limited`. Every write of it goes through here
+    /// or `write_open_unencrypted`, so that it is opened again before it changes (`stale`).
+    fn write_open(
+        &self,
+        out: &mut impl Write,
+        options: PdfWriteOptions,
+    ) -> Result<u64, EngineError> {
+        self.stale.set(true);
+        write_limited(&self.doc, out, options)
+    }
+
+    /// Whether the document is to be opened again before the next edit (`stale`). Says so once:
+    /// one that cannot be opened again, without its password, is edited as it is.
+    pub fn reopen_first(&self) -> bool {
+        self.stale.get() && !self.asked.replace(true)
+    }
+
+    /// How many object numbers the document has.
+    pub fn object_count(&self) -> Option<u32> {
+        self.doc.count_objects().ok()
+    }
+
+    /// Whether the document is to be opened again before the next edit, without saying so once.
+    pub fn is_stale(&self) -> bool {
+        self.stale.get()
+    }
+
+    /// An edit was tried; `made` tells whether it worked, `objects` how many object numbers there
+    /// were before, and `stale` whether the document was to be opened again then.
+    ///
+    /// One that failed leaves the document as it was, but for the numbers it used up: they would
+    /// not be in the file opened anew. One that worked may have written the document itself, as
+    /// applying redactions does when it has layers. That is a part of the edit, and happens again
+    /// at the same place when the document is opened again with its edits: it is no reason to,
+    /// and would be one each time.
+    pub fn edit_tried(&mut self, objects: Option<u32>, stale: bool, made: bool) {
+        let used_up = !made && self.object_count() != objects;
+        self.edited |= made || used_up;
+        if made {
+            self.stale.set(stale);
+        } else if used_up {
+            self.stale.set(true);
+        }
+    }
+
+    /// The file this was just written to is the one it is opened from now. If it could not be
+    /// opened again before, that is worth another try.
+    pub fn rebased(&mut self) {
+        self.edited = false;
+        self.asked.set(false);
+        self.forget_removed();
+    }
+
+    /// Whether the document is the file it was opened from, which nothing can be appended to
+    /// without opening it again: saved, it is that file as it is.
+    pub fn is_its_file(&self) -> bool {
+        !self.edited && self.stale.get() && self.is_signed()
+    }
+
+    /// As `write_open`, for an unencrypted copy (`write_unencrypted_copy`).
+    fn write_open_unencrypted(
+        &self,
+        out: &mut impl Write,
+        options: PdfWriteOptions,
+    ) -> Result<u64, EngineError> {
+        self.stale.set(true);
+        write_unencrypted_copy(&self.doc, out, options)
+    }
+
+    /// Takes over from `before`, the same document with the same edits opened earlier, what its
+    /// file does not have: the text recognised on its pages (B2-10) and the layers that are shown
+    /// (B5-05). Gives false, and takes nothing, when what the app knows by its number (pages,
+    /// annotations, fields, bookmarks) does not have the same one.
+    pub fn take_view(&mut self, before: &mut Self) -> Result<bool, EngineError> {
+        if self.known_numbers()? != before.known_numbers()? {
+            return Ok(false);
+        }
+        self.show_layers_of(before)?;
+        self.take_recognised(before);
+        self.redaction_groups = std::mem::take(&mut before.redaction_groups);
+        Ok(true)
+    }
+
+    /// The object numbers of the pages with what is on them, of the form's fields and of the
+    /// bookmarks, in order.
+    fn known_numbers(&self) -> Result<Vec<i32>, EngineError> {
+        let mut numbers = Vec::new();
+        let mut list = |array: Option<PdfObject>| -> Result<(), EngineError> {
+            let Some(array) = array.filter(|array| array.is_array().unwrap_or(false)) else {
+                numbers.push(0);
+                return Ok(());
+            };
+            let len = array.len()?;
+            numbers.push(i32::try_from(len).unwrap_or(i32::MAX));
+            for index in 0..len {
+                let item = array.get_array(i32::try_from(index).unwrap_or(i32::MAX))?;
+                let number = item.and_then(|item| item.as_indirect().ok());
+                numbers.push(number.unwrap_or(0));
+            }
+            Ok(())
+        };
+        let mut pages = Vec::new();
+        for index in 0..self.page_count()? {
+            let page = self
+                .doc
+                .find_page(i32::try_from(index).unwrap_or(i32::MAX))?;
+            pages.push(page.as_indirect()?);
+            list(page.get_dict("Annots")?)?;
+        }
+        let form = self.doc.catalog()?.get_dict("AcroForm")?;
+        list(form.and_then(|form| form.get_dict("Fields").ok().flatten()))?;
+        numbers.extend(pages);
+        let outline = self.outline(MAX_OUTLINE_ITEMS as usize, MAX_OUTLINE_DEPTH)?;
+        let bookmarks = outline.entries.iter();
+        numbers.extend(bookmarks.map(|entry| i32::try_from(entry.id.0).unwrap_or(0)));
+        Ok(numbers)
+    }
+
     /// Writes the document, with its edits, to `out` (ADR 0013): appended to the original for a
     /// signed document, so its signatures stay valid; otherwise rewritten without its unused
     /// objects, so that removed content is really gone. An encrypted document stays encrypted
     /// as it was. Returns the bytes written and whether they were appended; stops with
     /// `Write(FileTooLarge)` beyond `MAX_DOCUMENT_BYTES`.
+    ///
+    /// A signed document that was written since it was opened, whether that worked or not, is to
+    /// be opened again first (`AlreadyWritten`), and nothing is written.
     pub fn save(&self, out: &mut impl Write) -> Result<(u64, bool), EngineError> {
         self.save_checked(out)
             .map(|written| (written.bytes, written.incremental))
@@ -1490,7 +1632,13 @@ impl PdfDocument {
     /// saved, the bytes are read again before they go to `out`: whether any text is left in a
     /// redacted area, or any removed words in the document's text (B2-20, ADR 0016).
     pub fn save_checked(&self, out: &mut impl Write) -> Result<Written, EngineError> {
-        let incremental = self.is_signed() && self.doc.can_be_saved_incrementally();
+        let signed = self.is_signed();
+        // Asked first: MuPDF may have repaired it while writing it, and then it would be
+        // rewritten whole, without its signatures.
+        if signed && self.stale.get() {
+            return Err(EngineError::AlreadyWritten);
+        }
+        let incremental = signed && self.doc.can_be_saved_incrementally();
         let mut options = PdfWriteOptions::default();
         if incremental {
             options.set_incremental(true);
@@ -1499,13 +1647,13 @@ impl PdfDocument {
         }
         if self.removed.is_empty() {
             return Ok(Written {
-                bytes: write_limited(&self.doc, out, options)?,
+                bytes: self.write_open(out, options)?,
                 incremental,
                 redaction: None,
             });
         }
         let mut written = Vec::new();
-        write_limited(&self.doc, &mut written, options)?;
+        self.write_open(&mut written, options)?;
         let check = self.check_removed(&written)?;
         out.write_all(&written).map_err(EngineError::Write)?;
         Ok(Written {
@@ -1543,7 +1691,7 @@ impl PdfDocument {
         let mut options = PdfWriteOptions::default();
         options.set_garbage(true);
         options.set_encryption(Encryption::None);
-        write_limited(&self.doc, out, options)
+        self.write_open(out, options)
     }
 
     /// Whether the document is encrypted (MVP-16), with a password or only with permissions.
@@ -1570,7 +1718,7 @@ impl PdfDocument {
         let mut options = PdfWriteOptions::default();
         options.set_garbage(true);
         let mut bytes = Vec::new();
-        write_limited(&self.doc, &mut bytes, options)?;
+        self.write_open(&mut bytes, options)?;
         let copy = Document::from_bytes(&bytes, "application/pdf").map_err(open_error)?;
         drop(bytes);
         let copy = MuPdfDocument::try_from(copy)?;
@@ -1596,6 +1744,7 @@ impl PdfDocument {
         if self.is_signed() {
             return Err(EngineError::Signed);
         }
+        self.stale.set(true);
         let mut copy = collected_copy(&self.doc)?;
         let mut report = sanitize::remove_structures(&mut copy, id, options)?;
         // What the first phase cut off is no longer used: saved again with garbage collection it
@@ -1666,7 +1815,7 @@ impl PdfDocument {
         let mut plain = PdfWriteOptions::default();
         plain.set_garbage(true);
         let mut bytes = Vec::new();
-        write_limited(&self.doc, &mut bytes, plain)?;
+        self.write_open(&mut bytes, plain)?;
         let copy = Document::from_bytes(&bytes, "application/pdf").map_err(open_error)?;
         drop(bytes);
         let copy = MuPdfDocument::try_from(copy)?;
@@ -1710,7 +1859,7 @@ impl PdfDocument {
         keep.set_garbage(true);
         keep.set_encryption(Encryption::Keep);
         let mut bytes = Vec::new();
-        write_limited(&self.doc, &mut bytes, keep)?;
+        self.write_open(&mut bytes, keep)?;
 
         let mut copy = Document::from_bytes(&bytes, "application/pdf").map_err(open_error)?;
         if !copy.authenticate(password)? {
@@ -1794,7 +1943,7 @@ impl PdfDocument {
             options
         };
         let mut bytes = Vec::new();
-        let before = write_limited(&self.doc, &mut bytes, plain())?;
+        let before = self.write_open(&mut bytes, plain())?;
         let copy = Document::from_bytes(&bytes, "application/pdf").map_err(open_error)?;
         drop(bytes);
         let copy = MuPdfDocument::try_from(copy)?;
@@ -1836,7 +1985,7 @@ impl PdfDocument {
             options
         };
         let mut bytes = Vec::new();
-        write_limited(&self.doc, &mut bytes, plain())?;
+        self.write_open(&mut bytes, plain())?;
         let copy = Document::from_bytes(&bytes, "application/pdf").map_err(open_error)?;
         drop(bytes);
         let mut copy = MuPdfDocument::try_from(copy)?;
@@ -1911,7 +2060,7 @@ impl PdfDocument {
         let mut options = PdfWriteOptions::default();
         options.set_garbage(true);
         let mut bytes = Vec::new();
-        write_limited(&self.doc, &mut bytes, options)?;
+        self.write_open(&mut bytes, options)?;
         let mut copy = PdfDocument::from_bytes(&bytes)?;
         drop(bytes);
         let keep: HashSet<u32> = pages.iter().copied().collect();
@@ -5812,6 +5961,236 @@ endstream",
         // The signed bytes come first, unchanged: the signature still covers them.
         assert!(file.len() > original.len());
         assert_eq!(&file[..original.len()], &original[..]);
+
+        // MuPDF still has the file without what was appended: a second time is refused, whether
+        // or not something changed since.
+        for _ in 0..2 {
+            let mut out = Vec::new();
+            assert!(matches!(
+                doc.save(&mut out),
+                Err(EngineError::AlreadyWritten)
+            ));
+            assert!(out.is_empty());
+            doc.rotate_pages(&[0], 90).expect("rotate");
+        }
+        // Opened again from what was written, it is appended to.
+        let mut doc = PdfDocument::from_bytes(&file).expect("open again");
+        doc.rotate_pages(&[0], 90).expect("rotate");
+        let (again, incremental) = saved(&doc);
+        assert!(incremental && again.starts_with(&file));
+        let page = PdfDocument::from_bytes(&again).expect("open").page_size(0);
+        assert_eq!(
+            page.expect("size"),
+            PdfDocument::from_bytes(&original)
+                .and_then(|doc| doc.page_size(0))
+                .expect("size")
+        );
+    }
+
+    #[test]
+    fn a_signed_document_that_could_not_be_written_is_not_appended_to_either() {
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut doc = PdfDocument::from_bytes(&corpus("benign/signed.pdf")).expect("open");
+        doc.rotate_pages(&[0], 90).expect("rotate");
+        assert!(doc.save(&mut Full).is_err());
+        assert!(matches!(
+            doc.save(&mut Vec::new()),
+            Err(EngineError::AlreadyWritten)
+        ));
+    }
+
+    #[test]
+    fn a_signed_document_repaired_while_a_copy_was_written_is_not_rewritten() {
+        let bytes = build_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /SigFlags 3 >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Extra 4 0 R >>",
+            "(read only when the document is written whole)",
+        ]);
+        // The place of object 4 is wrong: MuPDF notices, and repairs the document.
+        let text = String::from_utf8(bytes).expect("text");
+        let (head, tail) = text.split_at(text.find("xref").expect("xref"));
+        let mut lines: Vec<_> = tail.split_inclusive('\n').map(str::to_owned).collect();
+        lines[6] = "0000000030 00000 n \n".to_owned();
+        let bytes = format!("{head}{}", lines.concat()).into_bytes();
+
+        let doc = PdfDocument::from_bytes(&bytes).expect("open");
+        assert!(doc.is_signed() && doc.doc.can_be_saved_incrementally());
+        assert!(doc.pages_copy(&[0], &mut Vec::new()).is_ok());
+        assert!(!doc.doc.can_be_saved_incrementally(), "it was repaired");
+        assert!(matches!(
+            doc.save(&mut Vec::new()),
+            Err(EngineError::AlreadyWritten)
+        ));
+    }
+
+    #[test]
+    fn a_signed_document_written_as_a_copy_is_not_appended_to_either() {
+        let marks = ipc_contract::worker::WorkerPageMarks::from_page_marks(
+            ipc_contract::types::PageMarks {
+                page_number: Some(ipc_contract::types::PageNumberMark {
+                    format: ipc_contract::types::PageNumberFormat::Page,
+                    start: 1,
+                    position: ipc_contract::types::PageMarkPosition::BottomCenter,
+                }),
+                bates: None,
+                header_footer: None,
+                font_size: 12.0,
+                color: ipc_contract::types::Rgb { r: 0, g: 0, b: 0 },
+                margin_pt: 36.0,
+                pages: ipc_contract::types::PageMarkPages::All,
+            },
+            ipc_contract::worker::PageNumberParts {
+                page_before: "",
+                page_after: "",
+                total_before: "",
+                total_middle: "/",
+                total_after: "",
+            },
+        );
+        let copies: [fn(&PdfDocument, &ipc_contract::worker::WorkerPageMarks, &mut Vec<u8>); 3] = [
+            |doc, _, out| assert!(doc.privacy_copy(&[7; 16], out).is_ok()),
+            |doc, _, out| assert!(doc.pages_copy(&[0], out).is_ok()),
+            |doc, marks, out| assert!(doc.page_marks_copy(marks, out).is_ok()),
+        ];
+        for copy in copies {
+            let mut doc = PdfDocument::from_bytes(&corpus("benign/signed.pdf")).expect("open");
+            doc.rotate_pages(&[0], 90).expect("rotate");
+            let mut out = Vec::new();
+            copy(&doc, &marks, &mut out);
+            assert!(!out.is_empty());
+            let mut out = Vec::new();
+            assert!(matches!(
+                doc.save(&mut out),
+                Err(EngineError::AlreadyWritten)
+            ));
+            assert!(out.is_empty());
+        }
+    }
+
+    #[test]
+    fn looking_for_personal_data_below_the_layers_counts_as_writing() {
+        let doc = PdfDocument::from_bytes(&corpus("benign/layers-panel.pdf")).expect("open");
+        assert!(!doc.stale.get());
+        doc.without_layers().expect("copy").expect("has layers");
+        assert!(doc.stale.get());
+    }
+
+    /// Applying redactions writes the document on the way, to read what is below its layers.
+    #[test]
+    fn a_write_that_is_a_part_of_an_edit_does_not_count_as_one() {
+        use ipc_contract::worker::WorkerEdit;
+        let mark = |x0: f32| WorkerEdit::AddRedaction {
+            page: 0,
+            rect: ipc_contract::types::Rect {
+                x0,
+                y0: 10.0,
+                x1: x0 + 50.0,
+                y1: 40.0,
+            },
+        };
+        let mut doc = PdfDocument::from_bytes(&corpus("benign/layers-panel.pdf")).expect("open");
+        for edit in [mark(10.0), WorkerEdit::ApplyRedactions, mark(100.0)] {
+            crate::serve::apply(&mut doc, &edit).expect("edit");
+            assert!(!doc.reopen_first(), "{edit:?}");
+        }
+        // One made for a copy does, also when redactions are applied after it.
+        doc.without_layers().expect("copy").expect("has layers");
+        crate::serve::apply(&mut doc, &WorkerEdit::ApplyRedactions).expect("apply");
+        assert!(doc.stale.get());
+    }
+
+    #[test]
+    fn a_document_opened_again_with_other_numbers_does_not_take_over() {
+        let bytes = build_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>",
+            "<< /FT /Tx /T (one) >>",
+            "<< /FT /Tx /T (two) >>",
+        ]);
+        let open = || PdfDocument::from_bytes(&bytes).expect("open");
+        let note = |doc: &mut PdfDocument| {
+            doc.add_note(0, Point { x: 50.0, y: 50.0 }, "note")
+                .expect("note");
+        };
+        let bookmark = |doc: &mut PdfDocument| {
+            doc.add_bookmark(None, 0, "here", 0).expect("bookmark");
+        };
+        let field = |doc: &mut PdfDocument| {
+            let mut form = doc
+                .doc
+                .catalog()
+                .unwrap()
+                .get_dict("AcroForm")
+                .unwrap()
+                .unwrap();
+            let mut fields = form.get_dict("Fields").unwrap().unwrap();
+            fields.array_delete(0).unwrap();
+            fields
+                .array_push(doc.doc.new_indirect(5, 0).unwrap())
+                .unwrap();
+            form.dict_put("Fields", fields).unwrap();
+        };
+        // An object more: what is added after it has another number.
+        let object = |doc: &mut PdfDocument| {
+            let dict = doc.doc.new_dict().unwrap();
+            doc.doc.add_object(&dict).unwrap();
+        };
+        type Change<'a> = &'a dyn Fn(&mut PdfDocument);
+        let take = |before: &[Change], again: &[Change]| {
+            let (mut one, mut other) = (open(), open());
+            before.iter().for_each(|change| change(&mut one));
+            again.iter().for_each(|change| change(&mut other));
+            other.take_view(&mut one).expect("take")
+        };
+        assert!(take(&[], &[]));
+        assert!(take(&[&object], &[]), "nothing the app knows is different");
+        let blank: Change = &|doc| doc.insert_blank_page(1, 0).unwrap();
+        for change in [&note as Change, &bookmark, blank] {
+            assert!(take(&[change], &[change]));
+            assert!(!take(&[&object, change], &[change]));
+        }
+        assert!(!take(&[&field], &[]));
+    }
+
+    #[test]
+    fn a_document_opened_again_shows_the_layers_that_were_shown() {
+        let bytes = corpus("benign/layers-panel.pdf");
+        let original = PdfDocument::from_bytes(&bytes).expect("open");
+        let as_opened = original.layers().expect("layers");
+        for index in 0..as_opened.entries.len() as u32 {
+            let mut before = PdfDocument::from_bytes(&bytes).expect("open");
+            let shown = before.toggle_layer(index).expect("toggle");
+            let mut again = PdfDocument::from_bytes(&bytes).expect("open again");
+            assert!(again.take_view(&mut before).expect("take"));
+            assert_eq!(again.layers().expect("layers"), shown);
+        }
+    }
+
+    #[test]
+    fn only_the_same_document_takes_the_place_of_one() {
+        let bytes = corpus("benign/multi-page-10.pdf");
+        let open = || PdfDocument::from_bytes(&bytes).expect("open");
+        let at = Point { x: 100.0, y: 100.0 };
+        let mut before = open();
+        before.add_note(0, at, "one").expect("note");
+        assert!(!open().take_view(&mut before).expect("take"));
+        let mut same = open();
+        same.add_note(0, at, "one").expect("note");
+        assert!(same.take_view(&mut before).expect("take"));
+        // As many objects, but the pages are in another order.
+        let mut moved = open();
+        moved.move_pages(&[0], 3).expect("move");
+        assert!(!open().take_view(&mut moved).expect("take"));
     }
 
     #[test]

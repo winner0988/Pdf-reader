@@ -1639,7 +1639,9 @@ pub async fn export_form_data(
     let exported = blocking(move || worker_app.state::<Documents>().form_data_export(doc)).await?;
 
     if exported.fields.is_empty() {
-        return Ok(FormDataExportOutcome::Empty);
+        return Ok(FormDataExportOutcome::Empty {
+            several_choices: exported.several_choices,
+        });
     }
 
     let ui_strings = *app.state::<&'static crate::strings::Strings>();
@@ -1662,6 +1664,7 @@ pub async fn export_form_data(
     Ok(FormDataExportOutcome::Written {
         count: u32::try_from(exported.fields.len()).unwrap_or(u32::MAX),
         truncated: exported.truncated,
+        several_choices: exported.several_choices,
     })
 }
 

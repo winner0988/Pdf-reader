@@ -292,12 +292,12 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | MuPDF 1.28.7（`mupdf` =0.8.0、`mupdf-sys` =0.8.0，兩者皆來自 fork git，關閉 Markdown 讀取器並保留 Tesseract 修正，見 [mupdf-binding.md](../architecture/mupdf-binding.md)） | PDF（含內嵌的字型與圖片）、PNG、JPEG、EPUB、HTML、SVG、XPS、docx、xlsx、pptx、純文字 | C 程式庫；`owner_password.rs` 直接呼叫 C 函式 | `open_document`、`create_pdf`、`compress_images`、`exif_clean`、`stamp_image`；缺的見 #426、#427 |
 | Tesseract、Leptonica（MuPDF 內建的 Artifex 版本） | `.traineddata`、掃描頁的像素 | C++、C；呼叫集中在 `ocr.rs` | `ocr`（#431） |
 | skrifa 0.49、subsetter 0.2.6 | 文字方塊與匯入用的字型 | 純 Rust，沒有 `unsafe` | `text_box_font`（含 `InspectFont`，#428） |
-| quick-xml =0.42.0（`default-features = false`） | 匯入註解的 XFDF XML 檔（B5-10、#447、ADR 0033）；匯入表單資料的 XFDF 與 XML 檔（B9-05、#905、ADR 0042） | 純 Rust，解析模組 `#![forbid(unsafe_code)]`，不遞迴，拒絕 DOCTYPE 與自訂實體 | `xfdf_import`、`form_data_xml` |
+| quick-xml =0.43.0（`default-features = false`） | 匯入註解的 XFDF XML 檔（B5-10、#447、ADR 0033）；匯入表單資料的 XFDF 與 XML 檔（B9-05、#905、ADR 0042） | 純 Rust，解析模組 `#![forbid(unsafe_code)]`，不遞迴，拒絕 DOCTYPE 與自訂實體 | `xfdf_import`、`form_data_xml` |
 | app 自己的 FDF 與 CSV 讀取器（`engine/form_data/`） | 匯入表單資料的 FDF 與 CSV 檔（B9-05、#905、ADR 0042、ADR 0043） | 純 Rust，`#![forbid(unsafe_code)]`，不遞迴，FDF 拒絕串流、加密與成環的參照 | `form_data_fdf`、`form_data_csv` |
 | Windows CryptoAPI（`crypt.rs`） | 簽章的 CMS 與憑證；憑證鏈只用本機的快取 | Windows | 沒有：Linux 的 fuzz 跑不到（#426 只 fuzz 讀簽章欄位） |
 | jpeg-encoder 0.7.1 | 只編碼 worker 自己渲染的像素，不解析輸入 | 純 Rust（不開 `simd`） | 不需要 |
 
-### 2.4 worker 的請求（74 個）
+### 2.4 worker 的請求（75 個）
 
 除了另外註明的，請求都送到那個分頁自己的 worker（ADR 0012）。用新的 worker 的有：驗證剛簽好的副本、批次的每個檔案、`CreatePdf`、`InspectFont`、批次的浮水印圖片、多份合併專用 worker（`MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite`），以及掃描專用 worker（`ScanAddPage`、`ScanAppendPage`、`ScanWritePdf`、`ScanBuildSource`）。
 
@@ -338,6 +338,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `Edit` | 51 種編輯（§2.5） | `engine.rs`、`engine/form_edits.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs`、`replies.rs`、`xfdf_import.rs`、`form_data_import.rs`、`form_field_edits.rs`、`form_detection.rs` | `edit_document`（51 種） |
 | `ExportDocx` | 頁面的文字、圖片與（`keep_layout = true` 時）段落、表格、多欄、頁首頁尾、清單、圖文並排與直書的版面，寫成 .docx（#877、#878、#879） | `engine/docx.rs`、`engine/docx/layout.rs`、`engine/docx/layout/vertical.rs`、`engine/docx/hf.rs`、`engine/docx/list.rs` | worker `docx.rs` | `open_document`（兩種 `keep_layout` 值） |
 | `Revert` | 從保留的位元組重新開啟，再做一次編輯 | `engine.rs` | worker `saving.rs`、`merge.rs` | `edit_document` |
+| `Reopen` | 同 `Revert`，並帶著已辨識的文字與圖層的顯示；文件寫出後，下一個編輯或已簽章的文件再次存檔之前用 | `serve.rs`、`engine.rs` | `documents.rs`（真正的 worker） | `edit_document` |
 | `Rebase` | 把剛存的檔案當成 undo 的起點；只保留位元組，不解析 | `serve.rs` | worker `saving.rs` | 不需要 |
 | `Save` | 寫出整份文件；已簽章的文件以增量更新 | `engine.rs` | worker `saving.rs`、`save_poc.rs` | `text_box_font`、`edit_document` |
 | `SavePages` | 只寫出某些頁 | `engine.rs` | worker `saving.rs`；`split.spec.ts` | `edit_document` |
