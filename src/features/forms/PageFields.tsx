@@ -1,10 +1,21 @@
 // A page's form fields over it (B2-09, docs/architecture/forms.md): a text box, check box, radio
 // button, drop-down list or list box for each, where the field is. They sit next to the page, not
 // inside it (the page is an image to assistive technology, which would hide them). A value is
-// sent to the document when the user is done with it (leaves a text box, or picks); it is shown as
-// the user made it until the document has it, so that nothing jumps back, and the focus stays.
+// sent to the document when the user is done with it (leaves a text box, or picks, or scrolls its
+// page away); it is shown as the user made it until the document has it, so that nothing jumps
+// back, and the focus stays.
 
-import { useEffect, useId, useRef, useState, type ChangeEvent, type CSSProperties, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type CSSProperties,
+  type KeyboardEvent,
+} from "react";
 
 import { hasDraft, useRadioButton, type FieldDrafts } from "@/features/forms/fieldDrafts";
 import type { FormSource } from "@/features/forms/source";
@@ -21,18 +32,31 @@ const t = strings.forms;
  */
 function useDraft({ field, drafts, snapshot, commit }: ControlProps) {
   const [typed, setTyped] = useState<string | null>(null);
+  /** `typed` right now: the field can be removed before it is drawn again. */
+  const unsent = useRef<string | null>(null);
   /** What the document has, or is about to have. */
   const known = drafts.draft(field, snapshot) ?? field.value;
+  const edit = (value: string | null) => {
+    unsent.current = value;
+    setTyped(value);
+  };
+  const send = (value: string | null = unsent.current) => {
+    edit(null);
+    if (value !== null && value !== known) drafts.choose(field, value, commit);
+  };
+  // A page scrolled far enough away is removed with its fields, which counts as leaving them
+  // (#996). React calls no onBlur then: the browser sends the event, but React ignores events
+  // while it removes elements. A layout effect, so that the value is on its way before anything
+  // else can happen, such as Ctrl+S.
+  const removed = useEffectEvent(() => send());
+  useLayoutEffect(() => () => removed(), []);
   return {
     shown: typed ?? known,
-    edit: (value: string) => setTyped(value),
+    edit,
     /** Gives up what was typed and not sent. */
-    clear: () => setTyped(null),
+    clear: () => edit(null),
     /** The user is done: sends the value, unless the document has it, or is about to. */
-    send: (value: string | null = typed) => {
-      setTyped(null);
-      if (value !== null && value !== known) drafts.choose(field, value, commit);
-    },
+    send,
   };
 }
 
