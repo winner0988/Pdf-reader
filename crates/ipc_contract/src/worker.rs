@@ -1719,8 +1719,8 @@ pub enum WorkerRequest {
     },
     /// Changes the document in memory (ADR 0013); the file is only written by `Save`. Refused
     /// with `ReopenFirst`, and nothing changed, when the document was saved or exported since it
-    /// was opened, or an edit failed: made again from its file, the edits would not give the same
-    /// objects. Asked again without `Reopen`, the edit is made all the same.
+    /// was opened, or an edit failed after it added objects: made again from its file, the edits
+    /// would not give the same objects. Asked again without `Reopen`, the edit is made all the same.
     Edit {
         request: RequestId,
         doc: DocumentId,

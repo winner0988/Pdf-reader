@@ -550,10 +550,7 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                         }
                         Err(err) => err.into_response(request, WorkerErrorCode::Internal),
                     },
-                    Err(engine) => {
-                        document.edit_failed();
-                        engine_error(request, &engine, WorkerErrorCode::Internal)
-                    }
+                    Err(engine) => engine_error(request, &engine, WorkerErrorCode::Internal),
                 },
             }),
             WorkerRequest::Revert {
@@ -1217,7 +1214,12 @@ fn revert(
     match page_sizes(&document) {
         Ok(pages) => {
             if same && let Some(before) = documents.get_mut(&doc) {
-                match document.take_view(before) {
+                let taken = if page_sizes(before).is_ok_and(|before| before == pages) {
+                    document.take_view(before)
+                } else {
+                    Ok(false)
+                };
+                match taken {
                     Ok(true) => {}
                     Ok(false) => {
                         return error(
@@ -1245,7 +1247,13 @@ fn revert(
 
 /// Applies an edit to the document in memory (ADR 0013).
 pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), EngineError> {
-    document.editing();
+    let objects = document.object_count();
+    let result = make(document, edit);
+    document.edit_tried(objects, result.is_ok());
+    result
+}
+
+fn make(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), EngineError> {
     match edit {
         WorkerEdit::RotatePages { pages, degrees } => document.rotate_pages(pages, *degrees)?,
         WorkerEdit::DeletePages { pages } => document.delete_pages(pages)?,

@@ -7061,31 +7061,56 @@ mod with_worker {
     }
 
     #[test]
-    fn what_was_done_after_saving_can_be_undone_one_by_one() {
-        let (documents, info, path) = open("undo-after-save", 1);
+    fn what_was_done_after_saving_or_exporting_can_be_undone_one_by_one() {
+        for export in [false, true] {
+            let (documents, info, path) = open(&format!("undo-after-{export}"), 1);
+            let mut doc = info.doc;
+            let picture = std::fs::File::open(corpus_path("images/stamp-exif.jpg")).unwrap();
+            let picture = documents.prepare_stamp_image(doc, &picture).unwrap().image;
+            edited_pages(&documents, &mut doc, picture_stamp(0, picture));
+            if export {
+                let copy = path.with_extension("copy.pdf");
+                documents.save_pages(doc, &[0], &copy).unwrap();
+                std::fs::remove_file(copy).ok();
+            } else {
+                documents.save(doc, None).unwrap();
+            }
+            // The picture is in the document already.
+            edited_pages(&documents, &mut doc, picture_stamp(0, picture));
+            let (annotation, rect) = *content(&documents, doc).1.last().unwrap();
+            let moved = Edit::SetAnnotationRect {
+                page: 0,
+                annotation,
+                rect: Rect {
+                    y0: rect.y0 + 50.0,
+                    y1: rect.y1 + 50.0,
+                    ..rect
+                },
+            };
+            edited_pages(&documents, &mut doc, moved);
+            let shown = content(&documents, doc);
+            let turn = rotate(doc, vec![0]).edit;
+            edited_pages(&documents, &mut doc, turn);
+            let undone = opened_info(documents.undo(doc, None).unwrap());
+            assert_eq!(content(&documents, undone.doc), shown);
+            std::fs::remove_file(path).ok();
+        }
+    }
+
+    #[test]
+    fn the_layers_shown_stay_when_a_saved_document_is_edited() {
+        let layers = std::fs::read(corpus_path("benign/layers-panel.pdf")).unwrap();
+        let (documents, info, path) = open_bytes("layers-after-save", &layers);
         let mut doc = info.doc;
-        let picture = std::fs::File::open(corpus_path("images/stamp-exif.jpg")).unwrap();
-        let picture = documents.prepare_stamp_image(doc, &picture).unwrap().image;
-        edited_pages(&documents, &mut doc, picture_stamp(0, picture));
+        let as_opened = documents.layers(doc).unwrap();
+        let shown = documents
+            .toggle_layer(ipc_contract::types::ToggleLayerArgs { doc, index: 1 })
+            .unwrap();
+        assert_ne!(shown, as_opened);
+        edited_pages(&documents, &mut doc, note("first"));
         documents.save(doc, None).unwrap();
-        // The picture is in the document already.
-        edited_pages(&documents, &mut doc, picture_stamp(0, picture));
-        let (annotation, rect) = *content(&documents, doc).1.last().unwrap();
-        let moved = Edit::SetAnnotationRect {
-            page: 0,
-            annotation,
-            rect: Rect {
-                y0: rect.y0 + 50.0,
-                y1: rect.y1 + 50.0,
-                ..rect
-            },
-        };
-        edited_pages(&documents, &mut doc, moved);
-        let shown = content(&documents, doc);
-        let turn = rotate(doc, vec![0]).edit;
-        edited_pages(&documents, &mut doc, turn);
-        let undone = opened_info(documents.undo(doc, None).unwrap());
-        assert_eq!(content(&documents, undone.doc), shown);
+        edited_pages(&documents, &mut doc, note("second"));
+        assert_eq!(documents.layers(doc).unwrap(), shown);
         std::fs::remove_file(path).ok();
     }
 
@@ -10459,6 +10484,38 @@ mod with_worker {
         assert!(std::fs::read(&path).unwrap().starts_with(&saved));
         assert_eq!(reopened_pages(&path), edited.pages);
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_refused_edit_does_not_keep_a_signed_document_with_a_password_from_being_saved() {
+        let documents = Documents::new(worker());
+        let path = signed_and_encrypted("signed-refused");
+        let (tab, _) = load_tab(&documents, &path);
+        let (_, event) = type_password(&documents, tab, "user", false);
+        let mut doc = opened_info(event).doc;
+        let refused = |doc| {
+            let error = documents
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: Edit::FlattenForm,
+                })
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidArgument);
+        };
+        let turn = rotate(doc, vec![0]).edit;
+        edited_pages(&documents, &mut doc, turn);
+        refused(doc);
+        documents.save(doc, None).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        // Nor when there is nothing new to save.
+        refused(doc);
+        let copy = path.with_extension("copy.pdf");
+        documents.save(doc, Some(copy.clone())).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), saved);
+        check_qpdf_encrypted(&copy, Some("user"));
+        for path in [path, copy] {
+            std::fs::remove_file(path).ok();
+        }
     }
 
     /// The pages of the file at `path`, which the password "user" opens.
@@ -16761,6 +16818,22 @@ mod with_worker {
                 .unwrap();
             assert!(found.has_text);
             assert_eq!(found.hits.len(), 1);
+        }
+
+        #[test]
+        fn what_was_read_stays_when_a_saved_document_is_edited() {
+            let scan = std::fs::read(corpus("benign/scanned-text.pdf")).unwrap();
+            let path = write_pdf("ocr-after-save", &scan);
+            let documents = Documents::new(worker());
+            let mut doc = open_in(&documents, &path).doc;
+            run(&documents, &ocr(), &english(), done);
+            edited_pages(&documents, &mut doc, note("first"));
+            documents.save(doc, None).unwrap();
+            edited_pages(&documents, &mut doc, note("second"));
+            let text = documents.page_text(doc, 0).unwrap();
+            assert_eq!(lines(&text), ["PRIVACY FIRST", "SECRET PAPER"]);
+            assert!(text.recognised);
+            std::fs::remove_file(path).ok();
         }
 
         #[test]

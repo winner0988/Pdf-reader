@@ -353,7 +353,7 @@ pub struct PdfDocument {
     /// memory, never written into the PDF.
     redaction_groups: redaction::RedactionGroups,
     /// The document is to be opened again before it changes once more: it was written since it
-    /// was opened, as itself or as a copy, or an edit failed partway.
+    /// was opened, as itself or as a copy, or an edit failed after it added objects.
     ///
     /// MuPDF takes its changes as written after any write, but still has the file as it was: an
     /// update appended after that would leave them out, and could point to a place in a file it
@@ -1488,14 +1488,20 @@ impl PdfDocument {
         self.stale.get() && !self.asked.replace(true)
     }
 
-    /// An edit is about to be made, whether it works or not.
-    pub fn editing(&mut self) {
-        self.edited = true;
+    /// How many object numbers the document has.
+    pub fn object_count(&self) -> Option<u32> {
+        self.doc.count_objects().ok()
     }
 
-    /// An edit failed, maybe partway.
-    pub fn edit_failed(&self) {
-        self.stale.set(true);
+    /// An edit was tried; `made` tells whether it worked, and `objects` how many object numbers
+    /// there were before. One that failed leaves the document as it was, but for the numbers it
+    /// used up: they would not be in the file opened anew.
+    pub fn edit_tried(&mut self, objects: Option<u32>, made: bool) {
+        let used_up = !made && self.object_count() != objects;
+        self.edited |= made || used_up;
+        if used_up {
+            self.stale.set(true);
+        }
     }
 
     /// The file this was just written to is the one it is opened from now. If it could not be
@@ -5912,6 +5918,31 @@ endstream",
         let mut doc = PdfDocument::from_bytes(&corpus("benign/signed.pdf")).expect("open");
         doc.rotate_pages(&[0], 90).expect("rotate");
         assert!(doc.save(&mut Full).is_err());
+        assert!(matches!(
+            doc.save(&mut Vec::new()),
+            Err(EngineError::AlreadyWritten)
+        ));
+    }
+
+    #[test]
+    fn a_signed_document_repaired_while_a_copy_was_written_is_not_rewritten() {
+        let bytes = build_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /SigFlags 3 >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Extra 4 0 R >>",
+            "(read only when the document is written whole)",
+        ]);
+        // The place of object 4 is wrong: MuPDF notices, and repairs the document.
+        let text = String::from_utf8(bytes).expect("text");
+        let (head, tail) = text.split_at(text.find("xref").expect("xref"));
+        let mut lines: Vec<_> = tail.split_inclusive('\n').map(str::to_owned).collect();
+        lines[6] = "0000000030 00000 n \n".to_owned();
+        let bytes = format!("{head}{}", lines.concat()).into_bytes();
+
+        let doc = PdfDocument::from_bytes(&bytes).expect("open");
+        assert!(doc.is_signed() && doc.doc.can_be_saved_incrementally());
+        assert!(doc.pages_copy(&[0], &mut Vec::new()).is_ok());
+        assert!(!doc.doc.can_be_saved_incrementally(), "it was repaired");
         assert!(matches!(
             doc.save(&mut Vec::new()),
             Err(EngineError::AlreadyWritten)
