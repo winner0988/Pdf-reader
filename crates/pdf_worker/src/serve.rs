@@ -2505,7 +2505,9 @@ fn engine_error_code(engine: &EngineError, other: WorkerErrorCode) -> WorkerErro
             std::io::ErrorKind::FileTooLarge => WorkerErrorCode::LimitExceeded,
             _ => WorkerErrorCode::Unwritable,
         },
-        EngineError::Encode(_) | EngineError::EditNotVerified(_) => WorkerErrorCode::Internal,
+        EngineError::Encode(_) | EngineError::EditNotVerified(_) | EngineError::AlreadyAppended => {
+            WorkerErrorCode::Internal
+        }
         EngineError::MuPdf(_) => other,
     }
 }

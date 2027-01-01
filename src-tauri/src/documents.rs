@@ -162,6 +162,9 @@ struct OpenDocument {
     /// The worker crashed, timed out or misbehaved; the file is reopened in a fresh worker
     /// before the next request.
     lost: bool,
+    /// The worker may have appended to the file of this signed document since it opened it. It can
+    /// do that once: before the next save it opens the document again (`open_to_append`).
+    appended: bool,
     /// The file as it was when read or last written, to notice another program changing it.
     identity: Option<FileIdentity>,
     /// Edits since the file was read or last written, applied and undone (B2-05).
@@ -437,6 +440,7 @@ impl Documents {
                 worker_doc,
                 protected,
                 lost: false,
+                appended: false,
                 identity,
                 history: History::default(),
                 edit_count: 0,
@@ -1055,8 +1059,13 @@ impl Documents {
                 }
             };
             saving::check_writable(&destination)?;
+            if document.appended {
+                self.open_to_append(document)?;
+            }
             let mut temporary = Temporary::new(&destination)?;
             let worker_doc = live_worker(document)?;
+            // Also if it fails from here on: the worker may have written all the same.
+            document.appended = document.signed;
             let response = document
                 .host
                 .save(worker_doc, temporary.file())
@@ -1070,6 +1079,7 @@ impl Documents {
             else {
                 return Err(unexpected_on(document, "Save"));
             };
+            document.appended = incremental;
             temporary.check(bytes)?;
             temporary.replace(&destination)?;
             document.identity = FileIdentity::of(&destination);
@@ -1100,6 +1110,51 @@ impl Documents {
                 redaction,
             })
         })
+    }
+
+    /// Has the worker of the signed `document`, which it appended to before, open it again from
+    /// the bytes it keeps (the file as it is now) with the edits not yet saved, as an undo does:
+    /// it can append to a file only once after opening it.
+    ///
+    /// A document opened with a password needs it for that. Without one the app remembers, this
+    /// answers `encrypted` and nothing is written: the changes stay in the app.
+    fn open_to_append(&self, document: &mut OpenDocument) -> Result<(), IpcError> {
+        if document.lost {
+            // `live_worker` opens it again.
+            return Ok(());
+        }
+        let password = if document.protected {
+            Some(self.recalled(document).ok_or_else(|| IpcError {
+                code: ErrorCode::Encrypted,
+                message: "the document's password is needed to save it again".to_owned(),
+            })?)
+        } else {
+            None
+        };
+        let edits = document
+            .history
+            .applied()
+            .iter()
+            .map(|edit| {
+                worker_edit(
+                    &document.sources,
+                    &document.pictures,
+                    &document.text_boxes,
+                    &document.imports,
+                    &document.form_imports,
+                    edit,
+                )
+            })
+            .collect::<Result<_, _>>()?;
+        let (pages, _) = revert_in_worker(document, edits, password)?;
+        if pages != document.info.pages {
+            document.lost = true;
+            return Err(IpcError {
+                code: ErrorCode::Internal,
+                message: "the document opened again has other pages".to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// What writing the sensitive mark into the file of `doc`, or taking it out, would do (B3-05,
@@ -4143,6 +4198,7 @@ fn live_worker(document: &mut OpenDocument) -> Result<DocumentId, IpcError> {
         }
         document.worker_doc = reopen(document)?;
         document.lost = false;
+        document.appended = false;
     }
     Ok(document.worker_doc)
 }
@@ -4628,7 +4684,10 @@ fn revert_in_worker(
     })? {
         WorkerResponse::Edited {
             pages, page_labels, ..
-        } => Ok((pages, page_labels)),
+        } => {
+            document.appended = false;
+            Ok((pages, page_labels))
+        }
         _ => Err(unexpected_on(document, "Revert")),
     }
 }
@@ -6602,6 +6661,101 @@ mod with_worker {
         check_qpdf(&path);
         let saved = opened_info(event);
         assert!(!saved.unsaved);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// The signed file of the corpus, open from a file of its own.
+    fn open_signed(name: &str) -> (Documents, DocumentInfo, PathBuf) {
+        let signed =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign/signed.pdf");
+        open_bytes(name, &std::fs::read(signed).unwrap())
+    }
+
+    /// A page is turned, and another put before it: the document has one page more, and the first
+    /// one shows whether the edits before are in it.
+    fn turn_and_insert(documents: &Documents, doc: DocumentId) -> DocumentInfo {
+        let turned = opened_info(documents.apply_edit(&rotate(doc, vec![0])).unwrap());
+        let insert = Edit::InsertBlankPage { at: 0, like: 0 };
+        opened_info(
+            documents
+                .apply_edit(&EditArgs {
+                    doc: turned.doc,
+                    edit: insert,
+                })
+                .unwrap(),
+        )
+    }
+
+    /// The file at `path` is whole, has the pages `expected`, and begins with the bytes `before`,
+    /// which a signature or an earlier save covers. Returns its bytes.
+    fn check_appended(path: &Path, expected: &[PageSize], before: &[u8]) -> Vec<u8> {
+        check_qpdf(path);
+        assert_eq!(open_in(&Documents::new(worker()), path).pages, expected);
+        let bytes = std::fs::read(path).unwrap();
+        assert!(bytes.len() > before.len() && bytes.starts_with(before));
+        bytes
+    }
+
+    #[test]
+    fn a_signed_document_saved_again_and_again_keeps_every_change() {
+        let (documents, mut info, path) = open_signed("signed-again");
+        let mut bytes = std::fs::read(&path).unwrap();
+        for pages in 2..=4 {
+            let edited = turn_and_insert(&documents, info.doc);
+            let (result, event) = documents.save(edited.doc, None).unwrap();
+            assert!(result.incremental);
+            info = opened_info(event);
+            assert!(!info.unsaved);
+            assert_eq!(info.pages.len(), pages);
+            bytes = check_appended(&path, &info.pages, &bytes);
+        }
+        // Undone and made again, the edits since the last save are in the file as well.
+        let edited = turn_and_insert(&documents, info.doc);
+        let undone = opened_info(documents.undo(edited.doc, None).unwrap());
+        let redone = opened_info(documents.redo(undone.doc).unwrap());
+        assert_eq!(redone.pages, edited.pages);
+        documents.save(redone.doc, None).unwrap();
+        check_appended(&path, &edited.pages, &bytes);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_signed_document_saved_as_another_file_is_saved_again_there() {
+        let (documents, info, path) = open_signed("signed-as");
+        let original = std::fs::read(&path).unwrap();
+        let copy = path.with_file_name(format!("signed-as-copy-{}.pdf", std::process::id()));
+        std::fs::remove_file(&copy).ok();
+        let edited = turn_and_insert(&documents, info.doc);
+        let (_, event) = documents.save(edited.doc, Some(copy.clone())).unwrap();
+        let bytes = check_appended(&copy, &edited.pages, &original);
+        let edited = turn_and_insert(&documents, opened_info(event).doc);
+        documents.save(edited.doc, None).unwrap();
+        check_appended(&copy, &edited.pages, &bytes);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        std::fs::remove_file(copy).ok();
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_signed_document_that_could_not_be_saved_is_saved_whole_the_next_time() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (documents, info, path) = open_signed("signed-retry");
+        let original = std::fs::read(&path).unwrap();
+        let edited = turn_and_insert(&documents, info.doc);
+        // Another program has the file open, and lets others read it but not replace it.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        documents.save(edited.doc, None).unwrap_err();
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        drop(held);
+        let (_, event) = documents.save(edited.doc, None).unwrap();
+        let saved = opened_info(event);
+        assert!(!saved.unsaved);
+        assert_eq!(saved.pages, edited.pages);
+        check_appended(&path, &edited.pages, &original);
         std::fs::remove_file(path).ok();
     }
 
@@ -9734,6 +9888,79 @@ mod with_worker {
         let undone = opened_info(documents.undo(edited.doc, None).unwrap());
         assert_eq!(undone.pages, opened.pages);
         assert!(!undone.unsaved && undone.can_redo);
+    }
+
+    /// `signed.pdf` of the corpus, encrypted with the password "user".
+    fn signed_and_encrypted(name: &str) -> PathBuf {
+        let path = write_pdf(name, b"");
+        let status = std::process::Command::new(find_qpdf())
+            .arg(sample("signed.pdf"))
+            .args(["--encrypt", "user", "owner", "256", "--"])
+            .arg(&path)
+            .status()
+            .expect("qpdf encrypts the signed file");
+        assert!(status.success());
+        path
+    }
+
+    #[test]
+    fn a_signed_document_with_a_remembered_password_is_saved_again_without_asking() {
+        let store = Store::new("signed-again");
+        let documents = remembering(&store);
+        let path = signed_and_encrypted("signed-remembered");
+        let (tab, _) = load_tab(&documents, &path);
+        let (_, event) = type_password(&documents, tab, "user", true);
+        let mut info = opened_info(event);
+        for _ in 0..2 {
+            let before = std::fs::read(&path).unwrap();
+            let edited = opened_info(documents.apply_edit(&rotate(info.doc, vec![0])).unwrap());
+            let (result, event) = documents.save(edited.doc, None).unwrap();
+            assert!(result.incremental);
+            info = opened_info(event);
+            check_qpdf_encrypted(&path, Some("user"));
+            assert!(std::fs::read(&path).unwrap().starts_with(&before));
+            assert_eq!(reopened_pages(&path), info.pages);
+        }
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_signed_document_with_a_password_is_not_damaged_by_saving_again() {
+        let documents = Documents::new(worker());
+        let path = signed_and_encrypted("signed-asks");
+        let (tab, _) = load_tab(&documents, &path);
+        let (_, event) = type_password(&documents, tab, "user", false);
+        let edited = opened_info(
+            documents
+                .apply_edit(&rotate(opened_info(event).doc, vec![0]))
+                .unwrap(),
+        );
+        let (_, event) = documents.save(edited.doc, None).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        // The password was not kept: nothing is written without it, and the change stays.
+        let insert = EditArgs {
+            doc: opened_info(event).doc,
+            edit: Edit::InsertBlankPage { at: 0, like: 0 },
+        };
+        let edited = opened_info(documents.apply_edit(&insert).unwrap());
+        let error = documents.save(edited.doc, None).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Encrypted);
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        // An undo asks for it and opens the document again: then it can be saved.
+        let undone = opened_info(documents.undo(edited.doc, Some(password("user"))).unwrap());
+        let redone = opened_info(documents.redo(undone.doc).unwrap());
+        documents.save(redone.doc, None).unwrap();
+        check_qpdf_encrypted(&path, Some("user"));
+        assert!(std::fs::read(&path).unwrap().starts_with(&saved));
+        assert_eq!(reopened_pages(&path), edited.pages);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// The pages of the file at `path`, which the password "user" opens.
+    fn reopened_pages(path: &Path) -> Vec<PageSize> {
+        let documents = Documents::new(worker());
+        let (tab, _) = load_tab(&documents, path);
+        opened_info(type_password(&documents, tab, "user", false).1).pages
     }
 
     #[test]

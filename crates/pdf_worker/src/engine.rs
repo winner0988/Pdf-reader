@@ -4,7 +4,7 @@
 //! docs/architecture/mupdf-binding.md), so no PDF script can run even if something asked for it.
 //! Nothing in this crate may call `PdfDocument::enable_js`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 
@@ -208,6 +208,9 @@ pub enum EngineError {
     InvalidRegion,
     #[error("could not write the file: {0}")]
     Write(io::Error),
+    /// A signed document is appended to once; after that it must be opened again.
+    #[error("the document was already appended to since it was opened")]
+    AlreadyAppended,
     #[error("could not encode the image: {0}")]
     Encode(String),
     #[error("an encrypted document has no privacy export: its copy could not be encrypted again")]
@@ -349,6 +352,10 @@ pub struct PdfDocument {
     /// Which redaction marks belong to the same personal data item (Issue #330): kept only in
     /// memory, never written into the PDF.
     redaction_groups: redaction::RedactionGroups,
+    /// An update was appended to the file this was opened from. MuPDF takes its changes as
+    /// written then, but still has the file as it was: appending once more would leave them out
+    /// and point to a place in a file it does not write.
+    appended: Cell<bool>,
 }
 
 impl PdfDocument {
@@ -361,6 +368,7 @@ impl PdfDocument {
             removed: redaction::Removed::default(),
             text_cache: RefCell::new(crate::text_cache::TextCache::new()),
             redaction_groups: redaction::RedactionGroups::default(),
+            appended: Cell::new(false),
         })
     }
 
@@ -395,6 +403,7 @@ impl PdfDocument {
             removed: redaction::Removed::default(),
             text_cache: RefCell::new(crate::text_cache::TextCache::new()),
             redaction_groups: redaction::RedactionGroups::default(),
+            appended: Cell::new(false),
         })
     }
 
@@ -1455,6 +1464,9 @@ impl PdfDocument {
     /// objects, so that removed content is really gone. An encrypted document stays encrypted
     /// as it was. Returns the bytes written and whether they were appended; stops with
     /// `Write(FileTooLarge)` beyond `MAX_DOCUMENT_BYTES`.
+    ///
+    /// Appends only once: to append again, whether the first time worked or not, the document is
+    /// opened again first (`AlreadyAppended`).
     pub fn save(&self, out: &mut impl Write) -> Result<(u64, bool), EngineError> {
         self.save_checked(out)
             .map(|written| (written.bytes, written.incremental))
@@ -1467,6 +1479,9 @@ impl PdfDocument {
         let incremental = self.is_signed() && self.doc.can_be_saved_incrementally();
         let mut options = PdfWriteOptions::default();
         if incremental {
+            if self.appended.replace(true) {
+                return Err(EngineError::AlreadyAppended);
+            }
             options.set_incremental(true);
         } else {
             options.set_garbage(true);
@@ -5741,6 +5756,50 @@ endstream",
         // The signed bytes come first, unchanged: the signature still covers them.
         assert!(file.len() > original.len());
         assert_eq!(&file[..original.len()], &original[..]);
+
+        // MuPDF still has the file without what was appended: a second time is refused, whether
+        // or not something changed since.
+        for _ in 0..2 {
+            let mut out = Vec::new();
+            assert!(matches!(
+                doc.save(&mut out),
+                Err(EngineError::AlreadyAppended)
+            ));
+            assert!(out.is_empty());
+            doc.rotate_pages(&[0], 90).expect("rotate");
+        }
+        // Opened again from what was written, it is appended to.
+        let mut doc = PdfDocument::from_bytes(&file).expect("open again");
+        doc.rotate_pages(&[0], 90).expect("rotate");
+        let (again, incremental) = saved(&doc);
+        assert!(incremental && again.starts_with(&file));
+        let page = PdfDocument::from_bytes(&again).expect("open").page_size(0);
+        assert_eq!(
+            page.expect("size"),
+            PdfDocument::from_bytes(&original)
+                .and_then(|doc| doc.page_size(0))
+                .expect("size")
+        );
+    }
+
+    #[test]
+    fn a_signed_document_that_could_not_be_written_is_not_appended_to_either() {
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut doc = PdfDocument::from_bytes(&corpus("benign/signed.pdf")).expect("open");
+        doc.rotate_pages(&[0], 90).expect("rotate");
+        assert!(doc.save(&mut Full).is_err());
+        assert!(matches!(
+            doc.save(&mut Vec::new()),
+            Err(EngineError::AlreadyAppended)
+        ));
     }
 
     #[test]
