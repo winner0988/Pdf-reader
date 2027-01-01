@@ -1059,7 +1059,8 @@ impl Documents {
                 }
             };
             saving::check_writable(&destination)?;
-            if document.appended {
+            let opened_again = document.appended;
+            if opened_again {
                 self.open_to_append(document)?;
             }
             let mut temporary = Temporary::new(&destination)?;
@@ -1105,6 +1106,11 @@ impl Documents {
             self.keep_journal(document);
             // Undo starts from the file now: the worker keeps its bytes instead (ADR 0013).
             rebase(document);
+            if opened_again {
+                // As after an undo: the text recognised on scanned pages went with the document
+                // the worker had, and a new id has it recognised again (B2-10).
+                document.info.doc = DocumentId(self.next_id());
+            }
             Ok(SaveResult {
                 incremental,
                 redaction,
@@ -6705,6 +6711,8 @@ mod with_worker {
             let (result, event) = documents.save(edited.doc, None).unwrap();
             assert!(result.incremental);
             info = opened_info(event);
+            // Opened again for it, the document has a new id from the second time on.
+            assert_eq!(info.doc != edited.doc, pages > 2);
             assert!(!info.unsaved);
             assert_eq!(info.pages.len(), pages);
             bytes = check_appended(&path, &info.pages, &bytes);
