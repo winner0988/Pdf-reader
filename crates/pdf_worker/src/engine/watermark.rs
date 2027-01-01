@@ -47,7 +47,7 @@ impl PdfDocument {
         let mut options = PdfWriteOptions::default();
         options.set_garbage(true);
         let mut bytes = Vec::new();
-        write_limited(&self.doc, &mut bytes, options)?;
+        self.write_open(&mut bytes, options)?;
         let mut copy = PdfDocument::from_bytes(&bytes)?;
         drop(bytes);
         let (mark, width, height) = copy.watermark_form(watermark, picture)?;
