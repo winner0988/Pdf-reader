@@ -1046,6 +1046,8 @@ pub(super) struct ContentWords<'a> {
     at: usize,
     /// After `BI`, until the data of the image.
     in_image: bool,
+    /// How many dictionaries are open.
+    dictionaries: usize,
     /// What ends the string or the image the content ends in.
     unclosed: String,
 }
@@ -1056,14 +1058,23 @@ impl<'a> ContentWords<'a> {
             stream,
             at: 0,
             in_image: false,
+            dictionaries: 0,
             unclosed: String::new(),
         }
     }
 
-    /// What has to follow the content, once all of it was read, to end a string or an inline
-    /// image it leaves open; nothing for content that leaves none.
-    pub(super) fn unclosed(&self) -> &str {
-        &self.unclosed
+    /// What has to follow the content, once all of it was read, to end a string, a dictionary or
+    /// an inline image it leaves open; nothing for content that leaves none.
+    pub(super) fn unclosed(&self) -> String {
+        let mut end = self.unclosed.clone();
+        end.push_str(&">>".repeat(self.dictionaries));
+        if self.in_image || self.dictionaries > 0 {
+            // Cut off after a key, `>>` is taken for its value, and the entries of an image have
+            // no end of their own. Both are given up at an operator, which is lost with them:
+            // these two do nothing.
+            end.push_str("\nn\nn");
+        }
+        end
     }
 
     /// Past the data of an inline image: to its `EI`, which has white space or the end after it
@@ -1129,6 +1140,7 @@ impl<'a> Iterator for ContentWords<'a> {
                 }
                 b'<' => {
                     if stream[i..].starts_with(b"<<") {
+                        self.dictionaries += 1;
                         i += 2;
                     } else {
                         i += 1;
@@ -1143,7 +1155,12 @@ impl<'a> Iterator for ContentWords<'a> {
                     }
                 }
                 b'>' => {
-                    i += if stream[i..].starts_with(b">>") { 2 } else { 1 };
+                    if stream[i..].starts_with(b">>") {
+                        self.dictionaries = self.dictionaries.saturating_sub(1);
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
                 }
                 b'[' | b']' | b'{' | b'}' | b')' => {
                     i += 1;

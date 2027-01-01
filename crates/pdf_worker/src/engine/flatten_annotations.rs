@@ -580,9 +580,16 @@ mod tests {
             "q Q Q Q 0.5 0 0 0.5 30 0 cm 0.8 1 0.8 rg 0 0 300 200 re f",
             // Open marked content in a layer that is off would hide what comes after.
             "0.8 1 0.8 rg 0 0 50 50 re f /OC /Off BDC 0 0 20 20 re f",
-            // Cut off within a string, after the data of an image, and in a path that would clip what comes after.
+            // Cut off within a string or a dictionary, before and after the data of an image, and
+            // in a path that would clip what comes after.
             "0.8 1 0.8 rg 0 0 50 50 re f BT (Hel",
             "0.8 1 0.8 rg 0 0 50 50 re f BT <48 65",
+            "0.24 0 0 0.24 0 0 cm 0.8 1 0.8 rg 0 0 50 50 re f /P <</MCID 0",
+            "0.24 0 0 0.24 0 0 cm 0.8 1 0.8 rg 0 0 50 50 re f /P <</MCID",
+            "0.24 0 0 0.24 0 0 cm 0.8 1 0.8 rg 0 0 50 50 re f /P <</A <</B",
+            "0.24 0 0 0.24 0 0 cm 0.8 1 0.8 rg 0 0 50 50 re f /P <<",
+            "0.24 0 0 0.24 0 0 cm 0.8 1 0.8 rg 0 0 50 50 re f BI /W 9",
+            "0.24 0 0 0.24 0 0 cm 0.8 1 0.8 rg 0 0 50 50 re f BI /W",
             "0.8 1 0.8 rg 0 0 50 50 re f q BI /W 1 /H 1 /BPC 8 /CS /G ID a",
             "0.8 1 0.8 rg 0 0 50 50 re f 0 0 20 20 re W*",
         ] {

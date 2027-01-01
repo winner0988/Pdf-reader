@@ -90,7 +90,7 @@ impl Enclosing {
         Self {
             before: "q\n".repeat(missing + 1),
             after: [
-                words.unclosed(),
+                words.unclosed().as_str(),
                 "\n",
                 if in_path { "n\n" } else { "" },
                 if in_text { "ET\n" } else { "" },
@@ -307,6 +307,9 @@ mod tests {
             ("BT <48 65", ">\nET\nQ\n"),
             ("q BI /W 9 /H 9 ID abc", "\nEI\nQ\nQ\n"),
             ("0 0 50 50 re W*", "\nn\nQ\n"),
+            ("/P <</MCID 0>> BDC EMC /P <</A <<", ">>>>\nn\nn\nQ\n"),
+            ("/P <</A (b", ")>>\nn\nn\nQ\n"),
+            ("BI /W 9", "\nn\nn\nQ\n"),
             ("0 0 50 50 re f BT (Hello) Tj ET", "\nQ\n"),
         ] {
             assert_eq!(Enclosing::of(content.as_bytes()).after, after, "{content}");
