@@ -394,12 +394,19 @@ async function waitForApp(page: Page, running: Running) {
           running.slowStart = startSnapshot(pid);
         }, SLOW_PAGE_MS);
   try {
+    // One limit for both waits: launch adds it to the test's own time limit once.
+    const deadline = Date.now() + PAGE_TIMEOUT_MS;
     await page.locator("#root > *").first().waitFor({ state: "attached", timeout: PAGE_TIMEOUT_MS });
-    // Chromium drops keys until the page has first been painted, when nobody can see it yet: a
-    // test that pressed one as soon as the page was there lost it in 10 of 40 launches (#1003).
-    await page.waitForFunction(() => performance.getEntriesByType("paint").length > 0, undefined, {
-      timeout: PAGE_TIMEOUT_MS,
-    });
+    // For a moment after the start, keys may not reach the page (#1003): 10 of 40 pressed as soon
+    // as the start screen was in the page were lost. Every time measured, that was over before
+    // the first paint, which can be checked; after it, none of 40 was lost.
+    await page
+      .waitForFunction(() => performance.getEntriesByType("paint").length > 0, undefined, {
+        timeout: Math.max(1, deadline - Date.now()),
+      })
+      .catch((error: unknown) => {
+        throw new Error("the app's page was never painted (is its window minimised?)", { cause: error });
+      });
   } finally {
     clearTimeout(timer);
   }
