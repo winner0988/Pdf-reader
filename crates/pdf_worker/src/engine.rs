@@ -1493,13 +1493,25 @@ impl PdfDocument {
         self.doc.count_objects().ok()
     }
 
-    /// An edit was tried; `made` tells whether it worked, and `objects` how many object numbers
-    /// there were before. One that failed leaves the document as it was, but for the numbers it
-    /// used up: they would not be in the file opened anew.
-    pub fn edit_tried(&mut self, objects: Option<u32>, made: bool) {
+    /// Whether the document is to be opened again before the next edit, without saying so once.
+    pub fn is_stale(&self) -> bool {
+        self.stale.get()
+    }
+
+    /// An edit was tried; `made` tells whether it worked, `objects` how many object numbers there
+    /// were before, and `stale` whether the document was to be opened again then.
+    ///
+    /// One that failed leaves the document as it was, but for the numbers it used up: they would
+    /// not be in the file opened anew. One that worked may have written the document itself, as
+    /// applying redactions does when it has layers. That is a part of the edit, and happens again
+    /// at the same place when the document is opened again with its edits: it is no reason to,
+    /// and would be one each time.
+    pub fn edit_tried(&mut self, objects: Option<u32>, stale: bool, made: bool) {
         let used_up = !made && self.object_count() != objects;
         self.edited |= made || used_up;
-        if used_up {
+        if made {
+            self.stale.set(stale);
+        } else if used_up {
             self.stale.set(true);
         }
     }
@@ -5998,6 +6010,30 @@ endstream",
         let doc = PdfDocument::from_bytes(&corpus("benign/layers-panel.pdf")).expect("open");
         assert!(!doc.stale.get());
         doc.without_layers().expect("copy").expect("has layers");
+        assert!(doc.stale.get());
+    }
+
+    /// Applying redactions writes the document on the way, to read what is below its layers.
+    #[test]
+    fn a_write_that_is_a_part_of_an_edit_does_not_count_as_one() {
+        use ipc_contract::worker::WorkerEdit;
+        let mark = |x0: f32| WorkerEdit::AddRedaction {
+            page: 0,
+            rect: ipc_contract::types::Rect {
+                x0,
+                y0: 10.0,
+                x1: x0 + 50.0,
+                y1: 40.0,
+            },
+        };
+        let mut doc = PdfDocument::from_bytes(&corpus("benign/layers-panel.pdf")).expect("open");
+        for edit in [mark(10.0), WorkerEdit::ApplyRedactions, mark(100.0)] {
+            crate::serve::apply(&mut doc, &edit).expect("edit");
+            assert!(!doc.reopen_first(), "{edit:?}");
+        }
+        // One made for a copy does, also when redactions are applied after it.
+        doc.without_layers().expect("copy").expect("has layers");
+        crate::serve::apply(&mut doc, &WorkerEdit::ApplyRedactions).expect("apply");
         assert!(doc.stale.get());
     }
 

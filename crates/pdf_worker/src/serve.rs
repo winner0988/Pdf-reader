@@ -1247,9 +1247,9 @@ fn revert(
 
 /// Applies an edit to the document in memory (ADR 0013).
 pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), EngineError> {
-    let objects = document.object_count();
+    let (objects, stale) = (document.object_count(), document.is_stale());
     let result = make(document, edit);
-    document.edit_tried(objects, result.is_ok());
+    document.edit_tried(objects, stale, result.is_ok());
     result
 }
 

@@ -1019,10 +1019,34 @@ impl Documents {
                 message: format!("at most {MAX_UNDO_EDITS} edits between saves"),
             });
         }
-        let mut pages = document.info.pages.clone();
-        let mut page_labels = document.info.page_labels.clone();
+        // Each is in the history as soon as it is made: the worker may ask to open the document
+        // again before the next one, and then it gets the edits in there.
+        let before = (
+            std::mem::take(&mut document.history),
+            document.info.pages.clone(),
+            document.info.page_labels.clone(),
+        );
+        let made = self.replay_each(document, edits, expected as usize);
+        if made.is_err() {
+            (
+                document.history,
+                document.info.pages,
+                document.info.page_labels,
+            ) = before;
+        }
+        show_history(document);
+        made
+    }
+
+    /// The edits of [`replay`](Self::replay), one after the other.
+    fn replay_each(
+        &self,
+        document: &mut OpenDocument,
+        edits: &[Edit],
+        expected_pages: usize,
+    ) -> Result<(), IpcError> {
         for edit in edits {
-            let edit = worker_edit(
+            let made = worker_edit(
                 &document.sources,
                 &document.pictures,
                 &document.text_boxes,
@@ -1030,22 +1054,16 @@ impl Documents {
                 &document.form_imports,
                 edit,
             )?;
-            let (next_pages, next_labels) =
-                self.edit_in_worker(document, &edit).inspect_err(|_| {
-                    document.lost = true;
-                })?;
-            pages = next_pages;
-            page_labels = next_labels;
+            let (pages, page_labels) = self.edit_in_worker(document, &made).inspect_err(|_| {
+                document.lost = true;
+            })?;
+            document.history.push(edit.clone());
+            document.info.pages = pages;
+            document.info.page_labels = page_labels;
         }
-        if pages.len() != expected as usize {
+        if document.info.pages.len() != expected_pages {
             return Err(unexpected_on(document, "Edit"));
         }
-        for edit in edits {
-            document.history.push(edit.clone());
-        }
-        document.info.pages = pages;
-        document.info.page_labels = page_labels;
-        show_history(document);
         Ok(())
     }
 
@@ -9515,6 +9533,82 @@ mod with_worker {
             format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
         ])
+    }
+
+    /// `redaction_sample` with a layer, and the mark for its secret line.
+    fn redaction_sample_with_a_layer() -> (Vec<u8>, Edit) {
+        let content = "BT /F1 18 Tf 72 700 Td (Public line one) Tj ET\n\
+                       BT /F1 18 Tf 72 650 Td (SECRET-ALPHA-123 inside) Tj ET\n\
+                       /OC /L1 BDC BT /F1 18 Tf 72 500 Td (In a layer) Tj ET EMC\n";
+        let bytes = pdf_objects(&[
+            "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /ON [6 0 R] /Order [6 0 R] >> >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /Properties << /L1 6 0 R >> >> >>".into(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+            "<< /Type /OCG /Name (Layer) >>".into(),
+        ]);
+        let mark = Edit::AddRedaction {
+            page: 0,
+            rect: Rect {
+                x0: 60.0,
+                y0: 120.0,
+                x1: 330.0,
+                y1: 150.0,
+            },
+        };
+        (bytes, mark)
+    }
+
+    #[test]
+    fn a_document_with_layers_is_edited_on_after_its_redactions_are_applied() {
+        let (bytes, mark) = redaction_sample_with_a_layer();
+        let (documents, info, path) = open_bytes("i1017-layers", &bytes);
+        let mut doc = info.doc;
+        let secret = |doc| first_page_says(&documents, doc).contains("SECRET");
+        edited_pages(&documents, &mut doc, mark);
+        assert!(secret(doc));
+        edited_pages(&documents, &mut doc, Edit::ApplyRedactions);
+        assert!(!secret(doc));
+        edited_pages(&documents, &mut doc, turn(0));
+        edited_pages(&documents, &mut doc, turn(0));
+        // Undone, made again, and edited after a copy was written: the worker opens it again then.
+        doc = opened_info(documents.undo(doc, None).unwrap()).doc;
+        doc = opened_info(documents.redo(doc).unwrap()).doc;
+        let query = FindPersonalDataQuery {
+            categories: vec![ipc_contract::types::PersonalDataCategory::Email],
+            keyword: None,
+        };
+        documents.find_personal_data(doc, query).unwrap();
+        edited_pages(&documents, &mut doc, turn(0));
+        assert!(!secret(doc));
+        let (result, _) = documents.save(doc, None).unwrap();
+        assert!(result.redaction.is_some());
+        let again = open_in(&documents, &path);
+        assert!(!secret(again.doc));
+        assert!(first_page_says(&documents, again.doc).contains("In a layer"));
+        std::fs::remove_file(path).ok();
+    }
+
+    /// The redactions are still applied when the edits after them are made again.
+    #[test]
+    fn redactions_in_a_document_with_layers_are_recovered_with_the_edits_after_them() {
+        let (bytes, mark) = redaction_sample_with_a_layer();
+        let data = DataFolder::new("layers");
+        let path = write_pdf("i1017-recovered", &bytes);
+        let edits = [mark, Edit::ApplyRedactions, turn(0), turn(0)];
+        data.leave(&path, serde_json::to_value(edits).unwrap());
+        let documents = data.documents();
+        let info = open_in(&documents, &path);
+        assert_eq!(info.recovery, Recovery::Available);
+        let info = opened_info(documents.recover(info.doc).unwrap());
+        assert!(info.unsaved && info.can_undo);
+        assert!(!first_page_says(&documents, info.doc).contains("SECRET"));
+        let (result, _) = documents.save(info.doc, None).unwrap();
+        assert!(result.redaction.is_some());
+        let again = open_in(&documents, &path);
+        assert!(!first_page_says(&documents, again.doc).contains("SECRET"));
+        std::fs::remove_file(path).ok();
     }
 
     /// What page 0 of `doc` says.
