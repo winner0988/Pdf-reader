@@ -1247,10 +1247,14 @@ fn revert(
 
 /// Applies an edit to the document in memory (ADR 0013).
 pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), EngineError> {
+    document.before_edit()?;
+    // Asked after that: it may have repaired the document.
     let (objects, stale) = (document.object_count(), document.is_stale());
-    let result = make(document, edit);
-    document.edit_tried(objects, stale, result.is_ok());
-    result
+    let made = make(document, edit);
+    document.edit_tried(objects, stale, made.is_ok());
+    // A repair on the way took the edits before this one away too, whatever became of this one.
+    document.after_edit()?;
+    made
 }
 
 fn make(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), EngineError> {
@@ -2568,6 +2572,7 @@ fn engine_error_code(engine: &EngineError, other: WorkerErrorCode) -> WorkerErro
         | EngineError::NotAppendable
         | EngineError::SanitizeCheckFailed => WorkerErrorCode::Corrupted,
         EngineError::Signed => WorkerErrorCode::Signed,
+        EngineError::Damaged => WorkerErrorCode::Damaged,
         EngineError::TooLarge { .. }
         | EngineError::TooComplex
         | EngineError::TooManyPages

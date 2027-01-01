@@ -1,6 +1,7 @@
 // Confirmation and result dialog for importing annotations from an XFDF file (B5-10, #447, ADR 0033).
 // The frontend only receives opaque import ids, counts, skip reason totals, and cleaned display names:
 // never paths, raw XML, or annotation payloads.
+import { editFailure } from "@/features/saving/messages";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -110,7 +111,7 @@ export function ImportXfdfDialog({
       } else if (code === "unknownDocument" || code === "invalidArgument") {
         setApplyError(t.staleDocument);
       } else {
-        setApplyError(t.failed);
+        setApplyError(editFailure(error, t.failed));
       }
       setApplying(false);
     }
