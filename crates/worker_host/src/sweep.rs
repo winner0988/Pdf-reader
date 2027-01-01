@@ -814,7 +814,8 @@ pub fn compare_page_hashes(
 /// A pull request sweeps only some of the corpora in the baseline, and names them in
 /// `compare_only`: the others are counted in `not_compared`, and are no differences (#1019). With
 /// no names every corpus is compared, and one that is missing altogether fails the sweep. So does,
-/// with names, a corpus that was swept and is in the baseline, but was not named.
+/// with names, one that the baseline does not have, and a corpus that was swept and is in the
+/// baseline, but was not named: nothing passes for compared that was not.
 pub fn compare_results_against_baseline(
     baseline_records: &[PageHashRecord],
     results: &[FileResult],
@@ -836,6 +837,15 @@ pub fn compare_results_against_baseline(
         return Err(format!(
             "{} was swept and is in the baseline: name it in --compare-only too",
             result.corpus
+        ));
+    }
+    if let Some(missing) = compare_only.iter().find(|corpus| {
+        baseline_records
+            .iter()
+            .all(|record| record.corpus != **corpus)
+    }) {
+        return Err(format!(
+            "the baseline has no pages of {missing}, which is to be compared"
         ));
     }
     approvals.retain(|approval| compared(&approval.corpus));
@@ -1912,6 +1922,11 @@ pub fn run_sweep(
                 "corpus_sweep: differential comparison passed ({} approved differences, 0 unapproved)",
                 report.approved_count
             );
+            for (corpus, pages) in &report.not_compared {
+                println!(
+                    "corpus_sweep: {corpus} was not swept: its {pages} pages are not compared"
+                );
+            }
         }
     }
 
@@ -2962,5 +2977,19 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.starts_with("pdfjs "), "{error}");
+    }
+
+    #[test]
+    fn a_corpus_to_compare_must_be_in_the_baseline() {
+        let only = ["pdf-differences".to_owned()];
+        let (_, changed) = page_of("pdf-differences", "a.pdf", "changed");
+        // Not there at all, and by another name.
+        for baseline in ["pdfjs", "PDF-Differences"] {
+            let (page, _) = page_of(baseline, "a.pdf", "same");
+            let results = std::slice::from_ref(&changed);
+            let error = compare_results_against_baseline(&[page], results, Vec::new(), true, &only)
+                .unwrap_err();
+            assert!(error.contains("no pages of pdf-differences"), "{error}");
+        }
     }
 }

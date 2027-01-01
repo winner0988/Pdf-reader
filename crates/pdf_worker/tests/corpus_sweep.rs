@@ -197,3 +197,37 @@ fn a_corpus_to_compare_that_is_not_there_stops_the_sweep() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A pull request sweeps one corpus and compares it with a baseline that has more of them.
+#[test]
+fn only_the_corpora_that_are_named_are_compared_with_the_baseline() {
+    let dir = std::env::temp_dir().join(format!("corpus_sweep_named_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let (corpora, baseline) = (dir.join("corpora"), dir.join("baseline"));
+    for corpus in ["here", "elsewhere"] {
+        fs::create_dir_all(corpora.join(corpus)).unwrap();
+        fs::write(corpora.join(corpus).join("page.pdf"), square_page(100)).unwrap();
+    }
+    let sweep = |out: &Path, baseline: Option<&Path>, compare_only: &[String]| {
+        run_sweep(
+            &worker_path(),
+            &corpora,
+            out,
+            Duration::from_secs(30),
+            None,
+            None,
+            true,
+            baseline,
+            None,
+            compare_only,
+        )
+    };
+    sweep(&baseline, None, &[]).expect("the baseline");
+    fs::remove_dir_all(corpora.join("elsewhere")).unwrap();
+    let (out, only) = (dir.join("out"), ["here".to_owned()]);
+    sweep(&out, Some(&baseline), &[]).expect_err("a corpus is missing");
+    sweep(&out, Some(&baseline), &only).expect("the one that is named is the same");
+    fs::write(corpora.join("here/page.pdf"), square_page(50)).unwrap();
+    sweep(&out, Some(&baseline), &only).expect_err("it changed");
+    let _ = fs::remove_dir_all(&dir);
+}
