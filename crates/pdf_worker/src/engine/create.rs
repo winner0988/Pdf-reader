@@ -53,8 +53,8 @@ const USER_CSS: &str = "@page { margin: 54pt } body { overflow-wrap: break-word 
 /// How many ASCII characters a line of a plain text holds: MuPDF sets it in a font whose
 /// characters are all 0.6 em wide.
 const TEXT_LINE_CHARS: usize = 73;
-/// A run of ASCII characters without a space this long is cut into lines here. MuPDF would do
-/// the same, but measures the whole rest of the run again for each line.
+/// A run of ASCII characters without a space this long is cut into full lines here. MuPDF would
+/// break it too, but measures the whole rest of the run again for each line.
 const LONG_RUN_CHARS: usize = 2_000;
 
 /// MuPDF keeps the user stylesheet where every thread's context sees it, and replaces it when one
@@ -502,8 +502,12 @@ fn check_zip_limits(bytes: &[u8]) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// `text` with the lines of its very long runs of ASCII characters ended where they are full, as
-/// MuPDF would end them (`LONG_RUN_CHARS`). A line's end is not a character of the PDF.
+/// `text` with the lines of its very long runs of ASCII characters ended where they are full
+/// (`LONG_RUN_CHARS`). Letters and digits break at the same places in MuPDF, which also breaks
+/// after a `/` and the like. A line's end is not a character of the PDF.
+///
+/// A run with an `&` is left to MuPDF, which reads `&amp;` in a plain text as one character: a
+/// cut inside it would change the text.
 fn cut_long_runs(text: &[u8]) -> Cow<'_, [u8]> {
     let mut out = Vec::new();
     let mut copied = 0;
@@ -513,7 +517,7 @@ fn cut_long_runs(text: &[u8]) -> Cow<'_, [u8]> {
             .iter()
             .take_while(|byte| byte.is_ascii_graphic())
             .count();
-        if run >= LONG_RUN_CHARS {
+        if run >= LONG_RUN_CHARS && !text[start..start + run].contains(&b'&') {
             out.extend_from_slice(&text[copied..start]);
             for (index, line) in text[start..start + run].chunks(TEXT_LINE_CHARS).enumerate() {
                 if index > 0 {
@@ -1796,7 +1800,7 @@ xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><
         }
     }
 
-    /// A very long run is cut into lines here and a shorter one by MuPDF: both the same way.
+    /// A very long run is cut into lines here and a shorter one by MuPDF: letters the same way.
     #[test]
     fn a_very_long_word_of_a_text_is_cut_where_mupdf_would_cut_it() {
         let word = long_word(LONG_RUN_CHARS - 1);
@@ -1832,6 +1836,38 @@ xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><
         );
         assert!(cut.starts_with(&format!("你好 {}\n", "a".repeat(TEXT_LINE_CHARS))));
         assert!(cut.ends_with(&text[text.find("你 short").unwrap()..]));
+    }
+
+    /// MuPDF breaks these after some of their marks as well; here every line is full.
+    #[test]
+    fn very_long_addresses_and_base64_stay_whole_and_on_the_page() {
+        for (what, piece) in [
+            ("address", "https://example.com/path/to/page?id=42;x=%20/"),
+            ("Base64", "QmFz/ZTY0+IHRl/eHQ+YWJj/ZGVm0123"),
+            ("JSON", r#"{"name":"value","list":[1,2,3]},"#),
+            ("source", "if(a<b){c=\"<p>\";}else{d>e}"),
+        ] {
+            let word = piece.repeat(1 + LONG_RUN_CHARS / piece.len());
+            let (pdf, _) = one(word.as_bytes(), CreateKind::Text);
+            assert_word_on_the_page(&pdf, &word, what);
+        }
+    }
+
+    /// MuPDF reads references in a plain text: a cut inside one would change what it says.
+    #[test]
+    fn a_very_long_run_with_references_says_what_it_said() {
+        for piece in [
+            "a=1&amp;b=2&",
+            "&lt;p&gt;x",
+            "&#65;&#x4e2d;",
+            "a=1&copy=2&times=4&",
+        ] {
+            let text = piece.repeat(1 + LONG_RUN_CHARS / piece.len());
+            assert!(
+                matches!(cut_long_runs(text.as_bytes()), Cow::Borrowed(_)),
+                "{piece}"
+            );
+        }
     }
 
     /// 300,000 characters without a space took MuPDF alone longer than a conversion may take.
