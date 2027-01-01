@@ -800,7 +800,9 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | deleteConfirmCancel | 取消 |
 | renameInputLabel | 書籤名稱 |
 
-### 附件（B3-20, ADR 0025）
+### 附件（B3-20, ADR 0025；新增與刪除 B14-01）
+
+作者不允許修改內容時，不顯示「新增附件…」與「刪除…」。刪除之後，焦點移到清單上的下一個附件；沒有附件時移到「新增附件…」。
 
 | 鍵 | 文字 |
 |---|---|
@@ -823,6 +825,22 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | dangerConfirmMessage | 這是可以執行的檔案類型（<ext>）。它來自 PDF，可能有害。只在你信任寄件者時才開啟它。 |
 | sensitiveWarning | 存下來的檔案不在機敏保護內。 |
 | notMarked | 這個檔案沒有『來自網際網路』的標記，Windows 不會在開啟前額外檢查。 |
+| add | 新增附件… |
+| added | 已附加「<名稱>」 |
+| delete | 刪除… |
+| deleteLabel | 刪除附件「<名稱>」…（按鈕的可讀名稱） |
+| deleted | 已刪除附件「<名稱>」 |
+| deleteConfirm.title | 刪除附件 |
+| deleteConfirm.message | 要從這份文件刪除「<名稱>」嗎？儲存之前可以復原。 |
+| deleteConfirm.onPage | 它在第 <n> 頁上的圖示也會移除。 |
+| deleteConfirm.signed | 這份文件有簽章，儲存時只會在檔案後面加上變更：附件不再列出，但它的內容仍留在檔案裡。 |
+| deleteConfirm.confirm／deleteConfirm.cancel | 刪除／取消 |
+| editErrors.tooLarge | 這個檔案超過 64 MB，沒有附加。 |
+| editErrors.limitExceeded | 附件太多，或還沒儲存的檔案太多，所以沒有改變。請先儲存文件再試一次。 |
+| editErrors.corrupted | 這份文件的附件清單已損壞，無法修改。文件沒有改變。 |
+| editErrors.unreadable | 無法讀取這個檔案，請確認檔案存在且你有存取權限。 |
+| editErrors.notAllowed | 這份文件的作者不允許這個動作。 |
+| editErrors.other | 無法修改附件，文件沒有改變。請再試一次。 |
 
 ### 連結
 
@@ -1270,8 +1288,8 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | recovery.label | 上次未儲存的變更（提示列的可讀名稱） |
 | recovery.available | 上次編輯這個檔案時，變更還沒儲存程式就結束了。要還原這些變更嗎？ |
 | recovery.stale | 上次編輯這個檔案時，變更還沒儲存程式就結束了；之後這個檔案被修改過，所以無法還原。 |
-| recovery.partial | 上次編輯這個檔案時，變更還沒儲存程式就結束了。插入其他檔案的頁面，以及在那之後的變更無法還原；在那之前的變更可以還原。要還原嗎？ |
-| recovery.lost | 上次編輯這個檔案時，變更還沒儲存程式就結束了。那些變更是從插入其他檔案的頁面開始的，無法還原。 |
+| recovery.partial | 上次編輯這個檔案時，變更還沒儲存程式就結束了。插入其他檔案的頁面或附加檔案，以及在那之後的變更無法還原；在那之前的變更可以還原。要還原嗎？ |
+| recovery.lost | 上次編輯這個檔案時，變更還沒儲存程式就結束了。那些變更是從插入其他檔案的頁面或附加檔案開始的，無法還原。 |
 | recovery.restore／recovery.discard／recovery.later | 還原變更／捨棄變更／稍後再決定 |
 | recovery.ownChanges | 請先復原目前的變更，再還原上次的變更。 |
 | recovery.failed | 無法處理上次的變更，請再試一次。 |

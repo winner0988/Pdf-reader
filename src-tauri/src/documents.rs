@@ -15975,6 +15975,7 @@ mod with_worker {
         let saved = opened_info(documents.save(doc, None).unwrap().1);
         doc = saved.doc;
         assert_eq!(documents.kept_source_bytes(doc), Some(0));
+        check_qpdf(&path);
         let raw = std::fs::read(&path).unwrap();
         assert!(
             raw.windows(bytes.len()).any(|window| window == bytes),
@@ -15987,6 +15988,7 @@ mod with_worker {
         assert_eq!(attachment_names(&documents, doc), ["量測 data.csv"]);
         doc = opened_info(documents.redo(doc).unwrap()).doc;
         documents.save(doc, None).unwrap();
+        check_qpdf(&path);
         let raw = std::fs::read(&path).unwrap();
         for gone in [&bytes[..64], b"data.csv", b"EmbeddedFile"] {
             assert!(!raw.windows(gone.len()).any(|window| window == gone));

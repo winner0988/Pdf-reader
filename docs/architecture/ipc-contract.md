@@ -44,6 +44,7 @@ flowchart LR
 | `retry_open` | `{ tab: TabId }` | 無（在同一個分頁重新開啟開檔失敗的檔案，結果走開檔頻道） | 否 | MVP-06、14 |
 | `pick_pages_source` | `{ doc: DocumentId }`（不含路徑：主行程顯示開啟對話框；作者不允許變更頁面時先拒絕，不問使用者） | `PagesSource`（`source`、`pages`）或 `null`（使用者關閉了對話框）；檔案在主行程以唯讀開啟、交給文件自己的 worker，做出乾淨的副本，由主行程保管；加密的檔案回 `encrypted`，`unlock_pages_source` 給密碼；作者不允許取出頁面回 `notAllowed`（B2-06，見 [merge.md](merge.md)） | 否 | B2-06 |
 | `unlock_pages_source` | `{ args: UnlockSourceArgs }`：`doc` 與 `password` | `PagesSource`；對剛才選的加密檔案試這個密碼（路徑只在主行程）；密碼不對回 `encrypted`，檔案繼續等；沒有檔案在等回 `invalidArgument` | 否 | B2-06 |
+| `pick_attachment_file` | `{ doc: DocumentId }`（不含路徑：主行程顯示開啟對話框；作者不允許修改內容時先拒絕，不問使用者） | `AttachmentFile`（`file`、清理過的 `name`）或 `null`（使用者關閉了對話框）；主行程讀取檔案（≤ 64 MiB）並保管內容，之後由 `Edit::AddAttachment` 以 `file` 指名（B14-01，見 [attachments.md](attachments.md)） | 否 | B14-01 |
 | `unlock_tab` | `{ args: UnlockArgs }`：`tab`、`password` 與 `remember` | `UnlockOutcome`：`notRemembered`（要求記住卻沒記住的原因，否則 `null`）；以密碼在新的 worker 開啟這個分頁的加密檔案，結果走開檔頻道（見 [encryption.md](encryption.md)）。`remember` 為真時，密碼打開了文件之後才存進 Windows 認證管理員 | 否 | MVP-16、B2-25 |
 | `forget_password` | `{ tab }` | 無；忘記這份文件記住的密碼，文件的新狀態（`passwordRemembered: false`）走開檔頻道。只有開著的文件 | 否 | B2-25 |
 | `forget_all_passwords` | 無 | `number`：忘記了幾個；開著的文件收到新狀態。認證管理員出錯回 `credentialsUnavailable` | 否 | B2-25 |
@@ -270,8 +271,8 @@ flowchart LR
 | `VerifySignatures` | `request`, `doc` | `Signatures`（`report: SignatureReport`，最多 `MAX_SIGNATURES` 筆；沒有簽署者的簽章不會有名字，主行程檢查）或 `Error`；驗證的是 worker 保存的檔案位元組，不是編輯後的文件（B2-14） |
 | `RenderPng` | `request`, `doc`, `page_index`, `scale` | `Png`（PNG 位元組，最多 `MAX_PNG_BYTES`，主行程檢查簽名）或 `Error`；不旋轉，匯出用（B2-04） |
 | `SearchPage` | `request`, `doc`, `page_index`, `query`, `case_sensitive`, `max_hits` | `PageSearched`（`hits`、`has_text`）或 `Error`；整份文件的搜尋由主行程逐頁驅動，見 [search.md](search.md) |
-| `Edit` | `request`, `doc`, `edit`（`WorkerEdit`：`RotatePages { pages, degrees }`、`DeletePages { pages }`、`MovePages { pages, before }`、`InsertBlankPage { at, like }`、`InsertPages { at, source, text_boxes }`：`source` 是 `PrepareSource` 做出來的檔案，`text_boxes` 是主行程為來源文字方塊準備的排版模型，B2-06、B3-23，見 [merge.md](merge.md)） | `Edited`（套用後的 `pages` 與 `page_labels`）或 `Error`；只改記憶體中的文件（B2-02） |
-| `Revert` | `request`, `doc`, `edits`（`WorkerEdit` 的清單，最多 `MAX_UNDO_EDITS` 個）, `password`（以密碼開啟的文件才有，用完即清除） | `Edited`（套用後的 `pages` 與 `page_labels`）或 `Error`；從保留的位元組重新開啟並依序套用，全部成功才取代文件（復原，B2-05） |
+| `Edit` | `request`, `doc`, `edit`（`WorkerEdit`：`RotatePages { pages, degrees }`、`DeletePages { pages }`、`MovePages { pages, before }`、`InsertBlankPage { at, like }`、`InsertPages { at, source, text_boxes }`：`source` 是 `PrepareSource` 做出來的檔案，`text_boxes` 是主行程為來源文字方塊準備的排版模型，B2-06、B3-23，見 [merge.md](merge.md)；`AddAttachment { name, bytes }` 帶著主行程保管的檔案，B14-01，見 [attachments.md](attachments.md)） | `Edited`（套用後的 `pages` 與 `page_labels`）或 `Error`；只改記憶體中的文件（B2-02） |
+| `Revert` | `request`, `doc`, `edits`（`WorkerEdit` 的清單，最多 `MAX_UNDO_EDITS` 個）, `password`（以密碼開啟的文件才有，用完即清除） | `Edited`（套用後的 `pages` 與 `page_labels`）或 `Error`；從保留的位元組重新開啟並依序套用，全部成功才取代文件（復原，B2-05）。編輯帶的檔案超過一個 frame 時，只送放得下的前幾個，其餘在之後以 `Edit` 逐一送出 |
 | `Rebase` | `request`, `doc`, `file`（唯讀 handle：剛存好的檔案） | `Rebased`；之後復原從這個檔案的位元組重新開啟。不解析檔案，不需要密碼 |
 | `WriteIdentifier` | `request`, `doc`, `file`（只能寫入的新暫存檔）, `identifier: Option<[u8; 16]>`, `password`（加密檔案的權限密碼，用完即清除） | `Saved`（一定是 `incremental`）或 `Error`：把文件開啟（或上次存檔）時的檔案位元組另外開啟一次，在文件資訊字典放入（或取出）文件識別碼，以增量更新寫出：原本的位元組在前、不變。開著的文件不變。已簽章是 `Signed`；加密而不是權限密碼是 `NotAllowed`；MuPDF 修復過的檔案是 `Corrupted`（B3-05，ADR 0010） |
 | `Save` | `request`, `doc`, `file`（**只能寫入**的 handle，指向主行程建立的新暫存檔） | `Saved`（`bytes`、`incremental`）或 `Error`（`DiskFull`、`Unwritable`、`LimitExceeded` 等）；逾時 5 分鐘，見 [saving.md](saving.md) |
