@@ -1,6 +1,6 @@
 // Page labels: shows the document's own and accepts them in the page input (B5-07), and changes them
 // from the thumbnails (#1007).
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -60,9 +60,9 @@ test("displays page labels and jumps when typing a label", async ({ launch }) =>
 
 const t = strings.pages.labels;
 const list = (page: Page) => page.getByRole("listbox", { name: strings.sidebar.thumbnailsTab });
-/** The thumbnail of page `number` of 10 once its label is `label`. */
-const labelled = (page: Page, label: string, number: number) =>
-  list(page).getByRole("option", { name: strings.canvas.pageWithLabel(label, number, 10), exact: true });
+/** The thumbnail of page `number` of `count` once its label is `label`. */
+const labelled = (page: Page, label: string, number: number, count = 10) =>
+  list(page).getByRole("option", { name: strings.canvas.pageWithLabel(label, number, count), exact: true });
 /** The thumbnail of page `number` while it has no label of its own. */
 const plain = (page: Page, number: number) =>
   list(page).getByRole("option", { name: strings.canvas.page(number), exact: true });
@@ -128,6 +128,52 @@ test("numbers the front matter and the rest, undoes, and keeps the labels in the
     await reopened.getByRole("dialog", { name: t.title }).getByRole("button", { name: t.remove }).click();
     await expect(plain(reopened, 3)).toBeVisible();
     await expect(plain(reopened, 4)).toBeVisible();
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("deleting a labelled cover leaves the other pages their own labels (#1007)", async ({ launch }) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-labels-"));
+  try {
+    const page = await launch(corpus("benign/multi-page-10.pdf"));
+    await expect(page.getByRole("img", { name: strings.canvas.page(1) }).first()).toHaveAttribute(
+      "data-state",
+      "ready",
+    );
+    await page.getByRole("tab", { name: strings.sidebar.thumbnailsTab }).click();
+    const label = async (number: number, last: number, style: string, prefix: string) => {
+      await plain(page, number).click({ button: "right" });
+      await page.getByRole("menuitem", { name: strings.pages.pageLabels }).click();
+      const dialog = page.getByRole("dialog", { name: t.title });
+      await dialog.getByLabel(t.last).fill(String(last));
+      await dialog.getByLabel(t.style).selectOption(style);
+      await dialog.getByLabel(t.prefix).fill(prefix);
+      await dialog.getByRole("button", { name: t.confirm }).click();
+      await expect(dialog).toHaveCount(0);
+    };
+    await label(1, 1, "none", "Cover");
+    await expect(labelled(page, "Cover", 1)).toBeVisible();
+    await label(2, 10, "decimal", "A-");
+    await expect(labelled(page, "A-1", 2)).toBeVisible();
+
+    await labelled(page, "Cover", 1).click({ button: "right" });
+    await page.getByRole("menuitem", { name: new RegExp(`^${strings.pages.delete}`) }).click();
+    await expect(labelled(page, "A-1", 1, 9)).toBeVisible();
+    await expect(labelled(page, "A-2", 2, 9)).toBeVisible();
+
+    const copy = path.join(folder, "no-cover.pdf");
+    await page.keyboard.press("Control+Shift+S");
+    await answerFileDialog(page, { path: copy });
+    await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
+    await quit(page);
+
+    // The label of the page that is gone is not in the file either.
+    expect(readFileSync(copy).toString("latin1")).not.toContain("Cover");
+    const reopened = await launch(copy);
+    await reopened.getByRole("tab", { name: strings.sidebar.thumbnailsTab }).click();
+    await expect(labelled(reopened, "A-1", 1, 9)).toBeVisible();
+    await expect(labelled(reopened, "A-2", 2, 9)).toBeVisible();
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
