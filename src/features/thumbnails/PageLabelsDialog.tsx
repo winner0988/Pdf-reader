@@ -12,7 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { cleanPrefix, labelProblem, pageLabel } from "@/features/thumbnails/pageLabels";
+import { cleanPrefix, labelPrefix, labelProblem, LAST_LETTERS, pageLabel } from "@/features/thumbnails/pageLabels";
 import { strings } from "@/i18n";
 import { LIMITS, type PageLabelStyle } from "@/ipc/generated/contract";
 
@@ -44,7 +44,7 @@ type PageLabelsDialogProps = {
   pageCount: number;
   /** 0-based and in order: the range starts out as the first to the last of them. */
   selectedPages: readonly number[];
-  /** The document has labels of its own, which can be removed. */
+  /** The document has labels of its own, readable or not, which can be removed. */
   hasLabels: boolean;
   onLabel: (labels: NewPageLabels) => void;
   onRemove: () => void;
@@ -67,7 +67,7 @@ export function PageLabelsDialog({
   const [first, setFirst] = useState("1");
   const [last, setLast] = useState("1");
   const [style, setStyle] = useState<PageLabelStyle>("decimal");
-  const [prefix, setPrefix] = useState("");
+  const [prefixText, setPrefixText] = useState("");
   const [start, setStart] = useState("1");
   const id = useId();
 
@@ -79,12 +79,13 @@ export function PageLabelsDialog({
       setFirst(String((selectedPages[0] ?? 0) + 1));
       setLast(String((selectedPages.at(-1) ?? pageCount - 1) + 1));
       setStyle("decimal");
-      setPrefix("");
+      setPrefixText("");
       setStart("1");
     }
   }
 
   const numbered = style !== "none";
+  const prefix = labelPrefix(style, prefixText);
   const form = { first: typed(first), last: typed(last), style, prefix, start: numbered ? typed(start) : 1 };
   const problem = open ? labelProblem(form, pageCount) : null;
   const count = form.last - form.first + 1;
@@ -144,6 +145,7 @@ export function PageLabelsDialog({
               <select
                 id={`${id}-style`}
                 value={style}
+                {...invalid(problem === "pastLetters")}
                 onChange={(event) => setStyle(event.target.value as PageLabelStyle)}
                 className={`${FIELD} w-full`}
               >
@@ -161,10 +163,10 @@ export function PageLabelsDialog({
                 </label>
                 <input
                   id={`${id}-prefix`}
-                  value={prefix}
+                  value={prefixText}
                   spellCheck={false}
                   {...invalid(problem === "noPrefix" || problem === "tooLong")}
-                  onChange={(event) => setPrefix(cleanPrefix(event.target.value))}
+                  onChange={(event) => setPrefixText(cleanPrefix(event.target.value))}
                   className={`${FIELD} w-full`}
                 />
               </div>
@@ -192,7 +194,9 @@ export function PageLabelsDialog({
                   ? t.badRange(pageCount)
                   : problem === "start"
                     ? t.badStart(LIMITS.maxPageLabelStart)
-                    : t[problem]}
+                    : problem === "pastLetters"
+                      ? t.pastLetters(LAST_LETTERS)
+                      : t[problem]}
               </p>
             ) : (
               <p role="status" className="break-all text-muted-foreground">

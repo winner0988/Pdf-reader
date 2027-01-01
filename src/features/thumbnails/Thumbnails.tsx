@@ -172,6 +172,8 @@ export function Thumbnails({
   const [moveOpen, setMoveOpen] = useState(false);
   const [cropOpen, setCropOpen] = useState(false);
   const [labelsOpen, setLabelsOpen] = useState(false);
+  /** The document whose own labels turned out to be unreadable: shown as none, yet to be removed. */
+  const [unreadableLabels, setUnreadableLabels] = useState<DocumentId | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   /** The click that ends a drag selects nothing. */
   const dragged = useRef(false);
@@ -269,13 +271,9 @@ export function Thumbnails({
         setBusy(false);
         // Too many unsaved changes to keep (B2-05, B2-13): saving makes room.
         const code = errorCodeOf(error);
-        setMessage(
-          code === "limitExceeded"
-            ? t.saveFirst
-            : code === "corrupted" && edit.kind === "setPageLabels"
-              ? t.labels.damaged
-              : t.failed,
-        );
+        const unreadable = code === "corrupted" && edit.kind === "setPageLabels";
+        if (unreadable) setUnreadableLabels(doc);
+        setMessage(code === "limitExceeded" ? t.saveFirst : unreadable ? t.labels.damaged : t.failed);
       },
     );
   };
@@ -670,7 +668,7 @@ export function Thumbnails({
             onOpenChange={setLabelsOpen}
             pageCount={count}
             selectedPages={selected}
-            hasLabels={pageLabels !== undefined}
+            hasLabels={pageLabels !== undefined || unreadableLabels === doc}
             onLabel={(labels) => apply({ kind: "setPageLabels", ...labels })}
             onRemove={() => apply({ kind: "removePageLabels" })}
           />

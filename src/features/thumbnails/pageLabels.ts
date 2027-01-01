@@ -64,6 +64,12 @@ export function cleanPrefix(text: string): string {
   return text.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "");
 }
 
+/** The prefix of the labels in `style`, as typed in `text`. A label has no spaces at its ends: the
+ * page box, which drops them from what is typed in it, would not find such a page. */
+export function labelPrefix(style: PageLabelStyle, text: string): string {
+  return style === "none" ? text.trim() : text.trimStart();
+}
+
 /** One range of pages and its labels, as typed: `first` and `last` from 1, NaN when no number. */
 export type LabelForm = {
   first: number;
@@ -73,7 +79,10 @@ export type LabelForm = {
   start: number;
 };
 
-export type LabelProblem = "range" | "start" | "noPrefix" | "tooLong";
+/** The last number that letters are used for: they are repeated, `aa` after `z`. */
+export const LAST_LETTERS = 26 * LIMITS.maxPageLabelBytes;
+
+export type LabelProblem = "range" | "start" | "noPrefix" | "tooLong" | "pastLetters";
 
 /** What is wrong with the form, or null. */
 export function labelProblem(form: LabelForm, pageCount: number): LabelProblem | null {
@@ -87,8 +96,8 @@ export function labelProblem(form: LabelForm, pageCount: number): LabelProblem |
   const ofLetters = style === "lowerAlpha" || style === "upperAlpha";
   // Every label: a Roman number can be longer than the ones after it.
   for (let number = start; number <= start + last - first; number += 1) {
-    // Letters are repeated: a large number would first make a very long text.
-    if (ofLetters && number > 26 * LIMITS.maxPageLabelBytes) return "tooLong";
+    // No prefix is short enough for these; and a large number would first make a very long text.
+    if (ofLetters && number > LAST_LETTERS) return "pastLetters";
     if (bytes.encode(pageLabel(style, prefix, number)).length > LIMITS.maxPageLabelBytes) return "tooLong";
     if (style === "none") break;
   }

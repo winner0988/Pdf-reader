@@ -332,10 +332,13 @@ export const strings: Strings = {
       badStart: (max: number) => `The first number must be between 1 and ${max}`,
       noPrefix: "Without a number, a prefix is needed",
       tooLong: "The labels are too long. Use a shorter prefix or a smaller first number",
+      pastLetters: (last: number) =>
+        `Letters go up to number ${last} only. Choose fewer pages, a smaller first number or another numbering`,
       remove: "Remove All Labels",
       confirm: "Apply",
       cancel: "Cancel",
-      damaged: "The document's own page labels are damaged and cannot be changed.",
+      damaged:
+        "The document's own page labels cannot be read completely, so they cannot be changed. To set new ones, first choose Remove All Labels in Page labels…",
     },
   },
   canvas: {

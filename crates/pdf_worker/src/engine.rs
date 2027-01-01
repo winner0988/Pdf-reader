@@ -1430,9 +1430,12 @@ impl PdfDocument {
 
     /// When inserting or moving pages (especially before the first page), MuPDF creates a
     /// `/PageLabels` entry in documents that had none. If the document originally had no page
-    /// labels, strip any newly added `/PageLabels` to preserve that state.
+    /// labels, strip any newly added `/PageLabels` to preserve that state. In a document that had
+    /// some, MuPDF leaves those of pages that are gone: they are taken out as well (#1007).
     fn strip_unwanted_page_labels(&mut self, had_page_labels: bool) -> Result<(), EngineError> {
-        if !had_page_labels && self.has_page_labels()? {
+        if had_page_labels {
+            page_labels::drop_empty_sections(&self.doc, self.page_count()?)?;
+        } else if self.has_page_labels()? {
             let mut catalog = self.doc.catalog()?;
             catalog.dict_delete("PageLabels")?;
         }

@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { cleanPrefix, labelProblem, pageLabel, type LabelForm } from "@/features/thumbnails/pageLabels";
+import { cleanPrefix, labelPrefix, labelProblem, LAST_LETTERS, pageLabel, type LabelForm } from "@/features/thumbnails/pageLabels";
 import { PageLabelsDialog } from "@/features/thumbnails/PageLabelsDialog";
 import { selectionAfter } from "@/features/thumbnails/selection";
 import { Thumbnails, type PageEditing } from "@/features/thumbnails/Thumbnails";
@@ -43,12 +43,18 @@ describe("the labels of pages", () => {
     expect(problem({ prefix: "頁".repeat(22) })).toBe("tooLong");
     expect(problem({ style: "lowerRoman", prefix: "x".repeat(61), last: 10 })).toBe("tooLong"); // viii
     expect(problem({ style: "lowerAlpha", last: 1, start: 26 * 64 })).toBeNull();
-    expect(problem({ style: "lowerAlpha", last: 2, start: 26 * 64 })).toBe("tooLong");
-    expect(problem({ style: "lowerAlpha", start: LIMITS.maxPageLabelStart })).toBe("tooLong");
+    expect(problem({ style: "lowerAlpha", last: 1, start: 26 * 64, prefix: "x" })).toBe("tooLong");
+    expect(problem({ style: "lowerAlpha", last: 2, start: 26 * 64 })).toBe("pastLetters");
+    expect(problem({ style: "upperAlpha", start: LIMITS.maxPageLabelStart })).toBe("pastLetters");
   });
 
   it("leaves what cannot be seen out of a prefix", () => {
     expect(cleanPrefix("A\u202e-\u200b\n附 ")).toBe("A-附 ");
+  });
+
+  it("has no spaces at the ends of a label, which the page box would not find", () => {
+    expect(labelPrefix("decimal", " \u3000Page ")).toBe("Page ");
+    expect(labelPrefix("none", " Cover ")).toBe("Cover");
   });
 
   it("keeps the labelled pages selected", () => {
@@ -118,6 +124,14 @@ describe("PageLabelsDialog", () => {
     expect(onLabel).toHaveBeenCalledWith({ first: 2, count: 1, style: "none", prefix: "封面", start: 1 });
   });
 
+  it("says at the numbering when letters do not go that far", async () => {
+    const user = userEvent.setup();
+    dialog({ pageCount: LAST_LETTERS + 1, selectedPages: [0, LAST_LETTERS] });
+    await user.selectOptions(screen.getByLabelText(t.style), "lowerAlpha");
+    expect(screen.getByLabelText(t.style)).toHaveAccessibleDescription(t.pastLetters(LAST_LETTERS));
+    expect(screen.getByLabelText(t.prefix)).toBeValid();
+  });
+
   it("removes the labels only of a document that has some", async () => {
     const user = userEvent.setup();
     const { onRemove } = dialog({ hasLabels: true });
@@ -170,12 +184,20 @@ describe("page labels in the thumbnails", () => {
     });
   });
 
-  it("says when the labels the document has are damaged", async () => {
+  it("says when the labels the document has are damaged, and then lets them be removed", async () => {
     const user = userEvent.setup();
-    thumbnails({ apply: () => Promise.reject({ code: "corrupted", message: "" }) });
+    const apply = vi.fn<PageEditing["apply"]>((edit) =>
+      edit.kind === "setPageLabels" ? Promise.reject({ code: "corrupted", message: "" }) : Promise.resolve(),
+    );
+    thumbnails({ apply });
     await user.click(await openMenu(user));
-    await user.click(await screen.findByRole("button", { name: t.confirm }));
+    // Labels that cannot be read are shown as none.
+    expect(await screen.findByRole("button", { name: t.remove })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: t.confirm }));
     expect(await screen.findByText(t.damaged)).toBeInTheDocument();
+    await user.click(await openMenu(user));
+    await user.click(await screen.findByRole("button", { name: t.remove }));
+    expect(apply).toHaveBeenLastCalledWith({ kind: "removePageLabels" });
   });
 
   it("is not offered when the author does not allow changing the document", async () => {

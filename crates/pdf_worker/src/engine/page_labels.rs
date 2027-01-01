@@ -32,6 +32,18 @@ struct LabelRule {
 /// A label dictionary of the tree: the page it starts at, what it says, and itself.
 type Entry = (u32, LabelRule, PdfObject);
 
+/// The label dictionaries of a tree in the order of their pages.
+#[derive(Default)]
+struct Entries {
+    list: Vec<Entry>,
+    /// Two said where the same page starts. MuPDF leaves the first of them behind when its last
+    /// page is deleted or moved away.
+    repeated: bool,
+    /// Something in the tree breaks the rules and was passed over: other readers may show other
+    /// labels than these.
+    passed_over: bool,
+}
+
 /// Safely walks `/PageLabels` and returns formatted labels for all `page_count` pages.
 ///
 /// Returns `Ok(None)` if `/PageLabels` is absent, malformed, exceeds tree bounds, or if every
@@ -43,7 +55,7 @@ pub(crate) fn read_page_labels(
     if !root.is_dict()? || page_count == 0 {
         return Ok(None);
     }
-    let Some(entries) = read_entries(root, page_count)? else {
+    let Some(Entries { list: entries, .. }) = read_entries(root, page_count)? else {
         return Ok(None);
     };
 
@@ -86,13 +98,13 @@ pub(crate) fn read_page_labels(
     Ok(Some(labels))
 }
 
-/// The label dictionaries of the tree at `root` in the order of their pages, without those that
-/// break the rules; `None` if the tree exceeds the bounds of this module.
-fn read_entries(root: &PdfObject, page_count: usize) -> Result<Option<Vec<Entry>>, EngineError> {
+/// The label dictionaries of the tree at `root`, without those that break the rules; `None` if
+/// the tree exceeds the bounds of this module.
+fn read_entries(root: &PdfObject, page_count: usize) -> Result<Option<Entries>, EngineError> {
     let mut visited_indirect = HashSet::new();
     let mut total_nodes = 0usize;
     let mut total_items = 0usize;
-    let mut entries: Vec<Entry> = Vec::new();
+    let mut entries = Entries::default();
     let mut stack = vec![(root.clone(), 0usize)];
 
     while let Some((node, depth)) = stack.pop() {
@@ -109,7 +121,14 @@ fn read_entries(root: &PdfObject, page_count: usize) -> Result<Option<Vec<Entry>
         }
 
         if !node.is_dict()? {
+            entries.passed_over = true;
             continue;
+        }
+
+        for key in ["Kids", "Nums"] {
+            if let Ok(Some(value)) = node.get_dict(key) {
+                entries.passed_over |= !value.is_array()? && !value.is_null()?;
+            }
         }
 
         // Check for intermediate node (/Kids)
@@ -161,43 +180,45 @@ fn read_entries(root: &PdfObject, page_count: usize) -> Result<Option<Vec<Entry>
                 total_items += len;
 
                 let pair_count = len / 2;
+                entries.passed_over |= !len.is_multiple_of(2);
                 for i in 0..pair_count {
                     let key_idx = i32::try_from(2 * i).unwrap_or(i32::MAX);
                     let val_idx = i32::try_from(2 * i + 1).unwrap_or(i32::MAX);
 
-                    let Some(key_obj) = nums.get_array(key_idx)? else {
-                        continue;
-                    };
-                    let Some(val_obj) = nums.get_array(val_idx)? else {
+                    let pair = (nums.get_array(key_idx)?, nums.get_array(val_idx)?);
+                    let (Some(key_obj), Some(val_obj)) = pair else {
+                        entries.passed_over = true;
                         continue;
                     };
 
-                    // Key must be an integer, >= 0 and within document page count
-                    let Ok(true) = key_obj.is_int() else {
+                    // Key must be an integer and not negative, the value a dictionary
+                    let key = match (key_obj.is_int(), key_obj.as_int(), val_obj.is_dict()) {
+                        (Ok(true), Ok(key), Ok(true)) => u32::try_from(key).ok(),
+                        _ => None,
+                    };
+                    let Some(key) = key else {
+                        entries.passed_over = true;
                         continue;
                     };
-                    let Ok(k) = key_obj.as_int() else {
-                        continue;
-                    };
-                    if k < 0 || (k as usize) >= page_count {
-                        continue;
-                    }
-                    let key = k as u32;
-
-                    // Number tree keys must be strictly ascending
-                    if let Some(&(last_k, ..)) = entries.last()
-                        && key <= last_k
-                    {
+                    // About no page of the document (any more)
+                    if key as usize >= page_count {
                         continue;
                     }
 
-                    // Value must be a dictionary
-                    let Ok(true) = val_obj.is_dict() else {
-                        continue;
-                    };
-
+                    // Keys must be ascending; of two that are equal the last counts, as in MuPDF
+                    match entries.list.last() {
+                        Some(&(last, ..)) if key < last => {
+                            entries.passed_over = true;
+                            continue;
+                        }
+                        Some(&(last, ..)) if key == last => {
+                            entries.repeated = true;
+                            entries.list.pop();
+                        }
+                        _ => {}
+                    }
                     let rule = parse_label_dict(&val_obj);
-                    entries.push((key, rule, val_obj));
+                    entries.list.push((key, rule, val_obj));
                 }
             }
         }
@@ -217,18 +238,18 @@ pub(crate) fn set_page_labels(
     count: u32,
     (style, prefix, start): (PageLabelStyle, &str, u32),
 ) -> Result<(), EngineError> {
-    let mut catalog = doc.catalog()?;
-    let root = match catalog.get_dict("PageLabels")? {
+    let root = match doc.catalog()?.get_dict("PageLabels")? {
         Some(root) if !root.is_null()? => Some(root),
         _ => None,
     };
     let entries = match &root {
-        // A tree this module does not read to its end: some labels would be lost.
-        Some(root) => {
-            read_entries(root, page_count as usize)?.ok_or(EngineError::CorruptedPageLabels)?
-        }
-        None => Vec::new(),
-    };
+        // A tree this module does not read to its end, or had to guess at: labels would be lost.
+        Some(root) => read_entries(root, page_count as usize)?
+            .filter(|entries| !entries.passed_over)
+            .ok_or(EngineError::CorruptedPageLabels)?,
+        None => Entries::default(),
+    }
+    .list;
     let next = first + count;
     let mut labels: Vec<(u32, PdfObject)> = Vec::with_capacity(entries.len() + 3);
     // Pages before the first dictionary are plain numbers, which a tree has to say itself.
@@ -265,6 +286,30 @@ pub(crate) fn set_page_labels(
             .map(|entry| (entry.0, entry.2.clone())),
     );
 
+    write_tree(doc, labels)
+}
+
+/// Takes out the label dictionaries that no page has any more since pages were deleted or moved
+/// (#1007). MuPDF keeps them at the page the next one starts at, where another reader may take
+/// them for that page's. A tree with anything else wrong stays as it is.
+pub(crate) fn drop_empty_sections(doc: &PdfDocument, page_count: u32) -> Result<(), EngineError> {
+    let Some(root) = doc.catalog()?.get_dict("PageLabels")? else {
+        return Ok(());
+    };
+    if !root.is_dict()? {
+        return Ok(());
+    }
+    match read_entries(&root, page_count as usize)? {
+        Some(entries) if entries.repeated && !entries.passed_over => {
+            let kept = entries.list.into_iter();
+            write_tree(doc, kept.map(|(page, _, dict)| (page, dict)).collect())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Makes `labels` (first page, label dictionary) the document's page labels, as one array.
+fn write_tree(doc: &PdfDocument, labels: Vec<(u32, PdfObject)>) -> Result<(), EngineError> {
     let mut nums = doc.new_array()?;
     for (page, dict) in labels {
         nums.array_push(PdfObject::new_int(
@@ -274,7 +319,7 @@ pub(crate) fn set_page_labels(
     }
     let mut tree = doc.new_dict()?;
     tree.dict_put("Nums", nums)?;
-    catalog.dict_put("PageLabels", tree)?;
+    doc.catalog()?.dict_put("PageLabels", tree)?;
     Ok(())
 }
 
@@ -697,13 +742,13 @@ mod tests {
     #[test]
     fn nums_keys_non_integer_or_out_of_order() {
         // Keys: 0 (valid), /Bad (non-int), -5 (negative), 100 (exceeds page count 2),
-        // 0 (out of order, <= previous 0), 1 (valid)
+        // 0 (again: the last one counts, as in MuPDF), 1 (valid), 0 (out of order)
         let pdf = make_pdf(
             2,
-            "<< /Nums [ 0 << /S /r >> /Bad << /S /D >> -5 << /S /D >> 100 << /S /D >> 0 << /S /D >> 1 << /P (Z-) /S /D >> ] >>",
+            "<< /Nums [ 0 << /S /r >> /Bad << /S /D >> -5 << /S /D >> 100 << /S /D >> 0 << /S /A >> 1 << /P (Z-) /S /D >> 0 << /S /D >> ] >>",
         );
         let labels = open_and_read_labels(&pdf).expect("has labels");
-        assert_eq!(labels, vec!["i", "Z-1"]);
+        assert_eq!(labels, vec!["A", "Z-1"]);
     }
 
     #[test]
@@ -920,6 +965,28 @@ mod tests {
                 .unwrap();
             assert_eq!(doc.page_labels().unwrap().unwrap(), ["5", "2", "3"]);
         }
+        // What this module passes over when it reads, other readers may not: nothing is rewritten.
+        for tree in [
+            "<< /Nums [ 2 << /S /r >> 0 << /S /D /P (A-) >> ] >>", // Out of order.
+            "<< /Nums [ 0 << /S /r >> 1.0 << /S /D >> ] >>",
+            "<< /Nums [ 0 << /S /r >> 1 (A) ] >>",
+            "<< /Nums [ 0 << /S /r >> 1 ] >>",
+            "<< /Kids [ << /Nums [ 0 << /S /r >> ] >> 5 ] >>",
+            "<< /Kids [ << /Nums [ 0 << /S /r >> ] >> << /Nums 5 >> ] >>",
+        ] {
+            let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(3, tree)).unwrap();
+            let before = doc.page_labels().unwrap();
+            assert!(
+                matches!(
+                    doc.set_page_labels(2, 1, PageLabelStyle::Decimal, "", 5),
+                    Err(EngineError::CorruptedPageLabels)
+                ),
+                "{tree}"
+            );
+            assert_eq!(doc.page_labels().unwrap(), before, "{tree}");
+            doc.remove_page_labels().unwrap();
+            assert_eq!(doc.page_labels().unwrap(), None);
+        }
         // More levels than are read: the labels further down would be lost.
         let mut deep = "<< /Nums [ 0 << /S /r >> ] >>".to_owned();
         for _ in 0..20 {
@@ -930,6 +997,123 @@ mod tests {
             doc.set_page_labels(0, 1, PageLabelStyle::Decimal, "", 5),
             Err(EngineError::CorruptedPageLabels)
         ));
+    }
+
+    /// The labels the document has now, which MuPDF reads in the same way, and in the saved file.
+    fn labels_everywhere(doc: &crate::engine::PdfDocument) -> Vec<String> {
+        let count = doc.page_count().unwrap() as usize;
+        let now = doc.page_labels().unwrap();
+        let now = now.unwrap_or_else(|| (1..=count).map(|page| page.to_string()).collect());
+        let mupdf: Vec<String> = (0..count)
+            .map(|page| doc.doc.page_label(page).unwrap())
+            .collect();
+        assert_eq!(now, mupdf);
+        // No page starts two sections, which readers could take either way.
+        let root = doc.doc.catalog().unwrap().get_dict("PageLabels").unwrap();
+        assert!(
+            !read_entries(&root.unwrap(), count)
+                .unwrap()
+                .unwrap()
+                .repeated
+        );
+        let mut saved = Vec::new();
+        doc.doc.write_to(&mut saved).expect("save");
+        assert_eq!(open_and_read_labels(&saved), doc.page_labels().unwrap());
+        now
+    }
+
+    #[test]
+    fn pages_deleted_or_moved_take_their_section_with_them() {
+        use PageLabelStyle::{Decimal, LowerRoman, None as NoNumber};
+        // A cover without a number, and the rest from 1.
+        let labelled = || {
+            let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(5, "null")).unwrap();
+            doc.set_page_labels(0, 1, NoNumber, "Cover", 1).unwrap();
+            doc.set_page_labels(1, 4, Decimal, "", 1).unwrap();
+            assert_eq!(labels_everywhere(&doc), ["Cover", "1", "2", "3", "4"]);
+            doc
+        };
+        let mut doc = labelled();
+        doc.delete_pages(&[0]).unwrap();
+        assert_eq!(doc.page_labels().unwrap(), None); // 1 to 4, as the pages are numbered.
+        labels_everywhere(&doc);
+        // Labelling another page afterwards does not bring the cover back.
+        doc.set_page_labels(3, 1, NoNumber, "Back", 1).unwrap();
+        assert_eq!(labels_everywhere(&doc), ["1", "2", "3", "Back"]);
+
+        let mut doc = labelled();
+        doc.move_pages(&[0], 5).unwrap();
+        assert_eq!(labels_everywhere(&doc), ["1", "2", "3", "4", "5"]);
+
+        // Three sections, the middle one of one page.
+        let mut doc = labelled();
+        doc.set_page_labels(0, 5, LowerRoman, "", 1).unwrap();
+        doc.set_page_labels(2, 1, NoNumber, "Plate", 1).unwrap();
+        assert_eq!(labels_everywhere(&doc), ["i", "ii", "Plate", "iv", "v"]);
+        doc.delete_pages(&[2]).unwrap();
+        assert_eq!(labels_everywhere(&doc), ["i", "ii", "iv", "v"]);
+        doc.insert_blank_page(0, 0).unwrap();
+        assert_eq!(labels_everywhere(&doc).len(), 5);
+    }
+
+    /// Labels and pages changed in any order: what is shown stays what MuPDF reads in the file.
+    #[test]
+    fn after_any_edits_the_labels_are_those_mupdf_reads() {
+        const STYLES: [PageLabelStyle; 4] = [
+            PageLabelStyle::Decimal,
+            PageLabelStyle::LowerRoman,
+            PageLabelStyle::UpperAlpha,
+            PageLabelStyle::None,
+        ];
+        let mut seed = 1007u32;
+        // A number below `end`, the same ones on every run.
+        let mut below = |end: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) % end
+        };
+        for _ in 0..40 {
+            let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(6, "null")).unwrap();
+            let mut steps = Vec::new();
+            for _ in 0..8 {
+                let count = doc.page_count().unwrap();
+                let (page, style) = (below(count), STYLES[below(4) as usize]);
+                let step = match below(5) {
+                    0 if count > 1 => {
+                        doc.delete_pages(&[page]).unwrap();
+                        format!("delete {page}")
+                    }
+                    1 => {
+                        let before = below(count + 1);
+                        doc.move_pages(&[page], before).unwrap();
+                        format!("move {page} before {before}")
+                    }
+                    2 => {
+                        doc.insert_blank_page(page, 0).unwrap();
+                        format!("insert at {page}")
+                    }
+                    _ => {
+                        let pages = 1 + below(count - page);
+                        let start = 1 + below(5);
+                        doc.set_page_labels(page, pages, style, "p", start).unwrap();
+                        format!("label {page}+{pages} {style:?} from {start}")
+                    }
+                };
+                steps.push(step);
+                let count = doc.page_count().unwrap();
+                let shown = doc.page_labels().unwrap();
+                for page in 0..count as usize {
+                    let shown = match &shown {
+                        Some(labels) => labels[page].clone(),
+                        None => (page + 1).to_string(),
+                    };
+                    assert_eq!(
+                        shown,
+                        doc.doc.page_label(page).unwrap(),
+                        "{page}: {steps:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

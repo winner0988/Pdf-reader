@@ -337,10 +337,11 @@ export const strings = {
       badStart: (max: number) => `起始數字需介於 1 與 ${max} 之間`,
       noPrefix: "不編號時，需要填前綴",
       tooLong: "標籤太長，請縮短前綴或改用較小的起始數字",
+      pastLetters: (last: number) => `字母最多只能編到第 ${last} 個，請縮小頁面範圍、改用較小的起始數字，或換一種編號方式`,
       remove: "移除全部標籤",
       confirm: "套用",
       cancel: "取消",
-      damaged: "這份文件原本的頁碼標籤已損壞，無法修改。",
+      damaged: "這份文件原本的頁碼標籤無法完整讀取，不能修改。要重新設定，請先在「頁碼標籤…」按「移除全部標籤」。",
     },
   },
   canvas: {
