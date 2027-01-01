@@ -582,11 +582,13 @@ export const strings: Strings = {
     flatten: "Flatten annotations…",
     flattenNothing: "This document has no annotations to flatten.",
     flattenFailed: "Could not flatten the annotations. Try again.",
+    flattenSignedDocument:
+      "The annotations of a document with digital signatures cannot be flattened: the signatures would become invalid.",
     flattenSigned: "Signed",
     flattenDialog: {
       title: "Flatten Annotations",
       description:
-        "The annotations you see on the pages become part of the pages: they can no longer be moved, changed or deleted. A note keeps only its icon; its text and replies are removed. Links, form fields, redaction marks, attachments, media and hidden annotations stay as they are. You can undo this (Ctrl+Z), or save as another file and keep the original.",
+        "The annotations you see on the pages become part of the pages: they can no longer be moved, changed or deleted. A note keeps only its icon; its text and replies are removed. Links, form fields, redaction marks, attachments, media and hidden annotations stay as they are. Once a scanned page has the words of a text box or stamp, the text recognized on it is no longer used: save as a searchable PDF first if you need it. You can undo this (Ctrl+Z), or save as another file and keep the original.",
       confirm: "Flatten and Save As…",
       cancel: "Cancel",
     },

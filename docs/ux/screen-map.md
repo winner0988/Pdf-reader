@@ -476,7 +476,7 @@ app 在編輯途中當機、被強制結束或斷電時，下次開啟同一個�
 - **作者不允許註解**時，上述的編輯都停用，右鍵的「新增附註」標示 permissions.notAllowed，工具列的按鈕說明 annotations.notAllowed；註解仍然顯示。
 - 編輯失敗時，狀態列顯示 annotations.failed；未儲存的變更太多時顯示 pages.saveFirst。
 - 沒有鍵盤快捷鍵（螢光筆可以從工具列的按鈕以鍵盤操作）。
-- **平面化註解**（B12-01）：「⋯」→ annotations.flatten（在 forms.flatten 旁邊，以及命令面板）；已簽署時停用並標示 annotations.flattenSigned，作者不允許修改內容或註解時標示 permissions.notAllowed。對話框 annotations.flattenDialog.title 說明哪些會成為頁面的一部分、附註的文字與回覆會移除、哪些不變；按 annotations.flattenDialog.confirm 後立刻顯示另存新檔的對話框（原檔不變）。沒有可以平面化的註解時狀態列顯示 annotations.flattenNothing，未儲存的變更太多時顯示 pages.saveFirst，其他失敗顯示 annotations.flattenFailed；這些情況文件都不變。
+- **平面化註解**（B12-01）：「⋯」→ annotations.flatten（在 forms.flatten 旁邊，以及命令面板）；已簽署時停用並標示 annotations.flattenSigned，作者不允許修改內容或註解時標示 permissions.notAllowed。對話框 annotations.flattenDialog.title 說明哪些會成為頁面的一部分、附註的文字與回覆會移除、哪些不變，以及掃描頁上辨識出來的文字會怎樣；按 annotations.flattenDialog.confirm 後立刻顯示另存新檔的對話框。取消另存時，文件停在平面化後、未儲存的狀態，可以復原；這時按「儲存」會寫進原來的檔案。沒有可以平面化的註解時狀態列顯示 annotations.flattenNothing，已簽署時顯示 annotations.flattenSignedDocument，未儲存的變更太多時顯示 pages.saveFirst，其他失敗顯示 annotations.flattenFailed；這些情況文件都不變。
 
 ### 手繪與印章（B2-08）
 
@@ -1216,8 +1216,9 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | annotations.flattenNothing | 這份文件沒有可以平面化的註解。 |
 | annotations.flattenFailed | 無法平面化註解，請再試一次。 |
 | annotations.flattenSigned | 已簽署 |
+| annotations.flattenSignedDocument | 有數位簽章的文件不能平面化註解：簽章會失效。 |
 | annotations.flattenDialog.title | 平面化註解 |
-| annotations.flattenDialog.description | 頁面上看得到的註解會成為頁面的一部分，之後不能再移動、修改或刪除。附註只留下圖示，它的文字與回覆會移除。連結、表單欄位、遮蔽標記、附加檔案、影音與隱藏的註解不變。可以用「復原」（Ctrl+Z）取消；也可以另存新檔，保留原來的檔案。 |
+| annotations.flattenDialog.description | 頁面上看得到的註解會成為頁面的一部分，之後不能再移動、修改或刪除。附註只留下圖示，它的文字與回覆會移除。連結、表單欄位、遮蔽標記、附加檔案、影音與隱藏的註解不變。只有圖片的掃描頁加上文字方塊或印章的字之後，就不再使用辨識出來的文字；需要的話，請先另存為可搜尋的 PDF。可以用「復原」（Ctrl+Z）取消；也可以另存新檔，保留原來的檔案。 |
 | annotations.flattenDialog.confirm／annotations.flattenDialog.cancel | 平面化並另存新檔…／取消 |
 | annotations.highlight | 螢光筆 |
 | annotations.colors.* | 黃色、綠色、藍色、粉紅色 |

@@ -40,6 +40,7 @@ test("flattened annotations look the same, can be undone, and are page content i
   try {
     const file = path.join(folder, "replies.pdf");
     copyFileSync(corpus("benign/annotation-replies.pdf"), file);
+    const original = readFileSync(file);
     const page = await launch(file);
     await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
     await expect(annotations(page)).not.toHaveCount(0);
@@ -58,7 +59,9 @@ test("flattened annotations look the same, can be undone, and are page content i
     await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
     await quit(page);
 
-    // Nothing of what the notes and their replies said is left in the file.
+    // The file it was opened from is as it was.
+    expect(readFileSync(file).equals(original)).toBe(true);
+    // Nothing of what the notes and their replies said is left in the new one.
     const bytes = readFileSync(flattened).toString("latin1");
     expect(bytes).not.toContain("/Subtype/Highlight");
     expect(bytes).not.toContain("Reply on highlight");

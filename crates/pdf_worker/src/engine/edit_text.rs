@@ -1039,85 +1039,126 @@ fn is_pdf_delimiter(b: u8) -> bool {
     )
 }
 
+/// The operators and numbers of a decoded PDF content stream, in order: what is outside literal
+/// and hex strings, names, comments and the data of inline images.
+pub(super) struct ContentWords<'a> {
+    stream: &'a [u8],
+    at: usize,
+}
+
+impl<'a> ContentWords<'a> {
+    pub(super) fn new(stream: &'a [u8]) -> Self {
+        Self { stream, at: 0 }
+    }
+
+    /// Past the data of an inline image: to its `EI`, which has white space around it and no
+    /// binary data after it, or to the end.
+    fn skip_image(&mut self) {
+        let rest = &self.stream[self.at..];
+        let text = |b: &u8| matches!(b, b'\t' | b'\n' | b'\r' | b' '..=b'~');
+        let end = (1..rest.len().saturating_sub(1)).find(|&at| {
+            let after = &rest[at + 2..];
+            &rest[at..at + 2] == b"EI"
+                && is_pdf_whitespace(rest[at - 1])
+                && after.first().is_none_or(|&b| is_pdf_whitespace(b))
+                && after.iter().take(15).all(text)
+        });
+        self.at += end.unwrap_or(rest.len());
+    }
+}
+
+impl<'a> Iterator for ContentWords<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        let stream = self.stream;
+        let mut i = self.at;
+        while i < stream.len() {
+            let b = stream[i];
+            if is_pdf_whitespace(b) {
+                i += 1;
+                continue;
+            }
+            match b {
+                b'%' => {
+                    i += 1;
+                    while i < stream.len() && !matches!(stream[i], b'\n' | b'\r') {
+                        i += 1;
+                    }
+                }
+                b'(' => {
+                    i += 1;
+                    let mut depth = 1usize;
+                    while i < stream.len() && depth > 0 {
+                        match stream[i] {
+                            b'\\' => i = (i + 2).min(stream.len()),
+                            b'(' => {
+                                depth += 1;
+                                i += 1;
+                            }
+                            b')' => {
+                                depth -= 1;
+                                i += 1;
+                            }
+                            _ => i += 1,
+                        }
+                    }
+                }
+                b'<' => {
+                    if stream[i..].starts_with(b"<<") {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        while i < stream.len() && stream[i] != b'>' {
+                            i += 1;
+                        }
+                        if i < stream.len() {
+                            i += 1;
+                        }
+                    }
+                }
+                b'>' => {
+                    i += if stream[i..].starts_with(b">>") { 2 } else { 1 };
+                }
+                b'[' | b']' | b'{' | b'}' | b')' => {
+                    i += 1;
+                }
+                b'/' => {
+                    i += 1;
+                    while i < stream.len()
+                        && !is_pdf_whitespace(stream[i])
+                        && !is_pdf_delimiter(stream[i])
+                    {
+                        i += 1;
+                    }
+                }
+                _ => {
+                    let start = i;
+                    i += 1;
+                    while i < stream.len()
+                        && !is_pdf_whitespace(stream[i])
+                        && !is_pdf_delimiter(stream[i])
+                    {
+                        i += 1;
+                    }
+                    self.at = i;
+                    let word = &stream[start..i];
+                    if word == b"ID" {
+                        self.skip_image();
+                    }
+                    return Some(word);
+                }
+            }
+        }
+        self.at = i;
+        None
+    }
+}
+
 /// Returns whether a decoded PDF content stream invokes the `BI` (begin inline image) operator
 /// outside literal/hex strings, names and comments.
 fn content_stream_has_inline_image(stream: &[u8]) -> bool {
-    let mut i = 0;
-    while i < stream.len() {
-        let b = stream[i];
-        if is_pdf_whitespace(b) {
-            i += 1;
-            continue;
-        }
-        match b {
-            b'%' => {
-                i += 1;
-                while i < stream.len() && !matches!(stream[i], b'\n' | b'\r') {
-                    i += 1;
-                }
-            }
-            b'(' => {
-                i += 1;
-                let mut depth = 1usize;
-                while i < stream.len() && depth > 0 {
-                    match stream[i] {
-                        b'\\' => i = (i + 2).min(stream.len()),
-                        b'(' => {
-                            depth += 1;
-                            i += 1;
-                        }
-                        b')' => {
-                            depth -= 1;
-                            i += 1;
-                        }
-                        _ => i += 1,
-                    }
-                }
-            }
-            b'<' => {
-                if stream[i..].starts_with(b"<<") {
-                    i += 2;
-                } else {
-                    i += 1;
-                    while i < stream.len() && stream[i] != b'>' {
-                        i += 1;
-                    }
-                    if i < stream.len() {
-                        i += 1;
-                    }
-                }
-            }
-            b'>' => {
-                i += if stream[i..].starts_with(b">>") { 2 } else { 1 };
-            }
-            b'[' | b']' | b'{' | b'}' | b')' => {
-                i += 1;
-            }
-            b'/' => {
-                i += 1;
-                while i < stream.len()
-                    && !is_pdf_whitespace(stream[i])
-                    && !is_pdf_delimiter(stream[i])
-                {
-                    i += 1;
-                }
-            }
-            _ => {
-                let start = i;
-                i += 1;
-                while i < stream.len()
-                    && !is_pdf_whitespace(stream[i])
-                    && !is_pdf_delimiter(stream[i])
-                {
-                    i += 1;
-                }
-                if &stream[start..i] == b"BI" {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    ContentWords::new(stream).any(|word| word == b"BI")
 }
 
 /// Returns whether the page's own `/Contents` stream(s) draw an inline image.

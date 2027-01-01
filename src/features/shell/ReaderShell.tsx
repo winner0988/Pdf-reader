@@ -1318,9 +1318,11 @@ export function ReaderShell({
         showHint(
           code === "invalidArgument"
             ? strings.annotations.flattenNothing
-            : code === "limitExceeded"
-              ? strings.pages.saveFirst
-              : strings.annotations.flattenFailed,
+            : code === "signed"
+              ? strings.annotations.flattenSignedDocument
+              : code === "limitExceeded"
+                ? strings.pages.saveFirst
+                : strings.annotations.flattenFailed,
         );
       });
   };

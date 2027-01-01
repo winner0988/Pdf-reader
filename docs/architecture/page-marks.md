@@ -24,7 +24,7 @@
 
 ## 座標轉換與排版
 
-- **畫成頁面內容，不是註解**：每一頁的 `/Contents` 被包裝成 `[q, 原本的內容…, Q, 新內容]`，確保原本內容的繪圖狀態（顏色、座標變換）不會外洩至頁面標記中。複製文字或搜尋時均能找到頁碼與 Bates 字串。
+- **畫成頁面內容，不是註解**：每一頁的 `/Contents` 被包裝成 `[q, 原本的內容…, Q, 新內容]`（原本的內容少寫或多寫了 `Q` 時照數量補齊），確保原本內容的繪圖狀態（顏色、座標變換）不會外洩至頁面標記中。複製文字或搜尋時均能找到頁碼與 Bates 字串。
 - **XObject 與獨立資源**：各格標記以獨立的 Form XObject（命名為 `/PdfReaderPageMarks_TL`、`/PdfReaderPageMarks_TC`、`/PdfReaderPageMarks_TR`、`/PdfReaderPageMarks_BL`、`/PdfReaderPageMarks_BC`、`/PdfReaderPageMarks_BR`）儲存於頁面的 `/Resources` 字典中。若頁面的 Resources 為繼承而來，先深拷貝一份予該頁獨立持有。
 - **CropBox 與旋轉處理**：利用 MuPDF 頁面的可見範圍（CropBox）計算上中下與左中右的座標。透過 MuPDF 的 `page_ctm` 逆矩陣轉換（`inverse`），配合 Form XObject 內部的 `Matrix::new_scale(1.0, -1.0)` 翻轉，使得即使頁面設有 `/Rotate 90` 或 `/Rotate 270`，印在頁面上的標記字樣依然與使用者「顯示時」的方向一致（保持水平端正）。
 - **字型子集與 ToUnicode**：文字採用 worker 內建的 Droid Sans Fallback，將用到的字元抽取子集並附帶 ToUnicode 映射表嵌入 PDF，不讀取系統字型，確保離線環境下不同閱讀器皆能正常檢視與搜尋。

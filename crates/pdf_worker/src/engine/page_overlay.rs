@@ -2,7 +2,8 @@
 //!
 //! Watermarks and page marks are drawn as page content (not annotations) so that every reader
 //! shows them and text search finds them. The page's own content is enclosed in `[q, ..., Q]` so
-//! that its graphics state does not leak into the marks. Inherited page resources are copied so
+//! that its graphics state does not leak into the marks, with as many of each as it takes: content
+//! may restore more states than it saves, or leave some open ([`Enclosing`]). Inherited page resources are copied so
 //! that modifying the page's resources dictionary does not affect other pages.
 
 use ipc_contract::types::Rgb;
@@ -10,6 +11,7 @@ use mupdf::pdf::{PdfDocument as MuPdfDocument, PdfObject};
 use mupdf::{Buffer, Matrix};
 
 use super::EngineError;
+use super::edit_text::ContentWords;
 use super::text_box::{LineFont, TextBoxFont, line_font, line_form};
 
 /// The built-in font of the words: it has Chinese and Latin letters.
@@ -45,9 +47,64 @@ pub fn droid_sans_line_font(
     line_font(doc, &droid_sans()?, characters)
 }
 
+/// What goes around the content of a page for what comes after it to be drawn in the state a page
+/// starts with.
+#[derive(Debug, PartialEq, Eq)]
+struct Enclosing {
+    before: String,
+    after: String,
+}
+
+impl Enclosing {
+    /// For the decoded content `content`.
+    fn of(content: &[u8]) -> Self {
+        // States saved and not restored so far, and the fewest there were: below zero, more were
+        // restored than saved. Marked content may be left open too, and may be hidden by a layer.
+        let (mut saved, mut fewest, mut marked) = (0i32, 0i32, 0usize);
+        for word in ContentWords::new(content) {
+            match word {
+                b"q" => saved = saved.saturating_add(1),
+                b"Q" => {
+                    saved = saved.saturating_sub(1);
+                    fewest = fewest.min(saved);
+                }
+                b"BMC" | b"BDC" => marked += 1,
+                b"EMC" => marked = marked.saturating_sub(1),
+                _ => {}
+            }
+        }
+        let missing = fewest.unsigned_abs() as usize;
+        let open = saved.abs_diff(fewest) as usize;
+        Self {
+            before: "q\n".repeat(missing + 1),
+            after: format!("\n{}{}", "EMC\n".repeat(marked), "Q\n".repeat(open + 1)),
+        }
+    }
+}
+
+/// The decoded content of `page`, its streams in one.
+fn content_of(page: &PdfObject) -> Result<Vec<u8>, EngineError> {
+    let mut content = Vec::new();
+    match page.get_dict("Contents")? {
+        Some(parts) if parts.is_array()? => {
+            for part in parts.array_iter()? {
+                let part = part?;
+                if part.is_stream()? {
+                    content.extend(part.read_stream()?);
+                    content.push(b'\n');
+                }
+            }
+        }
+        Some(stream) if stream.is_stream()? => content = stream.read_stream()?,
+        _ => {}
+    }
+    Ok(content)
+}
+
 /// Attaches multiple Form XObjects with their transformation matrices to `page`.
 /// Ensures inherited resources are copied so that `page` has its own `Resources` and `XObject`
-/// dictionaries, and wraps the page's `/Contents` in `[q, ...original..., Q, ...marks...]`.
+/// dictionaries, and wraps the page's `/Contents` in `[q, ...original..., Q, ...marks...]`, with more
+/// of each if its content needs them.
 pub fn attach_forms_to_page(
     doc: &mut MuPdfDocument,
     page: &mut PdfObject,
@@ -84,12 +141,17 @@ pub fn attach_forms_to_page(
         xobjects.dict_put(*name, mark.try_clone()?)?;
     }
 
-    let before = doc.add_stream(&Buffer::from_bytes(b"q\n")?, None, false)?;
+    let enclosing = Enclosing::of(&content_of(page)?);
+    let before = doc.add_stream(
+        &Buffer::from_bytes(enclosing.before.as_bytes())?,
+        None,
+        false,
+    )?;
 
-    let mut draw = String::from("\nQ\n");
+    let mut draw = enclosing.after;
     for (name, _, matrix) in forms {
         draw.push_str(&format!(
-            "q {:.5} {:.5} {:.5} {:.5} {:.3} {:.3} cm /{name} Do Q\n",
+            "q {:.8} {:.8} {:.8} {:.8} {:.3} {:.3} cm /{name} Do Q\n",
             matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f,
         ));
     }
@@ -121,4 +183,37 @@ pub fn attach_form_to_page(
     matrix: &Matrix,
 ) -> Result<(), EngineError> {
     attach_forms_to_page(doc, page, &[(name, mark, matrix)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_is_enclosed_with_as_many_states_as_it_needs() {
+        for (content, before, after) in [
+            ("", 1, 1),
+            ("q 1 0 0 1 5 5 cm Q", 1, 1),
+            ("0.5 0 0 0.5 0 0 cm q q Q", 1, 2),
+            ("q Q Q Q 1 0 0 rg", 3, 1),
+            ("Q q q", 2, 3),
+            // Only operators count.
+            (
+                "(q \\) q) Tj <71> Tj /q gs % q\n[(q)] TJ << /q (Q) >> q",
+                1,
+                2,
+            ),
+            // The data of a picture is no content, `EI` in it neither.
+            ("BI /W 2 /H 2 /BPC 8 /CS /G ID q q EI\u{1} q q\nEI Q", 2, 1),
+        ] {
+            let enclosing = Enclosing::of(content.as_bytes());
+            assert_eq!(
+                (enclosing.before, enclosing.after),
+                ("q\n".repeat(before), format!("\n{}", "Q\n".repeat(after))),
+                "{content}"
+            );
+        }
+        let open = Enclosing::of(b"/OC /L BDC q /Span BMC EMC");
+        assert_eq!(open.after, "\nEMC\nQ\nQ\n");
+    }
 }

@@ -9,7 +9,7 @@
 
 use std::collections::HashSet;
 
-use mupdf::pdf::{AnnotationFlags, PdfAnnotation, PdfAnnotationType, PdfObject};
+use mupdf::pdf::{AnnotationFlags, PdfAnnotation, PdfAnnotationType, PdfObject, PdfPage};
 use mupdf::{Buffer, Matrix, Rect};
 
 use super::annotations::{collect_reply_descendants, hidden_replies};
@@ -19,6 +19,9 @@ use super::{EngineError, PdfDocument};
 
 /// The start of the names the appearances have in the resources of a page.
 const NAME: &str = "PdfReaderFlattened";
+
+/// A scale below this is none once written with the digits `attach_forms_to_page` gives it.
+const SMALLEST_SCALE: f32 = 1e-6;
 
 /// Whether an annotation of type `kind` is a mark drawn on the page, and nothing else.
 fn is_mark(kind: PdfAnnotationType) -> bool {
@@ -51,11 +54,11 @@ impl PdfDocument {
         if self.is_signed() {
             return Err(EngineError::Signed);
         }
-        let mut gone = HashSet::new();
+        let (mut any, mut gone) = (false, HashSet::new());
         for index in 0..self.page_count()? {
-            self.flatten_annotations_of(index, &mut gone)?;
+            any |= self.flatten_annotations_of(index, &mut gone)?;
         }
-        if gone.is_empty() {
+        if !any {
             return Err(EngineError::InvalidEdit("no annotation to flatten"));
         }
         self.clear_text_cache();
@@ -63,31 +66,39 @@ impl PdfDocument {
     }
 
     /// As `flatten_annotations`, for page `index`; adds the numbers of what it took out to `gone`.
+    /// Returns whether there was anything to flatten.
     fn flatten_annotations_of(
         &mut self,
         index: u32,
         gone: &mut HashSet<i32>,
-    ) -> Result<(), EngineError> {
+    ) -> Result<bool, EngineError> {
         let mut page = self.pdf_page(index)?;
         // Replies and review states are not drawn: they go with what they are about.
         let hidden = hidden_replies(&page)?;
+        let mut annotations: Vec<_> = page.annotations().collect();
+        // By their place in the list: one written in the page itself has no number, or rather
+        // the number 0, like every other such one.
         let mut marks = Vec::new();
-        for annotation in page.annotations() {
-            let number = annotation.xref()?;
-            if is_mark(annotation.r#type()?) && is_shown(&annotation)? && !hidden.contains(&number)
+        for (at, annotation) in annotations.iter().enumerate() {
+            if is_mark(annotation.r#type()?)
+                && is_shown(annotation)?
+                && !hidden.contains(&annotation.xref()?)
             {
-                marks.push((number, annotation));
+                marks.push(at);
             }
         }
+        make_appearances(&mut page, &mut annotations, &marks)?;
+
         let rotation = page.rotation()?.rem_euclid(360);
         // What is drawn: a form, and its matrix on the page.
         let mut drawn = Vec::new();
-        let mut flattened = Vec::new();
-        for (number, mut annotation) in marks {
-            let Some(form) = appearance(&mut annotation)? else {
+        let mut flattened = HashSet::new();
+        for at in marks {
+            let annotation = &annotations[at];
+            let Some(form) = drawable_appearance(&annotation.object())? else {
                 continue;
             };
-            let Some(matrix) = placement(&annotation, &form, rotation)? else {
+            let Some(matrix) = placement(annotation, &form, rotation)? else {
                 continue;
             };
             let form = match annotation.object().get_dict("OC")? {
@@ -95,40 +106,71 @@ impl PdfDocument {
                 None => form,
             };
             drawn.push((form, matrix));
-            flattened.push(number);
+            flattened.insert(at);
         }
         if flattened.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
 
-        let mut out = collect_reply_descendants(&page, &flattened)?;
-        let annotations: Vec<_> = page.annotations().collect();
-        for annotation in &annotations {
-            if annotation.r#type()? == PdfAnnotationType::Popup
-                && let Some(parent) = annotation.object().get_dict("Parent")?
-                && parent.is_indirect()?
-                && out.contains(&parent.as_indirect()?)
-            {
-                out.insert(annotation.xref()?);
+        // Other pages may have the same list: they keep theirs.
+        let mut object = page.object();
+        if let Some(list) = object.get_dict("Annots")? {
+            object.dict_put("Annots", list.copy_array()?)?;
+        }
+        let mut numbers = Vec::new();
+        for &at in &flattened {
+            let number = annotations[at].xref()?;
+            if number > 0 {
+                numbers.push(number);
             }
         }
-        for annotation in annotations {
+        let mut out = collect_reply_descendants(&page, &numbers)?;
+        for (at, annotation) in annotations.into_iter().enumerate() {
             let number = annotation.xref()?;
-            if out.contains(&number) {
+            if flattened.contains(&at) || out.contains(&number) {
                 self.redaction_groups.by_xref.remove(&number);
                 page.delete_annotation(annotation)?;
             }
         }
+        self.take_out_popups(&object, &mut out)?;
         gone.extend(out);
 
-        let mut object = page.object();
         let names = self.free_names(&mut object, drawn.len())?;
         let forms: Vec<_> = names
             .iter()
             .zip(&drawn)
             .map(|(name, (form, matrix))| (name.as_str(), form, matrix))
             .collect();
-        attach_forms_to_page(&mut self.doc, &mut object, &forms)
+        attach_forms_to_page(&mut self.doc, &mut object, &forms)?;
+        Ok(true)
+    }
+
+    /// Takes the pop-up windows of the annotations `out` from the list of `page`, and adds them to
+    /// `out`. MuPDF takes out the one an annotation names, but one may only name its annotation.
+    fn take_out_popups(&self, page: &PdfObject, out: &mut HashSet<i32>) -> Result<(), EngineError> {
+        let Some(mut list) = page.get_dict("Annots")? else {
+            return Ok(());
+        };
+        for at in (0..list.len()? as i32).rev() {
+            let Some(annotation) = list.get_array(at)? else {
+                continue;
+            };
+            let Some(parent) = annotation.get_dict("Parent")? else {
+                continue;
+            };
+            if annotation
+                .get_dict("Subtype")?
+                .is_some_and(|kind| kind.as_name().is_ok_and(|kind| kind == b"Popup"))
+                && parent.is_indirect()?
+                && out.contains(&parent.as_indirect()?)
+            {
+                if annotation.is_indirect()? {
+                    out.insert(annotation.as_indirect()?);
+                }
+                list.array_delete(at)?;
+            }
+        }
+        Ok(())
     }
 
     /// `count` names that no form of `page` has, such as one flattened before. Its resources are
@@ -183,19 +225,31 @@ fn is_shown(annotation: &PdfAnnotation) -> Result<bool, EngineError> {
     ))
 }
 
-/// The form `annotation` is drawn with. One the file has is used as it is; without one, MuPDF
-/// draws the annotation itself, and that becomes its appearance.
-fn appearance(annotation: &mut PdfAnnotation) -> Result<Option<PdfObject>, EngineError> {
-    if let Some(form) = normal_appearance(&annotation.object())? {
-        return Ok(Some(form));
+/// Gives those of `annotations` at `marks` that have no appearance one: as MuPDF draws them, and
+/// kept in the document, not only to show. All of them at once, for which MuPDF goes through the
+/// annotations of the page one time.
+fn make_appearances(
+    page: &mut PdfPage,
+    annotations: &mut [PdfAnnotation],
+    marks: &[usize],
+) -> Result<(), EngineError> {
+    let mut missing = false;
+    for &at in marks {
+        let annotation = &mut annotations[at];
+        if normal_appearance(&annotation.object())?.is_none() {
+            // Setting anything asks for an appearance that is kept.
+            let flags = annotation.flags()?;
+            annotation.set_flags(flags)?;
+            missing = true;
+        }
     }
-    // Setting anything asks MuPDF for an appearance that is kept, not only one to show.
-    let flags = annotation.flags()?;
-    annotation.set_flags(flags)?;
-    annotation.update()?;
-    normal_appearance(&annotation.object())
+    if missing {
+        page.update()?;
+    }
+    Ok(())
 }
 
+/// The appearance the page shows `annotation` with.
 fn normal_appearance(annotation: &PdfObject) -> Result<Option<PdfObject>, EngineError> {
     let Some(normal) = annotation
         .get_dict("AP")?
@@ -212,21 +266,34 @@ fn normal_appearance(annotation: &PdfObject) -> Result<Option<PdfObject>, Engine
             _ => None,
         }
     };
-    let Some(mut form) = form else {
+    Ok(match form {
+        Some(form) if form.is_stream()? => Some(form),
+        _ => None,
+    })
+}
+
+/// As `normal_appearance`, if a page can draw it as a form.
+fn drawable_appearance(annotation: &PdfObject) -> Result<Option<PdfObject>, EngineError> {
+    let Some(mut form) = normal_appearance(annotation)? else {
         return Ok(None);
     };
-    if !form.is_stream()? {
-        return Ok(None);
+    match form.get_dict("Subtype")? {
+        Some(kind) => {
+            // A picture of the page, say: not to be changed.
+            if !kind.as_name().is_ok_and(|kind| kind == b"Form") {
+                return Ok(None);
+            }
+        }
+        // An appearance may leave it out; a form drawn by a page may not.
+        None => form.dict_put("Subtype", PdfObject::new_name("Form")?)?,
     }
-    // An appearance may leave these out; a form drawn by a page may not.
-    form.dict_put("Type", PdfObject::new_name("XObject")?)?;
-    form.dict_put("Subtype", PdfObject::new_name("Form")?)?;
     Ok(Some(form))
 }
 
 /// The matrix that puts `form` where the page shows `annotation`, as MuPDF's
 /// `pdf_annot_transform`: into its rectangle, and upright on a page turned by `rotation` when the
-/// annotation does not turn with it. None when it has no size: nothing is drawn then.
+/// annotation does not turn with it. None when it has no size, or next to none: nothing is drawn
+/// then.
 fn placement(
     annotation: &PdfAnnotation,
     form: &PdfObject,
@@ -236,7 +303,7 @@ fn placement(
     let (width, height) = (bbox.x1 - bbox.x0, bbox.y1 - bbox.y0);
     let rect = annotation.display_rect()?;
     let (across, up) = ((rect.x1 - rect.x0) / width, (rect.y1 - rect.y0) / height);
-    if !(across.is_finite() && up.is_finite() && across > 0.0 && up > 0.0) {
+    if !(across.is_finite() && up.is_finite() && across.min(up) > SMALLEST_SCALE) {
         return Ok(None);
     }
     let turned = if annotation.flags()?.contains(AnnotationFlags::NO_ROTATE) {
@@ -329,34 +396,41 @@ mod tests {
         let numbers: Vec<_> = (0..annotations.len())
             .map(|index| format!("{} 0 R", index + 10))
             .collect();
-        let first = format!(
-            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Annots [{}] >>",
-            numbers.join(" ")
-        );
-        let pages = format!(
-            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 200] \
-             /Rotate {rotation} /Resources 7 0 R >>"
-        );
+        let list = format!("/Annots [{}]", numbers.join(" "));
         // Ends in a state of its own: what comes after must not be drawn in it.
         let content = "0.5 0 0 0.5 20 20 cm 0.8 1 0.8 rg 0 0 300 200 re f";
+        pages_with(
+            &format!("/Rotate {rotation}"),
+            content,
+            [&list, ""],
+            annotations,
+        )
+    }
+
+    /// Two pages with the entries `both`, that draw `content`; each with its own entries `own`.
+    /// `objects` are numbered from 10 on.
+    fn pages_with(both: &str, content: &str, own: [&str; 2], objects: &[&str]) -> PdfDocument {
+        let [first, second] =
+            own.map(|own| format!("<< /Type /Page /Parent 2 0 R /Contents 5 0 R {both} {own} >>"));
         let content = format!(
             "<< /Length {} >>\nstream\n{content}\nendstream",
             content.len()
         );
-        let mut objects = vec![
+        let mut all = vec![
             "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [9 0 R] /D << /OFF [9 0 R] \
              /Order [9 0 R] >> >> >>",
-            &pages,
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 200] \
+             /Resources 7 0 R >>",
             &first,
-            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+            &second,
             "[6 0 R]",
             &content,
             "<< /ProcSet [/PDF] >>",
             NOTHING,
             "<< /Type /OCG /Name (Layer) >>",
         ];
-        objects.extend(annotations);
-        PdfDocument::from_bytes(&build_pdf(&objects)).expect("open")
+        all.extend(objects);
+        PdfDocument::from_bytes(&build_pdf(&all)).expect("open")
     }
 
     fn saved_again(doc: &PdfDocument) -> (Vec<u8>, PdfDocument) {
@@ -370,15 +444,39 @@ mod tests {
         doc.render(page, 2.0, 0).expect("render").rgba
     }
 
-    /// The part of the bytes of two pictures of the same size that differ by more than a shade.
-    fn difference(one: &[u8], other: &[u8]) -> f64 {
+    /// How many pixels of two pictures of the same size differ by more than a shade.
+    fn difference(one: &[u8], other: &[u8]) -> usize {
         assert_eq!(one.len(), other.len());
-        let differ = one
-            .iter()
+        let (one, other) = (one.as_chunks::<4>().0, other.as_chunks::<4>().0);
+        one.iter()
             .zip(other)
-            .filter(|(one, other)| one.abs_diff(**other) > 32)
-            .count();
-        differ as f64 / one.len() as f64
+            .filter(|(one, other)| one.iter().zip(*other).any(|(a, b)| a.abs_diff(*b) > 32))
+            .count()
+    }
+
+    /// Flattens the first page of `doc`, whose second page is the same without annotations: what
+    /// the annotations draw is seen and stays as it was, in the saved file too.
+    fn assert_looks_the_same(doc: &mut PdfDocument, what: &str) {
+        let (before, without) = (picture(doc, 0), picture(doc, 1));
+        let drawn = difference(&before, &without);
+        assert!(
+            drawn > 100,
+            "{what}: only {drawn} pixels are of the annotations"
+        );
+        doc.flatten_annotations().expect(what);
+        let again = saved_again(doc).1;
+        for doc in [&*doc, &again] {
+            // Of the pixels the annotations draw, next to none: edges may be drawn a bit off.
+            let differ = difference(&before, &picture(doc, 0));
+            assert!(differ * 50 <= drawn, "{what}: {differ} of {drawn} pixels");
+            assert_eq!(picture(doc, 1), without, "{what}: the other page");
+        }
+    }
+
+    /// The list of annotations of the first page.
+    fn first_annotations(doc: &PdfDocument) -> PdfObject {
+        let page = doc.doc.find_page(0).expect("page");
+        page.get_dict("Annots").unwrap().expect("annotations")
     }
 
     /// The kinds of the annotations left on page `page`.
@@ -429,33 +527,136 @@ mod tests {
             form,
         ];
         for rotation in [0, 90, 180, 270] {
+            // Each by itself: what is wrong with a small one is not lost among the others.
+            for (at, mark) in marks[..10].iter().enumerate() {
+                let mark = mark.replace("20 0 R", "11 0 R");
+                let mut doc = two_pages(rotation, &[&mark, form]);
+                let mut annotations = first_annotations(&doc);
+                annotations.array_delete(1).expect("only the annotation");
+                assert_looks_the_same(&mut doc, &format!("mark {at} turned by {rotation}"));
+                assert!(kinds(&doc, 0).is_empty());
+            }
+
             let mut doc = two_pages(rotation, &marks);
             // The form is an object of the file, not an annotation.
-            let mut annotations = doc
-                .doc
-                .find_page(0)
-                .unwrap()
-                .get_dict("Annots")
-                .unwrap()
-                .unwrap();
+            let mut annotations = first_annotations(&doc);
             annotations.array_delete(10).expect("only annotations");
-            let (before, other) = (picture(&doc, 0), picture(&doc, 1));
-            assert!(difference(&before, &other) > 0.03, "the marks are seen");
-            doc.flatten_annotations().expect("flatten");
+            assert_looks_the_same(&mut doc, &format!("all turned by {rotation}"));
             assert!(kinds(&doc, 0).is_empty());
-            let (bytes, again) = saved_again(&doc);
-            for doc in [&doc, &again] {
-                let after = picture(doc, 0);
-                let differ = difference(&before, &after);
-                assert!(differ < 0.002, "{rotation}: {differ}");
-                // The page that shares its content has nothing of it.
-                assert_eq!(picture(doc, 1), other);
-            }
+            let (bytes, _) = saved_again(&doc);
             assert!(
                 !bytes.windows(13).any(|window| window == b"the note says"),
                 "the words of a note are not on the page, and not left in the file"
             );
         }
+    }
+
+    const SQUARE: &str =
+        "<< /Type /Annot /Subtype /Square /Rect [120 80 160 110] /C [0 0 1] /IC [1 0 0] >>";
+
+    #[test]
+    fn content_that_leaves_its_state_open_or_closes_too_many_does_not_move_marks() {
+        for content in [
+            "0.24 0 0 0.24 0 0 cm q 0.8 1 0.8 rg 0 0 900 600 re f",
+            "q q 1 0 0 1 50 50 cm 0 0 10 10 re W n",
+            "q Q Q Q 0.5 0 0 0.5 30 0 cm 0.8 1 0.8 rg 0 0 300 200 re f",
+            // Open marked content in a layer that is off would hide what comes after.
+            "0.8 1 0.8 rg 0 0 50 50 re f /OC /Off BDC 0 0 20 20 re f",
+        ] {
+            let mut doc = pages_with("", content, ["/Annots [10 0 R]", ""], &[SQUARE]);
+            let mut resources = doc.doc.find_page(0).unwrap();
+            resources = resources
+                .get_dict_inheritable("Resources")
+                .unwrap()
+                .unwrap();
+            let mut properties = doc.doc.new_dict().unwrap();
+            let layer = doc.doc.new_indirect(9, 0).unwrap();
+            properties.dict_put("Off", layer).unwrap();
+            resources.dict_put("Properties", properties).unwrap();
+            assert_looks_the_same(&mut doc, content);
+        }
+    }
+
+    #[test]
+    fn marks_are_where_the_page_shows_them_with_a_crop_box_or_a_unit_of_its_own() {
+        for both in [
+            "/CropBox [60 40 260 180]",
+            "/CropBox [60 40 260 180] /Rotate 90",
+            "/UserUnit 2",
+            "/MediaBox [-100 -50 200 150] /UserUnit 1.5 /Rotate 270",
+        ] {
+            let note = "<< /Type /Annot /Subtype /Text /Rect [90 60 110 80] /F 28 /C [1 1 0] >>";
+            let content = "0.8 1 0.8 rg 0 0 300 200 re f";
+            let list = ["/Annots [10 0 R 11 0 R]", ""];
+            let mut doc = pages_with(both, content, list, &[SQUARE, note]);
+            assert_looks_the_same(&mut doc, both);
+        }
+    }
+
+    #[test]
+    fn annotations_written_in_the_page_itself_go_or_stay_as_the_others() {
+        let list = "/Annots [<< /Type /Annot /Subtype /Square /Rect [120 80 160 110] \
+                    /C [0 0 1] /IC [1 0 0] >> \
+                    << /Type /Annot /Subtype /FileAttachment /Rect [10 0 30 20] \
+                    /FS << /F (a.txt) >> >> \
+                    << /Type /Annot /Subtype /Redact /Rect [70 0 90 20] \
+                    /QuadPoints [70 20 90 20 70 0 90 0] >> \
+                    << /Type /Annot /Subtype /Square /Rect [160 0 180 20] /C [1 0 0] /F 2 >>]";
+        let mut doc = pages_with("", "", [list, ""], &[]);
+        assert_looks_the_same(&mut doc, "direct annotations");
+        assert_eq!(kinds(&doc, 0), ["FileAttachment", "Redact", "Square"]);
+    }
+
+    #[test]
+    fn an_annotation_or_a_list_of_two_pages_is_flattened_on_both() {
+        for own in [
+            ["/Annots [10 0 R]", "/Annots [10 0 R]"],
+            ["/Annots 11 0 R", "/Annots 11 0 R"],
+        ] {
+            let mut doc = pages_with("", "", own, &[SQUARE, "[10 0 R]"]);
+            let before = [0, 1].map(|page| picture(&doc, page));
+            doc.flatten_annotations().expect("flatten");
+            for (page, before) in before.iter().enumerate() {
+                assert!(kinds(&doc, page as i32).is_empty());
+                assert_eq!(difference(before, &picture(&doc, page as u32)), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn states_and_opacity_are_kept() {
+        let form = |color: &str| {
+            let drawn = format!("{color} rg 0 0 40 30 re f");
+            format!(
+                "<< /BBox [0 0 40 30] /Length {} >>\nstream\n{drawn}\nendstream",
+                drawn.len()
+            )
+        };
+        let objects = [
+            "<< /Type /Annot /Subtype /Stamp /Rect [20 20 60 50] /AS /On \
+             /AP << /N << /On 11 0 R /Off 12 0 R >> >> >>",
+            &form("1 0 0"),
+            &form("0 0 1"),
+            "<< /Type /Annot /Subtype /Square /Rect [120 80 160 110] /C [0 0 1] /IC [1 0 0] \
+             /CA 0.4 >>",
+        ];
+        let mut doc = pages_with("", "", ["/Annots [10 0 R 13 0 R]", ""], &objects);
+        assert_looks_the_same(&mut doc, "a state and opacity");
+        assert!(kinds(&doc, 0).is_empty());
+    }
+
+    #[test]
+    fn an_appearance_that_is_no_form_is_left_alone() {
+        let image = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 \
+                     /ColorSpace /DeviceGray /Length 1 >>\nstream\n0\nendstream";
+        let stamp = "<< /Type /Annot /Subtype /Stamp /Rect [20 20 60 50] /AP << /N 11 0 R >> >>";
+        let list = ["/Annots [10 0 R 12 0 R]", ""];
+        let mut doc = pages_with("", "", list, &[stamp, image, SQUARE]);
+        doc.flatten_annotations().expect("flatten");
+        assert_eq!(kinds(&doc, 0), ["Stamp"]);
+        let image = doc.doc.new_indirect(11, 0).unwrap();
+        let kind = image.get_dict("Subtype").unwrap().unwrap();
+        assert_eq!(kind.as_name().unwrap(), b"Image");
     }
 
     #[test]
@@ -485,7 +686,7 @@ mod tests {
             "Square",
         ];
         assert_eq!(kinds(&doc, 0), expected);
-        assert!(difference(&before, &picture(&doc, 0)) < 0.002);
+        assert_eq!(difference(&before, &picture(&doc, 0)), 0);
         assert_eq!(kinds(&saved_again(&doc).1, 0), expected);
 
         // With nothing else there is nothing to do, and nothing is done.
@@ -509,7 +710,7 @@ mod tests {
         assert_eq!(picture(&doc, 0), hidden);
         doc.toggle_layer(0).expect("show the layer");
         let differ = difference(&picture(&doc, 0), &hidden);
-        assert!(differ > 0.01, "{differ}");
+        assert!(differ > 1000, "{differ}");
     }
 
     #[test]
@@ -524,15 +725,21 @@ mod tests {
             "<< /Type /Annot /Subtype /Square /Rect [70 80 90 110] /F 2 >>",
             "<< /Type /Annot /Subtype /Text /Rect [70 80 90 100] /IRT 13 0 R /F 28 \
              /Contents (Third words) >>",
+            // Known by what it is the window of: the annotation does not name it.
+            "<< /Type /Annot /Subtype /Circle /Rect [120 80 160 110] /C [0 0 1] >>",
+            "<< /Type /Annot /Subtype /Popup /Rect [100 120 200 150] /Parent 15 0 R \
+             /Contents (Fourth words) >>",
+            "<< /Type /Annot /Subtype /Popup /Rect [100 120 200 150] /Parent 13 0 R >>",
         ];
         let mut doc = two_pages(0, &marks);
         let before = picture(&doc, 0);
         doc.flatten_annotations().expect("flatten");
-        assert_eq!(kinds(&doc, 0), ["Square", "Text"]);
-        assert!(difference(&before, &picture(&doc, 0)) < 0.002);
+        assert_eq!(kinds(&doc, 0), ["Square", "Text", "Popup"]);
+        assert_eq!(difference(&before, &picture(&doc, 0)), 0);
         let (bytes, _) = saved_again(&doc);
         let has = |words: &[u8]| bytes.windows(words.len()).any(|window| window == words);
         assert!(!has(b"First words") && !has(b"Second words") && has(b"Third words"));
+        assert!(!has(b"Fourth words"));
     }
 
     #[test]
@@ -558,7 +765,7 @@ mod tests {
             let with_note = picture(&doc, 0);
             assert_ne!(before, with_note);
             doc.flatten_annotations().expect("flatten again");
-            assert!(difference(&with_note, &picture(&doc, 0)) < 0.002);
+            assert_eq!(difference(&with_note, &picture(&doc, 0)), 0);
         }
     }
 
