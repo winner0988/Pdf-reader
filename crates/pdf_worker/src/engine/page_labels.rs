@@ -36,9 +36,10 @@ type Entry = (u32, LabelRule, PdfObject);
 #[derive(Default)]
 struct Entries {
     list: Vec<Entry>,
-    /// Two said where the same page starts. MuPDF leaves the first of them behind when its last
-    /// page is deleted or moved away.
-    repeated: bool,
+    /// There are some that no page has: the first of two that start at the same page, and those
+    /// that start past the last page. MuPDF leaves them behind when their pages are deleted or
+    /// moved away.
+    unused: bool,
     /// Something in the tree breaks the rules and was passed over: other readers may show other
     /// labels than these.
     passed_over: bool,
@@ -105,6 +106,7 @@ fn read_entries(root: &PdfObject, page_count: usize) -> Result<Option<Entries>, 
     let mut total_nodes = 0usize;
     let mut total_items = 0usize;
     let mut entries = Entries::default();
+    let mut last_key = 0u32;
     let mut stack = vec![(root.clone(), 0usize)];
 
     while let Some((node, depth)) = stack.pop() {
@@ -125,11 +127,17 @@ fn read_entries(root: &PdfObject, page_count: usize) -> Result<Option<Entries>, 
             continue;
         }
 
+        let mut lists = 0;
         for key in ["Kids", "Nums"] {
-            if let Ok(Some(value)) = node.get_dict(key) {
-                entries.passed_over |= !value.is_array()? && !value.is_null()?;
+            if let Ok(Some(value)) = node.get_dict(key)
+                && !value.is_null()?
+            {
+                lists += 1;
+                entries.passed_over |= !value.is_array()?;
             }
         }
+        // A node has one of them: which comes first is anyone's guess.
+        entries.passed_over |= lists > 1;
 
         // Check for intermediate node (/Kids)
         if let Ok(Some(kids)) = node.get_dict("Kids")
@@ -200,19 +208,20 @@ fn read_entries(root: &PdfObject, page_count: usize) -> Result<Option<Entries>, 
                         entries.passed_over = true;
                         continue;
                     };
+                    // Keys must be ascending, those past the last page as well
+                    entries.passed_over |= key < last_key;
+                    last_key = key;
                     // About no page of the document (any more)
                     if key as usize >= page_count {
+                        entries.unused = true;
                         continue;
                     }
 
-                    // Keys must be ascending; of two that are equal the last counts, as in MuPDF
+                    // Of two that are equal the last counts, as in MuPDF
                     match entries.list.last() {
-                        Some(&(last, ..)) if key < last => {
-                            entries.passed_over = true;
-                            continue;
-                        }
+                        Some(&(last, ..)) if key < last => continue,
                         Some(&(last, ..)) if key == last => {
-                            entries.repeated = true;
+                            entries.unused = true;
                             entries.list.pop();
                         }
                         _ => {}
@@ -300,7 +309,11 @@ pub(crate) fn drop_empty_sections(doc: &PdfDocument, page_count: u32) -> Result<
         return Ok(());
     }
     match read_entries(&root, page_count as usize)? {
-        Some(entries) if entries.repeated && !entries.passed_over => {
+        Some(entries) if entries.unused && !entries.passed_over => {
+            if entries.list.is_empty() {
+                doc.catalog()?.dict_delete("PageLabels")?;
+                return Ok(());
+            }
             let kept = entries.list.into_iter();
             write_tree(doc, kept.map(|(page, _, dict)| (page, dict)).collect())
         }
@@ -973,6 +986,8 @@ mod tests {
             "<< /Nums [ 0 << /S /r >> 1 ] >>",
             "<< /Kids [ << /Nums [ 0 << /S /r >> ] >> 5 ] >>",
             "<< /Kids [ << /Nums [ 0 << /S /r >> ] >> << /Nums 5 >> ] >>",
+            "<< /Nums [ 0 << /S /r >> 7 << /S /D >> 1 << /S /A >> ] >>", // Out of order, past the end.
+            "<< /Nums [ 0 << /S /r >> ] /Kids [ << /Nums [ 1 << /S /A >> ] >> ] >>",
         ] {
             let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(3, tree)).unwrap();
             let before = doc.page_labels().unwrap();
@@ -1010,12 +1025,7 @@ mod tests {
         assert_eq!(now, mupdf);
         // No page starts two sections, which readers could take either way.
         let root = doc.doc.catalog().unwrap().get_dict("PageLabels").unwrap();
-        assert!(
-            !read_entries(&root.unwrap(), count)
-                .unwrap()
-                .unwrap()
-                .repeated
-        );
+        assert!(!read_entries(&root.unwrap(), count).unwrap().unwrap().unused);
         let mut saved = Vec::new();
         doc.doc.write_to(&mut saved).expect("save");
         assert_eq!(open_and_read_labels(&saved), doc.page_labels().unwrap());
@@ -1056,6 +1066,58 @@ mod tests {
         assert_eq!(labels_everywhere(&doc).len(), 5);
     }
 
+    /// The page each label dictionary of the document starts at.
+    fn starts(doc: &crate::engine::PdfDocument) -> Vec<i32> {
+        let Some(root) = doc.doc.catalog().unwrap().get_dict("PageLabels").unwrap() else {
+            return Vec::new();
+        };
+        let nums = root.get_dict("Nums").unwrap().unwrap();
+        (0..nums.len().unwrap() as i32)
+            .step_by(2)
+            .map(|at| nums.get_array(at).unwrap().unwrap().as_int().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_section_at_the_end_goes_with_its_pages() {
+        // The prefix of pages that are gone must not stay in the file.
+        let back = "<< /Nums [ 0 << /S /r >> 4 << /P (Confidential) >> ] >>";
+        let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(5, back)).unwrap();
+        doc.delete_pages(&[4]).unwrap();
+        assert_eq!(starts(&doc), [0]);
+        assert_eq!(labels_everywhere(&doc), ["i", "ii", "iii", "iv"]);
+        // The only section there is: the document has no labels any more.
+        let only = "<< /Nums [ 4 << /P (Confidential) >> ] >>";
+        let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(5, only)).unwrap();
+        doc.delete_pages(&[4]).unwrap();
+        assert!(!doc.has_page_labels().unwrap());
+    }
+
+    #[test]
+    fn pages_moved_together_take_the_labels_of_where_they_land() {
+        let cover = "<< /Nums [ 0 << /P (Cover) >> 1 << /S /D >> ] >>";
+        let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(5, cover)).unwrap();
+        doc.move_pages(&[0, 2], 0).unwrap();
+        // Before the first section, pages have plain numbers.
+        assert_eq!(labels_everywhere(&doc), ["1", "2", "1", "2", "3"]);
+
+        let plate = "<< /Nums [ 0 << /S /D >> 2 << /P (Plate) >> 3 << /S /D /St 4 >> ] >>";
+        let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(6, plate)).unwrap();
+        doc.move_pages(&[2, 4], 2).unwrap();
+        assert_eq!(labels_everywhere(&doc), ["1", "2", "3", "4", "4", "5"]);
+    }
+
+    #[test]
+    fn a_section_without_pages_in_the_file_does_not_come_back() {
+        // As this app saved it before: the cover was deleted, its label was not.
+        let gone = "<< /Nums [ 0 << /P (Cover) >> 0 << /S /r >> ] >>";
+        let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(3, gone)).unwrap();
+        assert_eq!(doc.page_labels().unwrap().unwrap(), ["i", "ii", "iii"]);
+        doc.insert_blank_page(0, 0).unwrap();
+        assert!(!labels_everywhere(&doc).contains(&"Cover".to_owned()));
+        assert_eq!(starts(&doc).iter().filter(|&&page| page == 0).count(), 1);
+    }
+
     /// Labels and pages changed in any order: what is shown stays what MuPDF reads in the file.
     #[test]
     fn after_any_edits_the_labels_are_those_mupdf_reads() {
@@ -1084,8 +1146,10 @@ mod tests {
                     }
                     1 => {
                         let before = below(count + 1);
-                        doc.move_pages(&[page], before).unwrap();
-                        format!("move {page} before {before}")
+                        let mut pages = vec![page, below(count)];
+                        pages.dedup();
+                        doc.move_pages(&pages, before).unwrap();
+                        format!("move {pages:?} before {before}")
                     }
                     2 => {
                         doc.insert_blank_page(page, 0).unwrap();

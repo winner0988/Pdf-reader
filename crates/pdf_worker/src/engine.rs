@@ -1054,7 +1054,7 @@ impl PdfDocument {
         let count = self.checked_pages(pages)?;
         self.check_page_tree_parents()?;
         self.check_page_labels()?;
-        let had_page_labels = self.has_page_labels()?;
+        let had_page_labels = self.page_labels_to_keep()?;
         if pages.len() >= count as usize {
             return Err(EngineError::NoPageLeft);
         }
@@ -1091,7 +1091,7 @@ impl PdfDocument {
         }
         self.check_page_tree_parents()?;
         self.check_page_labels()?;
-        let had_page_labels = self.has_page_labels()?;
+        let had_page_labels = self.page_labels_to_keep()?;
         let mut moved = pages.to_vec();
         moved.sort_unstable();
         let len = moved.len() as u32;
@@ -1106,12 +1106,21 @@ impl PdfDocument {
             .chain((0..len).map(|index| (count - len + index, start + index)))
             .filter(|(from, to)| from != to);
         let mut done = Vec::new();
+        let mut in_place = false;
         for (from, to) in steps {
-            if let Err(error) = self.doc.move_page(from as usize, to as usize) {
+            let mut step = Ok(());
+            // The first page put in its place: a section whose pages were all taken away must not
+            // get it (#1007).
+            if from > to && !in_place {
+                in_place = true;
+                step = self.strip_unwanted_page_labels(had_page_labels);
+            }
+            let step = step.and_then(|()| Ok(self.doc.move_page(from as usize, to as usize)?));
+            if let Err(error) = step {
                 for &(from, to) in done.iter().rev() {
                     let _ = self.doc.move_page(to as usize, from as usize);
                 }
-                return Err(error.into());
+                return Err(error);
             }
             done.push((from, to));
         }
@@ -1132,7 +1141,7 @@ impl PdfDocument {
         }
         self.check_page_tree_parents()?;
         self.check_page_labels()?;
-        let had_page_labels = self.has_page_labels()?;
+        let had_page_labels = self.page_labels_to_keep()?;
         let size = self.page_size(like)?;
         self.doc.new_page_at(at as i32, size)?;
         self.ocr_forget_page(at);
@@ -1426,6 +1435,17 @@ impl PdfDocument {
             Some(obj) => Ok(!obj.is_null()?),
             None => Ok(false),
         }
+    }
+
+    /// Whether the document has page labels, before its pages are changed. Those of no page, which
+    /// an earlier version left in files, are taken out first: a page put where they start would
+    /// get them (#1007).
+    fn page_labels_to_keep(&mut self) -> Result<bool, EngineError> {
+        let had = self.has_page_labels()?;
+        if had {
+            page_labels::drop_empty_sections(&self.doc, self.page_count()?)?;
+        }
+        Ok(had)
     }
 
     /// When inserting or moving pages (especially before the first page), MuPDF creates a
@@ -2053,7 +2073,7 @@ impl PdfDocument {
         }
         self.check_page_tree_parents()?;
         self.check_page_labels()?;
-        let had_page_labels = self.has_page_labels()?;
+        let had_page_labels = self.page_labels_to_keep()?;
         let source_doc = PdfDocument::from_bytes(source)?;
         let inserted = source_doc.page_count()?;
         if inserted == 0 {
