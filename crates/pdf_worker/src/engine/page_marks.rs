@@ -148,7 +148,7 @@ impl PdfDocument {
         options.set_garbage(true);
         let mut bytes = Vec::new();
         self.before_rewrite()?;
-        write_limited(&self.doc, &mut bytes, options)?;
+        self.write_open(&mut bytes, options)?;
         let mut copy = PdfDocument::from_bytes(&bytes)?;
         drop(bytes);
 

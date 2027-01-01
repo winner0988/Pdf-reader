@@ -18,7 +18,8 @@ export function saveFailure(failure: unknown): string {
   const code = saveErrorCode(failure);
   if (code === "damaged") return strings.error.messages.damaged;
   const advice = SAVE_AS_HELPS.includes(code) ? ` ${strings.saving.trySaveAs}` : "";
-  return `${strings.error.messages[code]} ${strings.saving.keptChanges}${advice}`;
+  const reason = code === "encrypted" ? strings.saving.passwordAgain : strings.error.messages[code];
+  return `${reason} ${strings.saving.keptChanges}${advice}`;
 }
 
 /** Whether "save as" is worth offering after `failure`. */

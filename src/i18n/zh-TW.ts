@@ -357,6 +357,9 @@ export const strings = {
     /** After the reason: what the user still has, and what to try. */
     keptChanges: "變更仍保留在這裡，沒有遺失。",
     trySaveAs: "可以改用「另存新檔」存成另一個檔案。",
+    /** A signed document opened with a password, saved for the second time. */
+    passwordAgain:
+      "這份文件有數位簽章和密碼，再次儲存要重新開啟文件，所以需要密碼。請按「復原」並輸入密碼，再按「重做」，然後儲存。",
     saveAs: "另存新檔…",
     ok: "確定",
     askTitle: "要儲存變更嗎？",

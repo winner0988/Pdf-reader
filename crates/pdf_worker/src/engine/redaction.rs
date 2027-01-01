@@ -26,7 +26,7 @@ use super::redaction_alt_text::{
 };
 #[cfg(test)]
 use super::write_limited;
-use super::{EngineError, PdfDocument, write_unencrypted_copy};
+use super::{EngineError, PdfDocument};
 
 /// How the areas are applied (ADR 0016, the POC's options): a black box where something was
 /// removed, the pixels of pictures in the area blanked, vector graphics removed when the area
@@ -247,7 +247,7 @@ impl PdfDocument {
                 let mut options = PdfWriteOptions::default();
                 options.set_garbage(true);
                 let mut plain = Vec::new();
-                write_unencrypted_copy(&self.doc, &mut plain, options)?;
+                self.write_open_unencrypted(&mut plain, options)?;
                 PdfDocument::open(&plain, None)?
             }
             other => other?,

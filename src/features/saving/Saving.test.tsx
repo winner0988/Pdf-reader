@@ -218,6 +218,19 @@ describe("saving (B2-02)", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: t.failedTitle })).not.toBeInTheDocument());
   });
 
+  it("says how to save again a signed document whose password the app does not have", async () => {
+    const api = fakeSavingApi({
+      save: vi.fn(() => Promise.reject({ code: "encrypted", message: "" })),
+    });
+    const { user } = renderShell(api, true);
+
+    await user.keyboard("{Control>}s{/Control}");
+    const dialog = await screen.findByRole("dialog", { name: t.failedTitle });
+    expect(dialog).toHaveTextContent(t.passwordAgain);
+    expect(dialog).toHaveTextContent(t.keptChanges);
+    expect(within(dialog).queryByRole("button", { name: t.saveAs })).not.toBeInTheDocument();
+  });
+
   it("says that a damaged file was left as it is, and not that the changes are kept", async () => {
     const api = fakeSavingApi({ save: vi.fn(() => Promise.reject({ code: "damaged", message: "" })) });
     const { user } = renderShell(api, true);
