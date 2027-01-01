@@ -1214,11 +1214,11 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 |---|---|
 | annotations.flatten | 平面化註解… |
 | annotations.flattenNothing | 這份文件沒有可以平面化的註解。 |
-| annotations.flattenFailed | 無法平面化註解，請再試一次。 |
+| annotations.flattenFailed | 無法平面化註解，文件沒有改變。 |
 | annotations.flattenSigned | 已簽署 |
 | annotations.flattenSignedDocument | 有數位簽章的文件不能平面化註解：簽章會失效。 |
 | annotations.flattenDialog.title | 平面化註解 |
-| annotations.flattenDialog.description | 頁面上看得到的註解會成為頁面的一部分，之後不能再移動、修改或刪除。附註只留下圖示，它的文字與回覆會移除。連結、表單欄位、遮蔽標記、附加檔案、影音與隱藏的註解不變。只有圖片的掃描頁加上文字方塊或印章的字之後，就不再使用辨識出來的文字；需要的話，請先另存為可搜尋的 PDF。可以用「復原」（Ctrl+Z）取消；也可以另存新檔，保留原來的檔案。 |
+| annotations.flattenDialog.description | 頁面上看得到的註解會成為頁面的一部分，之後不能再移動、修改或刪除。附註只留下圖示，它的文字與回覆會移除。連結、表單欄位、遮蔽標記、附加檔案、影音與隱藏的註解不變。只有圖片的掃描頁加上文字方塊或印章的字之後，就不再使用辨識出來的文字；需要的話，請先另存為可搜尋的 PDF，再打開那份副本來平面化。可以用「復原」（Ctrl+Z）取消；也可以另存新檔，保留原來的檔案。 |
 | annotations.flattenDialog.confirm／annotations.flattenDialog.cancel | 平面化並另存新檔…／取消 |
 | annotations.highlight | 螢光筆 |
 | annotations.colors.* | 黃色、綠色、藍色、粉紅色 |

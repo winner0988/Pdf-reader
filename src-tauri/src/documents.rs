@@ -4118,8 +4118,8 @@ pub struct PreparedLineFont {
     pub advance: f32,
 }
 
-/// Whether `edit` may take long: it takes the pages of a file, and carries the file, or fills in
-/// a whole form at once (B9-05).
+/// Whether `edit` may take long: it takes the pages of a file, and carries the file, fills in a
+/// whole form at once (B9-05), or reads and draws on many pages.
 fn takes_long(edit: &WorkerEdit) -> bool {
     matches!(
         edit,
@@ -4127,6 +4127,7 @@ fn takes_long(edit: &WorkerEdit) -> bool {
             | WorkerEdit::ReplacePages { .. }
             | WorkerEdit::ImportFormData { .. }
             | WorkerEdit::FlattenAnnotations
+            | WorkerEdit::AddWatermark { .. }
     )
 }
 
@@ -12559,6 +12560,61 @@ mod with_worker {
         let again = open_in(&other, &path).doc;
         assert!(other.page_annotations(again, 0).unwrap().is_empty());
         assert_eq!(draw(&other, again), drawn);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn annotations_of_a_page_that_draws_nothing_more_stay_and_so_do_those_before_it() {
+        // MuPDF gives up the content of a page after a hundred errors.
+        let content = "xx ".repeat(120);
+        let page = |more: &str| {
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> {more} >>"
+            )
+        };
+        let bytes = pdf_objects(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned(),
+            page(""),
+            page("/Contents 5 0 R"),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+        ]);
+        let (documents, info, path) = open_bytes("flatten-damaged", &bytes);
+        let mut doc = info.doc;
+        for page in 0..2 {
+            let note = Edit::AddNote {
+                page,
+                at: Point { x: 100.0, y: 100.0 },
+                text: "note".to_owned(),
+                author: None,
+            };
+            edited_pages(&documents, &mut doc, note);
+        }
+        let marks = [0, 1].map(|page| documents.page_annotations(doc, page).unwrap());
+        let error = documents
+            .apply_edit(&EditArgs {
+                doc,
+                edit: Edit::FlattenAnnotations,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Internal);
+        for (page, marks) in marks.iter().enumerate() {
+            assert_eq!(marks.len(), 1);
+            assert_eq!(
+                &documents.page_annotations(doc, page as u32).unwrap(),
+                marks
+            );
+        }
+        documents.save(doc, None).unwrap();
+        check_qpdf(&path);
+        let other = Documents::new(worker());
+        let again = open_in(&other, &path).doc;
+        for page in 0..2 {
+            assert_eq!(other.page_annotations(again, page).unwrap().len(), 1);
+        }
         std::fs::remove_file(path).ok();
     }
 

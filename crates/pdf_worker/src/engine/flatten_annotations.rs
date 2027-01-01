@@ -14,11 +14,17 @@ use mupdf::{Buffer, Matrix, Rect};
 
 use super::annotations::{collect_reply_descendants, hidden_replies};
 use super::edit_text::writable_resources;
-use super::page_overlay::attach_forms_to_page;
+use super::page_overlay::{attach_forms_to_page, draws_what_was_attached};
 use super::{EngineError, PdfDocument};
 
 /// The start of the names the appearances have in the resources of a page.
 const NAME: &str = "PdfReaderFlattened";
+
+/// Whether the annotation `annotation` is a pop-up window.
+fn is_popup(annotation: &PdfObject) -> bool {
+    matches!(annotation.get_dict("Subtype"),
+        Ok(Some(kind)) if kind.as_name().is_ok_and(|kind| kind == b"Popup"))
+}
 
 /// A scale below this is none once written with the digits `attach_forms_to_page` gives it.
 const SMALLEST_SCALE: f32 = 1e-6;
@@ -129,6 +135,14 @@ impl PdfDocument {
             let number = annotation.xref()?;
             if flattened.contains(&at) || out.contains(&number) {
                 self.redaction_groups.by_xref.remove(&number);
+                // MuPDF takes out what it names as its window, whatever that is.
+                let mut entry = annotation.object();
+                if !entry
+                    .get_dict("Popup")?
+                    .is_some_and(|popup| is_popup(&popup))
+                {
+                    entry.dict_delete("Popup")?;
+                }
                 page.delete_annotation(annotation)?;
             }
         }
@@ -142,6 +156,12 @@ impl PdfDocument {
             .map(|(name, (form, matrix))| (name.as_str(), form, matrix))
             .collect();
         attach_forms_to_page(&mut self.doc, &mut object, &forms)?;
+        // The annotations are gone: what stands for them must not be lost.
+        if !draws_what_was_attached(&page)? {
+            return Err(EngineError::EditNotVerified(
+                "the page does not draw what was added to it",
+            ));
+        }
         Ok(true)
     }
 
@@ -158,9 +178,7 @@ impl PdfDocument {
             let Some(parent) = annotation.get_dict("Parent")? else {
                 continue;
             };
-            if annotation
-                .get_dict("Subtype")?
-                .is_some_and(|kind| kind.as_name().is_ok_and(|kind| kind == b"Popup"))
+            if is_popup(&annotation)
                 && parent.is_indirect()?
                 && out.contains(&parent.as_indirect()?)
             {
@@ -562,6 +580,11 @@ mod tests {
             "q Q Q Q 0.5 0 0 0.5 30 0 cm 0.8 1 0.8 rg 0 0 300 200 re f",
             // Open marked content in a layer that is off would hide what comes after.
             "0.8 1 0.8 rg 0 0 50 50 re f /OC /Off BDC 0 0 20 20 re f",
+            // Cut off within a string, after the data of an image, and in a path that would clip what comes after.
+            "0.8 1 0.8 rg 0 0 50 50 re f BT (Hel",
+            "0.8 1 0.8 rg 0 0 50 50 re f BT <48 65",
+            "0.8 1 0.8 rg 0 0 50 50 re f q BI /W 1 /H 1 /BPC 8 /CS /G ID a",
+            "0.8 1 0.8 rg 0 0 50 50 re f 0 0 20 20 re W*",
         ] {
             let mut doc = pages_with("", content, ["/Annots [10 0 R]", ""], &[SQUARE]);
             let mut resources = doc.doc.find_page(0).unwrap();
@@ -575,6 +598,40 @@ mod tests {
             resources.dict_put("Properties", properties).unwrap();
             assert_looks_the_same(&mut doc, content);
         }
+    }
+
+    #[test]
+    fn a_page_too_damaged_to_draw_more_keeps_its_annotations() {
+        let green = "0.8 1 0.8 rg 0 0 50 50 re f";
+        // MuPDF gives up a page after a hundred errors, which a few do not reach.
+        let some = format!("{green} {}", "xx ".repeat(20));
+        let mut doc = pages_with("", &some, ["/Annots [10 0 R]", ""], &[SQUARE]);
+        assert_looks_the_same(&mut doc, "some errors");
+        for content in [
+            format!("{green} {}", "xx ".repeat(120)),
+            // What is missing of an image is taken from what follows.
+            format!("{green} BI /W 99 /H 99 /BPC 8 /CS /G ID abc"),
+        ] {
+            let mut doc = pages_with("", &content, ["/Annots [10 0 R]", ""], &[SQUARE]);
+            assert!(matches!(
+                doc.flatten_annotations(),
+                Err(EngineError::EditNotVerified(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn what_was_looked_for_is_not_left_on_the_page() {
+        let mut doc = two_pages(0, &[SQUARE]);
+        doc.flatten_annotations().expect("flatten");
+        let contents = doc.doc.find_page(0).unwrap().get_dict("Contents");
+        let mut all = Vec::new();
+        for part in contents.unwrap().unwrap().array_iter().unwrap() {
+            all.extend(part.unwrap().read_stream().unwrap());
+        }
+        let all = String::from_utf8(all).unwrap();
+        assert!(all.ends_with(" Do Q\n"), "{all}");
+        assert!(!all.contains("654321"), "{all}");
     }
 
     #[test]
@@ -730,11 +787,18 @@ mod tests {
             "<< /Type /Annot /Subtype /Popup /Rect [100 120 200 150] /Parent 15 0 R \
              /Contents (Fourth words) >>",
             "<< /Type /Annot /Subtype /Popup /Rect [100 120 200 150] /Parent 13 0 R >>",
+            // Names an attachment as its window.
+            "<< /Type /Annot /Subtype /Circle /Rect [170 80 200 110] /C [0 0 1] /Popup 19 0 R >>",
+            "<< /Type /Annot /Subtype /FileAttachment /Rect [210 80 230 100] \
+             /FS << /F (a.txt) >> >>",
         ];
         let mut doc = two_pages(0, &marks);
         let before = picture(&doc, 0);
         doc.flatten_annotations().expect("flatten");
-        assert_eq!(kinds(&doc, 0), ["Square", "Text", "Popup"]);
+        assert_eq!(
+            kinds(&doc, 0),
+            ["Square", "Text", "Popup", "FileAttachment"]
+        );
         assert_eq!(difference(&before, &picture(&doc, 0)), 0);
         let (bytes, _) = saved_again(&doc);
         let has = |words: &[u8]| bytes.windows(words.len()).any(|window| window == words);
