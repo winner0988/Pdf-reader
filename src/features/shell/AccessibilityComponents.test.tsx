@@ -691,11 +691,45 @@ describe("dialogs", () => {
       description: null,
       source: { type: "document" as const },
     };
-    const api = { getAttachments: vi.fn().mockResolvedValue([item]), saveAttachment: vi.fn() };
+    const api = {
+      getAttachments: vi.fn().mockResolvedValue([item]),
+      saveAttachment: vi.fn(),
+      pickAttachmentFile: vi.fn(),
+    };
     render(<AttachmentsPanel doc={1} api={api} />);
     const saveBtn = await screen.findByTestId("save-attachment-button");
     await userEvent.click(saveBtn);
     await screen.findByTestId("danger-confirm-dialog");
+    await expectAccessible(everything());
+  });
+
+  it("the attachments with their buttons, and the question before one is deleted", async () => {
+    const item = {
+      id: 1,
+      name: "data.csv",
+      size: 1024,
+      extension: ".csv",
+      isDangerous: false,
+      description: null,
+      source: { type: "page" as const, page: 2 },
+    };
+    const api = {
+      getAttachments: vi.fn().mockResolvedValue([item]),
+      saveAttachment: vi.fn(),
+      pickAttachmentFile: vi.fn(),
+    };
+    // In the side panel, as in the app.
+    render(
+      <aside aria-label="側欄">
+        <AttachmentsPanel doc={1} api={api} editing={{ allowed: true, signed: true, apply: vi.fn() }} />
+      </aside>,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "刪除附件「data.csv」…" }));
+    await screen.findByTestId("delete-attachment-dialog");
+    await expectAccessible(everything());
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "刪除附件「data.csv」…" })).toHaveFocus();
     await expectAccessible(everything());
   });
 

@@ -3,7 +3,7 @@ import { useState } from "react";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AnnotationsListPanel } from "@/features/annotations/AnnotationsListPanel";
-import { AttachmentsPanel } from "@/features/attachments/AttachmentsPanel";
+import { AttachmentsPanel, type AttachmentsEditing } from "@/features/attachments/AttachmentsPanel";
 import { LayersPanel } from "@/features/layers/LayersPanel";
 import type { LayersState } from "@/features/layers/useLayers";
 import { AddFirstBookmark, OutlineTree, type OutlineEditing } from "@/features/outline/OutlineTree";
@@ -33,6 +33,8 @@ type SidebarProps = {
   pageEditing?: PageEditing;
   /** Bookmark editing in the outline (B3-17). */
   outlineEditing?: OutlineEditing;
+  /** Attaching files and deleting attachments (B14-01). */
+  attachmentsEditing?: AttachmentsEditing;
   /** Saving the selected pages as a file of their own (B2-06). */
   savePages?: SavePages;
   /** A sensitive document (B3-05): its thumbnails are not rendered (B3-10). */
@@ -76,6 +78,7 @@ export function Sidebar({
   onOpenLink,
   pageEditing,
   outlineEditing,
+  attachmentsEditing,
   savePages,
   sensitive,
   isSensitive = sensitive,
@@ -162,7 +165,7 @@ export function Sidebar({
           <LayersPanel layers={layers} />
         </TabsContent>
         <TabsContent value="attachments" className="min-h-0 flex-1 overflow-auto px-2 pb-2">
-          <AttachmentsPanel doc={doc} isSensitive={isSensitive} />
+          <AttachmentsPanel doc={doc} isSensitive={isSensitive} editing={attachmentsEditing} />
         </TabsContent>
         <TabsContent value="redactions" className="min-h-0 flex-1 overflow-auto px-2 pb-2">
           {redaction && (
