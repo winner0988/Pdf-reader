@@ -1033,6 +1033,8 @@ fuzz_target!(|data: &[u8]| {
                 for edit in &applied_edits {
                     let _ = pdf_worker::serve::apply(&mut reverted, edit);
                 }
+                // The same document takes its place, as when a signed one is saved again.
+                let _ = reverted.take_view(&mut document);
                 let _ = reverted.save_checked(&mut sink());
             }
         }

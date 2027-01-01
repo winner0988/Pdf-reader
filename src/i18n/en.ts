@@ -355,6 +355,8 @@ export const strings: Strings = {
     failedTitle: "Could not save",
     keptChanges: "Changes remain here and have not been lost.",
     trySaveAs: "You can use \"Save As\" to save to a different file instead.",
+    passwordAgain:
+      "This document has a digital signature and a password. To save it again it must be reopened, which needs the password: choose Undo and type it, then Redo, then save.",
     saveAs: "Save As…",
     ok: "OK",
     askTitle: "Save changes?",
