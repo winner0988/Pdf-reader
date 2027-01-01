@@ -34,7 +34,7 @@ use mupdf::pdf::{
 };
 
 use super::forms::{MAX_FIELD_DEPTH, field_head, on_state, raw_options};
-use super::{EngineError, PdfDocument, open_error, write_unencrypted_at_most};
+use super::{EngineError, PdfDocument, open_error};
 
 /// Most field nodes (fields, groups of fields and widgets) looked through. A form with more has
 /// its scripts treated as over the limits.
@@ -494,8 +494,7 @@ impl PdfDocument {
         }
         // No garbage collection: the objects keep their numbers, which say what field is which.
         let mut bytes = Vec::new();
-        write_unencrypted_at_most(
-            &self.doc,
+        self.write_open_unencrypted_at_most(
             &mut bytes,
             PdfWriteOptions::default(),
             MAX_SCRIPT_COPY_BYTES,

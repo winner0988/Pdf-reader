@@ -1185,30 +1185,38 @@ fn a_changed_document_needs_its_scripts_enabled_again() {
     let first = fields_in(&mut host, doc)[0].id.0;
     assert!(is_refused(commit_in(&mut host, doc, first, "1")));
     enable(&mut host, doc).unwrap();
-    let edit = |host: &mut WorkerHost, edit: WorkerEdit| {
+    let edit = |host: &mut WorkerHost, edit: &WorkerEdit| {
         host.request(|request| WorkerRequest::Edit {
             request,
             doc,
             edit: edit.clone(),
         })
-        .unwrap();
     };
     // Values are brought into the copy; any other change needs a new one.
     let result = commit_in(&mut host, doc, first, "1").unwrap();
-    edit(
-        &mut host,
-        WorkerEdit::SetFieldValues {
-            changes: result.changed_fields,
-        },
-    );
+    let values = WorkerEdit::SetFieldValues {
+        changes: result.changed_fields,
+    };
+    // Making the copy wrote the document, so it is opened again before it changes (#1017). The
+    // copy stays, with what its scripts keep between events.
+    assert!(matches!(
+        edit(&mut host, &values),
+        Err(HostError::Worker(error)) if error.code == WorkerErrorCode::ReopenFirst
+    ));
+    host.request(|request| WorkerRequest::Reopen {
+        request,
+        doc,
+        edits: Vec::new(),
+        password: None,
+    })
+    .unwrap();
+    edit(&mut host, &values).unwrap();
     assert!(commit_in(&mut host, doc, first, "2").unwrap().accepted);
-    edit(
-        &mut host,
-        WorkerEdit::RotatePages {
-            pages: vec![0],
-            degrees: 90,
-        },
-    );
+    let turn = WorkerEdit::RotatePages {
+        pages: vec![0],
+        degrees: 90,
+    };
+    edit(&mut host, &turn).unwrap();
     assert!(is_refused(commit_in(&mut host, doc, first, "3")));
     enable(&mut host, doc).unwrap();
     assert!(commit_in(&mut host, doc, first, "3").unwrap().accepted);
