@@ -7220,8 +7220,19 @@ mod with_worker {
         }
         let copy = path.with_extension("copy.pdf");
         documents.save_pages(doc, &[2], &copy).unwrap();
+        // While another program has changed the file, the document cannot be opened from it: it is
+        // edited as it is.
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, b"another file").unwrap();
+        let turn = rotate(doc, vec![2]).edit;
+        let turned = edited_pages(&documents, &mut doc, turn);
+        assert_ne!(turned, pages);
+        std::fs::write(&path, &original).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(modified).unwrap();
+        drop(file);
         documents.save(doc, None).unwrap();
-        check_appended(&path, &pages, &original);
+        check_appended(&path, &turned, &original);
         for path in [source_path, copy, path] {
             std::fs::remove_file(path).ok();
         }

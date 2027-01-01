@@ -1498,9 +1498,11 @@ impl PdfDocument {
         self.stale.set(true);
     }
 
-    /// The file this was just written to is the one it is opened from now.
+    /// The file this was just written to is the one it is opened from now. If it could not be
+    /// opened again before, that is worth another try.
     pub fn rebased(&mut self) {
         self.edited = false;
+        self.asked.set(false);
         self.forget_removed();
     }
 
@@ -5966,6 +5968,60 @@ endstream",
         assert!(!doc.stale.get());
         doc.without_layers().expect("copy").expect("has layers");
         assert!(doc.stale.get());
+    }
+
+    #[test]
+    fn a_document_opened_again_with_other_numbers_does_not_take_over() {
+        let bytes = build_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>",
+            "<< /FT /Tx /T (one) >>",
+            "<< /FT /Tx /T (two) >>",
+        ]);
+        let open = || PdfDocument::from_bytes(&bytes).expect("open");
+        let note = |doc: &mut PdfDocument| {
+            doc.add_note(0, Point { x: 50.0, y: 50.0 }, "note")
+                .expect("note");
+        };
+        let bookmark = |doc: &mut PdfDocument| {
+            doc.add_bookmark(None, 0, "here", 0).expect("bookmark");
+        };
+        let field = |doc: &mut PdfDocument| {
+            let mut form = doc
+                .doc
+                .catalog()
+                .unwrap()
+                .get_dict("AcroForm")
+                .unwrap()
+                .unwrap();
+            let mut fields = form.get_dict("Fields").unwrap().unwrap();
+            fields.array_delete(0).unwrap();
+            fields
+                .array_push(doc.doc.new_indirect(5, 0).unwrap())
+                .unwrap();
+            form.dict_put("Fields", fields).unwrap();
+        };
+        // An object more: what is added after it has another number.
+        let object = |doc: &mut PdfDocument| {
+            let dict = doc.doc.new_dict().unwrap();
+            doc.doc.add_object(&dict).unwrap();
+        };
+        type Change<'a> = &'a dyn Fn(&mut PdfDocument);
+        let take = |before: &[Change], again: &[Change]| {
+            let (mut one, mut other) = (open(), open());
+            before.iter().for_each(|change| change(&mut one));
+            again.iter().for_each(|change| change(&mut other));
+            other.take_view(&mut one).expect("take")
+        };
+        assert!(take(&[], &[]));
+        assert!(take(&[&object], &[]), "nothing the app knows is different");
+        let blank: Change = &|doc| doc.insert_blank_page(1, 0).unwrap();
+        for change in [&note as Change, &bookmark, blank] {
+            assert!(take(&[change], &[change]));
+            assert!(!take(&[&object, change], &[change]));
+        }
+        assert!(!take(&[&field], &[]));
     }
 
     #[test]

@@ -198,16 +198,30 @@ fn a_document_that_was_written_or_whose_edit_failed_asks_to_be_opened_again_befo
     assert!(asks_to_be_reopened(&turn(&mut host, doc, 0)));
     assert_eq!(pages_of(turn(&mut host, doc, 0)), pages);
     assert_eq!(pages_of(turn(&mut host, doc, 0)), once);
-
+    // And once more when it goes on from another file.
+    let (path, file) = new_file("asks-again");
+    host.save(doc, &file).expect("save");
+    drop(file);
+    host.rebase(doc, &path).expect("rebase");
+    std::fs::remove_file(path).ok();
+    assert!(asks_to_be_reopened(&turn(&mut host, doc, 0)));
+    assert_eq!(reopen(&mut host, Vec::new()), once);
+    assert_eq!(pages_of(turn(&mut host, doc, 0)), pages);
+    assert_eq!(pages_of(turn(&mut host, doc, 0)), once);
+    let (path, file) = new_file("asks-after-failure");
+    host.save(doc, &file).expect("save");
+    drop(file);
+    host.rebase(doc, &path).expect("rebase");
+    std::fs::remove_file(path).ok();
     let edit = WorkerEdit::RotatePages {
         pages: vec![0],
         degrees: 90,
     };
-    assert_eq!(reopen(&mut host, vec![edit.clone()]), once);
+    assert_eq!(reopen(&mut host, vec![edit.clone()]), pages);
     assert!(!asks_to_be_reopened(&turn(&mut host, doc, 99)));
     assert!(asks_to_be_reopened(&turn(&mut host, doc, 0)));
-    assert_eq!(reopen(&mut host, vec![edit]), once);
-    assert_eq!(pages_of(turn(&mut host, doc, 0)), pages);
+    assert_eq!(reopen(&mut host, vec![edit]), pages);
+    assert_eq!(pages_of(turn(&mut host, doc, 0)), once);
 }
 
 #[test]
