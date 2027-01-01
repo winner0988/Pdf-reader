@@ -836,7 +836,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | deleteConfirm.signed | 這份文件有簽章，儲存時只會在檔案後面加上變更：附件不再列出，但它的內容仍留在檔案裡。 |
 | deleteConfirm.confirm／deleteConfirm.cancel | 刪除／取消 |
 | editErrors.tooLarge | 這個檔案超過 64 MB，沒有附加。 |
-| editErrors.limitExceeded | 附件太多，或還沒儲存的檔案太多，所以沒有改變。請先儲存文件再試一次。 |
+| editErrors.limitExceeded | 附件太多，或還沒儲存的變更太多，所以沒有改變。請先儲存文件再試一次。 |
 | editErrors.corrupted | 這份文件的附件清單已損壞，無法修改。文件沒有改變。 |
 | editErrors.unreadable | 無法讀取這個檔案，請確認檔案存在且你有存取權限。 |
 | editErrors.notAllowed | 這份文件的作者不允許這個動作。 |

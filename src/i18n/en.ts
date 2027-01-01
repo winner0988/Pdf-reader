@@ -2571,7 +2571,7 @@ export const strings: Strings = {
     editErrors: {
       tooLarge: "This file is larger than 64 MB and was not attached.",
       limitExceeded:
-        "Nothing was changed: there are too many attachments, or too many files that are not saved yet. Save the document and try again.",
+        "Nothing was changed: there are too many attachments, or too many unsaved changes. Save the document and try again.",
       corrupted: "The list of attachments in this document is damaged and cannot be changed. The document was not changed.",
       unreadable: "Could not read this file. Make sure it exists and you have permission to open it.",
       notAllowed: "The author of this document does not allow this action.",

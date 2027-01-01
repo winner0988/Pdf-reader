@@ -2567,7 +2567,7 @@ export const strings = {
     },
     editErrors: {
       tooLarge: "這個檔案超過 64 MB，沒有附加。",
-      limitExceeded: "附件太多，或還沒儲存的檔案太多，所以沒有改變。請先儲存文件再試一次。",
+      limitExceeded: "附件太多，或還沒儲存的變更太多，所以沒有改變。請先儲存文件再試一次。",
       corrupted: "這份文件的附件清單已損壞，無法修改。文件沒有改變。",
       unreadable: "無法讀取這個檔案，請確認檔案存在且你有存取權限。",
       notAllowed: "這份文件的作者不允許這個動作。",

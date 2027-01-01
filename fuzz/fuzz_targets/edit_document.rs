@@ -11,14 +11,14 @@ use std::sync::OnceLock;
 
 use ipc_contract::form_detection::{FieldDetection, NewField};
 use ipc_contract::types::{
-    AnnotationId, AnnotationImportId, BookmarkId, CalloutLine, Certification, CropMargins, Edit,
-    EditableLinesPage, FieldBorderStyle, FieldColor, FieldFont, FieldId, FieldKind, FieldMaxLen,
-    FieldOption, FieldPropertiesPatch, FormDataImportId, HighlightColor, HighlightMark, InkColor,
-    InkWidth, LinkId, NewFieldKind, NewFieldProperties, NewLinkTarget, PageCorner, PageMarkPages,
-    PageMarkPosition, PageMarks, PageNumberFormat, PageNumberMark, Point, Quad, Rect, Restrictions,
-    Rgb, Rotation, SanitizeOptions, Shape, SourceId, StampImageId, StampName, SymbolKind,
-    TextAlign, TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark, WatermarkContent,
-    WatermarkPages, WatermarkPlace,
+    AnnotationId, AnnotationImportId, AttachmentFileId, AttachmentId, BookmarkId, CalloutLine,
+    Certification, CropMargins, Edit, EditableLinesPage, FieldBorderStyle, FieldColor, FieldFont,
+    FieldId, FieldKind, FieldMaxLen, FieldOption, FieldPropertiesPatch, FormDataImportId,
+    HighlightColor, HighlightMark, InkColor, InkWidth, LinkId, NewFieldKind, NewFieldProperties,
+    NewLinkTarget, PageCorner, PageMarkPages, PageMarkPosition, PageMarks, PageNumberFormat,
+    PageNumberMark, Point, Quad, Rect, Restrictions, Rgb, Rotation, SanitizeOptions, Shape,
+    SourceId, StampImageId, StampName, SymbolKind, TextAlign, TextBoxModelId, TextBoxStyle,
+    TextMarkKind, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
 };
 use ipc_contract::validate::Validate;
 use ipc_contract::worker::{
