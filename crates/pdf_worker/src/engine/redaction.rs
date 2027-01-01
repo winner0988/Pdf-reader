@@ -198,8 +198,8 @@ impl PdfDocument {
             // What the areas have before they are applied, for the check after saving.
             let number = page_number(&page)?;
             let before = match &without_layers {
-                Some(copy) => text_in_areas(&copy.pdf_page(index)?, &marks)?,
-                None => text_in_areas(&page, &marks)?,
+                Some(copy) => text_in_areas(&copy.pdf_page(index)?, &marks, true)?,
+                None => text_in_areas(&page, &marks, true)?,
             };
             let reaching = reaching(&page, &marks)?;
             self.remove_reaching(&mut page, reaching)?;
@@ -268,7 +268,7 @@ impl PdfDocument {
                 if index < count {
                     redacted_pages_set.insert(index);
                     let page = text_source.pdf_page(index)?;
-                    let left = text_in_areas(&page, &[removed.area])?;
+                    let left = text_in_areas(&page, &[removed.area], false)?;
                     if left.iter().any(|text| !text.trim().is_empty()) {
                         places += 1;
                     }
@@ -518,10 +518,13 @@ fn joined(line: &[TextChar<'_>]) -> Vec<bool> {
 }
 
 /// The text of `page` in each of `areas`: the characters with one of their [`Places`] in the area,
-/// a line after another with a space between.
+/// a line after another with a space between. With `edges`, a character that belongs to another
+/// ([`JOINED_EMS`]) counts on the edge of an area, too: the last letter of a marked word may be one,
+/// and the word is looked for in the document. After the redaction it is no text left in the area.
 fn text_in_areas(
     page: &PdfPage,
     areas: &[mupdf::Rect],
+    edges: bool,
 ) -> Result<Vec<Zeroizing<String>>, EngineError> {
     let text_page = page.to_text_page(TextPageFlags::empty())?;
     let mut found: Vec<Zeroizing<String>> = areas.iter().map(|_| Zeroizing::default()).collect();
@@ -534,7 +537,10 @@ fn text_in_areas(
                 let Some(c) = ch.char() else {
                     continue;
                 };
-                let places = places_of(ch, direction, joined);
+                let mut places = places_of(ch, direction, joined);
+                if edges {
+                    places.margin = 0.0;
+                }
                 for (index, area) in areas.iter().enumerate() {
                     if places.are_in(area) {
                         if !in_line[index] && !found[index].is_empty() {
@@ -1291,15 +1297,15 @@ mod tests {
             doc.apply_redactions_with(ONLY_COVER).expect("apply");
             assert_eq!(places(&doc), Some(1), "one line");
         }
-        // One without an advance 0.5 ems after an ordinary letter, and one on the box of a letter
+        // One without an advance 0.5 ems after an ordinary letter, and one at the end of a letter
         // whose advance is no letter's.
         let mut list = vec!["0".to_owned(); 95];
-        list[usize::from(b'S' - b' ')] = "30000".to_owned();
+        list[usize::from(b'S' - b' ')] = "11000".to_owned();
         let font =
             type3_font(0, "0.001", FONT_BOX).replace(&vec!["0"; 95].join(" "), &list.join(" "));
         for (content, x) in [
             ("/F1 18 Tf 72 650 Td (H) Tj 22 0 Td /F2 18 Tf (E) Tj", 94.0),
-            ("/F2 18 Tf 72 650 Td [(S) 25000 (E)] TJ", 72.0 + 5.0 * 18.0),
+            ("/F2 18 Tf 72 650 Td (SE) Tj", 72.0 + 11.0 * 18.0),
         ] {
             let bytes = font_page(&format!("BT {content} ET"), font.clone(), GLYPH);
             let mut doc = PdfDocument::from_bytes(&bytes).expect("open");
@@ -1337,7 +1343,7 @@ mod tests {
                         x1: xs[0].max(xs[1]) - 1.0,
                         y1: ys[0].max(ys[1]) - 1.0,
                     };
-                    let there = super::text_in_areas(&page, &[area]).expect("text there");
+                    let there = super::text_in_areas(&page, &[area], false).expect("text there");
                     assert_eq!(there[0].chars().next(), ch.char());
                     assert_eq!(there[0].chars().count(), 1);
                     found += 1;
@@ -1475,6 +1481,33 @@ mod tests {
                 assert_eq!(shown_now, left, "{shown} {inset}");
                 assert_eq!(check.map(|check| check.places), Some(0), "{shown} {inset}");
             }
+        }
+    }
+
+    /// A word marked as a selection marks it is looked for with all its letters, also when it ends
+    /// in a ligature, whose later letters are on the edge of the area.
+    #[test]
+    fn a_word_that_ends_in_a_ligature_is_found_elsewhere() {
+        let font = type3_font(600, "0.001", FONT_BOX);
+        let content = "BT /F2 18 Tf 72 700 Td (SE4) Tj 0 -50 Td (SE4) Tj ET";
+        let bytes = font_page(content, font, GLYPH);
+        let word = characters(&bytes).split_off(4);
+        assert_eq!(word.iter().map(|ch| ch.0).collect::<String>(), "SEfi");
+        let (first, last) = (&word[0].2, &word[3].2);
+        // The whole height of the line, and a little more than its lower half.
+        for y0 in [first.ul.y, (first.ul.y + first.ll.y) / 2.0 - 0.5] {
+            let mut doc = PdfDocument::from_bytes(&bytes).expect("open");
+            let area = Rect {
+                x0: first.ul.x,
+                y0,
+                x1: last.lr.x,
+                y1: last.lr.y,
+            };
+            doc.add_redaction(0, area).expect("mark");
+            doc.apply_redactions().expect("apply");
+            let (saved, check) = saved_check(&doc);
+            assert_eq!(characters(&saved).len(), 4);
+            assert_eq!(check.map(|check| check.places), Some(1), "{y0}");
         }
     }
 
