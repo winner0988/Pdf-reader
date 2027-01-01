@@ -43,11 +43,19 @@ const DEFAULT_DPI: f32 = 96.0;
 
 /// What a page of a text, a web page or a book is laid out to: A4, at 11 points a letter, with a
 /// margin of three quarters of an inch on each side (a stylesheet of the user's, which MuPDF
-/// reads for an `@page` rule).
+/// reads for an `@page` rule). A word longer than a line, such as a long address, goes on in the
+/// next line instead of off the page (#989).
 const LAYOUT_WIDTH_PT: f32 = 595.0;
 const LAYOUT_HEIGHT_PT: f32 = 842.0;
 const LAYOUT_EM_PT: f32 = 11.0;
-const USER_CSS: &str = "@page { margin: 54pt }";
+const USER_CSS: &str = "@page { margin: 54pt } body { overflow-wrap: break-word }";
+
+/// How many ASCII characters a line of a plain text holds: MuPDF sets it in a font whose
+/// characters are all 0.6 em wide.
+const TEXT_LINE_CHARS: usize = 73;
+/// A run of ASCII characters without a space this long is cut into lines here. MuPDF would do
+/// the same, but measures the whole rest of the run again for each line.
+const LONG_RUN_CHARS: usize = 2_000;
 
 /// MuPDF keeps the user stylesheet where every thread's context sees it, and replaces it when one
 /// sets it: one source is read at a time in this process, so that none is read with another's.
@@ -248,10 +256,11 @@ fn convert(bytes: &[u8], kind: CreateKind) -> Result<MuPdfDocument, EngineError>
         CreateKind::Pptx => (".pptx", false),
         CreateKind::Image => unreachable!("a picture is a page of its own"),
     };
-    let utf8;
+    let (utf8, lines);
     let bytes = if text {
         utf8 = utf8_text(bytes)?;
-        &utf8[..]
+        lines = cut_long_runs(&utf8);
+        &lines[..]
     } else {
         bytes
     };
@@ -493,6 +502,36 @@ fn check_zip_limits(bytes: &[u8]) -> Result<(), EngineError> {
     Ok(())
 }
 
+/// `text` with the lines of its very long runs of ASCII characters ended where they are full, as
+/// MuPDF would end them (`LONG_RUN_CHARS`). A line's end is not a character of the PDF.
+fn cut_long_runs(text: &[u8]) -> Cow<'_, [u8]> {
+    let mut out = Vec::new();
+    let mut copied = 0;
+    let mut start = 0;
+    while start < text.len() {
+        let run = text[start..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_graphic())
+            .count();
+        if run >= LONG_RUN_CHARS {
+            out.extend_from_slice(&text[copied..start]);
+            for (index, line) in text[start..start + run].chunks(TEXT_LINE_CHARS).enumerate() {
+                if index > 0 {
+                    out.push(b'\n');
+                }
+                out.extend_from_slice(line);
+            }
+            copied = start + run;
+        }
+        start += run.max(1);
+    }
+    if copied == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.extend_from_slice(&text[copied..]);
+    Cow::Owned(out)
+}
+
 /// The text of a file as UTF-8 without a byte order mark: UTF-8 as it is, UTF-16 (with its mark)
 /// converted. Anything else is refused: MuPDF would read the bytes of another encoding as
 /// something it is not, and a page of garbage is worse than none.
@@ -660,6 +699,10 @@ mod tests {
 <body><h1>Chapter one</h1><p>The book's first words.</p></body></html>";
 
     fn epub() -> Vec<u8> {
+        epub_of(EPUB_CHAPTER)
+    }
+
+    fn epub_of(chapter: &str) -> Vec<u8> {
         zip(&[
             ("mimetype", "application/epub+zip"),
             (
@@ -675,7 +718,7 @@ mod tests {
 <manifest><item id=\"c1\" href=\"chapter1.xhtml\" media-type=\"application/xhtml+xml\"/></manifest>\
 <spine><itemref idref=\"c1\"/></spine></package>",
             ),
-            ("chapter1.xhtml", EPUB_CHAPTER),
+            ("chapter1.xhtml", chapter),
         ])
     }
 
@@ -745,6 +788,10 @@ mod tests {
 <w:p><w:r><w:t>Second paragraph 隱私.</w:t></w:r></w:p></w:body></w:document>";
 
     fn docx() -> Vec<u8> {
+        docx_of(WORD)
+    }
+
+    fn docx_of(document: &str) -> Vec<u8> {
         zip(&[
             (
                 "[Content_Types].xml",
@@ -769,7 +816,7 @@ xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>Private title</dc:title>
                 "word/_rels/document.xml.rels",
                 "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"/>",
             ),
-            ("word/document.xml", WORD),
+            ("word/document.xml", document),
         ])
     }
 
@@ -1678,5 +1725,121 @@ xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><
         }
         assert_eq!(all_lines.len(), 200);
         assert_eq!(last_num, Some(199));
+    }
+
+    /// `length` letters without a space, no two parts of which are quite the same.
+    fn long_word(length: usize) -> String {
+        (0..length)
+            .map(|i| char::from(b'a' + ((i * 7 + i / 26) % 26) as u8))
+            .collect()
+    }
+
+    /// The lines of all pages of `pdf`: the text, and the left, top and right of each.
+    fn lines_of(pdf: &[u8]) -> Vec<(String, f32, f32, f32)> {
+        let doc = Engine::from_bytes(pdf).expect("a PDF");
+        (0..doc.page_count().unwrap())
+            .flat_map(|page| doc.page_text(page, 1_000_000).unwrap().lines)
+            .map(|line| (line.text, line.quad.ul.x, line.quad.ul.y, line.quad.ur.x))
+            .collect()
+    }
+
+    /// Every line of `pdf` is within the margins, and `word` is there whole, broken by nothing
+    /// but the ends of lines.
+    fn assert_word_on_the_page(pdf: &[u8], word: &str, what: &str) {
+        let lines = lines_of(pdf);
+        for (text, left, _, right) in &lines {
+            assert!(
+                *left >= 53.5 && *right <= LAYOUT_WIDTH_PT - 53.5,
+                "{what}: {left} to {right}: {text}"
+            );
+        }
+        let all: String = lines.iter().map(|line| line.0.as_str()).collect();
+        assert!(all.contains(word), "{what}: {all}");
+    }
+
+    #[test]
+    fn a_word_longer_than_a_line_goes_on_in_the_next_one() {
+        let word = long_word(303);
+        for (what, bytes, kind) in [
+            (
+                "text",
+                format!("before\n{word}\nafter").into_bytes(),
+                CreateKind::Text,
+            ),
+            (
+                "text, within a line",
+                format!("before {word} after").into_bytes(),
+                CreateKind::Text,
+            ),
+            (
+                "web page",
+                format!("<p>before</p><p>x {word} y</p><p>after</p>").into_bytes(),
+                CreateKind::Html,
+            ),
+            (
+                "web page, as typed",
+                format!("<pre>x {word}</pre>").into_bytes(),
+                CreateKind::Html,
+            ),
+            (
+                "book",
+                epub_of(&EPUB_CHAPTER.replace("first", &word)),
+                CreateKind::Epub,
+            ),
+            (
+                "Word",
+                docx_of(&WORD.replace("Second", &word)),
+                CreateKind::Docx,
+            ),
+        ] {
+            assert_word_on_the_page(&one(&bytes, kind).0, &word, what);
+        }
+    }
+
+    /// A very long run is cut into lines here and a shorter one by MuPDF: both the same way.
+    #[test]
+    fn a_very_long_word_of_a_text_is_cut_where_mupdf_would_cut_it() {
+        let word = long_word(LONG_RUN_CHARS - 1);
+        let text = format!("before {word} after");
+        assert!(matches!(
+            cut_long_runs(text.as_bytes()),
+            Cow::Borrowed(same) if same == text.as_bytes()
+        ));
+        // The same word with its lines ended as `cut_long_runs` does.
+        let lines: Vec<&str> = word
+            .as_bytes()
+            .chunks(TEXT_LINE_CHARS)
+            .map(|line| std::str::from_utf8(line).unwrap())
+            .collect();
+        let cut = format!("before {} after", lines.join("\n"));
+        assert_eq!(
+            lines_of(&one(cut.as_bytes(), CreateKind::Text).0),
+            lines_of(&one(text.as_bytes(), CreateKind::Text).0)
+        );
+    }
+
+    #[test]
+    fn only_long_runs_of_ascii_are_cut() {
+        let long = "a".repeat(LONG_RUN_CHARS);
+        let text = format!("你好 {long}你 short\n{}", "你".repeat(LONG_RUN_CHARS));
+        let cut = cut_long_runs(text.as_bytes());
+        let cut = std::str::from_utf8(&cut).unwrap();
+        // Nothing but ends of lines came in, and only into the run.
+        assert_eq!(cut.replace('\n', ""), text.replace('\n', ""));
+        assert_eq!(
+            cut.matches('\n').count(),
+            1 + (LONG_RUN_CHARS - 1) / TEXT_LINE_CHARS
+        );
+        assert!(cut.starts_with(&format!("你好 {}\n", "a".repeat(TEXT_LINE_CHARS))));
+        assert!(cut.ends_with(&text[text.find("你 short").unwrap()..]));
+    }
+
+    /// 300,000 characters without a space took MuPDF alone longer than a conversion may take.
+    #[test]
+    fn a_text_of_one_enormous_word_becomes_pages() {
+        let word = long_word(300_000);
+        let (pdf, created) = one(word.as_bytes(), CreateKind::Text);
+        assert!(created.pages > 50, "{} pages", created.pages);
+        assert_word_on_the_page(&pdf, &word, "text");
     }
 }
