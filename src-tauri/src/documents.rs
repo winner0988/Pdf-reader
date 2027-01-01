@@ -9770,6 +9770,41 @@ mod with_worker {
         (bytes, mark)
     }
 
+    /// A file that was cut short where its last two pages would begin (#1026).
+    #[test]
+    fn a_file_without_its_last_pages_is_edited_undone_and_saved() {
+        let bytes = "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+                     2 0 obj\n<< /Type /Pages /Kids [3 0 R 5 0 R 7 0 R] /Count 3 >>\nendobj\n\
+                     3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>\nendobj\n";
+        let (documents, info, path) = open_bytes("i1026-cut", bytes.as_bytes());
+        let pages = info.pages.clone();
+        assert_eq!(pages[1..], [LETTER, LETTER]);
+        let mut doc = info.doc;
+        let turned = edited_pages(&documents, &mut doc, turn(2));
+        assert_eq!(turned[2].width_pt, LETTER.height_pt);
+        let note = Edit::AddNote {
+            page: 0,
+            at: Point { x: 50.0, y: 50.0 },
+            text: "A note".to_owned(),
+            author: None,
+        };
+        assert_eq!(edited_pages(&documents, &mut doc, note), turned);
+        for expected in [&turned, &pages] {
+            let undone = opened_info(documents.undo(doc, None).unwrap());
+            assert_eq!(&undone.pages, expected);
+            doc = undone.doc;
+        }
+        for _ in 0..2 {
+            let redone = opened_info(documents.redo(doc).unwrap());
+            assert_eq!(redone.pages, turned);
+            doc = redone.doc;
+        }
+        documents.save(doc, None).unwrap();
+        let again = open_in(&Documents::new(worker()), &path);
+        assert_eq!(again.pages, turned);
+        std::fs::remove_file(path).ok();
+    }
+
     #[test]
     fn a_document_with_layers_is_edited_on_after_its_redactions_are_applied() {
         let (bytes, mark) = redaction_sample_with_a_layer();

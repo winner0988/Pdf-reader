@@ -11,8 +11,10 @@
 //! copy is written. A document that has the same pages and fields after the repair goes on as
 //! usual; one that has not is refused with [`EngineError::Damaged`], and its file is left alone.
 //!
-//! A file that was cut short also has references to objects that are not there any more. They are
-//! cut before the first edit, or they would point to what the edits add (#1026).
+//! A file that was cut short also has references to objects that are not there any more, and what
+//! the edits add would be taken for them (#1026). Where a page is missing, a blank one is put when
+//! the document is opened: it is shown as one either way, and stays one in the file saved. The
+//! other references are cut before the first edit.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -88,6 +90,13 @@ impl PdfDocument {
     /// For the same reason the references to missing objects stay in a signed document, unless it
     /// is written whole anyway: cutting them would change what was signed.
     pub fn before_edit(&self) -> Result<(), EngineError> {
+        self.get_ready()?;
+        self.damage.edited.set(true);
+        Ok(())
+    }
+
+    /// What is done to a document before its first edit. Once is enough.
+    pub fn get_ready(&self) -> Result<(), EngineError> {
         let signed = self.is_signed();
         self.refuse_lost(!signed)?;
         if signed && self.repaired_since_open() {
@@ -97,8 +106,66 @@ impl PdfDocument {
             unlink_missing(&self.doc)?;
             self.damage.unlinked.set(true);
         }
-        self.damage.edited.set(true);
         Ok(())
+    }
+
+    /// Puts a blank page wherever the page tree points to one that is not there, as the document
+    /// is opened: always the same, so that an edit finds the same numbers when it is made again.
+    /// Signed documents are left as they are, unless they are written whole anyway.
+    pub(super) fn replace_missing_pages(&mut self) {
+        if self.is_signed() && !self.damage.repaired_at_open {
+            return;
+        }
+        // One that cannot be replaced is shown as before, and cannot be edited.
+        if self.put_blank_pages().unwrap_or(true) {
+            self.damage.at_open = pages_and_fields(&self.doc);
+        }
+    }
+
+    fn put_blank_pages(&mut self) -> Result<bool, EngineError> {
+        let mut nodes: Vec<PdfObject> =
+            self.doc.catalog()?.get_dict("Pages")?.into_iter().collect();
+        let (mut seen, mut looked_at, mut put) = (HashSet::new(), 0usize, false);
+        while let Some(node) = nodes.pop() {
+            let number = node.as_indirect().unwrap_or(0);
+            if number != 0 && !seen.insert(number) {
+                continue;
+            }
+            let Some(mut kids) = node.get_dict("Kids")? else {
+                continue;
+            };
+            for index in 0..kids.len()? {
+                looked_at += 1;
+                if looked_at > MAX_TREE_NODES {
+                    return Ok(put);
+                }
+                let index = i32::try_from(index).unwrap_or(i32::MAX);
+                let Some(kid) = kids.get_array(index)? else {
+                    continue;
+                };
+                if !kid.is_indirect()?
+                    || kid
+                        .resolve()?
+                        .is_some_and(|kid| !kid.is_null().unwrap_or(false))
+                {
+                    nodes.push(kid);
+                    continue;
+                }
+                // Its size is that of the other pages, if the tree says so, or the one that MuPDF
+                // gives a page without any.
+                let size = match node.get_dict_inheritable("MediaBox")? {
+                    Some(_) => "",
+                    None => "/MediaBox [0 0 612 792] ",
+                };
+                let mut page = self
+                    .doc
+                    .new_object_from_str(&format!("<< /Type /Page {size}/Resources << >> >>"))?;
+                page.dict_put("Parent", node.try_clone()?)?;
+                kids.array_put(index, self.doc.add_object(&page)?)?;
+                put = true;
+            }
+        }
+        Ok(put)
     }
 
     /// After an edit, which may have been the first to read a damaged object.

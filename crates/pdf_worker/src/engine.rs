@@ -415,7 +415,7 @@ impl PdfDocument {
             owner = owner_password::is_owner_password(bytes, password);
         }
         let doc = MuPdfDocument::try_from(doc)?;
-        Ok(Self {
+        let mut document = Self {
             damage: damage::Damage::of(&doc),
             doc,
             owner,
@@ -426,7 +426,9 @@ impl PdfDocument {
             stale: Cell::new(false),
             asked: Cell::new(false),
             edited: false,
-        })
+        };
+        document.replace_missing_pages();
+        Ok(document)
     }
 
     pub fn page_count(&self) -> Result<u32, EngineError> {

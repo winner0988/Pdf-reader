@@ -44,6 +44,27 @@ fn one_reference(missing: u32) -> Vec<u8> {
     bytes
 }
 
+/// Four pages of which the last two are not there themselves: each page comes with its content,
+/// after the page tree, as many programs write them. `tree` is in the page tree's dictionary.
+fn cut_between_pages(tree: &str) -> Vec<u8> {
+    let content = "0 0 1 rg 10 10 50 50 re f\n".repeat(40);
+    let mut bytes = format!(
+        "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n\
+         << /Type /Pages /Count 4 /Kids [3 0 R 5 0 R 7 0 R 9 0 R] {tree} >>\nendobj\n"
+    );
+    for number in [3, 5] {
+        bytes += &format!(
+            "{number} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] \
+             /Contents {} 0 R >>\nendobj\n{} 0 obj\n<< /Length {} >>\nstream\n{content}\
+             endstream\nendobj\n",
+            number + 1,
+            number + 1,
+            content.len()
+        );
+    }
+    bytes.into_bytes()
+}
+
 fn saved(document: &PdfDocument) -> Vec<u8> {
     let mut out = Vec::new();
     document.save(&mut out).expect("saved");
@@ -135,6 +156,107 @@ fn a_reference_far_past_the_end_costs_nothing() {
         let out = saved(&document);
         assert!(out.len() < 20_000, "{missing}: {} bytes", out.len());
         for document in [&document, &open(&out)] {
+            let after = looks(document);
+            assert_ne!(after[0], before[0], "{missing}");
+            assert!(after[1] == before[1], "{missing}");
+        }
+    }
+}
+
+#[test]
+fn a_page_that_is_missing_is_a_blank_one() {
+    let bytes = cut_between_pages("");
+    let sizes = |document: &PdfDocument| {
+        (0..document.page_count().expect("pages"))
+            .map(|page| document.page_size(page).expect("a page"))
+            .collect::<Vec<_>>()
+    };
+    let (small, letter) = ((300.0, 300.0), (612.0, 792.0));
+    let untouched = open(&bytes);
+    let before = looks(&untouched);
+    for document in [&untouched, &open(&saved(&untouched))] {
+        assert_eq!(sizes(document), [small, small, letter, letter]);
+        assert!(looks(document) == before);
+    }
+
+    let edits = [
+        (
+            "turned",
+            WorkerEdit::RotatePages {
+                pages: vec![3],
+                degrees: 90,
+            },
+            vec![small, small, letter, (792.0, 612.0)],
+        ),
+        ("a note", note(0), vec![small, small, letter, letter]),
+        (
+            "a stamp on a page that is there",
+            stamp(0),
+            vec![small, small, letter, letter],
+        ),
+        (
+            "a stamp on one that is not",
+            stamp(2),
+            vec![small, small, letter, letter],
+        ),
+        (
+            "deleted",
+            WorkerEdit::DeletePages { pages: vec![2] },
+            vec![small, small, letter],
+        ),
+        (
+            "a page before it",
+            WorkerEdit::InsertBlankPage { at: 2, like: 0 },
+            vec![small, small, small, letter, letter],
+        ),
+        (
+            "moved",
+            WorkerEdit::MovePages {
+                pages: vec![3],
+                before: 0,
+            },
+            vec![letter, small, small, letter],
+        ),
+    ];
+    for (what, edit, expected) in edits {
+        let mut document = open(&bytes);
+        apply(&mut document, &edit).expect(what);
+        for document in [&document, &open(&saved(&document))] {
+            assert_eq!(sizes(document), expected, "{what}");
+            let after = looks(document);
+            let blank = |page: &[u8]| page.iter().all(|&value| value == 255);
+            let stamped = matches!(edit, WorkerEdit::AddStamp { page: 2, .. });
+            for (page, size) in expected.iter().enumerate() {
+                if *size != small && !(stamped && page == 2) {
+                    assert!(blank(&after[page]), "{what}: page {}", page + 1);
+                }
+            }
+        }
+    }
+
+    // As large as the others, if the page tree says how large they are.
+    let sized = open(&cut_between_pages("/MediaBox [0 0 200 100]"));
+    assert_eq!(
+        sizes(&sized),
+        [small, small, (200.0, 100.0), (200.0, 100.0)]
+    );
+}
+
+/// MuPDF finds the damage only when it reads the object that has a wrong place in the table.
+#[test]
+fn a_file_that_is_repaired_late_has_its_references_cut_too() {
+    for missing in 5..20 {
+        let mut bytes = one_reference(missing);
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let table = text.find("0000000000 65535 f").expect("a table");
+        // The first page's own entry: it is found again where it is.
+        let entry = table + 3 * 20;
+        let place: usize = text[entry..entry + 10].parse().expect("a place");
+        bytes[entry..entry + 10].copy_from_slice(format!("{:010}", place + 7).as_bytes());
+        let mut document = open(&bytes);
+        let before = looks(&document);
+        apply(&mut document, &stamp(0)).expect("a stamp");
+        for document in [&document, &open(&saved(&document))] {
             let after = looks(document);
             assert_ne!(after[0], before[0], "{missing}");
             assert!(after[1] == before[1], "{missing}");
