@@ -1005,7 +1005,14 @@ export function ReaderShell({
           if (outcome.truncated) {
             text += strings.forms.exportTruncated;
           }
-          showDoneHint(text);
+          if (outcome.severalChoices > 0) {
+            // Something the user filled in is not in the file: a warning, not a success.
+            showHint(text + strings.forms.exportSeveralChoices(outcome.severalChoices));
+          } else {
+            showDoneHint(text);
+          }
+        } else if (outcome.kind === "empty" && outcome.severalChoices > 0) {
+          showHint(strings.forms.exportOnlySeveralChoices);
         } else if (outcome.kind === "empty") {
           setNoExportableFieldsDoc(currentDoc);
           showHint(strings.forms.exportEmpty);
@@ -1060,6 +1067,9 @@ export function ReaderShell({
   // Saving (B2-02) needs the main process, which has the file: not for demo data.
   const doc = document_?.doc;
   const savable = doc !== undefined && savingApi !== undefined;
+  const isCertified =
+    signatures?.status === "ready" &&
+    (signatures.report.hasDocMdp || signatures.report.signatures.some(({ certification }) => certification !== null));
   const saved = (result: SaveResult | null) => {
     if (!result) return;
     // After redacting (B2-20, ADR 0016, ADR 0038): only a file read again without what was removed
@@ -1082,7 +1092,9 @@ export function ReaderShell({
       }
     } else if (result.incremental) {
       // The removed text is still in the file: a warning, not a success.
-      showHint(strings.saving.savedIncremental);
+      // A certified document may be changed only as far as its author allowed: appending the
+      // changes does not keep that signature by itself.
+      showHint(isCertified ? strings.saving.savedIncrementalCertified : strings.saving.savedIncremental);
     } else {
       showDoneHint(strings.saving.saved);
     }
@@ -1257,19 +1269,20 @@ export function ReaderShell({
   // Filling in the form (B2-09); the author's permission to fill in forms covers it, and flattening (MVP-19).
   const fillForms = permissions.fillForms && doc !== undefined && editingApi !== undefined;
   // One value after another: each edit gives the document a new id, which the next one must use.
-  const applyFieldEdit = async (edit: Edit): Promise<void> => {
+  const applyFieldEdit = async (edit: Edit, started?: (doc: DocumentId) => void): Promise<void> => {
     const before = latestDocument();
     if (!before || !editingApi) throw new Error("no document");
+    started?.(before.doc);
     await editingApi.applyEdit(before.doc, edit);
     // The document the edit made is announced on the open-events channel, which a big
     // document's announcement reaches a moment after the answer: the next edit and saving
     // need it.
     if (latest) await until(() => latest()?.doc !== before.doc);
   };
-  const editField = (edit: Edit): Promise<void> => {
+  const editField = (edit: Edit, started?: (doc: DocumentId) => void): Promise<void> => {
     if (!fillForms) return Promise.reject(new Error("the fields cannot be changed"));
     return edits
-      .run(() => applyFieldEdit(edit))
+      .run(() => applyFieldEdit(edit, started))
       .catch((error: unknown) => {
         showHint(errorCodeOf(error) === "limitExceeded" ? strings.pages.saveFirst : strings.forms.failed);
         throw error;
@@ -1284,12 +1297,11 @@ export function ReaderShell({
     recoveryPending: (document_?.recovery ?? "none") !== "none",
     edits,
     latestDoc: () => latestDocument()?.doc,
-    fileClosed: () => latest !== undefined && latest() === undefined,
     apply: applyFieldEdit,
     showHint,
   });
-  const fillField = (edit: Edit): Promise<boolean | void> =>
-    edit.kind === "setFieldValue" && fillForms ? formScripts.fill(edit) : editField(edit);
+  const fillField = (edit: Edit, started?: (doc: DocumentId) => void): Promise<boolean | void> =>
+    edit.kind === "setFieldValue" && fillForms ? formScripts.fill(edit, started) : editField(edit, started);
   // The bar goes with the user's choice: they go on where they were filling in the form.
   const returnToForm = () => {
     const box = lastFieldRef.current;
@@ -3475,6 +3487,8 @@ export function ReaderShell({
                       onToolDone={() => setTool(null)}
                       formEdit={formEditSession}
                       forms={formSource}
+                      session={document_.session}
+                      latest={latest}
                       onFieldEdit={fillForms ? fillField : undefined}
                       fieldScripts={formScripts.fieldScripts}
                       onFieldScript={() => showHint(strings.forms.scriptNotRun)}

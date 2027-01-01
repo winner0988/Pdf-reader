@@ -191,6 +191,9 @@ pub struct ExportedFormField {
 pub struct ExportedFormData {
     pub fields: Vec<ExportedFormField>,
     pub truncated: bool,
+    /// List boxes with several choices made: none of the file formats is written with more than one
+    /// value per field, so they are left out of `fields` and counted here.
+    pub several_choices: u32,
 }
 
 /// One place on a page where a form field is shown and filled in (B9-05, #905, ADR 0042).
@@ -3763,6 +3766,7 @@ mod tests {
                     value: "林小明".to_owned(),
                 }],
                 truncated: false,
+                several_choices: 0,
             },
         };
         let resp_bytes = postcard::to_stdvec(&response).unwrap();

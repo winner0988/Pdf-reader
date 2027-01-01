@@ -67,6 +67,81 @@ test("every kind of field is filled in, and the saved copy has the values (B2-09
   }
 });
 
+test("saving during rapid radio changes keeps the last choice after reopening (#960)", async ({ launch }) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-radio-"));
+  try {
+    const file = path.join(folder, "form.pdf");
+    copyFileSync(corpus("benign/form-fields.pdf"), file);
+    const page = await launch(file);
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+    const small = page.getByRole("radio", { name: t.choice("Size", "Small") });
+    const medium = page.getByRole("radio", { name: t.choice("Size", "Medium") });
+
+    // Hold the first edit until all three clicks and Ctrl+S. Forward every call to the real app.
+    const edits = await page.evaluateHandle(() => {
+      const send = window.fetch.bind(window);
+      let count = 0;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      window.fetch = async (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url === "http://ipc.localhost/apply_edit" && ++count === 1) await held;
+        return send(input, init);
+      };
+      return { count: () => count, release };
+    });
+    try {
+      await small.click();
+      await expect.poll(() => edits.evaluate((e) => e.count())).toBe(1);
+      await medium.click();
+      await small.click();
+      await page.keyboard.press("Control+S");
+    } finally {
+      await edits.evaluate((e) => e.release());
+    }
+    await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
+    const count = await edits.evaluate((e) => e.count());
+    await quit(page);
+
+    const reopened = await launch(file);
+    await expect(firstPage(reopened)).toHaveAttribute("data-state", "ready");
+    const selected = reopened.getByRole("radio", { checked: true });
+    await expect(selected).toHaveCount(1);
+    // Checking the value alone would also pass if only the first click were saved.
+    expect({ count, choice: await selected.getAttribute("aria-label") }).toEqual({
+      count: 3,
+      choice: t.choice("Size", "Small"),
+    });
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("undoing what was filled in shows what the document has again (#990)", async ({ launch }) => {
+  // Nothing is saved: the corpus file itself is never written.
+  const page = await launch(corpus("benign/form-fields.pdf"));
+  await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+  const agree = box(page, "I agree");
+  const country = box(page, "Country");
+  /** Changes the document, and waits until the page shows the new one. */
+  const change = async (act: () => Promise<unknown>) => {
+    const before = await firstPage(page).getAttribute("data-doc");
+    await act();
+    await expect(firstPage(page)).not.toHaveAttribute("data-doc", before ?? "");
+  };
+  const undo = () => change(() => page.keyboard.press("Control+z"));
+  await change(() => country.selectOption("JP"));
+  await change(() => agree.check());
+  await expect(unsaved(page, "form-fields\\.pdf")).toBeVisible();
+  await undo();
+  await expect(agree).not.toBeChecked();
+  await expect(country).toHaveValue("JP");
+  await undo();
+  await expect(country).toHaveValue("TW");
+  await expect(agree).not.toBeChecked();
+  await expect(page.getByRole("tab", { name: "form-fields.pdf", exact: true })).toBeVisible();
+});
+
 test("closing the window while a value is being typed asks whether to save it (#153)", async ({ launch }) => {
   const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-forms-"));
   try {
@@ -214,19 +289,7 @@ function buildCalculatedFormPdf(): Buffer {
   ]);
 }
 
-/** Builds a minimal 1-page PDF with a password text field (`/Ff` bit 14 = 8192) and a regular text field. */
-function buildPasswordFormPdf(): Buffer {
-  return buildPdf([
-    "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /NeedAppearances true /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R] >>",
-    "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 8192 /T (secret) /TU (Password) /Rect [72 650 300 674] /F 4 /P 3 0 R >>",
-    "<< /Type /Annot /Subtype /Widget /FT /Tx /T (plain) /TU (Plain text) /Rect [72 600 300 624] /F 4 /P 3 0 R >>",
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-  ]);
-}
-
-/** A PDF of `objects`, numbered from 1; the first is the catalog. */
+/** Builds a PDF of these objects, numbered from 1; the first one is its catalog. */
 function buildPdf(objects: string[]): Buffer {
   const chunks: Buffer[] = [Buffer.from("%PDF-1.4\n", "latin1")];
   let offset = chunks[0]!.length;
@@ -246,6 +309,64 @@ function buildPdf(objects: string[]): Buffer {
   chunks.push(Buffer.from(xrefLines.join(""), "latin1"));
   return Buffer.concat(chunks);
 }
+
+/** Builds a minimal 1-page PDF with a password text field (`/Ff` bit 14 = 8192) and a regular text field. */
+function buildPasswordFormPdf(): Buffer {
+  return buildPdf([
+    "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /NeedAppearances true /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R] >>",
+    "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 8192 /T (secret) /TU (Password) /Rect [72 650 300 674] /F 4 /P 3 0 R >>",
+    "<< /Type /Annot /Subtype /Widget /FT /Tx /T (plain) /TU (Plain text) /Rect [72 600 300 624] /F 4 /P 3 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+  ]);
+}
+
+/** Builds a PDF of 10 pages with a text field on the first one, which can be scrolled far away. */
+function buildLongFormPdf(): Buffer {
+  const blank = Array.from({ length: 9 }, (_, i) => i + 6);
+  return buildPdf([
+    "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /NeedAppearances true /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>",
+    `<< /Type /Pages /Kids [3 0 R ${blank.map((id) => `${id} 0 R`).join(" ")}] /Count 10 >>`,
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+    "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /TU (Your name) /Rect [72 650 300 674] /F 4 /P 3 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ...blank.map(() => "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>"),
+  ]);
+}
+
+test("what is being typed is kept when its page is scrolled away, and saved (#996)", async ({ launch }) => {
+  const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-scroll-field-"));
+  try {
+    const file = path.join(folder, "long.pdf");
+    writeFileSync(file, buildLongFormPdf());
+    const page = await launch(file);
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+    const name = box(page, "Your name");
+    const scrollTo = (end: "top" | "bottom") =>
+      page.locator('[data-region="canvas"]').evaluate((el, to) => {
+        el.scrollTop = to === "top" ? 0 : el.scrollHeight;
+      }, end);
+
+    // Typed, and the box not left: its page is removed while the user is still in it.
+    await name.fill("林 小明");
+    await expect(name).toBeFocused();
+    await scrollTo("bottom");
+    await expect(name).toHaveCount(0);
+    await expect(unsaved(page, "long\\.pdf")).toBeVisible();
+    await page.keyboard.press("Control+S");
+    await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
+    await scrollTo("top");
+    await expect(name).toHaveValue("林 小明");
+    await quit(page);
+
+    const reopened = await launch(file);
+    await expect(firstPage(reopened)).toHaveAttribute("data-state", "ready");
+    await expect(box(reopened, "Your name")).toHaveValue("林 小明");
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
 
 test("a password field's value is not written into the saved file (#864)", async ({ launch }) => {
   const folder = mkdtempSync(path.join(tmpdir(), "pdf-reader-e2e-password-field-"));

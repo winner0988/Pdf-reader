@@ -2470,7 +2470,7 @@ export type ExportFormDataArgs = { doc: DocumentId, };
 /**
  * What came of exporting form field values (B9-05, #905, ADR 0042).
  */
-export type FormDataExportOutcome = { "kind": "empty" } | { "kind": "cancelled" } | { "kind": "written", count: number, truncated: boolean, };
+export type FormDataExportOutcome = { "kind": "empty", severalChoices: number, } | { "kind": "cancelled" } | { "kind": "written", count: number, truncated: boolean, severalChoices: number, };
 
 /**
  * Whether the scripts of a document's form can be run (ADR 0021).

@@ -54,6 +54,7 @@ import { DetectedFieldsOverlay } from "@/features/forms/DetectedFields";
 import { PageEditableFields, type FormEditSession } from "@/features/forms/PageEditableFields";
 import { PageFields } from "@/features/forms/PageFields";
 import type { FieldScripts } from "@/features/forms/useFormScripts";
+import { useFieldDrafts } from "@/features/forms/fieldDrafts";
 import type { FormSource } from "@/features/forms/source";
 import { linkHoverText } from "@/features/links/text";
 import type { LinkSource } from "@/features/links/source";
@@ -172,8 +173,12 @@ type DocumentViewProps = {
   onAnnotationEdit?: (edit: Edit) => void;
   /** Where the pages' form fields come from (B2-09); without it (demo data) pages have none. */
   forms?: FormSource;
+  /** Stays the same through edits, changes when a different file opens. */
+  session?: number;
+  /** A form edit can get ahead of the document on screen. */
+  latest?: () => { doc: DocumentId } | undefined;
   /** Changes the document for a field the user filled in; rejects if it could not. Without it the fields are only shown. */
-  onFieldEdit?: (edit: Edit) => Promise<boolean | void>;
+  onFieldEdit?: (edit: Edit, started?: (doc: DocumentId) => void) => Promise<boolean | void>;
   /** The form's scripts (#908, ADR 0021). */
   fieldScripts?: FieldScripts;
   /** The user entered a field that has scripts: they are not run. */
@@ -357,6 +362,8 @@ export function DocumentView({
   onToolDone,
   formEdit,
   forms,
+  session,
+  latest,
   onFieldEdit,
   fieldScripts,
   onFieldScript,
@@ -368,6 +375,7 @@ export function DocumentView({
   requestDelayMs = REQUEST_DELAY_MS,
   ref,
 }: DocumentViewProps) {
+  const fieldDrafts = useFieldDrafts(session, doc, latest);
   // Measured after the first commit: measuring during render would see the container before
   // siblings such as the sidebar take their space, and the first renders would use the wrong
   // scale. No page mounts until the viewport is known. (A layout effect would run before the
@@ -1139,6 +1147,7 @@ export function DocumentView({
       } else {
         slots.push(
           <PageFields
+            drafts={fieldDrafts}
             key={`fields-${index}`}
             source={forms}
             doc={doc}

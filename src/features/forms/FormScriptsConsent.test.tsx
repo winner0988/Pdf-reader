@@ -214,7 +214,7 @@ async function setup(found: Partial<FormScripts> = {}, document: Partial<Documen
   };
   const sent = () => editingApi.applyEdit.mock.calls.map(([, edit]) => edit.kind === "setFieldValue" && [edit.field, edit.value]);
   const ran = () => scripts.runFieldEvent.mock.calls.map(([{ field, event }]) => [field, event.value]);
-  return { api, editingApi, savingApi, formsApi, scripts, main, push, opened, changed, values, layOut, user, box, bar, turnOn, sent, ran };
+  return { api, editingApi, savingApi, formsApi, scripts, main, push, opened, changed, values, shown, layOut, user, box, bar, turnOn, sent, ran };
 }
 
 /** Long enough for the bar to appear, had it been going to. */
@@ -742,7 +742,7 @@ describe("with the form's scripts on (#908)", () => {
     expect(editingApi.applyEdit.mock.calls.map(([doc]) => doc)).toEqual([9, 30]);
   });
 
-  it("does not send what is being typed in a field that goes away while the file is open", async () => {
+  it("gives the scripts what is being typed in a field that goes away while the file is open (#996)", async () => {
     const { box, user, formsApi, changed, sent, ran, turnOn } = await setup();
     await turnOn();
     await user.type(box("A"), "15");
@@ -750,7 +750,8 @@ describe("with the form's scripts on (#908)", () => {
     changed();
     await waitFor(() => expect(screen.queryByLabelText("A")).not.toBeInTheDocument());
     await pause();
-    expect([...sent(), ...ran()]).toEqual([]);
+    expect(ran()).toEqual([[A, "15"]]);
+    expect(sent()).toEqual([]);
   });
 
   it("does not send what is being typed with the scripts off when the file goes", async () => {
@@ -1006,6 +1007,69 @@ describe("with the form's scripts on (#908)", () => {
     });
     await user.type(box("Name"), "!{Tab}");
     await waitFor(() => expect(box("Name")).toHaveValue("Jane"));
+  });
+
+  it("shows what the format script made of a value once the document has it, and its own after an undo", async () => {
+    const { box, user, scripts, changed, values, shown, turnOn } = await setup();
+    await turnOn();
+    scripts.runFieldEvent.mockImplementation(({ field, event }) => {
+      values.set(field, event.value);
+      shown.set(field, `${event.value}.00`);
+      changed();
+      return Promise.resolve({
+        kind: "done",
+        accepted: true,
+        keystroke: null,
+        changedFields: [{ page: 0, field, value: event.value, shown: `${event.value}.00` }],
+        blockedActions: [],
+      });
+    });
+    await user.type(box("A"), "15{Tab}");
+    await waitFor(() => expect(box("A")).toHaveValue("15.00"));
+    await pause();
+    act(() => {
+      values.set(A, "");
+      shown.delete(A);
+      changed();
+    });
+    await waitFor(() => expect(box("A")).toHaveValue(""));
+  });
+
+  it("goes on showing a value that is sent again because an undo replaced the document", async () => {
+    const { box, user, scripts, formsApi, changed, values, turnOn } = await setup();
+    await turnOn();
+    let answer!: () => void;
+    scripts.runFieldEvent
+      .mockImplementationOnce(() => Promise.reject({ code: "unknownDocument", message: "" }))
+      .mockImplementationOnce(({ field, event }) => {
+        return new Promise((resolve) => {
+          answer = () => {
+            values.set(field, event.value);
+            changed();
+            resolve({
+              kind: "done",
+              accepted: true,
+              keystroke: null,
+              changedFields: [{ page: 0, field, value: event.value, shown: null }],
+              blockedActions: [],
+            });
+          };
+        });
+      });
+    // The list of the document after the undo comes when the value is on its way again.
+    let list!: () => void;
+    const held = new Promise<void>((resolve) => (list = resolve));
+    const fields = formsApi.getPageFields.getMockImplementation()!;
+    await user.type(box("Name"), "!{Tab}");
+    formsApi.getPageFields.mockImplementation((doc, page) => held.then(() => fields(doc, page)));
+    changed();
+    await waitFor(() => expect(scripts.runFieldEvent).toHaveBeenCalledTimes(2));
+    list();
+    await pause();
+    expect(box("Name")).toHaveValue("Jane!");
+    act(() => answer());
+    await pause();
+    expect(box("Name")).toHaveValue("Jane!");
   });
 
   it("fills in the value alone when scripts want to change too many fields, and goes on using them", async () => {

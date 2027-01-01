@@ -295,7 +295,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | MuPDF 1.28.7（`mupdf` =0.8.0、`mupdf-sys` =0.8.0，兩者皆來自 fork git，關閉 Markdown 讀取器並保留 Tesseract 修正，見 [mupdf-binding.md](../architecture/mupdf-binding.md)） | PDF（含內嵌的字型與圖片；使用者同意後，表單欄位的 JavaScript 由內附的 MuJS 執行，#238）、PNG、JPEG、EPUB、HTML、SVG、XPS、docx、xlsx、pptx、純文字 | C 程式庫；`owner_password.rs` 直接呼叫 C 函式 | `open_document`、`create_pdf`、`compress_images`、`exif_clean`、`stamp_image`、`field_events`；缺的見 #426、#427 |
 | Tesseract、Leptonica（MuPDF 內建的 Artifex 版本） | `.traineddata`、掃描頁的像素 | C++、C；呼叫集中在 `ocr.rs` | `ocr`（#431） |
 | skrifa 0.49、subsetter 0.2.6 | 文字方塊與匯入用的字型 | 純 Rust，沒有 `unsafe` | `text_box_font`（含 `InspectFont`，#428） |
-| quick-xml =0.42.0（`default-features = false`） | 匯入註解的 XFDF XML 檔（B5-10、#447、ADR 0033）；匯入表單資料的 XFDF 與 XML 檔（B9-05、#905、ADR 0042） | 純 Rust，解析模組 `#![forbid(unsafe_code)]`，不遞迴，拒絕 DOCTYPE 與自訂實體 | `xfdf_import`、`form_data_xml` |
+| quick-xml =0.43.0（`default-features = false`） | 匯入註解的 XFDF XML 檔（B5-10、#447、ADR 0033）；匯入表單資料的 XFDF 與 XML 檔（B9-05、#905、ADR 0042） | 純 Rust，解析模組 `#![forbid(unsafe_code)]`，不遞迴，拒絕 DOCTYPE 與自訂實體 | `xfdf_import`、`form_data_xml` |
 | app 自己的 FDF 與 CSV 讀取器（`engine/form_data/`） | 匯入表單資料的 FDF 與 CSV 檔（B9-05、#905、ADR 0042、ADR 0043） | 純 Rust，`#![forbid(unsafe_code)]`，不遞迴，FDF 拒絕串流、加密與成環的參照 | `form_data_fdf`、`form_data_csv` |
 | Windows CryptoAPI（`crypt.rs`） | 簽章的 CMS 與憑證；憑證鏈只用本機的快取 | Windows | 沒有：Linux 的 fuzz 跑不到（#426 只 fuzz 讀簽章欄位） |
 | jpeg-encoder 0.7.1 | 只編碼 worker 自己渲染的像素，不解析輸入 | 純 Rust（不開 `simd`） | 不需要 |

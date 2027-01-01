@@ -388,7 +388,7 @@
 
 - 「⋯」→「儲存」（`Ctrl+S`）：沒有未儲存的變更時停用；「另存新檔…」（`Ctrl+Shift+S`）：有開啟的文件就可以用。沒有文件時 `Ctrl+S` 也不會讓 WebView 儲存網頁。
 - 另存新檔由主行程顯示系統的另存對話框（建議原檔名；已存在時由對話框詢問是否取代）。關閉對話框什麼都不做。
-- 成功：狀態列顯示 saving.saved 4 秒；已簽章的文件以附加的方式儲存，改顯示 saving.savedIncremental。另存之後分頁改用新檔名。
+- 成功：狀態列顯示 saving.saved 4 秒；已簽章的文件以附加的方式儲存，改顯示 saving.savedIncremental；文件有認證簽章時改顯示 saving.savedIncrementalCertified（附加並不保證認證仍有效）。另存之後分頁改用新檔名。
 - 失敗：對話框 saving.failedTitle，說明原因（error.messages 的 readOnly、diskFull、fileInUse、changedOnDisk、unwritable）、saving.keptChanges，可能有幫助時加上 saving.trySaveAs 與「另存新檔…」按鈕。
 - **未儲存的標示**：分頁名稱前有「•」（報讀 tabs.unsaved），視窗標題是「• 檔名 — PDF Reader」。
 - **關閉前詢問**：
@@ -534,7 +534,7 @@ app 在編輯途中當機、被強制結束或斷電時，下次開啟同一個�
 
 - **欄位**：文字框（多行欄位是多行輸入框，密碼欄位顯示為圓點）、核取方塊、選項按鈕（同一群組只有一個停留點，方向鍵在群組內移動）、下拉選單（有些可以自己輸入）與清單方塊，位置與頁面上的欄位一致，縮放與旋轉時跟著移動。`Tab` 依頁面的順序在欄位之間移動，只用鍵盤就能填完整份表單。
 - **送出的時機**：
-  - 文字框在離開時（`Tab`、點別處）或按 `Enter`（多行欄位按 `Ctrl+Enter`）時送出，`Esc` 放棄剛輸入的；超過最大長度的字打不進去；
+  - 文字框在離開時（`Tab`、點別處，或把那一頁捲到遠處、換到別頁）或按 `Enter`（多行欄位按 `Ctrl+Enter`）時送出，`Esc` 放棄剛輸入的；超過最大長度的字打不進去；
   - 核取方塊、選項按鈕、下拉選單與清單方塊在選擇的當下送出；
   - 之後分頁標示未儲存（「•」），可以用 `Ctrl+Z`／`Ctrl+Y` 一個值一個值復原與重做（焦點在文字框時，`Ctrl+Z` 是文字框自己的復原）；
   - 輸入到一半按 `Ctrl+S`、`Ctrl+Shift+S`、關閉分頁或關閉視窗（標題列的 ✕），會先送出輸入的值；儲存之後焦點仍在原來的欄位，可以接著輸入；關閉分頁與關閉視窗時照常詢問是否儲存（輸入的值是一個未儲存的變更）。
@@ -1617,6 +1617,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | tabs.unsaved | （有未儲存的變更） |
 | saving.saved | 已儲存。 |
 | saving.savedIncremental | 已儲存。為了保留數位簽章，變更附加在檔案後面：刪除的內容仍會留在檔案中。 |
+| saving.savedIncrementalCertified | 已儲存，變更附加在檔案後面：刪除的內容仍會留在檔案中。改了作者不允許的內容會讓認證失效，請到簽章面板查看。 |
 | saving.failedTitle | 無法儲存 |
 | saving.keptChanges | 變更仍保留在這裡，沒有遺失。 |
 | saving.trySaveAs | 可以改用「另存新檔」存成另一個檔案。 |

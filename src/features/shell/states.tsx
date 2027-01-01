@@ -130,7 +130,7 @@ type PasswordStateProps = {
 /**
  * An encrypted document asks for its password (MVP-16, docs/architecture/encryption.md). The
  * field is cleared as soon as the password is handed to the main process, which gives it to the
- * document's own worker and keeps nothing.
+ * document's own worker and keeps nothing, and as soon as the user cancels.
  */
 export function PasswordState({
   displayName,

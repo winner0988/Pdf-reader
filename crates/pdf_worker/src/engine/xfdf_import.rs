@@ -33,6 +33,8 @@ use ipc_contract::worker::{
     ParsedXfdf, ParsedXfdfAnnotation, ParsedXfdfOutcome, PreparedXfdfAnnotation,
 };
 use quick_xml::XmlVersion;
+use quick_xml::errors::IllFormedError;
+use quick_xml::escape::EscapeError;
 use quick_xml::events::attributes::AttrError;
 use quick_xml::events::{BytesDecl, Event};
 use quick_xml::name::{Namespace, ResolveResult};
@@ -1720,9 +1722,12 @@ fn check_richtext_ns(ns: &ResolveResult<'_>) -> Result<(), XfdfRefusalReason> {
 }
 
 pub(super) fn map_xml_err(err: quick_xml::Error) -> XfdfRefusalReason {
-    let msg = err.to_string();
-    if msg.contains("UnrecognizedEntity") || msg.contains("entity") {
-        return XfdfRefusalReason::EntityForbidden;
+    // By variant, not by message: since 0.43 the message of quick-xml's `Error` leaves out its cause.
+    match err {
+        quick_xml::Error::Escape(EscapeError::UnrecognizedEntity(..))
+        | quick_xml::Error::IllFormed(IllFormedError::UnclosedReference) => {
+            XfdfRefusalReason::EntityForbidden
+        }
+        _ => XfdfRefusalReason::MalformedXml,
     }
-    XfdfRefusalReason::MalformedXml
 }

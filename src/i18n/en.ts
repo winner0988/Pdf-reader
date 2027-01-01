@@ -328,6 +328,8 @@ export const strings: Strings = {
   saving: {
     saved: "Saved.",
     savedIncremental: "Saved. To preserve digital signatures, changes were appended to the file: deleted content remains in the file.",
+    savedIncrementalCertified:
+      "Saved, with the changes appended: deleted content remains in the file. A change the author does not allow breaks the certification: see the signature panel.",
     redactionVerified: "Saved, redacted and verified: the written file contains no text and no removed characters in redacted areas.",
     redactionFailed: (places: number) =>
       `Saved, but redaction failed verification (${places === 1 ? "1 place" : `${places} places`}): the file may still contain redacted content. Please do not share this file yet; use "Save As" and verify again.`,
@@ -441,6 +443,12 @@ export const strings: Strings = {
     exportDone: (count: number) =>
       count === 1 ? "Exported 1 form field." : `Exported ${count} form fields.`,
     exportTruncated: " (too many fields or values too long; remaining omitted)",
+    exportSeveralChoices: (count: number) =>
+      count === 1
+        ? " 1 list with more than one choice was not exported."
+        : ` ${count} lists with more than one choice were not exported.`,
+    exportOnlySeveralChoices:
+      "Nothing was exported: every list of this document has more than one choice, and a field has only one value in the exported file.",
     exportEmpty: "This document has no exportable form fields.",
     exportNoFields: "No exportable fields",
     exportFailed: "Could not export form data. Please try again.",
