@@ -379,10 +379,11 @@ const PAGE_TIMEOUT_MS = 30_000;
 const SLOW_PAGE_MS = 5_000;
 
 /**
- * Waits until the app's page has rendered (React has put something in `#root`), so that a test's
- * own timeouts measure the app, not WebView2 starting up. When the page is slow to appear, notes
- * whether the app's window answers (`IsHungAppWindow`: is the app's main thread stuck?), how much
- * processor time the app and its WebView2 processes have used, and what the computer is busy with.
+ * Waits until the app's page has rendered (React has put something in `#root`) and been painted,
+ * so that a test's own timeouts measure the app, not WebView2 starting up. When the page is slow
+ * to appear, notes whether the app's window answers (`IsHungAppWindow`: is the app's main thread
+ * stuck?), how much processor time the app and its WebView2 processes have used, and what the
+ * computer is busy with.
  */
 async function waitForApp(page: Page, running: Running) {
   const pid = running.child.pid;
@@ -394,6 +395,11 @@ async function waitForApp(page: Page, running: Running) {
         }, SLOW_PAGE_MS);
   try {
     await page.locator("#root > *").first().waitFor({ state: "attached", timeout: PAGE_TIMEOUT_MS });
+    // Chromium drops keys until the page has first been painted, when nobody can see it yet: a
+    // test that pressed one as soon as the page was there lost it in 10 of 40 launches (#1003).
+    await page.waitForFunction(() => performance.getEntriesByType("paint").length > 0, undefined, {
+      timeout: PAGE_TIMEOUT_MS,
+    });
   } finally {
     clearTimeout(timer);
   }
