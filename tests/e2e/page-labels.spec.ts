@@ -159,6 +159,8 @@ test("deleting a labelled cover leaves the other pages their own labels (#1007)"
 
     await labelled(page, "Cover", 1).click({ button: "right" });
     await page.getByRole("menuitem", { name: new RegExp(`^${strings.pages.delete}`) }).click();
+    // The menu keeps the keys pressed while it closes (#163).
+    await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(labelled(page, "A-1", 1, 9)).toBeVisible();
     await expect(labelled(page, "A-2", 2, 9)).toBeVisible();
 
