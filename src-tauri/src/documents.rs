@@ -832,8 +832,16 @@ impl Documents {
             })?;
             let (pages, page_labels) = edit_in_worker(document, &edit).inspect_err(|error| {
                 // The worker failed partway through: its copy may be half edited. Opened again
-                // from the file with the edits made so far, it is as it was.
-                if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
+                // from the file with the edits made so far, it is as it was. A limit on attachments
+                // is checked before anything is changed (`engine/attachments.rs`): a document
+                // opened with a password is not to ask for it again because of one.
+                let refused = error.code == ErrorCode::LimitExceeded
+                    && matches!(
+                        recorded_edit,
+                        Edit::AddAttachment { .. } | Edit::DeleteAttachment { .. }
+                    );
+                if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) && !refused
+                {
                     document.lost = true;
                 }
             })?;
@@ -2237,6 +2245,8 @@ impl Documents {
                         size: attachment.size,
                         description: attachment.description,
                         source: attachment.source,
+                        annotations: attachment.annotations,
+                        stays_in_file: attachment.stays_in_file,
                     })
                 })
                 .collect()
@@ -16043,6 +16053,63 @@ mod with_worker {
         }
         assert!(attachment_names(&documents, info.doc).is_empty());
         std::fs::remove_file(path).ok();
+    }
+
+    /// What is refused before anything is changed does not cost a document opened with a password
+    /// its changes: it is not opened again for that.
+    #[test]
+    fn a_full_list_of_attachments_leaves_a_document_with_a_password_as_it_is() {
+        // As many names as there may be attachments, all of one file.
+        let names: Vec<String> = (0..ipc_contract::limits::MAX_ATTACHMENTS)
+            .map(|index| format!("({index:04}) 5 0 R"))
+            .collect();
+        let plain = write_pdf(
+            "attach-full-plain",
+            &pdf_with(
+                1,
+                &format!(
+                    "/Names << /EmbeddedFiles << /Names [{}] >> >>",
+                    names.join(" ")
+                ),
+                &[
+                    "<< /Type /EmbeddedFile /Length 3 >>\nstream\none\nendstream".to_owned(),
+                    "<< /Type /Filespec /F (one.txt) /EF << /F 4 0 R >> >>".to_owned(),
+                ],
+            ),
+        );
+        let path = plain.with_file_name(format!("mvp07-{}-attach-full.pdf", std::process::id()));
+        let encrypted = std::process::Command::new(find_qpdf())
+            .arg(&plain)
+            .args(["--encrypt", "user", "owner", "256", "--"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(encrypted.success());
+        let documents = Documents::new(worker());
+        let (_, info) = unlocked(&documents, &path);
+        let mut doc = info.doc;
+        edited_pages(&documents, &mut doc, turn(0));
+        let source = to_attach("attach-full", "more.txt", b"more");
+        let kept = documents.keep_attachment_file(doc, &source).unwrap();
+        let add = EditArgs {
+            doc,
+            edit: Edit::AddAttachment { file: kept.file },
+        };
+        for _ in 0..2 {
+            let refused = documents.apply_edit(&add).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::LimitExceeded);
+        }
+        // Still open, with the change made before and its one attachment, and it can be edited.
+        assert!(matches!(
+            &documents.snapshot()[..],
+            [OpenEvent::Opened { info, .. }] if info.doc == doc && info.unsaved && info.can_undo
+        ));
+        delete_attachment(&documents, &mut doc, "one.txt");
+        assert!(attachment_names(&documents, doc).is_empty());
+        for path in [plain, path] {
+            std::fs::remove_file(path).ok();
+        }
+        std::fs::remove_dir_all(source.parent().unwrap()).unwrap();
     }
 
     #[test]

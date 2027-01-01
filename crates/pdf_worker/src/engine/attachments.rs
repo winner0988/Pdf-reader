@@ -8,7 +8,7 @@
 //! again as one sorted node, and change nothing when it cannot be read to its end: what is in a
 //! part that was not read would be lost.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
 use ipc_contract::attachments::clean_attachment_name;
@@ -21,6 +21,7 @@ use mupdf::pdf::{PdfAnnotationType, PdfObject, PdfPage};
 
 use super::annotations::collect_reply_descendants;
 use super::{EngineError, PdfDocument, text};
+use crate::unlink::{each_node, values};
 
 /// Deepest name tree walked: a real one is a few levels deep; a made-up one could be deep enough
 /// to overflow the stack.
@@ -135,12 +136,15 @@ impl PdfDocument {
         Ok(())
     }
 
-    /// Removes attachment `id` (B14-01) everywhere the document has it: its names, and the file
-    /// attachment annotations with it, on any page, with their replies and pop-ups. What still
-    /// points to the file, such as an associated file (/AF), then points nowhere, so that a
-    /// rewrite leaves its content and its name out of the file ([`crate::unlink`]).
+    /// Removes attachment `id` (B14-01) everywhere the document has it: its names, the file
+    /// attachment annotations with it, on any page, with their replies and pop-ups, and every
+    /// other file specification of it, such as an associated file (/AF). A rewrite then leaves its
+    /// content and its name out of the file ([`crate::unlink`]).
     ///
-    /// The author's permission to annotate is asked for only when there is such an annotation.
+    /// The author's permission to annotate is asked for only when there is such an annotation. A
+    /// file that is also something else, such as what a page shows, is refused as damage: that
+    /// would go with it. `TooComplex` says, here and in `add_attachment`, that nothing was
+    /// changed.
     pub fn delete_attachment(&mut self, id: AttachmentId) -> Result<(), EngineError> {
         if !self.has_attachment(number_of(id)) {
             return Err(EngineError::InvalidEdit("no such attachment"));
@@ -160,18 +164,40 @@ impl PdfDocument {
             ));
         }
 
+        if self.has_other_use(number_of(id))? {
+            return Err(EngineError::CorruptedAttachments);
+        }
+
         // Nothing has been changed up to here.
+        self.remove_attachment(id, names, pages)
+            .map_err(|error| match error {
+                EngineError::TooComplex => {
+                    EngineError::EditNotVerified("the attachment was not removed everywhere")
+                }
+                error => error,
+            })
+    }
+
+    /// The second half of [`delete_attachment`](Self::delete_attachment): `names` are all the
+    /// names of the document's attachments, `pages` those with an annotation that holds it.
+    fn remove_attachment(
+        &mut self,
+        id: AttachmentId,
+        names: Vec<Name>,
+        pages: Vec<u32>,
+    ) -> Result<(), EngineError> {
         let mut gone = HashSet::from([number_of(id)]);
-        let mut kept = Vec::with_capacity(names.len());
-        let before = names.len();
-        for name in names {
-            if embedded_number(&name.filespec) == Some(number_of(id)) {
-                gone.extend(indirect_number(&name.filespec));
-            } else {
-                kept.push(name);
+        let (removed, kept): (Vec<Name>, Vec<Name>) = names
+            .into_iter()
+            .partition(|name| embedded_number(&name.filespec) == Some(number_of(id)));
+        // What the document may still call it by; not when another attachment has the same name.
+        let mut keys: HashSet<String> = removed.iter().filter_map(Name::text).collect();
+        for name in &kept {
+            if let Some(key) = name.text() {
+                keys.remove(&key);
             }
         }
-        if kept.len() < before {
+        if !removed.is_empty() {
             self.write_attachment_names(kept)?;
         }
         for index in pages {
@@ -179,6 +205,7 @@ impl PdfDocument {
             let mut page = self.pdf_page(index)?;
             self.delete_attachment_annotations(&mut page, id, &mut gone)?;
         }
+        self.forget_file(number_of(id), &keys, &mut gone)?;
         crate::unlink::unlink(&self.doc, &gone)?;
         if self.has_attachment(number_of(id)) {
             return Err(EngineError::EditNotVerified(
@@ -273,6 +300,105 @@ impl PdfDocument {
         Ok(())
     }
 
+    /// Whether anything but a file specification points to the embedded file `number`. Related
+    /// files (/RF) are a part of one, and have the file itself among them.
+    fn has_other_use(&self, number: i32) -> Result<bool, EngineError> {
+        let (mut all, mut as_file) = (0, 0);
+        let mut counted = HashSet::new();
+        each_node(&self.doc, |node, _| {
+            for value in values(node)? {
+                all += usize::from(indirect_number(&value) == Some(number));
+            }
+            if node.is_dict()? {
+                for key in ["EF", "RF"] {
+                    let Some(files) = node.get_dict(key)? else {
+                        continue;
+                    };
+                    as_file += references(&files, number, &mut counted)?;
+                    for list in values(&files)? {
+                        if list.is_array()? {
+                            as_file += references(&list, number, &mut counted)?;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(all > as_file)
+    }
+
+    /// Takes what names the embedded file `number` out of the whole document: every file
+    /// specification of it (one that is an object of its own goes to `gone`) with the name that
+    /// stands before it in a name tree, and where the document calls an attachment by one of
+    /// `keys`: the one a portfolio shows first, and the targets of links into attachments.
+    fn forget_file(
+        &self,
+        number: i32,
+        keys: &HashSet<String>,
+        gone: &mut HashSet<i32>,
+    ) -> Result<(), EngineError> {
+        let is_called_by = |name: Result<Option<PdfObject>, _>| {
+            text(name).is_some_and(|name| keys.contains(&name))
+        };
+        if let Some(mut collection) = self.doc.catalog()?.get_dict("Collection")?
+            && is_called_by(collection.get_dict("D"))
+        {
+            collection.dict_delete("D")?;
+        }
+        each_node(&self.doc, |node, itself| {
+            if node.is_array()? {
+                for at in (0..node.len()?).rev() {
+                    let Some(value) = node.get_array(int(at))? else {
+                        continue;
+                    };
+                    if indirect_number(&value) != Some(number)
+                        && embedded_number(&value) != Some(number)
+                    {
+                        continue;
+                    }
+                    node.array_delete(int(at))?;
+                    if let Some(before) = at.checked_sub(1)
+                        && let Some(name) = node.get_array(int(before))?
+                        && name.is_string()?
+                    {
+                        node.array_delete(int(before))?;
+                    }
+                }
+                return Ok(());
+            }
+            if let Some(itself) = itself
+                && embedded_number(node) == Some(number)
+            {
+                gone.insert(itself);
+                return Ok(());
+            }
+            // Keys first: changing an entry while going through them by index is not safe.
+            let mut cut = Vec::new();
+            for index in 0..node.dict_len()? {
+                if let (Some(key), Some(value)) = (
+                    node.get_dict_key(int(index))?,
+                    node.get_dict_val(int(index))?,
+                ) && indirect_number(&value).is_none()
+                    && embedded_number(&value) == Some(number)
+                {
+                    cut.push(key);
+                }
+            }
+            for key in cut {
+                node.dict_delete(key)?;
+            }
+            // The target of a link into an attachment (/GoToE): a child, by its name.
+            if is_called_by(node.get_dict("N"))
+                && node
+                    .get_dict("R")?
+                    .is_some_and(|kind| kind.as_name().is_ok_and(|kind| kind == b"C"))
+            {
+                node.dict_delete("N")?;
+            }
+            Ok(())
+        })
+    }
+
     fn has_attachment(&self, number: i32) -> bool {
         self.attachments()
             .iter()
@@ -360,11 +486,14 @@ impl PdfDocument {
             }
         }
 
+        // Where each is in the list, for counting the annotations that have it.
+        let mut places: HashMap<i32, usize> = found
+            .iter()
+            .enumerate()
+            .map(|(at, item)| (number_of(item.listed.id), at))
+            .collect();
         let pages = self.page_count().unwrap_or(0);
         for page in 0..pages {
-            if found.len() >= limit {
-                break;
-            }
             let Ok(pdf_page) = self.pdf_page(page) else {
                 continue;
             };
@@ -391,7 +520,21 @@ impl PdfDocument {
                         })
                         .filter(|contents| !contents.is_empty());
                 }
+                let Some(number) = embedded_number(&filespec) else {
+                    continue;
+                };
+                if found.len() > before {
+                    places.insert(number, before);
+                }
+                if let Some(item) = places.get(&number).and_then(|&at| found.get_mut(at)) {
+                    item.listed.annotations = item.listed.annotations.saturating_add(1);
+                }
             }
+        }
+        // As `save` decides it.
+        let stays_in_file = self.is_signed() && self.doc.can_be_saved_incrementally();
+        for item in &mut found {
+            item.listed.stays_in_file = stays_in_file;
         }
         found
     }
@@ -403,6 +546,28 @@ struct Name {
     sort_key: Vec<u8>,
     key: PdfObject,
     filespec: PdfObject,
+}
+
+impl Name {
+    fn text(&self) -> Option<String> {
+        text(Ok(Some(self.key.try_clone().ok()?)))
+    }
+}
+
+/// How many values of `part`, a part of a file specification, are references to object `number`.
+/// A part that is an object of its own may be in several, and counts once (`counted`).
+fn references(
+    part: &PdfObject,
+    number: i32,
+    counted: &mut HashSet<i32>,
+) -> Result<usize, EngineError> {
+    if indirect_number(part).is_some_and(|part| !counted.insert(part)) {
+        return Ok(0);
+    }
+    Ok(values(part)?
+        .iter()
+        .filter(|value| indirect_number(value) == Some(number))
+        .count())
 }
 
 /// Collects the names of a name tree for changing them: as [`walk_name_tree`], but what that one
@@ -618,6 +783,9 @@ fn attachment(
             size,
             description,
             source,
+            // Both are known once the whole document was gone through.
+            annotations: 0,
+            stays_in_file: false,
         },
         stream,
     })
@@ -851,6 +1019,165 @@ mod tests {
         for gone in [CONTENT, "SECRET-", "/Popup"] {
             assert!(!has(&out, gone), "{gone} is still in the file");
         }
+    }
+
+    #[test]
+    fn a_deleted_attachment_is_named_nowhere_in_the_file() {
+        let secret = "SECRET-NAME.txt";
+        // Object 6 is the attachment's file specification, 7 another one of the same file.
+        let more = |last: &str| {
+            vec![
+                file(CONTENT),
+                file("content b"),
+                spec(secret, 4),
+                spec(secret, 4),
+                spec("b.txt", 5),
+                last.to_owned(),
+            ]
+        };
+        let names = |more: &str| {
+            format!("/Names << /EmbeddedFiles << /Names [(b) 8 0 R ({secret}) 6 0 R] >> >> {more}")
+        };
+        let in_place = spec(secret, 4);
+        for (what, catalog, page, last) in [
+            ("nothing else", names(""), String::new(), "null".to_owned()),
+            (
+                "another specification",
+                names("/AF [7 0 R 8 0 R]"),
+                String::new(),
+                "null".into(),
+            ),
+            (
+                "one in a list",
+                names(&format!("/AF [{in_place} 8 0 R]")),
+                String::new(),
+                "null".into(),
+            ),
+            (
+                "one in a dictionary",
+                names("/PieceInfo 9 0 R"),
+                String::new(),
+                format!("<< /A << /Private {in_place} >> >>"),
+            ),
+            (
+                "what a portfolio shows first",
+                names(&format!("/Collection << /D ({secret}) >>")),
+                String::new(),
+                "null".into(),
+            ),
+            (
+                "the assets of rich media",
+                names(""),
+                "/Annots [9 0 R]".into(),
+                format!(
+                    "<< /Type /Annot /Subtype /RichMedia /Rect [1 1 9 9] /RichMediaContent << /Assets << /Names [(a) 8 0 R ({secret}) 7 0 R] >> >> >>"
+                ),
+            ),
+            (
+                "a link into it",
+                names(""),
+                "/Annots [9 0 R]".into(),
+                format!(
+                    "<< /Type /Annot /Subtype /Link /Rect [1 1 9 9] /A << /S /GoToE /D [0 /Fit] /T << /R /C /N ({secret}) >> >> >>"
+                ),
+            ),
+            (
+                "related files, the file itself among them",
+                names("/AF 9 0 R"),
+                String::new(),
+                format!(
+                    "<< /Type /Filespec /F (b.txt) /EF << /F 5 0 R >> /RF << /F [({secret}) 4 0 R (b.txt) 5 0 R] >> >>"
+                ),
+            ),
+        ] {
+            let mut doc = open(&sample(&catalog, &page, &more(&last)));
+            doc.delete_attachment(id_of(&doc, secret)).expect(what);
+            let out = saved(&doc);
+            for gone in [CONTENT, "SECRET"] {
+                assert!(!has(&out, gone), "{what}: {gone} is still in the file");
+            }
+            let doc = open(&out);
+            assert_eq!(names_of(&doc), ["b.txt"], "{what}");
+            assert_eq!(content_of(&doc, "b.txt"), b"content b", "{what}");
+            assert_eq!(
+                doc.pdf_page(0)
+                    .expect("page")
+                    .object()
+                    .get_dict("Annots")
+                    .expect("read")
+                    .is_some(),
+                !page.is_empty(),
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_two_attachments_share_still_names_the_other() {
+        let mut doc = open(&sample(
+            "/Names << /EmbeddedFiles << /Names [(a) 6 0 R (a) 7 0 R] >> >> /Collection << /D (a) >>",
+            "",
+            &[file("one"), file("two"), spec("1.txt", 4), spec("2.txt", 5)],
+        ));
+        doc.delete_attachment(id_of(&doc, "1.txt")).expect("delete");
+        assert!(has(&saved(&doc), "/D(a)"));
+        doc.delete_attachment(id_of(&doc, "2.txt")).expect("delete");
+        assert!(!has(&saved(&doc), "(a)"));
+    }
+
+    #[test]
+    fn a_file_that_is_also_something_else_is_not_deleted() {
+        let names = "/Names << /EmbeddedFiles << /Names [(a) 5 0 R] >> >>";
+        let drawing = file("1 0 0 rg 0 0 300 300 re f");
+        for (catalog, page) in [
+            (names.to_owned(), "/Contents 4 0 R"),
+            (names.to_owned(), "/Contents [4 0 R]"),
+            (format!("{names} /Metadata 4 0 R"), ""),
+        ] {
+            let mut doc = open(&sample(
+                &catalog,
+                page,
+                &[drawing.clone(), spec("a.txt", 4)],
+            ));
+            let before = saved(&doc);
+            let id = id_of(&doc, "a.txt");
+            assert!(matches!(
+                doc.delete_attachment(id),
+                Err(EngineError::CorruptedAttachments)
+            ));
+            assert!(saved(&doc) == before, "changed: {catalog} {page}");
+        }
+    }
+
+    #[test]
+    fn the_list_says_what_deleting_takes_away_and_what_stays() {
+        let counts = |bytes: &[u8]| {
+            let listed = open(bytes).list_attachments();
+            let counts = listed
+                .iter()
+                .map(|item| (item.annotations, item.stays_in_file));
+            counts.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            counts(&in_many_places()),
+            [(3, false), (0, false), (1, false)]
+        );
+
+        // A form with a place to sign, where nobody has signed yet, is saved by adding to it.
+        let bytes = sample(
+            "/Names << /EmbeddedFiles << /Names [(a) 5 0 R] >> >> /AcroForm << /SigFlags 1 /Fields [6 0 R] >>",
+            "/Annots [6 0 R]",
+            &[
+                file(CONTENT),
+                spec("a.txt", 4),
+                "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sign) /Rect [1 1 9 9] >>".into(),
+            ],
+        );
+        assert_eq!(counts(&bytes), [(0, true)]);
+        let mut doc = open(&bytes);
+        doc.delete_attachment(id_of(&doc, "a.txt")).expect("delete");
+        let out = saved(&doc);
+        assert!(has(&out, CONTENT) && names_of(&open(&out)).is_empty());
     }
 
     #[test]

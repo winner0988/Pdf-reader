@@ -2781,7 +2781,17 @@ source: AttachmentSource,
 /**
  * Whether this attachment type is dangerous (executable, script, macro, etc.).
  */
-isDangerous: boolean, };
+isDangerous: boolean, 
+/**
+ * How many icons (file attachment annotations) on the pages have it: deleting it removes
+ * them too, with the replies to them (B14-01).
+ */
+annotations: number, 
+/**
+ * Saving adds to the file, as for a signed document: a deleted attachment is no longer
+ * listed, but its content stays in the file (B14-01).
+ */
+staysInFile: boolean, };
 
 /**
  * A file the user chose to attach to an open document (B14-01, #1016), as the main process keeps

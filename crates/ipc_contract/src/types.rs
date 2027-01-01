@@ -5340,6 +5340,12 @@ pub struct AttachmentInfo {
     pub source: AttachmentSource,
     /// Whether this attachment type is dangerous (executable, script, macro, etc.).
     pub is_dangerous: bool,
+    /// How many icons (file attachment annotations) on the pages have it: deleting it removes
+    /// them too, with the replies to them (B14-01).
+    pub annotations: u32,
+    /// Saving adds to the file, as for a signed document: a deleted attachment is no longer
+    /// listed, but its content stays in the file (B14-01).
+    pub stays_in_file: bool,
 }
 
 /// What `pick_attachment_file` tells of the file the user chose (B14-01, #1016): never its path.

@@ -688,6 +688,8 @@ describe("dialogs", () => {
       size: 1024,
       extension: ".exe",
       isDangerous: true,
+      annotations: 0,
+      staysInFile: false,
       description: null,
       source: { type: "document" as const },
     };
@@ -710,6 +712,8 @@ describe("dialogs", () => {
       size: 1024,
       extension: ".csv",
       isDangerous: false,
+      annotations: 1,
+      staysInFile: true,
       description: null,
       source: { type: "page" as const, page: 2 },
     };
@@ -721,7 +725,7 @@ describe("dialogs", () => {
     // In the side panel, as in the app.
     render(
       <aside aria-label="側欄">
-        <AttachmentsPanel doc={1} api={api} editing={{ allowed: true, signed: true, apply: vi.fn() }} />
+        <AttachmentsPanel doc={1} api={api} editing={{ allowed: true, apply: vi.fn() }} />
       </aside>,
     );
     await userEvent.click(await screen.findByRole("button", { name: "刪除附件「data.csv」…" }));

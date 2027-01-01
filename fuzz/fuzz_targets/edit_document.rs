@@ -923,7 +923,7 @@ fuzz_target!(|data: &[u8]| {
                     .collect();
                 Edit::AddFields { page: p, fields }
             }
-            50 => Edit::AddAttachment {
+            49 => Edit::AddAttachment {
                 file: AttachmentFileId(1),
             },
             51 => {

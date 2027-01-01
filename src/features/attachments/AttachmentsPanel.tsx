@@ -21,8 +21,6 @@ import { useAttachments } from "./useAttachments";
 export type AttachmentsEditing = {
   /** Whether the author lets the document be changed. */
   allowed: boolean;
-  /** A signed document is only ever added to: what is deleted stays in the file. */
-  signed: boolean;
   /** Resolves when the edit is made; the document then has a new id. */
   apply: (edit: Edit) => Promise<unknown>;
 };
@@ -76,6 +74,7 @@ export function AttachmentsPanel({
   const notice = lastNotice && (lastNotice.doc === doc || lastNotice.doc === docs.before) ? lastNotice : null;
   const addButton = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   /** What is being deleted, and its place in the list: what is there afterwards gets the focus. */
   const removed = useRef<{ id: number; at: number } | null>(null);
 
@@ -113,6 +112,9 @@ export function AttachmentsPanel({
     const gone = removed.current;
     if (!gone || busy || items.some((item) => item.id === gone.id)) return;
     removed.current = null;
+    // Not when the user went on to something else before the new list was there.
+    const focused = document.activeElement;
+    if (focused && focused !== document.body && !panel.current?.contains(focused)) return;
     const buttons = list.current?.querySelectorAll<HTMLButtonElement>("[data-delete-attachment]");
     const next = buttons?.[Math.min(gone.at, buttons.length - 1)];
     (next ?? addButton.current)?.focus();
@@ -153,7 +155,7 @@ export function AttachmentsPanel({
   };
 
   return (
-    <div className="flex flex-col gap-3 py-2" data-testid="attachments-panel" aria-busy={busy}>
+    <div ref={panel} className="flex flex-col gap-3 py-2" data-testid="attachments-panel" aria-busy={busy}>
       <div className="flex min-h-7 items-center justify-between gap-2 px-1">
         <span className="text-xs font-medium text-muted-foreground">
           {items.length > 0 && t.count(items.length)}
@@ -299,15 +301,15 @@ export function AttachmentsPanel({
                 {t.deleteConfirm.message(deleting.name)}
               </DialogDescription>
             </DialogHeader>
-            {deleting.source.type === "page" && (
-              <p className="text-sm text-muted-foreground">{t.deleteConfirm.onPage(deleting.source.page + 1)}</p>
+            {deleting.annotations > 0 && (
+              <p className="text-sm text-muted-foreground">{t.deleteConfirm.onPages(deleting.annotations)}</p>
             )}
-            {editing?.signed && (
+            {deleting.staysInFile && (
               <p
-                data-testid="delete-attachment-signed"
+                data-testid="delete-attachment-stays"
                 className="rounded border border-amber-500/40 bg-amber-500/10 p-2 text-sm text-amber-800 dark:text-amber-200"
               >
-                {t.deleteConfirm.signed}
+                {t.deleteConfirm.stays}
               </p>
             )}
             <DialogFooter className="gap-2 sm:gap-0">

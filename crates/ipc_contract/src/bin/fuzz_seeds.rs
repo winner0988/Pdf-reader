@@ -968,6 +968,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 size: Some(1024),
                 description: Some("Meeting notes".to_owned()),
                 source: AttachmentSource::Document,
+                annotations: 2,
+                stays_in_file: true,
             }],
         },
         WorkerResponse::AttachmentWritten {

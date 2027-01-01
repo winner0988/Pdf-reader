@@ -74,6 +74,11 @@ pub struct WorkerAttachment {
     pub size: Option<u64>,
     pub description: Option<String>,
     pub source: AttachmentSource,
+    /// How many file attachment annotations on the pages have it: they go when it is deleted.
+    pub annotations: u32,
+    /// The document is saved by adding to its file, as a signed one is: what is deleted from it
+    /// stays in the file.
+    pub stays_in_file: bool,
 }
 
 /// Metadata and facts read by the worker for `GetDocumentProperties` (B5-04).

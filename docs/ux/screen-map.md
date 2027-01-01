@@ -832,12 +832,12 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | deleted | 已刪除附件「<名稱>」 |
 | deleteConfirm.title | 刪除附件 |
 | deleteConfirm.message | 要從這份文件刪除「<名稱>」嗎？儲存之前可以復原。 |
-| deleteConfirm.onPage | 它在第 <n> 頁上的圖示也會移除。 |
-| deleteConfirm.signed | 這份文件有簽章，儲存時只會在檔案後面加上變更：附件不再列出，但它的內容仍留在檔案裡。 |
+| deleteConfirm.onPages | 它在頁面上的 <n> 個圖示，以及對圖示的回覆，也會移除。 |
+| deleteConfirm.stays | 這份文件有簽章或簽章欄位，儲存時只會在檔案後面加上變更：附件不再列出，但它的內容仍留在檔案裡。 |
 | deleteConfirm.confirm／deleteConfirm.cancel | 刪除／取消 |
 | editErrors.tooLarge | 這個檔案超過 64 MB，沒有附加。 |
 | editErrors.limitExceeded | 附件太多，或還沒儲存的變更太多，所以沒有改變。請先儲存文件再試一次。 |
-| editErrors.corrupted | 這份文件的附件清單已損壞，無法修改。文件沒有改變。 |
+| editErrors.corrupted | 無法修改：這份文件的附件清單已損壞，或這個檔案在文件裡另有用途。文件沒有改變。 |
 | editErrors.unreadable | 無法讀取這個檔案，請確認檔案存在且你有存取權限。 |
 | editErrors.notAllowed | 這份文件的作者不允許這個動作。 |
 | editErrors.other | 無法修改附件，文件沒有改變。請再試一次。 |

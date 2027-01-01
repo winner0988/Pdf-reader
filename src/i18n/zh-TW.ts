@@ -2560,15 +2560,16 @@ export const strings = {
     deleteConfirm: {
       title: "刪除附件",
       message: (name: string) => `要從這份文件刪除「${name}」嗎？儲存之前可以復原。`,
-      onPage: (page: number) => `它在第 ${page} 頁上的圖示也會移除。`,
-      signed: "這份文件有簽章，儲存時只會在檔案後面加上變更：附件不再列出，但它的內容仍留在檔案裡。",
+      onPages: (count: number) => `它在頁面上的 ${count} 個圖示，以及對圖示的回覆，也會移除。`,
+      stays:
+        "這份文件有簽章或簽章欄位，儲存時只會在檔案後面加上變更：附件不再列出，但它的內容仍留在檔案裡。",
       confirm: "刪除",
       cancel: "取消",
     },
     editErrors: {
       tooLarge: "這個檔案超過 64 MB，沒有附加。",
       limitExceeded: "附件太多，或還沒儲存的變更太多，所以沒有改變。請先儲存文件再試一次。",
-      corrupted: "這份文件的附件清單已損壞，無法修改。文件沒有改變。",
+      corrupted: "無法修改：這份文件的附件清單已損壞，或這個檔案在文件裡另有用途。文件沒有改變。",
       unreadable: "無法讀取這個檔案，請確認檔案存在且你有存取權限。",
       notAllowed: "這份文件的作者不允許這個動作。",
       other: "無法修改附件，文件沒有改變。請再試一次。",

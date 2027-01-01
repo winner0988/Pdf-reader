@@ -2562,9 +2562,12 @@ export const strings: Strings = {
     deleteConfirm: {
       title: "Delete Attachment",
       message: (name: string) => `Delete "${name}" from this document? You can undo this until you save.`,
-      onPage: (page: number) => `Its icon on page ${page} is removed too.`,
-      signed:
-        "This document is signed, so saving only adds changes to the end of the file: the attachment is no longer listed, but its content stays in the file.",
+      onPages: (count: number) =>
+        count === 1
+          ? "Its icon on a page is removed too, with the replies to it."
+          : `Its ${count} icons on the pages are removed too, with the replies to them.`,
+      stays:
+        "This document has a signature or a signature field, so saving only adds changes to the end of the file: the attachment is no longer listed, but its content stays in the file.",
       confirm: "Delete",
       cancel: "Cancel",
     },
@@ -2572,7 +2575,8 @@ export const strings: Strings = {
       tooLarge: "This file is larger than 64 MB and was not attached.",
       limitExceeded:
         "Nothing was changed: there are too many attachments, or too many unsaved changes. Save the document and try again.",
-      corrupted: "The list of attachments in this document is damaged and cannot be changed. The document was not changed.",
+      corrupted:
+        "This cannot be changed: the list of attachments in this document is damaged, or the document also uses the file for something else. The document was not changed.",
       unreadable: "Could not read this file. Make sure it exists and you have permission to open it.",
       notAllowed: "The author of this document does not allow this action.",
       other: "Could not change the attachments. The document was not changed. Please try again.",

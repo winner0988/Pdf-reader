@@ -16,6 +16,8 @@ const mockAttachments: AttachmentInfo[] = [
     description: "Sample PDF document",
     source: { type: "document" },
     isDangerous: false,
+    annotations: 0,
+    staysInFile: false,
     extension: ".pdf",
   },
   {
@@ -25,6 +27,8 @@ const mockAttachments: AttachmentInfo[] = [
     description: null,
     source: { type: "page", page: 0 },
     isDangerous: true,
+    annotations: 0,
+    staysInFile: false,
     extension: ".exe",
   },
   {
@@ -34,6 +38,8 @@ const mockAttachments: AttachmentInfo[] = [
     description: "No extension file",
     source: { type: "document" },
     isDangerous: true,
+    annotations: 0,
+    staysInFile: false,
     extension: "",
   },
 ];
@@ -204,12 +210,14 @@ describe("attaching and deleting (B14-01)", () => {
     source: page === undefined ? { type: "document" } : { type: "page", page },
     isDangerous: false,
     extension: ".txt",
+    annotations: page === undefined ? 0 : 1,
+    staysInFile: false,
   });
 
   /** A document whose attachments change as the app's do: each edit gives it a new id. */
   function setup(
     first: AttachmentInfo[],
-    options: { allowed?: boolean; signed?: boolean; fail?: ErrorCode; picked?: string | null } = {},
+    options: { allowed?: boolean; fail?: ErrorCode; picked?: string | null } = {},
   ) {
     const lists = new Map<DocumentId, AttachmentInfo[]>([[1, first]]);
     const edits: Edit[] = [];
@@ -244,7 +252,7 @@ describe("attaching and deleting (B14-01)", () => {
         <AttachmentsPanel
           doc={doc}
           api={api}
-          editing={{ allowed: options.allowed ?? true, signed: options.signed ?? false, apply }}
+          editing={{ allowed: options.allowed ?? true, apply }}
         />
       );
     }
@@ -284,18 +292,39 @@ describe("attaching and deleting (B14-01)", () => {
     await userEvent.click(await deleteButton("a.txt"));
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveTextContent("要從這份文件刪除「a.txt」嗎？");
-    expect(dialog).toHaveTextContent("它在第 3 頁上的圖示也會移除。");
+    expect(dialog).toHaveTextContent("它在頁面上的 1 個圖示，以及對圖示的回覆，也會移除。");
     expect(dialog).not.toHaveTextContent("簽章");
     await userEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(edits).toEqual([]);
   });
 
-  it("tells that the content stays in the file of a signed document", async () => {
-    setup([named(1, "a.txt")], { signed: true });
+  it("tells that the content stays in a file that is only added to", async () => {
+    setup([{ ...named(1, "a.txt"), staysInFile: true }]);
     await userEvent.click(await deleteButton("a.txt"));
     expect(screen.getByRole("dialog")).toHaveTextContent("它的內容仍留在檔案裡");
-    expect(screen.getByRole("dialog")).not.toHaveTextContent("頁上的圖示");
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("圖示");
+  });
+
+  it("tells of the icons of an attachment that is the document's and on pages", async () => {
+    setup([{ ...named(1, "a.txt"), annotations: 3 }]);
+    await userEvent.click(await deleteButton("a.txt"));
+    expect(screen.getByRole("dialog")).toHaveTextContent("它在頁面上的 3 個圖示");
+  });
+
+  it("leaves the focus alone when the user has gone on to something else", async () => {
+    const { api } = setup([named(1, "a.txt"), named(2, "b.txt")]);
+    render(<input aria-label="search" />);
+    await deleteButton("a.txt");
+    let show: (items: AttachmentInfo[]) => void = () => {};
+    vi.mocked(api.getAttachments).mockReturnValue(new Promise((resolve) => (show = resolve)));
+    await confirmDelete("a.txt");
+    const search = screen.getByRole("textbox", { name: "search" });
+    await userEvent.type(search, "hel");
+    await act(async () => show([named(2, "b.txt")]));
+    await waitFor(() => expect(screen.queryByText("a.txt")).toBeNull());
+    await userEvent.keyboard("lo");
+    expect(search).toHaveValue("hello");
   });
 
   it("gives the focus to the next attachment, then the last, then the add button", async () => {
@@ -327,7 +356,7 @@ describe("attaching and deleting (B14-01)", () => {
   it.each<[ErrorCode, string]>([
     ["tooLarge", "這個檔案超過 64 MB，沒有附加。"],
     ["limitExceeded", "請先儲存文件再試一次"],
-    ["corrupted", "附件清單已損壞"],
+    ["corrupted", "附件清單已損壞，或這個檔案在文件裡另有用途"],
     ["unreadable", "無法讀取這個檔案"],
     ["notAllowed", "作者不允許"],
     ["workerCrashed", "文件沒有改變。請再試一次。"],

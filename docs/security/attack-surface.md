@@ -395,7 +395,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `AddField`、`UpdateField`、`MoveField`、`DeleteField`、`SetTabOrder` | 頁碼（`check_annotated_page`）、非零 `FieldId`、矩形有限且各邊 ≥ `MIN_FIELD_SIDE_PT`（8 pt）且在頁面內；名稱與匯出值 ≤ `MAX_FIELD_NAME_BYTES`（256 B，非空、不含 `.` 與控制字元、匯出值非 `Off`）、提示 ≤ `MAX_FIELD_TOOLTIP_BYTES`（1,024 B）、`/MaxLen` 1–`MAX_FIELD_MAX_LEN`（16,384）、框線 0–12 pt、字級 0（自動）或 4–144 pt、選項 ≤ `MAX_FIELD_OPTIONS`（1,000）、預設值 ≤ `MAX_FIELD_VALUE_BYTES`（16 KiB）、每頁與 Tab 順序清單 ≤ `MAX_FIELDS_PER_PAGE`（5,000，非空且不重複）。主行程要求作者同時允許 `modify` 與 `annotate`（擁有者密碼開啟時全允許）；worker 拒絕已簽章、含 `/XFA`、重複完整名稱（加入既有選項按鈕群組除外）與壞掉的欄位樹（`/Fields` 非陣列、`/Kids`/`/Parent` 循環）且不動文件。`/DA` 僅由型別化值組出，絕不寫 `/A`、`/AA`、`/JS`、`/CO`、`/XFA`、`/NeedAppearances`、`/RV`、`/DS` 或簽名欄的 `/V`、`/Lock`、`/SV`（B7-05、#687、ADR 0030） |
 | `AddFields` | 一次加入 1～`MAX_DETECTED_FIELDS`（200）個欄位（B9-09、#929）：每個同 `AddField` 的檢查，另外只收文字欄位與核取方塊、必須有名稱且彼此不重複、不收預設值；主行程同樣要求 `modify` 與 `annotate`；worker 在第一個變更之前檢查全部欄位、既有名稱與每頁總數，之後的任何錯誤都是 `EditNotVerified`，主行程以原始位元組與先前的編輯重新開啟文件（全部或都不加） |
 | `AddAttachment` | 前端只送主行程保管的 `AttachmentFileId`（與 `SourceId` 不同型別，不能互用）；主行程換成清理過的名稱與內容（≤ 64 MiB）；主行程要求 `modify`；worker 先把名稱樹讀到底，損壞或附件已滿 `MAX_ATTACHMENTS`（1,000）就拒絕、不改文件；只寫內容、名稱與大小（B14-01、#1016） |
-| `DeleteAttachment` | 非零 `AttachmentId`，worker 確認它在附件清單上；主行程要求 `modify`，附件在頁面上時 worker 另外要求 `annotate`；移除名稱、附件註解（含回覆與彈出視窗）與其他引用，寫完再讀回清單確認（B14-01、#1016） |
+| `DeleteAttachment` | 非零 `AttachmentId`，worker 確認它在附件清單上；主行程要求 `modify`，附件在頁面上時 worker 另外要求 `annotate`；串流另有用途（例如頁面內容）就拒絕、不改文件；移除名稱、附件註解（含回覆與彈出視窗）與其他檔案規格，寫完再讀回清單確認（B14-01、#1016） |
 
 測試：`documents.rs` 的編輯測試（`annotations_are_added_changed_removed_and_undone_like_any_edit`、`drawings_and_stamps_are_added_moved_removed_and_undone_like_any_annotation` 等）、`ipc_contract` 的驗證測試、worker 的整合測試與上面列的 E2E。fuzz：`edit_document`。
 
