@@ -543,6 +543,21 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                                 page_labels,
                             }
                         }
+                        // A limit on attachments says that nothing was changed
+                        // (`engine/attachments.rs`), and this edit was made.
+                        Err(err)
+                            if matches!(
+                                edit,
+                                WorkerEdit::AddAttachment { .. }
+                                    | WorkerEdit::DeleteAttachment { .. }
+                            ) =>
+                        {
+                            error(
+                                request,
+                                WorkerErrorCode::Internal,
+                                &format!("the pages after the edit: {err:?}"),
+                            )
+                        }
                         Err(err) => err.into_response(request, WorkerErrorCode::Internal),
                     },
                     Err(engine) => engine_error(request, &engine, WorkerErrorCode::Internal),

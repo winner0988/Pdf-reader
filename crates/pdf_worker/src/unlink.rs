@@ -70,12 +70,12 @@ pub fn unlink(doc: &PdfDocument, removed: &HashSet<i32>) -> Result<(), EngineErr
 }
 
 /// Goes through every object of `doc` and the dictionaries and arrays written directly inside
-/// each: `visit` gets each of them once, with its number when it is an object of its own, and may
-/// change it. What it leaves inside is gone through after it. A document with more than
-/// `MAX_NODES` of them is refused.
+/// each: `visit` gets each of them once, with its values, and with its number when it is an object
+/// of its own. It may keep them to change them afterwards (a clone would be another object), not
+/// before. A document with more than `MAX_NODES` of them is refused.
 pub fn each_node(
     doc: &PdfDocument,
-    mut visit: impl FnMut(&mut PdfObject, Option<i32>) -> Result<(), EngineError>,
+    mut visit: impl FnMut(PdfObject, &[PdfObject], Option<i32>) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
     let mut nodes = 0usize;
     for number in 1..doc.xref_len()? {
@@ -85,17 +85,16 @@ pub fn each_node(
         };
         let mut itself = Some(number);
         let mut pending = vec![object];
-        while let Some(mut node) = pending.pop() {
+        while let Some(node) = pending.pop() {
             nodes += 1;
             if nodes > MAX_NODES {
                 return Err(EngineError::TooComplex);
             }
             let itself = itself.take();
-            if node.is_dict()? || node.is_array()? {
-                visit(&mut node, itself)?;
-                for value in values(&node)? {
-                    push_direct(&mut pending, value)?;
-                }
+            let values = values(&node)?;
+            visit(node, &values, itself)?;
+            for value in values {
+                push_direct(&mut pending, value)?;
             }
         }
     }

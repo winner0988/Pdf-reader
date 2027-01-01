@@ -4175,13 +4175,14 @@ pub struct PreparedLineFont {
 }
 
 /// Whether `edit` may take long: it takes the pages of a file, or attaches one, and carries the
-/// file, or fills in a whole form at once (B9-05).
+/// file, looks for an attachment in the whole document, or fills in a whole form at once (B9-05).
 fn takes_long(edit: &WorkerEdit) -> bool {
     matches!(
         edit,
         WorkerEdit::InsertPages { .. }
             | WorkerEdit::ReplacePages { .. }
             | WorkerEdit::AddAttachment { .. }
+            | WorkerEdit::DeleteAttachment { .. }
             | WorkerEdit::ImportFormData { .. }
     )
 }
@@ -16110,6 +16111,38 @@ mod with_worker {
             std::fs::remove_file(path).ok();
         }
         std::fs::remove_dir_all(source.parent().unwrap()).unwrap();
+    }
+
+    /// A page without a size takes the one of the page tree. Here that is one the app refuses, and
+    /// deleting the file is what takes the page's own away.
+    #[test]
+    fn a_deletion_that_makes_a_page_too_large_is_undone() {
+        let specification = "<< /Type /Filespec /F (one.txt) /EF << /F 4 0 R >> >>";
+        let bytes = pdf_objects(&[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a) 5 0 R] >> >> >>"
+                .to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 9000000 9000000] >>".to_owned(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox {specification} >>"),
+            "<< /Type /EmbeddedFile /Length 3 >>\nstream\none\nendstream".to_owned(),
+            specification.to_owned(),
+        ]);
+        let (documents, info, path) = open_bytes("attach-page-too-large", &bytes);
+        let mut doc = info.doc;
+        let rotated = edited_pages(&documents, &mut doc, turn(0));
+        let listed = documents.attachments(doc).unwrap();
+        for _ in 0..2 {
+            let refused = documents.apply_edit(&EditArgs {
+                doc,
+                edit: Edit::DeleteAttachment {
+                    attachment: listed[0].id,
+                },
+            });
+            assert_eq!(refused.unwrap_err().code, ErrorCode::Internal);
+            // As before the deletion, with the edit made before it.
+            assert_eq!(attachment_names(&documents, doc), ["one.txt"]);
+        }
+        assert_ne!(edited_pages(&documents, &mut doc, turn(0)), rotated);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

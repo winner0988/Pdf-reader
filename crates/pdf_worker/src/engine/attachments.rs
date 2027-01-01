@@ -21,7 +21,7 @@ use mupdf::pdf::{PdfAnnotationType, PdfObject, PdfPage};
 
 use super::annotations::collect_reply_descendants;
 use super::{EngineError, PdfDocument, text};
-use crate::unlink::{each_node, values};
+use crate::unlink::each_node;
 
 /// Deepest name tree walked: a real one is a few levels deep; a made-up one could be deep enough
 /// to overflow the stack.
@@ -33,6 +33,27 @@ const MAX_NAMES: usize = 100_000;
 
 /// Where a file specification has its file, in the order they are looked for.
 const FILE_KEYS: [&str; 5] = ["UF", "F", "DOS", "Mac", "Unix"];
+
+/// What a file specification may have in it. Deleting a file takes its specifications out of the
+/// document: with anything else in it, one may be a page or another part of the document too.
+const SPECIFICATION_KEYS: [&[u8]; 16] = [
+    b"Type",
+    b"FS",
+    b"F",
+    b"UF",
+    b"DOS",
+    b"Mac",
+    b"Unix",
+    b"ID",
+    b"V",
+    b"EF",
+    b"RF",
+    b"Desc",
+    b"CI",
+    b"Thumb",
+    b"EP",
+    b"AFRelationship",
+];
 
 /// An attachment found in the document: what the list says, and its embedded file stream.
 struct Found {
@@ -164,12 +185,13 @@ impl PdfDocument {
             ));
         }
 
-        if self.has_other_use(number_of(id))? {
+        let uses = self.uses_of(number_of(id))?;
+        if uses.other {
             return Err(EngineError::CorruptedAttachments);
         }
 
         // Nothing has been changed up to here.
-        self.remove_attachment(id, names, pages)
+        self.remove_attachment(id, names, pages, uses)
             .map_err(|error| match error {
                 EngineError::TooComplex => {
                     EngineError::EditNotVerified("the attachment was not removed everywhere")
@@ -179,12 +201,14 @@ impl PdfDocument {
     }
 
     /// The second half of [`delete_attachment`](Self::delete_attachment): `names` are all the
-    /// names of the document's attachments, `pages` those with an annotation that holds it.
+    /// names of the document's attachments, `pages` those with an annotation that holds it, `uses`
+    /// where else it is.
     fn remove_attachment(
         &mut self,
         id: AttachmentId,
         names: Vec<Name>,
         pages: Vec<u32>,
+        uses: Uses,
     ) -> Result<(), EngineError> {
         let mut gone = HashSet::from([number_of(id)]);
         let (removed, kept): (Vec<Name>, Vec<Name>) = names
@@ -205,7 +229,7 @@ impl PdfDocument {
             let mut page = self.pdf_page(index)?;
             self.delete_attachment_annotations(&mut page, id, &mut gone)?;
         }
-        self.forget_file(number_of(id), &keys, &mut gone)?;
+        self.forget_file(number_of(id), &keys, uses, &mut gone)?;
         crate::unlink::unlink(&self.doc, &gone)?;
         if self.has_attachment(number_of(id)) {
             return Err(EngineError::EditNotVerified(
@@ -235,36 +259,26 @@ impl PdfDocument {
             return Ok(());
         }
         let mut popups = HashSet::new();
-        for at in (0..list.len()?).rev() {
-            let Some(annotation) = list.get_array(int(at))? else {
-                continue;
-            };
-            if indirect_number(&annotation).is_some() || !is_file_attachment(&annotation)? {
-                continue;
+        take_out(&mut list, 1, |annotation| {
+            if indirect_number(annotation).is_some() || !is_file_attachment(annotation)? {
+                return Ok(false);
             }
             let Some(filespec) = annotation.get_dict("FS")? else {
-                continue;
+                return Ok(false);
             };
             if embedded_number(&filespec) != Some(number_of(id)) {
-                continue;
+                return Ok(false);
             }
             gone.extend(indirect_number(&filespec));
             if let Some(popup) = annotation.get_dict("Popup")? {
                 popups.extend(indirect_number(&popup));
             }
-            list.array_delete(int(at))?;
-        }
+            Ok(true)
+        })?;
         if !popups.is_empty() {
-            for at in (0..list.len()?).rev() {
-                let item = list.get_array(int(at))?;
-                if item
-                    .as_ref()
-                    .and_then(indirect_number)
-                    .is_some_and(|number| popups.contains(&number))
-                {
-                    list.array_delete(int(at))?;
-                }
-            }
+            take_out(&mut list, 1, |item| {
+                Ok(indirect_number(item).is_some_and(|number| popups.contains(&number)))
+            })?;
         }
         gone.extend(popups);
         Ok(())
@@ -300,41 +314,79 @@ impl PdfDocument {
         Ok(())
     }
 
-    /// Whether anything but a file specification points to the embedded file `number`. Related
-    /// files (/RF) are a part of one, and have the file itself among them.
-    fn has_other_use(&self, number: i32) -> Result<bool, EngineError> {
+    /// Finds what points to the embedded file `number` in the whole document. Changes nothing.
+    fn uses_of(&self, number: i32) -> Result<Uses, EngineError> {
+        let mut uses = Uses::default();
+        // How many references there are to the file, and how many of them file specifications have.
+        // Related files (/RF) are a part of one, and have the file itself among them.
         let (mut all, mut as_file) = (0, 0);
-        let mut counted = HashSet::new();
-        each_node(&self.doc, |node, _| {
-            for value in values(node)? {
-                all += usize::from(indirect_number(&value) == Some(number));
+        let (mut counted, mut listed) = (HashSet::new(), HashSet::new());
+        each_node(&self.doc, |node, values, itself| {
+            let mut holds = false;
+            for value in values {
+                match indirect_number(value) {
+                    Some(to) => all += usize::from(to == number),
+                    None => holds = holds || specifies(value, number)?,
+                }
             }
-            if node.is_dict()? {
-                for key in ["EF", "RF"] {
-                    let Some(files) = node.get_dict(key)? else {
-                        continue;
-                    };
+            if node.is_array()? {
+                if holds {
+                    uses.arrays.push(node);
+                }
+                return Ok(());
+            }
+            // A list that is an object of its own may be in several places.
+            let mut list = |found: Option<PdfObject>, lists: &mut Vec<PdfObject>| {
+                if let Some(found) = found
+                    && found.is_array()?
+                    && indirect_number(&found).is_none_or(|number| listed.insert(number))
+                {
+                    lists.push(found);
+                }
+                Ok::<(), EngineError>(())
+            };
+            list(node.get_dict("Names")?, &mut uses.pairs)?;
+            list(node.get_dict("AF")?, &mut uses.files)?;
+            let (files, related) = (node.get_dict("EF")?, node.get_dict("RF")?);
+            if (files.is_some() || related.is_some()) && is_specification(&node)? {
+                if let Some(files) = files {
                     as_file += references(&files, number, &mut counted)?;
-                    for list in values(&files)? {
-                        if list.is_array()? {
-                            as_file += references(&list, number, &mut counted)?;
+                }
+                if let Some(related) = related {
+                    as_file += references(&related, number, &mut counted)?;
+                    for pairs in crate::unlink::values(&related)? {
+                        if pairs.is_array()? {
+                            as_file += references(&pairs, number, &mut counted)?;
+                            list(Some(pairs), &mut uses.pairs)?;
                         }
                     }
                 }
+                if let Some(itself) = itself
+                    && embedded_number(&node) == Some(number)
+                {
+                    uses.specifications.insert(itself);
+                }
+            }
+            uses.targets.extend(target_of_link(&node)?);
+            if holds {
+                uses.holders.push(node);
             }
             Ok(())
         })?;
-        Ok(all > as_file)
+        uses.other = all > as_file;
+        Ok(uses)
     }
 
     /// Takes what names the embedded file `number` out of the whole document: every file
-    /// specification of it (one that is an object of its own goes to `gone`) with the name that
-    /// stands before it in a name tree, and where the document calls an attachment by one of
-    /// `keys`: the one a portfolio shows first, and the targets of links into attachments.
+    /// specification of it, as `uses` found them (one that is an object of its own goes to
+    /// `gone`), with the name that stands before it in a name tree, and where the document calls an
+    /// attachment by one of `keys`: the one a portfolio shows first, and the targets of links into
+    /// attachments.
     fn forget_file(
         &self,
         number: i32,
         keys: &HashSet<String>,
+        uses: Uses,
         gone: &mut HashSet<i32>,
     ) -> Result<(), EngineError> {
         let is_called_by = |name: Result<Option<PdfObject>, _>| {
@@ -345,58 +397,51 @@ impl PdfDocument {
         {
             collection.dict_delete("D")?;
         }
-        each_node(&self.doc, |node, itself| {
-            if node.is_array()? {
-                for at in (0..node.len()?).rev() {
-                    let Some(value) = node.get_array(int(at))? else {
-                        continue;
-                    };
-                    if indirect_number(&value) != Some(number)
-                        && embedded_number(&value) != Some(number)
-                    {
-                        continue;
-                    }
-                    node.array_delete(int(at))?;
-                    if let Some(before) = at.checked_sub(1)
-                        && let Some(name) = node.get_array(int(before))?
-                        && name.is_string()?
-                    {
-                        node.array_delete(int(before))?;
-                    }
+        for mut target in uses.targets {
+            if is_called_by(target.get_dict("N")) {
+                target.dict_delete("N")?;
+            }
+        }
+        let is_it = |value: &PdfObject| match indirect_number(value) {
+            Some(to) => Ok(to == number || uses.specifications.contains(&to)),
+            None => specifies(value, number),
+        };
+        for mut pairs in uses.pairs {
+            take_out(&mut pairs, 2, is_it)?;
+        }
+        for mut files in uses.files {
+            take_out(&mut files, 1, is_it)?;
+        }
+        // Anywhere else the place in the list may mean something: it stays, as `unlink` leaves it.
+        for mut array in uses.arrays {
+            for at in 0..array.len()? {
+                if let Some(value) = array.get_array(int(at))?
+                    && indirect_number(&value).is_none()
+                    && specifies(&value, number)?
+                {
+                    array.array_put(int(at), PdfObject::new_null())?;
                 }
-                return Ok(());
             }
-            if let Some(itself) = itself
-                && embedded_number(node) == Some(number)
-            {
-                gone.insert(itself);
-                return Ok(());
-            }
+        }
+        for mut holder in uses.holders {
             // Keys first: changing an entry while going through them by index is not safe.
             let mut cut = Vec::new();
-            for index in 0..node.dict_len()? {
+            for index in 0..holder.dict_len()? {
                 if let (Some(key), Some(value)) = (
-                    node.get_dict_key(int(index))?,
-                    node.get_dict_val(int(index))?,
+                    holder.get_dict_key(int(index))?,
+                    holder.get_dict_val(int(index))?,
                 ) && indirect_number(&value).is_none()
-                    && embedded_number(&value) == Some(number)
+                    && specifies(&value, number)?
                 {
                     cut.push(key);
                 }
             }
             for key in cut {
-                node.dict_delete(key)?;
+                holder.dict_delete(key)?;
             }
-            // The target of a link into an attachment (/GoToE): a child, by its name.
-            if is_called_by(node.get_dict("N"))
-                && node
-                    .get_dict("R")?
-                    .is_some_and(|kind| kind.as_name().is_ok_and(|kind| kind == b"C"))
-            {
-                node.dict_delete("N")?;
-            }
-            Ok(())
-        })
+        }
+        gone.extend(uses.specifications);
+        Ok(())
     }
 
     fn has_attachment(&self, number: i32) -> bool {
@@ -554,6 +599,100 @@ impl Name {
     }
 }
 
+/// Where a document has an embedded file, found before anything is changed.
+#[derive(Default)]
+struct Uses {
+    /// Something that is not a file specification points to it.
+    other: bool,
+    /// The file specifications of it that are objects of their own.
+    specifications: HashSet<i32>,
+    /// The dictionaries and arrays that have one written in them.
+    holders: Vec<PdfObject>,
+    arrays: Vec<PdfObject>,
+    /// Every list of names with what each names (/Names, /RF), and of associated files (/AF).
+    pairs: Vec<PdfObject>,
+    files: Vec<PdfObject>,
+    /// What the links into an attachment of this document point to.
+    targets: Vec<PdfObject>,
+}
+
+/// Whether `node` is a file specification and nothing else.
+fn is_specification(node: &PdfObject) -> Result<bool, EngineError> {
+    if !node.is_dict()? || node.is_stream()? {
+        return Ok(false);
+    }
+    if let Some(kind) = node.get_dict("Type")?
+        && !(kind.is_name()? && matches!(kind.as_name()?.as_slice(), b"Filespec" | b"F"))
+    {
+        return Ok(false);
+    }
+    for index in 0..node.dict_len()? {
+        let Some(key) = node.get_dict_key(int(index))? else {
+            return Ok(false);
+        };
+        if !SPECIFICATION_KEYS.contains(&key.as_name()?.as_slice()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether `value` is a file specification of the embedded file `number`.
+fn specifies(value: &PdfObject, number: i32) -> Result<bool, EngineError> {
+    Ok(embedded_number(value) == Some(number) && is_specification(value)?)
+}
+
+/// What `node` points to when it is a link into an attachment of this document (/GoToE), which it
+/// calls by its name (/N). One that starts from another file (/F), or from the document this one is
+/// attached to, has names of files in there.
+fn target_of_link(node: &PdfObject) -> Result<Option<PdfObject>, EngineError> {
+    let is = |value: Option<PdfObject>, name: &[u8]| -> Result<bool, EngineError> {
+        Ok(match value {
+            Some(value) => value.is_name()? && value.as_name()? == name,
+            None => false,
+        })
+    };
+    let Some(target) = node.get_dict("T")? else {
+        return Ok(None);
+    };
+    let found = target.is_dict()?
+        && is(node.get_dict("S")?, b"GoToE")?
+        && node.get_dict("F")?.is_none()
+        && is(target.get_dict("R")?, b"C")?;
+    Ok(found.then_some(target))
+}
+
+/// Takes the groups of `size` items whose last one is `gone` out of `list`, and leaves the others in
+/// their order. In one pass: deleting them one by one moves the rest of the list each time.
+fn take_out(
+    list: &mut PdfObject,
+    size: usize,
+    mut gone: impl FnMut(&PdfObject) -> Result<bool, EngineError>,
+) -> Result<(), EngineError> {
+    let length = list.len()?;
+    let mut kept = 0;
+    for start in (0..length).step_by(size) {
+        let end = (start + size).min(length);
+        if end - start == size
+            && let Some(last) = list.get_array(int(end - 1))?
+            && gone(&last)?
+        {
+            continue;
+        }
+        for at in start..end {
+            if kept < at {
+                let item = list.get_array(int(at))?.unwrap_or_else(PdfObject::new_null);
+                list.array_put(int(kept), item)?;
+            }
+            kept += 1;
+        }
+    }
+    for at in (kept..length).rev() {
+        list.array_delete(int(at))?;
+    }
+    Ok(())
+}
+
 /// How many values of `part`, a part of a file specification, are references to object `number`.
 /// A part that is an object of its own may be in several, and counts once (`counted`).
 fn references(
@@ -564,7 +703,7 @@ fn references(
     if indirect_number(part).is_some_and(|part| !counted.insert(part)) {
         return Ok(0);
     }
-    Ok(values(part)?
+    Ok(crate::unlink::values(part)?
         .iter()
         .filter(|value| indirect_number(value) == Some(number))
         .count())
@@ -1147,6 +1286,138 @@ mod tests {
             ));
             assert!(saved(&doc) == before, "changed: {catalog} {page}");
         }
+    }
+
+    #[test]
+    fn what_only_looks_like_a_file_specification_is_not_taken_out() {
+        let names = "/Names << /EmbeddedFiles << /Names [(a) 5 0 R] >> >>";
+        let has_it = "/EF << /F 4 0 R >>";
+        let drawing = "1 0 0 rg 0 0 300 300 re f";
+        for (catalog, page, last) in [
+            // The page itself, its content, its resources, and a part of the document.
+            (names.to_owned(), has_it, "null".to_owned()),
+            (
+                names.to_owned(),
+                "/Contents 6 0 R",
+                format!(
+                    "<< {has_it} /Length {} >>\nstream\n{drawing}\nendstream",
+                    drawing.len()
+                ),
+            ),
+            (
+                names.to_owned(),
+                "/Resources 6 0 R",
+                format!("<< /Font << >> {has_it} >>"),
+            ),
+            (
+                format!("{names} /PieceInfo 6 0 R"),
+                "",
+                format!("<< /Type /Other {has_it} >>"),
+            ),
+        ] {
+            let mut doc = open(&sample(
+                &catalog,
+                page,
+                &[file(CONTENT), spec("a.txt", 4), last],
+            ));
+            let before = saved(&doc);
+            let id = id_of(&doc, "a.txt");
+            assert!(
+                matches!(
+                    doc.delete_attachment(id),
+                    Err(EngineError::CorruptedAttachments)
+                ),
+                "{page}"
+            );
+            assert!(saved(&doc) == before, "changed: {catalog} {page}");
+        }
+    }
+
+    #[test]
+    fn what_stands_beside_a_deleted_file_stays() {
+        let secret = "SECRET-NAME.txt";
+        let in_place = spec(secret, 4);
+        let link = |more: &str, target: &str| {
+            format!(
+                "<< /Type /Annot /Subtype /Link /Rect [1 1 9 9] /A << /S /GoToE {more} /T {target} >> >>"
+            )
+        };
+        for (what, last, stays) in [
+            (
+                "words in a list that is not one of names",
+                format!("<< /Private [(keep me) 6 0 R (and me) {in_place} (me too)] >>"),
+                "[(keep me)null(and me)null(me too)]",
+            ),
+            (
+                "a number in front of it",
+                "<< /Nums [7 6 0 R 8 (eight)] >>".to_owned(),
+                "[7 null 8(eight)]",
+            ),
+            (
+                "a name for it, and a name without anything",
+                "<< /Names [(a) 7 0 R (SECRET) 6 0 R (b) 7 0 R (odd)] >>".to_owned(),
+                "[(a)7 0 R(b)7 0 R(odd)]",
+            ),
+            (
+                "a link that starts from another document",
+                link("/F (other.pdf)", &format!("<< /R /C /N ({secret}) >>")),
+                "/N(SECRET-NAME.txt)",
+            ),
+            (
+                "a link into the document this one is attached to",
+                link("", &format!("<< /R /P /T << /R /C /N ({secret}) >> >>")),
+                "/N(SECRET-NAME.txt)",
+            ),
+        ] {
+            let mut doc = open(&sample(
+                &format!(
+                    "/Names << /EmbeddedFiles << /Names [({secret}) 6 0 R] >> >> /PieceInfo 8 0 R"
+                ),
+                "",
+                &[
+                    file(CONTENT),
+                    file("content b"),
+                    spec(secret, 4),
+                    "(beside it)".into(),
+                    last,
+                ],
+            ));
+            doc.delete_attachment(id_of(&doc, secret)).expect(what);
+            let object = doc.doc.xref_object(8).expect("read").expect("object 8");
+            let now = object.to_string();
+            assert!(now.contains(stays), "{what}: {now}");
+            assert!(!has(&saved(&doc), CONTENT), "{what}");
+        }
+    }
+
+    /// As many as a hostile file of a few megabytes can have: one at a time this takes minutes.
+    #[test]
+    fn a_file_listed_a_great_many_times_is_deleted_in_one_go() {
+        const TIMES: usize = 100_000;
+        let list = |one: &str| one.repeat(TIMES);
+        let mut doc = open(&sample(
+            &format!(
+                "/Names << /EmbeddedFiles << /Names [(a) 6 0 R] >> >> /AF [{}] /PieceInfo << /Names [{}] >>",
+                list("6 0 R 7 0 R "),
+                list("(a) 6 0 R (b) 7 0 R "),
+            ),
+            "",
+            &[
+                file(CONTENT),
+                file("content b"),
+                spec("a.txt", 4),
+                spec("b.txt", 5),
+            ],
+        ));
+        let started = std::time::Instant::now();
+        doc.delete_attachment(id_of(&doc, "a.txt")).expect("delete");
+        let taken = started.elapsed();
+        assert!(taken.as_secs() < 20, "{taken:?}");
+        let catalog = doc.doc.catalog().expect("catalog");
+        let files = catalog.get_dict("AF").expect("read").expect("AF");
+        assert_eq!(files.len().expect("length"), TIMES);
+        let out = saved(&doc);
+        assert!(!has(&out, CONTENT) && !has(&out, "(a)") && has(&out, "content b"));
     }
 
     #[test]
