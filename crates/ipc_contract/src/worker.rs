@@ -1717,7 +1717,10 @@ pub enum WorkerRequest {
         /// Stop after this many hits on the page.
         max_hits: u32,
     },
-    /// Changes the document in memory (ADR 0013); the file is only written by `Save`.
+    /// Changes the document in memory (ADR 0013); the file is only written by `Save`. Refused
+    /// with `ReopenFirst`, and nothing changed, when the document was saved or exported since it
+    /// was opened, or an edit failed: made again from its file, the edits would not give the same
+    /// objects. Asked again without `Reopen`, the edit is made all the same.
     Edit {
         request: RequestId,
         doc: DocumentId,
@@ -1727,7 +1730,8 @@ pub enum WorkerRequest {
     /// file the main process created (ADR 0013). A signed document is appended to, to keep its
     /// signatures valid; any other is rewritten without its unused objects. Refused with
     /// `ReopenFirst`, and nothing written, when a signed document was saved or exported before
-    /// since it was opened: its next update would not fit its file.
+    /// since it was opened: its next update would not fit its file. One without edits is its file as
+    /// it is.
     Save {
         request: RequestId,
         doc: DocumentId,
@@ -1858,9 +1862,9 @@ pub enum WorkerRequest {
     },
     /// As `Revert`, with the very edits the document has: it stays as it is, with the text
     /// recognised on its pages and the layers that are shown, but opened from its file as that is
-    /// now. Asked for when `Save` was refused with `ReopenFirst`. Answered by `Edited`; if its
-    /// pages or the numbers of its objects would not be the same, by `Internal`, and the document
-    /// is not replaced.
+    /// now. Asked for when `Edit` or `Save` was refused with `ReopenFirst`. Answered by `Edited`; if
+    /// its pages, annotations, fields or bookmarks would not have the same numbers, by `Internal`,
+    /// and the document is not replaced.
     Reopen {
         request: RequestId,
         doc: DocumentId,
@@ -2697,7 +2701,7 @@ pub enum WorkerErrorCode {
     DiskFull,
     /// Saving: the file could not be written for another reason.
     Unwritable,
-    /// Saving: the document has to be opened again first (`WorkerRequest::Reopen`).
+    /// Editing or saving: the document has to be opened again first (`WorkerRequest::Reopen`).
     ReopenFirst,
     /// The document is signed, and the request would write into its file (B3-05, ADR 0010).
     Signed,

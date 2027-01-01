@@ -8,9 +8,10 @@ mod common;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
+use ipc_contract::limits::MAX_FRAME_BYTES;
 use ipc_contract::types::{DocumentId, PageSize};
-use ipc_contract::worker::{WorkerEdit, WorkerRequest, WorkerResponse};
-use worker_host::{HostConfig, WorkerHost};
+use ipc_contract::worker::{WorkerEdit, WorkerErrorCode, WorkerRequest, WorkerResponse};
+use worker_host::{HostConfig, HostError, WorkerHost};
 
 fn host() -> WorkerHost {
     WorkerHost::new(
@@ -144,7 +145,93 @@ fn an_edit_of_a_missing_page_is_refused() {
     assert!(host.is_running());
 }
 
-fn pages_of(response: Result<WorkerResponse, worker_host::HostError>) -> Vec<PageSize> {
+fn turn(host: &mut WorkerHost, doc: DocumentId, page: u32) -> Result<WorkerResponse, HostError> {
+    host.request(|request| WorkerRequest::Edit {
+        request,
+        doc,
+        edit: WorkerEdit::RotatePages {
+            pages: vec![page],
+            degrees: 90,
+        },
+    })
+}
+
+/// Goes on from the file at `path`, which `doc` was just saved to, as the main process does before
+/// the next edit.
+fn continue_from(host: &mut WorkerHost, doc: DocumentId, path: &Path) {
+    let rebased = host.rebase(doc, path).expect("rebase");
+    assert!(matches!(rebased, WorkerResponse::Rebased { .. }));
+    let reopened = host.request(|request| WorkerRequest::Reopen {
+        request,
+        doc,
+        edits: Vec::new(),
+        password: None,
+    });
+    assert!(
+        matches!(reopened, Ok(WorkerResponse::Edited { .. })),
+        "{reopened:?}"
+    );
+}
+
+fn asks_to_be_reopened(result: &Result<WorkerResponse, HostError>) -> bool {
+    matches!(result, Err(HostError::Worker(error)) if error.code == WorkerErrorCode::ReopenFirst)
+}
+
+#[test]
+fn a_document_that_was_written_or_whose_edit_failed_asks_to_be_opened_again_before_an_edit() {
+    let mut host = host();
+    let (doc, pages) = opened(&mut host, &corpus("benign/multi-page-10.pdf"));
+    let reopen = |host: &mut WorkerHost, edits| {
+        pages_of(host.request(|request| WorkerRequest::Reopen {
+            request,
+            doc,
+            edits,
+            password: None,
+        }))
+    };
+    let once = pages_of(turn(&mut host, doc, 0));
+    let (path, file) = new_file("asks");
+    host.save(doc, &file).expect("save");
+    drop(file);
+    std::fs::remove_file(path).ok();
+    // Asked once: one whose password the app does not have is edited as it is.
+    assert!(asks_to_be_reopened(&turn(&mut host, doc, 0)));
+    assert_eq!(pages_of(turn(&mut host, doc, 0)), pages);
+    assert_eq!(pages_of(turn(&mut host, doc, 0)), once);
+
+    let edit = WorkerEdit::RotatePages {
+        pages: vec![0],
+        degrees: 90,
+    };
+    assert_eq!(reopen(&mut host, vec![edit.clone()]), once);
+    assert!(!asks_to_be_reopened(&turn(&mut host, doc, 99)));
+    assert!(asks_to_be_reopened(&turn(&mut host, doc, 0)));
+    assert_eq!(reopen(&mut host, vec![edit]), once);
+    assert_eq!(pages_of(turn(&mut host, doc, 0)), pages);
+}
+
+#[test]
+fn a_request_too_large_to_send_is_refused_and_the_worker_goes_on() {
+    let mut host = host();
+    let (doc, pages) = opened(&mut host, &corpus("benign/multi-page-10.pdf"));
+    let turned = pages_of(turn(&mut host, doc, 0));
+    assert_ne!(turned, pages);
+    let insert = WorkerEdit::InsertPages {
+        at: 0,
+        source: vec![0; MAX_FRAME_BYTES],
+        text_boxes: Vec::new(),
+    };
+    let result = host.request(|request| WorkerRequest::Revert {
+        request,
+        doc,
+        edits: vec![insert],
+        password: None,
+    });
+    assert!(matches!(result, Err(HostError::RequestTooLarge)));
+    assert_eq!(pages_of(turn(&mut host, doc, 0)), pages);
+}
+
+fn pages_of(response: Result<WorkerResponse, HostError>) -> Vec<PageSize> {
     match response.expect("request") {
         WorkerResponse::Edited { pages, .. } => pages,
         other => panic!("{other:?}"),
@@ -350,6 +437,7 @@ fn page_edits_update_page_labels_matching_save_and_reopen() {
         }
         ref other => panic!("expected Opened, got: {other:?}"),
     }
+    continue_from(&mut host, doc, &path1);
     std::fs::remove_file(&path1).ok();
 
     // 2. Insert blank page at index 0
@@ -384,6 +472,7 @@ fn page_edits_update_page_labels_matching_save_and_reopen() {
         }
         ref other => panic!("expected Opened, got: {other:?}"),
     }
+    continue_from(&mut host, doc, &path2);
     std::fs::remove_file(&path2).ok();
 
     // 3. Move a page (move page 2 to before 0)
@@ -813,6 +902,7 @@ fn filled_chinese_text_and_listbox_appearance_passes_qpdf_and_flattens() {
     assert!(matches!(saved, WorkerResponse::Saved { .. }));
     drop(file);
     common::check_qpdf(&path);
+    continue_from(&mut host, doc, &path);
 
     let flat_res = host
         .request(|request| WorkerRequest::Edit {

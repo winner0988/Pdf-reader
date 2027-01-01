@@ -79,6 +79,9 @@ pub enum HostError {
     Unreadable(io::Error),
     #[error("the file is larger than {MAX_DOCUMENT_BYTES} bytes")]
     TooLarge,
+    /// Nothing was sent, and the worker goes on.
+    #[error("the request is too large for the worker")]
+    RequestTooLarge,
     #[error("the worker reported an error: {0:?}")]
     Worker(WorkerError),
 }
@@ -93,6 +96,7 @@ impl HostError {
             HostError::ProtocolViolation(_) => ErrorCode::ProtocolViolation,
             HostError::Unreadable(_) => ErrorCode::Unreadable,
             HostError::TooLarge => ErrorCode::TooLarge,
+            HostError::RequestTooLarge => ErrorCode::LimitExceeded,
             HostError::Worker(error) => error.code.into(),
         }
     }
@@ -902,7 +906,10 @@ impl WorkerHost {
         let deadline = Instant::now() + timeout;
         let connection = self.connection.as_mut().expect("running");
         // Wiped after writing: an Open request may carry a password (MVP-16).
-        frame::send_wiped(&mut connection.stdin, request).map_err(|_| HostError::Crashed)?;
+        frame::send_wiped(&mut connection.stdin, request).map_err(|error| match error {
+            FrameError::TooLarge { .. } => HostError::RequestTooLarge,
+            _ => HostError::Crashed,
+        })?;
 
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {

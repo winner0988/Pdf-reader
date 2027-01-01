@@ -828,13 +828,14 @@ impl Documents {
                 code: ErrorCode::LimitExceeded,
                 message: "too many unsaved changes to keep safe: save first".to_owned(),
             })?;
-            let (pages, page_labels) = edit_in_worker(document, &edit).inspect_err(|error| {
-                // The worker failed partway through: its copy may be half edited. Opened again
-                // from the file with the edits made so far, it is as it was.
-                if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
-                    document.lost = true;
-                }
-            })?;
+            let (pages, page_labels) =
+                self.edit_in_worker(document, &edit).inspect_err(|error| {
+                    // The worker failed partway through: its copy may be half edited. Opened again
+                    // from the file with the edits made so far, it is as it was.
+                    if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
+                        document.lost = true;
+                    }
+                })?;
             if pages.len() != expected_pages as usize {
                 return Err(unexpected_on(document, "Edit"));
             }
@@ -924,11 +925,12 @@ impl Documents {
                         edit,
                     )
                 })?;
-            let (pages, page_labels) = edit_in_worker(document, &edit).inspect_err(|error| {
-                if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
-                    document.lost = true;
-                }
-            })?;
+            let (pages, page_labels) =
+                self.edit_in_worker(document, &edit).inspect_err(|error| {
+                    if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
+                        document.lost = true;
+                    }
+                })?;
             document.history.redone();
             document.edit_count += 1;
             document.info.pages = pages;
@@ -988,7 +990,7 @@ impl Documents {
             document.form_imports.restore(form_imports);
             // On failure the offer stays: the worker may only have been unlucky. An edit that was
             // undone may still be made again, with the import it was made with.
-            if let Err(error) = replay(document, &edits) {
+            if let Err(error) = self.replay(document, &edits) {
                 (document.imports, document.form_imports) = kept;
                 return Err(error);
             }
@@ -1003,6 +1005,48 @@ impl Documents {
             Ok(())
         })?;
         Ok(event)
+    }
+
+    /// Makes `edits` (from a recovery journal, B2-13) on `document`, which has no edits applied, and
+    /// makes them its history. Checked first, as edits from the page are; if the worker fails
+    /// partway, the document is opened again from its file before the next request.
+    fn replay(&self, document: &mut OpenDocument, edits: &[Edit]) -> Result<(), IpcError> {
+        let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+        let expected = pages_after_all(edits, page_count, document.info.permissions)?;
+        if edits.len() > MAX_UNDO_EDITS as usize {
+            return Err(IpcError {
+                code: ErrorCode::LimitExceeded,
+                message: format!("at most {MAX_UNDO_EDITS} edits between saves"),
+            });
+        }
+        let mut pages = document.info.pages.clone();
+        let mut page_labels = document.info.page_labels.clone();
+        for edit in edits {
+            let edit = worker_edit(
+                &document.sources,
+                &document.pictures,
+                &document.text_boxes,
+                &document.imports,
+                &document.form_imports,
+                edit,
+            )?;
+            let (next_pages, next_labels) =
+                self.edit_in_worker(document, &edit).inspect_err(|_| {
+                    document.lost = true;
+                })?;
+            pages = next_pages;
+            page_labels = next_labels;
+        }
+        if pages.len() != expected as usize {
+            return Err(unexpected_on(document, "Edit"));
+        }
+        for edit in edits {
+            document.history.push(edit.clone());
+        }
+        document.info.pages = pages;
+        document.info.page_labels = page_labels;
+        show_history(document);
+        Ok(())
     }
 
     /// Discards the edits an earlier run left for the file of `doc` (B2-13): their journal is
@@ -1057,18 +1101,9 @@ impl Documents {
             };
             saving::check_writable(&destination)?;
             let mut temporary = Temporary::new(&destination)?;
-            let written = self.write_to(document, &temporary).and_then(|written| {
-                temporary.check(written.0)?;
-                temporary.replace(&destination)?;
-                Ok(written)
-            });
-            if written.is_err() && document.signed && !document.lost {
-                // Nothing was appended to the file, but the worker may have written it. Opened
-                // again before the next edit, its objects keep their numbers; if it cannot be,
-                // saving tries it again.
-                let _ = self.open_again(document);
-            }
-            let (_, incremental, redaction) = written?;
+            let (bytes, incremental, redaction) = self.write_to(document, &temporary)?;
+            temporary.check(bytes)?;
+            temporary.replace(&destination)?;
             document.identity = FileIdentity::of(&destination);
             if destination != document.path {
                 document.info.display_name = display_name(&destination);
@@ -1124,20 +1159,54 @@ impl Documents {
                     if error.code == WorkerErrorCode::ReopenFirst && !opened_again => {}
                 Err(error) => return Err(lost_on(document, &error)),
             }
-            if !document.history.unsaved() && unchanged_on_disk(document) {
-                // Nothing to append: saved as another file, it is the file as it is.
-                let bytes = std::fs::File::open(&document.path)
-                    .and_then(|mut file| std::io::copy(&mut file, &mut temporary.file()))
-                    .map_err(|error| saving::write_error(&error))?;
-                return Ok((bytes, true, None));
-            }
             self.open_again(document)?;
             opened_again = true;
         }
     }
 
+    /// Applies `edit` in the document's worker and returns the document's pages and page labels
+    /// after it.
+    ///
+    /// The worker asks to open a document again before the first edit after it was written, saved
+    /// or as a copy. If it cannot be (the app does not have its password), the edit is made on
+    /// the document as it is.
+    fn edit_in_worker(
+        &self,
+        document: &mut OpenDocument,
+        edit: &WorkerEdit,
+    ) -> Result<(Vec<PageSize>, Option<Vec<String>>), IpcError> {
+        let mut asked = false;
+        loop {
+            let doc = live_worker(document)?;
+            let make = |request| WorkerRequest::Edit {
+                request,
+                doc,
+                edit: edit.clone(),
+            };
+            let response = if takes_long(edit) {
+                document.host.request_long(make)
+            } else {
+                document.host.request(make)
+            };
+            match response {
+                Ok(WorkerResponse::Edited {
+                    pages, page_labels, ..
+                }) => return Ok((pages, page_labels)),
+                Ok(_) => return Err(unexpected_on(document, "Edit")),
+                Err(HostError::Worker(error))
+                    if error.code == WorkerErrorCode::ReopenFirst && !asked =>
+                {
+                    let _ = self.open_again(document);
+                    asked = true;
+                }
+                Err(error) => return Err(lost_on(document, &error)),
+            }
+        }
+    }
+
     /// Has the worker open `document` again from the bytes it keeps (its file as it is now), with
-    /// the edits not yet saved: nothing changes for the user.
+    /// the edits not yet saved: nothing changes for the user. If it fails, the document stays as
+    /// it is.
     ///
     /// A document opened with a password needs it for that. Without one the app remembers, this
     /// answers `encrypted`, and the changes stay in the app.
@@ -1165,26 +1234,26 @@ impl Documents {
                 )
             })
             .collect::<Result<_, _>>()?;
+        let doc = live_worker(document)?;
         // As long as saving may take: this is a part of it.
-        let response = request_long(document, |request, doc| WorkerRequest::Reopen {
+        let response = document.host.request_long(|request| WorkerRequest::Reopen {
             request,
             doc,
             edits,
             password,
         });
         match response {
-            Ok(WorkerResponse::Edited { .. }) => Ok(()),
+            Ok(WorkerResponse::Edited { pages, .. }) if pages == document.info.pages => Ok(()),
             Ok(_) => Err(unexpected_on(document, "Reopen")),
-            Err(error) => {
-                // The next request tries with a new worker; one for a document with a password
-                // would ask for it.
-                if !document.protected
-                    && matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded)
-                {
-                    document.lost = true;
-                }
-                Err(error)
+            // The files the edits carry do not go in one message: one at a time they do, as after
+            // a worker that stopped.
+            Err(HostError::RequestTooLarge)
+                if !document.protected && unchanged_on_disk(document) =>
+            {
+                document.lost = true;
+                Ok(())
             }
+            Err(error) => Err(lost_on(document, &error)),
         }
     }
 
@@ -4128,7 +4197,7 @@ impl Documents {
             document.text_boxes.restore(found.text_boxes.clone());
             document.imports.restore(found.imports.clone());
             document.form_imports.restore(found.form_imports.clone());
-            if replay(document, &found.edits).is_ok() {
+            if self.replay(document, &found.edits).is_ok() {
                 document.journal = Some(found.id);
                 self.keep_journal(document);
                 return;
@@ -4602,47 +4671,6 @@ fn within_pages(fields: &[PreparedFieldValue], page_count: u32) -> bool {
         .all(|widget| widget.page < page_count)
 }
 
-/// Makes `edits` (from a recovery journal, B2-13) on `document`, which has no edits applied, and
-/// makes them its history. Checked first, as edits from the page are; if the worker fails
-/// partway, the document is opened again from its file before the next request.
-fn replay(document: &mut OpenDocument, edits: &[Edit]) -> Result<(), IpcError> {
-    let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
-    let expected = pages_after_all(edits, page_count, document.info.permissions)?;
-    if edits.len() > MAX_UNDO_EDITS as usize {
-        return Err(IpcError {
-            code: ErrorCode::LimitExceeded,
-            message: format!("at most {MAX_UNDO_EDITS} edits between saves"),
-        });
-    }
-    let mut pages = document.info.pages.clone();
-    let mut page_labels = document.info.page_labels.clone();
-    for edit in edits {
-        let edit = worker_edit(
-            &document.sources,
-            &document.pictures,
-            &document.text_boxes,
-            &document.imports,
-            &document.form_imports,
-            edit,
-        )?;
-        let (next_pages, next_labels) = edit_in_worker(document, &edit).inspect_err(|_| {
-            document.lost = true;
-        })?;
-        pages = next_pages;
-        page_labels = next_labels;
-    }
-    if pages.len() != expected as usize {
-        return Err(unexpected_on(document, "Edit"));
-    }
-    for edit in edits {
-        document.history.push(edit.clone());
-    }
-    document.info.pages = pages;
-    document.info.page_labels = page_labels;
-    show_history(document);
-    Ok(())
-}
-
 /// `edit` as the worker is asked to make it: an edit that takes the pages of a file is sent with
 /// the clean copy of the file (B2-06), a picture stamp with its picture (B2-08) and a text box
 /// with its prepared words (B2-29).
@@ -4669,28 +4697,6 @@ fn worker_edit(
         UnknownFile::Import => invalid_argument("no such prepared annotation import"),
         UnknownFile::FormData => invalid_argument("no such prepared form data import"),
     })
-}
-
-/// Applies `edit` in the document's worker and returns the document's pages and page labels after it.
-fn edit_in_worker(
-    document: &mut OpenDocument,
-    edit: &WorkerEdit,
-) -> Result<(Vec<PageSize>, Option<Vec<String>>), IpcError> {
-    let send = if takes_long(edit) {
-        request_long
-    } else {
-        request
-    };
-    match send(document, |request, doc| WorkerRequest::Edit {
-        request,
-        doc,
-        edit: edit.clone(),
-    })? {
-        WorkerResponse::Edited {
-            pages, page_labels, ..
-        } => Ok((pages, page_labels)),
-        _ => Err(unexpected_on(document, "Edit")),
-    }
 }
 
 /// Opens the document again in its worker from the bytes the worker keeps and applies `edits`
@@ -4876,10 +4882,14 @@ fn unexpected_on(document: &mut OpenDocument, request: &str) -> IpcError {
     )
 }
 
-/// Opens the document's file again in a fresh worker and applies the edits not yet saved; it
-/// must then have the same pages as before.
+/// Opens the document's file again, in a fresh worker if the one that had it died, and applies the
+/// edits not yet saved; it must then have the same pages as before.
 fn reopen(document: &mut OpenDocument) -> Result<DocumentId, IpcError> {
     check_file(&document.path)?;
+    // A worker that still runs would keep the old one, and every byte of its file (#958).
+    let _ = document.host.notify(&WorkerRequest::Close {
+        doc: document.worker_doc,
+    });
     let (doc, response) = document
         .host
         .open(&document.path)
@@ -5292,6 +5302,7 @@ pub fn ipc_error(error: &HostError) -> IpcError {
         HostError::ProtocolViolation(_) => "the PDF engine sent an invalid message".to_owned(),
         HostError::Unreadable(error) => format!("the file could not be read ({:?})", error.kind()),
         HostError::TooLarge => format!("larger than {MAX_DOCUMENT_BYTES} bytes"),
+        HostError::RequestTooLarge => error.to_string(),
         HostError::Worker(error) => format!("the PDF engine reported {:?}", error.code),
     };
     IpcError {
@@ -6872,6 +6883,230 @@ mod with_worker {
         }
     }
 
+    /// A form with two text fields, a highlight and the mark of a signed document, none of them
+    /// with an appearance: MuPDF makes one when it draws the page. Written to a file of its own: with a cross-reference table, or as qpdf writes it with `qpdf_args`.
+    fn write_signed_form(name: &str, qpdf_args: &[&str]) -> PathBuf {
+        let field = |name: &str, bottom: u32| {
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /P 3 0 R /F 4 \
+                 /Rect [72 {bottom} 300 {}] /DA (/Helv 12 Tf 0 g) >>",
+                bottom + 24
+            )
+        };
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /SigFlags 3 \
+             /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>"
+                .to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> \
+             /Annots [4 0 R 5 0 R 7 0 R] >>"
+                .to_owned(),
+            field("first", 600),
+            field("second", 500),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            "<< /Type /Annot /Subtype /Highlight /P 3 0 R /F 4 /Rect [72 400 300 424] /C [1 1 0] \
+             /QuadPoints [72 424 300 424 72 400 300 400] >>"
+                .to_owned(),
+        ];
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend(format!("{} 0 obj\n{body}\nendobj\n", index + 1).into_bytes());
+        }
+        let xref = bytes.len();
+        bytes.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).into_bytes());
+        for offset in offsets {
+            bytes.extend(format!("{offset:010} 00000 n \n").into_bytes());
+        }
+        let size = objects.len() + 1;
+        bytes.extend(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                .into_bytes(),
+        );
+        let path = write_pdf(name, &bytes);
+        if !qpdf_args.is_empty() {
+            let plain = path.with_extension("plain.pdf");
+            std::fs::rename(&path, &plain).unwrap();
+            let status = std::process::Command::new(find_qpdf())
+                .arg(&plain)
+                .args(qpdf_args)
+                .arg(&path)
+                .status()
+                .expect("qpdf rewrites the form");
+            assert!(status.success());
+            std::fs::remove_file(plain).ok();
+        }
+        path
+    }
+
+    /// What is in the fields, and what the annotations are, of the first page.
+    fn content(documents: &Documents, doc: DocumentId) -> (Vec<String>, Vec<(AnnotationId, Rect)>) {
+        let fields = documents.page_fields(doc, 0).unwrap();
+        let annotations = documents.page_annotations(doc, 0).unwrap();
+        (
+            fields.into_iter().map(|field| field.value).collect(),
+            annotations
+                .into_iter()
+                .map(|annotation| (annotation.id, annotation.rect))
+                .collect(),
+        )
+    }
+
+    /// Fills in `doc` at `path`, signed, and stamps it, saving it again and again. Every kind of
+    /// edit here uses a font or a picture that MuPDF already added to the document before, and
+    /// each is changed once more after the document was exported. `open` opens the saved file.
+    fn fill_in_and_save_again(
+        documents: &Documents,
+        mut doc: DocumentId,
+        path: &Path,
+        export: bool,
+        reopen: &dyn Fn(&Path) -> (Documents, DocumentId),
+    ) {
+        let picture = std::fs::File::open(corpus_path("images/stamp-exif.jpg")).unwrap();
+        let picture = documents.prepare_stamp_image(doc, &picture).unwrap().image;
+        let fields: Vec<_> = documents.page_fields(doc, 0).unwrap();
+        let [first, second] = [fields[0].id, fields[1].id];
+        let fill = |field, value: &str| Edit::SetFieldValue {
+            page: 0,
+            field,
+            value: value.to_owned(),
+        };
+        let stamp = Edit::AddStamp {
+            page: 0,
+            rect: Rect {
+                x0: 300.0,
+                y0: 300.0,
+                x1: 420.0,
+                y1: 340.0,
+            },
+            stamp: ipc_contract::types::StampName::Approved,
+            author: None,
+        };
+        let draw = |doc| {
+            documents
+                .render(&args(doc, 0, 1.0, Rotation::None))
+                .unwrap()
+        };
+        let mut before = std::fs::read(path).unwrap();
+        for round in 0..3 {
+            draw(doc);
+            edited_pages(documents, &mut doc, fill(first, &format!("words {round}")));
+            draw(doc);
+            edited_pages(
+                documents,
+                &mut doc,
+                fill(second, &format!("\u{6797}\u{5c0f}\u{660e} {round}")),
+            );
+            edited_pages(documents, &mut doc, stamp.clone());
+            edited_pages(documents, &mut doc, picture_stamp(0, picture));
+            if export {
+                let copy = path.with_extension("copy.pdf");
+                documents.save_pages(doc, &[0], &copy).unwrap();
+                std::fs::remove_file(copy).ok();
+            }
+            draw(doc);
+            edited_pages(
+                documents,
+                &mut doc,
+                fill(first, &format!("other words {round}")),
+            );
+            let (annotation, rect) = *content(documents, doc).1.last().unwrap();
+            let moved = Edit::SetAnnotationRect {
+                page: 0,
+                annotation,
+                rect: Rect {
+                    y0: rect.y0 + 50.0,
+                    y1: rect.y1 + 50.0,
+                    ..rect
+                },
+            };
+            edited_pages(documents, &mut doc, moved);
+            let shown = content(documents, doc);
+            assert_eq!(shown.0[0], format!("other words {round}"));
+            let (result, event) = documents.save(doc, None).unwrap();
+            assert!(result.incremental);
+            // The page is not told that anything changed: what it knows still holds.
+            assert_eq!(opened_info(event).doc, doc);
+            assert_eq!(content(documents, doc), shown);
+            let bytes = std::fs::read(path).unwrap();
+            assert!(bytes.len() > before.len() && bytes.starts_with(&before));
+            before = bytes;
+            let (fresh, reopened) = reopen(path);
+            assert_eq!(content(&fresh, reopened), shown);
+        }
+        assert_eq!(content(documents, doc).1.len(), 7);
+    }
+
+    #[test]
+    fn a_signed_form_is_filled_in_stamped_and_saved_again_and_again() {
+        for (name, qpdf_args) in [
+            ("signed-form", &[][..]),
+            ("signed-form-stream", &["--object-streams=generate"]),
+        ] {
+            for export in [false, true] {
+                let path = write_signed_form(&format!("{name}-{export}"), qpdf_args);
+                let documents = Documents::new(worker());
+                let info = open_in(&documents, &path);
+                assert!(info.has_form);
+                fill_in_and_save_again(&documents, info.doc, &path, export, &|path| {
+                    check_qpdf(path);
+                    let fresh = Documents::new(worker());
+                    let doc = open_in(&fresh, path).doc;
+                    (fresh, doc)
+                });
+                std::fs::remove_file(path).ok();
+            }
+        }
+    }
+
+    #[test]
+    fn what_was_done_after_saving_can_be_undone_one_by_one() {
+        let (documents, info, path) = open("undo-after-save", 1);
+        let mut doc = info.doc;
+        let picture = std::fs::File::open(corpus_path("images/stamp-exif.jpg")).unwrap();
+        let picture = documents.prepare_stamp_image(doc, &picture).unwrap().image;
+        edited_pages(&documents, &mut doc, picture_stamp(0, picture));
+        documents.save(doc, None).unwrap();
+        // The picture is in the document already.
+        edited_pages(&documents, &mut doc, picture_stamp(0, picture));
+        let (annotation, rect) = *content(&documents, doc).1.last().unwrap();
+        let moved = Edit::SetAnnotationRect {
+            page: 0,
+            annotation,
+            rect: Rect {
+                y0: rect.y0 + 50.0,
+                y1: rect.y1 + 50.0,
+                ..rect
+            },
+        };
+        edited_pages(&documents, &mut doc, moved);
+        let shown = content(&documents, doc);
+        let turn = rotate(doc, vec![0]).edit;
+        edited_pages(&documents, &mut doc, turn);
+        let undone = opened_info(documents.undo(doc, None).unwrap());
+        assert_eq!(content(&documents, undone.doc), shown);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_signed_form_with_a_remembered_password_is_saved_again_and_again() {
+        let store = Store::new("signed-form");
+        let documents = remembering(&store);
+        let encrypt = ["--encrypt", "user", "owner", "256", "--"];
+        let path = write_signed_form("signed-form-remembered", &encrypt);
+        let (tab, _) = load_tab(&documents, &path);
+        let (_, event) = type_password(&documents, tab, "user", true);
+        fill_in_and_save_again(&documents, opened_info(event).doc, &path, false, &|path| {
+            check_qpdf_encrypted(path, Some("user"));
+            let fresh = Documents::new(worker());
+            let (tab, _) = load_tab(&fresh, path);
+            let doc = opened_info(type_password(&fresh, tab, "user", false).1).doc;
+            (fresh, doc)
+        });
+        std::fs::remove_file(path).ok();
+    }
+
     #[test]
     fn a_signed_document_exported_before_it_is_saved_keeps_its_changes() {
         type Export = fn(&Documents, DocumentId, &Path);
@@ -6949,6 +7184,47 @@ mod with_worker {
         documents.save(edited.doc, None).unwrap();
         check_appended(&path, &edited.pages, &bytes);
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_signed_document_is_saved_with_more_pages_than_one_message_to_the_worker_carries() {
+        // A page with 41 MiB that do not compress: two of them are more than `MAX_FRAME_BYTES`.
+        let mut state = 1u32;
+        let noise: Vec<u8> = std::iter::repeat_with(|| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .take(41 << 20)
+        .collect();
+        let mut source = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+            2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+            3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Resources << \
+            /XObject << /X 4 0 R >> >> >>\nendobj\n4 0 obj\n<< /Type /XObject /Subtype /Form \
+            /BBox [0 0 1 1] /Length "
+            .to_vec();
+        source.extend(format!("{} >>\nstream\n", noise.len()).bytes());
+        source.extend(noise);
+        source.extend(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+        let source_path = write_pdf("signed-large-source", &source);
+        drop(source);
+
+        let (documents, info, path) = open_signed("signed-large");
+        let original = std::fs::read(&path).unwrap();
+        let mut doc = info.doc;
+        let mut pages = Vec::new();
+        for _ in 0..2 {
+            let taken = documents
+                .prepare_pages_source(doc, &source_path, None)
+                .unwrap();
+            pages = edited_pages(&documents, &mut doc, insert_pages(0, taken.source));
+        }
+        let copy = path.with_extension("copy.pdf");
+        documents.save_pages(doc, &[2], &copy).unwrap();
+        documents.save(doc, None).unwrap();
+        check_appended(&path, &pages, &original);
+        for path in [source_path, copy, path] {
+            std::fs::remove_file(path).ok();
+        }
     }
 
     #[test]

@@ -468,20 +468,6 @@ impl PdfDocument {
         self.ocr.forget(keys);
     }
 
-    /// Whether the pages of `other` are the same objects, in the same order.
-    pub(super) fn same_pages(&self, other: &Self) -> Result<bool, EngineError> {
-        let count = self.page_count()?;
-        if other.page_count()? != count {
-            return Ok(false);
-        }
-        for index in 0..count {
-            if self.ocr_key(index)? != other.ocr_key(index)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
     /// Takes over what is known about the pages of `before`, which are the same objects here,
     /// and what is being read for them.
     pub(super) fn take_recognised(&mut self, before: &mut Self) {
