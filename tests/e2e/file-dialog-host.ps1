@@ -18,8 +18,8 @@ using System.Threading;
 using System.Windows.Forms;
 
 public static class DialogHost {
-    [DllImport("user32.dll")]
-    static extern IntPtr GetActiveWindow();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindow(string className, string title);
     [DllImport("user32.dll")]
     static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 
@@ -37,6 +37,9 @@ public static class DialogHost {
     public static void Show(string mode, string folder) {
         Application.EnableVisualStyles();
         SaveFileDialog dialog = new SaveFileDialog();
+        // A title of its own, to find its window by, whichever window is active.
+        string title = "file-dialog-host " + Process.GetCurrentProcess().Id;
+        dialog.Title = title;
         dialog.InitialDirectory = folder;
         dialog.FileName = "suggested.txt";
         dialog.OverwritePrompt = true;
@@ -44,7 +47,7 @@ public static class DialogHost {
             e.Cancel = true;
             if (mode == "Stuck") return;
             Chosen = dialog.FileName;
-            IntPtr window = GetActiveWindow();
+            IntPtr window = FindWindow("#32770", title);
             if (mode == "Next") {
                 Thread box = new Thread(() => {
                     MessageBox.Show("The next question of the app", "Next", MessageBoxButtons.YesNo);

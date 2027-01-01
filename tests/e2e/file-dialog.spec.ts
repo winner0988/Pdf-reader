@@ -35,16 +35,16 @@ async function whileShown(
   let output = "";
   host.stdout.on("data", (data: Buffer) => (output += data.toString("utf8")));
   host.stderr.on("data", (data: Buffer) => (output += data.toString("utf8")));
-  const exited = new Promise<void>((resolve) => host.once("exit", () => resolve()));
+  const closed = new Promise<void>((resolve) => host.once("close", () => resolve()));
   try {
     await answer(host.pid!);
   } catch (error) {
     host.kill();
-    await exited;
+    await closed;
     throw error;
   }
   return async () => {
-    await exited;
+    await closed;
     return JSON.parse(output) as Shown;
   };
 }
@@ -66,5 +66,13 @@ test("says when the file dialog does not close", async () => {
   const file = path.join(folder, "new.txt");
   await expect(whileShown("Stuck", (id) => answerFileDialogOf(id, { path: file }))).rejects.toThrow(
     "the file dialog did not close",
+  );
+});
+
+test("says which question kept the file dialog open", async () => {
+  // A folder that does not exist: the dialog says so, and stays open.
+  const file = path.join(folder, "missing", "new.txt");
+  await expect(whileShown("Accept", (id) => answerFileDialogOf(id, { path: file }))).rejects.toThrow(
+    /the file dialog did not close \(it showed '.+'\)/,
   );
 });

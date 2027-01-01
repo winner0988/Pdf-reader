@@ -167,19 +167,24 @@ if ($Cancel) {
 # dialog may have put its suggested name back meanwhile: the path is typed again first, or the
 # file would be saved under that name.
 $choosingFolder = -not $Cancel -and (Test-Path -LiteralPath $Path -PathType Container)
+# Whether the file name box holds something other than the path. A dialog that closes destroys the
+# box some 15 ms before its own window, and a destroyed box reads as empty: so it must still be
+# there after it was read.
+function Box-Lost-Path {
+    (Text-Of $box) -cne $Path -and [OpenDialog.Native]::IsWindow($box)
+}
+$asked = ""
 for ($attempt = 1; $attempt -le 3 -and [OpenDialog.Native]::IsWindow($dialogWindow); $attempt++) {
-    if ($attempt -gt 1 -and -not $Cancel -and -not $choosingFolder -and (Text-Of $box) -cne $Path) {
+    if ($attempt -gt 1 -and -not $Cancel -and -not $choosingFolder -and (Box-Lost-Path)) {
         try {
             Describe "went to the folder"
         } catch {
-            # Closed while it was described: done. Open and not readable: an error.
-            if ([OpenDialog.Native]::IsWindow($dialogWindow)) { throw }
-            break
+            # Closing while it was described is no error; open and not readable is one.
+            if ([OpenDialog.Native]::IsWindow($box)) { throw }
         }
         Type-Into $box $Path
         Start-Sleep -Milliseconds 300
-        if (-not [OpenDialog.Native]::IsWindow($dialogWindow)) { break }
-        if ((Text-Of $box) -cne $Path) {
+        if (Box-Lost-Path) {
             [void][OpenDialog.Native]::PostMessage($dialogWindow, $WM_COMMAND, [IntPtr]2, [IntPtr]::Zero)
             throw "the path did not stay in the file name box (it holds '$(Text-Of $box)')"
         }
@@ -192,14 +197,12 @@ for ($attempt = 1; $attempt -le 3 -and [OpenDialog.Native]::IsWindow($dialogWind
             # dialog's own question: the app may already show its next one, which is for the test.
             $prompt = [OpenDialog.Native]::PromptOf($dialogWindow)
             if ($prompt -ne [IntPtr]::Zero) {
+                $title = Text-Of $prompt # Empty when it is just closing.
+                if ($title) { $asked = " (it showed '$title')" }
                 [void][OpenDialog.Native]::PostMessage($prompt, $TDM_CLICK_BUTTON, [IntPtr]$IDYES, [IntPtr]::Zero)
             }
         }
         Start-Sleep -Milliseconds 100
     }
 }
-if ([OpenDialog.Native]::IsWindow($dialogWindow)) {
-    $prompt = [OpenDialog.Native]::PromptOf($dialogWindow)
-    $asks = if ($prompt -ne [IntPtr]::Zero) { " (it asks: '$(Text-Of $prompt)')" } else { "" }
-    throw "the file dialog did not close$asks"
-}
+if ([OpenDialog.Native]::IsWindow($dialogWindow)) { throw "the file dialog did not close$asked" }
