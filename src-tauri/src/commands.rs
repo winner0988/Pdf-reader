@@ -11,27 +11,28 @@ use std::time::Duration;
 use ipc_contract::limits::{MAX_BATCH_FILES, MAX_CREATE_SOURCES};
 use ipc_contract::types::{
     AccessibilityReport, AddSignatureImageArgs, AnnotationId, AnnotationSummary,
-    AnnotationSummaryFormat, AnnotationSummaryOutcome, AttachmentId, AttachmentInfo, BatchArgs,
-    BatchEvent, BatchOperation, BatchReport, CaptureProtection, CompareExportFormat,
-    CompareTextArgs, CompareTextResult, CompressArgs, CompressResult, CreateKind, CreateResult,
-    DecryptArgs, DocumentFonts, DocumentId, DocumentInfo, DocumentProperties, EditArgs,
-    EncryptArgs, ErrorCode, ExplorerCreateStatus, ExportAnnotationSummaryArgs, ExportArgs,
-    ExportCompareTextArgs, ExportCompareTextOutcome, ExportDone, ExportEvent, ExportFormDataArgs,
-    ExportFormat, ExportXfdfArgs, FileRecordingArgs, FindPersonalDataQuery, FontImport, FontInfo,
-    FormDataExportOutcome, FormDataImportOutcome, FormField, ImportFormDataArgs, ImportXfdfArgs,
-    IndexSearchArgs, IndexSearchEvent, IpcError, LanguageImport, LayersResult, LinkArgs,
-    LinkPreview, MarkCheck, MergeAddOutcome, MergeProgressEvent, MergeRemoveArgs, MergeResult,
-    MergeRunArgs, MergeUnlockArgs, OcrArgs, OcrFocusArgs, OcrLanguages, OpenEvent, OpenIndexedArgs,
-    OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksCopyArgs, PageText,
-    PagesSource, Password, PersonalDataMatches, PrepareSignatureStampArgs, PrepareTextBoxArgs,
-    PreparedTextBox, RecentFile, RecentId, RedactionSummary, RememberedPasswords,
-    RemoteAddressArgs, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, RequestId, Rotation,
-    SanitizeArgs, SanitizeResult, SaveAttachmentResult, SaveResult, ScanCreateResult, ScanEvent,
-    ScanListResult, ScanPageMoveArgs, ScanPageRemoveArgs, ScanPageRotateArgs, ScanStartArgs,
-    SearchArgs, SearchEvent, SearchableCopyArgs, SearchableCopyResult, SensitiveArgs,
-    SensitiveFile, SensitiveId, Settings, SignArgs, SignCheck, SignResult, SignatureImage,
-    SignatureImageArgs, SignatureReport, SigningFile, SigningFileKey, SigningKey, SigningStoreKey,
-    SpeakArgs, SpeechEvent, SpeechVoice, StampImageInfo, StoreCertificate, TabId, TextBoxInfo,
+    AnnotationSummaryFormat, AnnotationSummaryOutcome, AttachmentFile, AttachmentId,
+    AttachmentInfo, BatchArgs, BatchEvent, BatchOperation, BatchReport, CaptureProtection,
+    CompareExportFormat, CompareTextArgs, CompareTextResult, CompressArgs, CompressResult,
+    CreateKind, CreateResult, DecryptArgs, DocumentFonts, DocumentId, DocumentInfo,
+    DocumentProperties, EditArgs, EncryptArgs, ErrorCode, ExplorerCreateStatus,
+    ExportAnnotationSummaryArgs, ExportArgs, ExportCompareTextArgs, ExportCompareTextOutcome,
+    ExportDone, ExportEvent, ExportFormDataArgs, ExportFormat, ExportXfdfArgs, FileRecordingArgs,
+    FindPersonalDataQuery, FontImport, FontInfo, FormDataExportOutcome, FormDataImportOutcome,
+    FormField, ImportFormDataArgs, ImportXfdfArgs, IndexSearchArgs, IndexSearchEvent, IpcError,
+    LanguageImport, LayersResult, LinkArgs, LinkPreview, MarkCheck, MergeAddOutcome,
+    MergeProgressEvent, MergeRemoveArgs, MergeResult, MergeRunArgs, MergeUnlockArgs, OcrArgs,
+    OcrFocusArgs, OcrLanguages, OpenEvent, OpenIndexedArgs, OutlineLinkArgs, OutlineResult,
+    PageAnnotation, PageLink, PageMarksCopyArgs, PageText, PagesSource, Password,
+    PersonalDataMatches, PrepareSignatureStampArgs, PrepareTextBoxArgs, PreparedTextBox,
+    RecentFile, RecentId, RedactionSummary, RememberedPasswords, RemoteAddressArgs, RemoveFontArgs,
+    RemoveLanguageArgs, RenderPageArgs, RequestId, Rotation, SanitizeArgs, SanitizeResult,
+    SaveAttachmentResult, SaveResult, ScanCreateResult, ScanEvent, ScanListResult,
+    ScanPageMoveArgs, ScanPageRemoveArgs, ScanPageRotateArgs, ScanStartArgs, SearchArgs,
+    SearchEvent, SearchableCopyArgs, SearchableCopyResult, SensitiveArgs, SensitiveFile,
+    SensitiveId, Settings, SignArgs, SignCheck, SignResult, SignatureImage, SignatureImageArgs,
+    SignatureReport, SigningFile, SigningFileKey, SigningKey, SigningStoreKey, SpeakArgs,
+    SpeechEvent, SpeechVoice, StampImageInfo, StoreCertificate, TabId, TextBoxInfo,
     TextIndexStatus, ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockOutcome, UnlockSourceArgs,
     UpdateCheck, WatermarkContent, XfdfImportOutcome, XfdfOutcome,
 };
@@ -203,6 +204,29 @@ pub async fn pick_pages_source(
     blocking(move || {
         app.state::<Documents>()
             .prepare_pages_source(doc, &path, None)
+            .map(Some)
+    })
+    .await
+}
+
+/// Asks for the file to attach to `doc` (B14-01, docs/architecture/attachments.md) in the system's
+/// open dialog, and keeps its bytes for the edit that attaches it. The path stays in the main
+/// process; the frontend gets a number and the name the file is attached under. `null` when the
+/// user closes the dialog.
+#[tauri::command]
+pub async fn pick_attachment_file(
+    app: AppHandle,
+    window: WebviewWindow,
+    doc: DocumentId,
+) -> Result<Option<AttachmentFile>, IpcError> {
+    // The user is not asked for a file the author does not let the document have.
+    app.state::<Documents>().check_can_attach(doc)?;
+    let Some(path) = file_dialog::pick_attachment_file(&window).await? else {
+        return Ok(None);
+    };
+    blocking(move || {
+        app.state::<Documents>()
+            .keep_attachment_file(doc, &path)
             .map(Some)
     })
     .await

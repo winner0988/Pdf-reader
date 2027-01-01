@@ -16,6 +16,7 @@
     { "id": "allow-get-remembered-passwords", "reason": "B2-25: how many passwords the app remembers, and the most it will; no list, no keys, no passwords" },
     { "id": "allow-pick-pages-source", "reason": "B2-06: a PDF whose pages go into the document; the main process asks in its open dialog and the path stays there, the document's worker scans it and writes a clean copy" },
     { "id": "allow-unlock-pages-source", "reason": "B2-06: the password of the encrypted file just chosen to take pages from; it goes to that document's worker only" },
+    { "id": "allow-pick-attachment-file", "reason": "B14-01: a file to attach to the document; the main process asks in its open dialog, reads it and keeps its bytes, and the path stays there: the frontend gets a number and the cleaned name" },
     { "id": "allow-close-tab", "reason": "MVP-14: close a tab by its id; its worker ends" },
     { "id": "allow-set-active-tab", "reason": "MVP-14: which tab the window shows, for the window title" },
     { "id": "allow-render-page", "reason": "MVP-07: render a page of an open document" },

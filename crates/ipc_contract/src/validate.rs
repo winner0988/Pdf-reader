@@ -19,25 +19,25 @@ use crate::text::{
 use crate::types::{
     AccessibilityCheckItem, AccessibilityReport, AccessibilityStatus, AddSignatureImageArgs,
     AnnotationKind, AnnotationReply, AnnotationSummary, AnnotationSummaryItem,
-    AnnotationSummaryKind, AttachmentInfo, AttachmentSource, BatchArgs, BatchOperation,
-    CalloutLine, CompareTextArgs, CompareTextResult, CompressArgs, CropMargins, DecryptArgs,
-    DocumentFontEntry, DocumentFonts, DocumentInfo, DocumentProperties, Edit, EditArgs,
-    EditableFormField, EmptySignatureField, EncryptArgs, ExportArgs, ExportCompareTextArgs,
-    ExportFormat, FieldId, FieldMaxLen, FieldMaxLenValue, FieldOption, FieldPropertiesPatch,
-    FindPersonalDataQuery, FindingKind, FontImport, FontInfo, FormField, IndexSearchArgs,
-    IndexSearchEvent, IndexSnippet, IpcError, LayerEntry, LayerEntryKind, LayersResult, LineEnds,
-    LinkTarget, NewFieldKind, NewFieldProperties, NewLinkTarget, OcrLanguages, OcrProgress,
-    OpenEvent, OutlineItem, OutlineResult, PageAnnotation, PageFieldProperties, PageLink,
-    PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs, PageNumberFormat, PageSize,
-    PageText, Password, PdfDate, PersonalDataMatch, PersonalDataMatches, Point,
-    PrepareSignatureStampArgs, PrepareTextBoxArgs, Quad, RasterRegion, RecentFile, Rect,
-    RedactionSummary, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs, Restrictions, Rotation,
-    SanitizeArgs, SanitizeOptions, SanitizeReport, SanitizeResult, SaveAttachmentResult,
-    SearchArgs, SearchHit, SearchableCopyArgs, SecurityReport, SensitiveArgs, SensitiveFile,
-    Settings, Shape, SignArgs, SignatureImageArgs, SignatureInfo, SignaturePlace, SignatureReport,
-    SignatureStatus, SigningFileKey, SigningKey, SpeakArgs, StoreCertificate, TextBoxInfo,
-    TextBoxStyle, TextDiffItem, TextLine, ToggleLayerArgs, UndoArgs, UnlockArgs, UnlockSourceArgs,
-    Watermark, WatermarkContent, WatermarkPages,
+    AnnotationSummaryKind, AttachmentFile, AttachmentInfo, AttachmentSource, BatchArgs,
+    BatchOperation, CalloutLine, CompareTextArgs, CompareTextResult, CompressArgs, CropMargins,
+    DecryptArgs, DocumentFontEntry, DocumentFonts, DocumentInfo, DocumentProperties, Edit,
+    EditArgs, EditableFormField, EmptySignatureField, EncryptArgs, ExportArgs,
+    ExportCompareTextArgs, ExportFormat, FieldId, FieldMaxLen, FieldMaxLenValue, FieldOption,
+    FieldPropertiesPatch, FindPersonalDataQuery, FindingKind, FontImport, FontInfo, FormField,
+    IndexSearchArgs, IndexSearchEvent, IndexSnippet, IpcError, LayerEntry, LayerEntryKind,
+    LayersResult, LineEnds, LinkTarget, NewFieldKind, NewFieldProperties, NewLinkTarget,
+    OcrLanguages, OcrProgress, OpenEvent, OutlineItem, OutlineResult, PageAnnotation,
+    PageFieldProperties, PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksCopyArgs,
+    PageNumberFormat, PageSize, PageText, Password, PdfDate, PersonalDataMatch,
+    PersonalDataMatches, Point, PrepareSignatureStampArgs, PrepareTextBoxArgs, Quad, RasterRegion,
+    RecentFile, Rect, RedactionSummary, RemoveFontArgs, RemoveLanguageArgs, RenderPageArgs,
+    Restrictions, Rotation, SanitizeArgs, SanitizeOptions, SanitizeReport, SanitizeResult,
+    SaveAttachmentResult, SearchArgs, SearchHit, SearchableCopyArgs, SecurityReport, SensitiveArgs,
+    SensitiveFile, Settings, Shape, SignArgs, SignatureImageArgs, SignatureInfo, SignaturePlace,
+    SignatureReport, SignatureStatus, SigningFileKey, SigningKey, SpeakArgs, StoreCertificate,
+    TextBoxInfo, TextBoxStyle, TextDiffItem, TextLine, ToggleLayerArgs, UndoArgs, UnlockArgs,
+    UnlockSourceArgs, Watermark, WatermarkContent, WatermarkPages,
 };
 use crate::worker::{
     ExportedAnnotation, ExportedAnnotationKind, ExportedAnnotations, ExportedFormData,
@@ -3513,6 +3513,18 @@ impl Validate for Edit {
                 check_annotated_page(*page)?;
                 check_new_fields(fields)
             }
+            // The main process looks the file up among those the user chose for the document.
+            Edit::AddAttachment { .. } => Ok(()),
+            // The worker looks it up among the attachments the document has.
+            Edit::DeleteAttachment { attachment } => {
+                if attachment.0 == 0 {
+                    return Err(ValidationError::Invalid {
+                        what: "attachment",
+                        reason: "no attachment has this number",
+                    });
+                }
+                Ok(())
+            }
             Edit::SetTabOrder { page, fields } => {
                 check_annotated_page(*page)?;
                 if fields.is_empty() {
@@ -5262,6 +5274,12 @@ impl Validate for AttachmentInfo {
             return Err(ValidationError::OutOfRange { what: "page index" });
         }
         Ok(())
+    }
+}
+
+impl Validate for AttachmentFile {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check_text("attachment name", &self.name, MAX_ATTACHMENT_NAME_BYTES)
     }
 }
 
@@ -11653,8 +11671,16 @@ mod tests {
             let json = serde_json::to_string(edit).expect("json encode");
             let from_json: Edit = serde_json::from_str(&json).expect("json decode");
             assert_eq!(&from_json, edit);
-            let w_edit = WorkerEdit::of(edit, |_| None, |_| None, |_| None, |_| None, |_| None)
-                .expect("to WorkerEdit");
+            let w_edit = WorkerEdit::of(
+                edit,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None,
+            )
+            .expect("to WorkerEdit");
             let req = WorkerRequest::Edit {
                 request: crate::types::RequestId(1),
                 doc: crate::types::DocumentId(1),

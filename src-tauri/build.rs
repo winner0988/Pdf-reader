@@ -11,6 +11,7 @@ fn main() {
         "get_remembered_passwords",
         "pick_pages_source",
         "unlock_pages_source",
+        "pick_attachment_file",
         "close_tab",
         "set_active_tab",
         "render_page",

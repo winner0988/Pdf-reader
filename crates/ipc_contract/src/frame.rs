@@ -45,6 +45,12 @@ pub fn encode<T: Serialize>(message: &T) -> Result<Vec<u8>, FrameError> {
     Ok(payload)
 }
 
+/// How long [`encode`] would make the payload of `message`, without making it.
+pub fn encoded_len<T: Serialize>(message: &T) -> Result<usize, FrameError> {
+    postcard::serialize_with_flavor(message, postcard::ser_flavors::Size::default())
+        .map_err(FrameError::Encode)
+}
+
 /// Decodes a frame payload, rejecting trailing bytes.
 pub fn decode<T: DeserializeOwned>(payload: &[u8]) -> Result<T, FrameError> {
     let (message, rest) = postcard::take_from_bytes(payload).map_err(FrameError::Decode)?;

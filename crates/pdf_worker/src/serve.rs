@@ -1460,6 +1460,8 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
         WorkerEdit::AddFields { page, fields } => {
             document.add_fields(*page, fields)?;
         }
+        WorkerEdit::AddAttachment { name, bytes } => document.add_attachment(name, bytes)?,
+        WorkerEdit::DeleteAttachment { attachment } => document.delete_attachment(*attachment)?,
     }
     document.clear_text_cache();
     Ok(())
@@ -2490,6 +2492,7 @@ fn engine_error_code(engine: &EngineError, other: WorkerErrorCode) -> WorkerErro
         | EngineError::EncryptedCopy => WorkerErrorCode::InvalidRequest,
         EngineError::CorruptedPageTree
         | EngineError::CorruptedPageLabels
+        | EngineError::CorruptedAttachments
         | EngineError::InvalidSource(_)
         | EngineError::NotAppendable
         | EngineError::SanitizeCheckFailed => WorkerErrorCode::Corrupted,

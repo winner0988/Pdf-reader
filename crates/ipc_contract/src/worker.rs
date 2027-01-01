@@ -12,10 +12,10 @@ use crate::PROTOCOL_VERSION;
 use crate::form_data::FormDataFormat;
 use crate::form_detection::{FieldDetection, NewField};
 use crate::types::{
-    AccessibilityReport, AnnotationId, AnnotationImportId, AnnotationSummary, AttachmentId,
-    AttachmentSource, BatesMark, BookmarkId, CalloutLine, Certification, CreateKind, CropMargins,
-    DocumentFonts, DocumentId, DocumentPermissions, Edit, EmptySignatureField, ErrorCode, FieldId,
-    FieldPropertiesPatch, FindPersonalDataQuery, FontRefusal, FormDataImportId,
+    AccessibilityReport, AnnotationId, AnnotationImportId, AnnotationSummary, AttachmentFileId,
+    AttachmentId, AttachmentSource, BatesMark, BookmarkId, CalloutLine, Certification, CreateKind,
+    CropMargins, DocumentFonts, DocumentId, DocumentPermissions, Edit, EmptySignatureField,
+    ErrorCode, FieldId, FieldPropertiesPatch, FindPersonalDataQuery, FontRefusal, FormDataImportId,
     FormDataRefusalReason, FormDataSkipCounts, FormField, HeaderFooterMarks, HighlightColor,
     HighlightMark, ImageQuality, InkColor, InkWidth, LayersResult, LinkId, MergeSourceId,
     NewFieldKind, NewFieldProperties, NewLinkTarget, OutlineResult, PageAnnotation, PageCorner,
@@ -1156,6 +1156,10 @@ pub enum WorkerEdit {
     ImportFormData { fields: Vec<PreparedFieldValue> },
     /// As [`Edit::AddFields`] (B9-09, #929).
     AddFields { page: u32, fields: Vec<NewField> },
+    /// As [`Edit::AddAttachment`], with the file itself (B14-01, #1016).
+    AddAttachment { name: String, bytes: Vec<u8> },
+    /// As [`Edit::DeleteAttachment`] (B14-01, #1016).
+    DeleteAttachment { attachment: AttachmentId },
 }
 
 /// What the worker says of a line of page text and new words for it (B7-13, #750, ADR 0036):
@@ -1188,6 +1192,8 @@ pub enum UnknownFile {
     Import,
     /// The prepared form data import.
     FormData,
+    /// The file to attach.
+    Attachment,
 }
 
 impl WorkerEdit {
@@ -1195,8 +1201,9 @@ impl WorkerEdit {
     /// `source` gives the clean copy of that file (B2-06). A picture stamp names its picture;
     /// `picture` gives the PNG file of it (B2-08). A text box names its prepared words; `text_box`
     /// gives the model of them (B2-28). An XFDF import names its prepared annotations; `import`
-    /// gives them (B5-10), as `form_data` gives the values of a form data import (B9-05). The
-    /// worker is sent them with the edit.
+    /// gives them (B5-10), as `form_data` gives the values of a form data import (B9-05).
+    /// `attachment` gives the name and the bytes of a file to attach (B14-01). The worker is sent
+    /// them with the edit.
     pub fn of(
         edit: &Edit,
         source: impl Fn(SourceId) -> Option<(Vec<u8>, Vec<InsertedTextBox>)>,
@@ -1204,6 +1211,7 @@ impl WorkerEdit {
         text_box: impl Fn(TextBoxModelId) -> Option<TextBoxModel>,
         import: impl Fn(AnnotationImportId) -> Option<Vec<PreparedXfdfAnnotation>>,
         form_data: impl Fn(FormDataImportId) -> Option<Vec<PreparedFieldValue>>,
+        attachment: impl Fn(AttachmentFileId) -> Option<(String, Vec<u8>)>,
     ) -> Result<Self, UnknownFile> {
         Ok(match edit {
             Edit::RotatePages { pages, by } => WorkerEdit::RotatePages {
@@ -1584,6 +1592,13 @@ impl WorkerEdit {
             Edit::AddFields { page, fields } => WorkerEdit::AddFields {
                 page: *page,
                 fields: fields.clone(),
+            },
+            Edit::AddAttachment { file } => {
+                let (name, bytes) = attachment(*file).ok_or(UnknownFile::Attachment)?;
+                WorkerEdit::AddAttachment { name, bytes }
+            }
+            Edit::DeleteAttachment { attachment } => WorkerEdit::DeleteAttachment {
+                attachment: *attachment,
             },
         })
     }
@@ -2810,7 +2825,16 @@ mod tests {
             author: None,
         };
         let model = |id: TextBoxModelId| (id == TextBoxModelId(4)).then(sample_model);
-        let made = WorkerEdit::of(&edit, |_| None, |_| None, model, |_| None, |_| None).unwrap();
+        let made = WorkerEdit::of(
+            &edit,
+            |_| None,
+            |_| None,
+            model,
+            |_| None,
+            |_| None,
+            |_| None,
+        )
+        .unwrap();
         let WorkerEdit::PlaceTextBox {
             page,
             model: sent,
@@ -2829,7 +2853,15 @@ mod tests {
         assert_eq!(postcard::from_bytes::<WorkerEdit>(&bytes).unwrap(), made);
         // Words that the document does not have are no edit.
         assert_eq!(
-            WorkerEdit::of(&edit, |_| None, |_| None, |_| None, |_| None, |_| None),
+            WorkerEdit::of(
+                &edit,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None
+            ),
             Err(UnknownFile::TextBox)
         );
     }
@@ -2858,6 +2890,7 @@ mod tests {
             |_| None,
             |_| None,
             |_| None,
+            |_| None,
         )
         .unwrap();
         assert!(matches!(
@@ -2881,6 +2914,7 @@ mod tests {
             models,
             |_| None,
             |_| None,
+            |_| None,
         )
         .unwrap();
         let WorkerEdit::SetTextBox {
@@ -2899,6 +2933,7 @@ mod tests {
                 |_| None,
                 |_| None,
                 models,
+                |_| None,
                 |_| None,
                 |_| None
             ),
@@ -2949,8 +2984,16 @@ mod tests {
         };
         let source_fn =
             |id: SourceId| (id == SourceId(5)).then(|| (vec![1, 2, 3, 4], vec![tb.clone()]));
-        let made =
-            WorkerEdit::of(&edit, source_fn, |_| None, |_| None, |_| None, |_| None).unwrap();
+        let made = WorkerEdit::of(
+            &edit,
+            source_fn,
+            |_| None,
+            |_| None,
+            |_| None,
+            |_| None,
+            |_| None,
+        )
+        .unwrap();
         assert_eq!(
             made,
             WorkerEdit::InsertPages {
@@ -2963,7 +3006,15 @@ mod tests {
         assert_eq!(postcard::from_bytes::<WorkerEdit>(&bytes).unwrap(), made);
 
         assert_eq!(
-            WorkerEdit::of(&edit, |_| None, |_| None, |_| None, |_| None, |_| None),
+            WorkerEdit::of(
+                &edit,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None
+            ),
             Err(UnknownFile::Source)
         );
     }
@@ -2999,8 +3050,16 @@ mod tests {
         };
         let source_fn =
             |id: SourceId| (id == SourceId(5)).then(|| (vec![1, 2, 3, 4], vec![tb.clone()]));
-        let made =
-            WorkerEdit::of(&edit, source_fn, |_| None, |_| None, |_| None, |_| None).unwrap();
+        let made = WorkerEdit::of(
+            &edit,
+            source_fn,
+            |_| None,
+            |_| None,
+            |_| None,
+            |_| None,
+            |_| None,
+        )
+        .unwrap();
         assert_eq!(
             made,
             WorkerEdit::ReplacePages {
@@ -3016,9 +3075,66 @@ mod tests {
         assert_eq!(postcard::from_bytes::<WorkerEdit>(&bytes).unwrap(), made);
 
         assert_eq!(
-            WorkerEdit::of(&edit, |_| None, |_| None, |_| None, |_| None, |_| None),
+            WorkerEdit::of(
+                &edit,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None
+            ),
             Err(UnknownFile::Source)
         );
+    }
+
+    #[test]
+    fn attaching_a_file_sends_the_file_and_deleting_one_only_its_number() {
+        let add = Edit::AddAttachment {
+            file: AttachmentFileId(3),
+        };
+        let file = |id: AttachmentFileId| {
+            (id == AttachmentFileId(3)).then(|| ("data.csv".to_owned(), vec![1, 2, 3]))
+        };
+        let of = |edit: &Edit| {
+            WorkerEdit::of(edit, |_| None, |_| None, |_| None, |_| None, |_| None, file)
+        };
+        let made = of(&add).unwrap();
+        assert_eq!(
+            made,
+            WorkerEdit::AddAttachment {
+                name: "data.csv".to_owned(),
+                bytes: vec![1, 2, 3],
+            }
+        );
+        assert_eq!(
+            of(&Edit::AddAttachment {
+                file: AttachmentFileId(4)
+            }),
+            Err(UnknownFile::Attachment)
+        );
+        // The file of an `InsertPages` is another kind: its number never finds this one.
+        assert_eq!(
+            of(&Edit::InsertPages {
+                at: 0,
+                source: SourceId(3)
+            }),
+            Err(UnknownFile::Source)
+        );
+        let delete = Edit::DeleteAttachment {
+            attachment: AttachmentId(9),
+        };
+        let deleted = of(&delete).unwrap();
+        assert_eq!(
+            deleted,
+            WorkerEdit::DeleteAttachment {
+                attachment: AttachmentId(9)
+            }
+        );
+        for edit in [&made, &deleted] {
+            let bytes = postcard::to_allocvec(edit).unwrap();
+            assert_eq!(&postcard::from_bytes::<WorkerEdit>(&bytes).unwrap(), edit);
+        }
     }
 
     #[test]
@@ -3058,6 +3174,7 @@ mod tests {
         assert_eq!(
             WorkerEdit::of(
                 &Edit::ApplyRedactions,
+                |_| None,
                 |_| None,
                 |_| None,
                 |_| None,
@@ -3130,6 +3247,7 @@ mod tests {
         for (frontend_edit, worker_edit) in edits {
             let made = WorkerEdit::of(
                 &frontend_edit,
+                |_| None,
                 |_| None,
                 |_| None,
                 |_| None,
@@ -3622,8 +3740,16 @@ mod tests {
             },
             target: NewLinkTarget::Page { page: 3 },
         };
-        let worker_edit =
-            WorkerEdit::of(&app_edit, |_| None, |_| None, |_| None, |_| None, |_| None).unwrap();
+        let worker_edit = WorkerEdit::of(
+            &app_edit,
+            |_| None,
+            |_| None,
+            |_| None,
+            |_| None,
+            |_| None,
+            |_| None,
+        )
+        .unwrap();
         assert_eq!(worker_edit, edits[0]);
     }
 
@@ -3650,8 +3776,16 @@ mod tests {
             watermark: watermark.clone(),
             image: None,
         };
-        let worker_edit =
-            WorkerEdit::of(&edit, |_| None, |_| None, |_| None, |_| None, |_| None).unwrap();
+        let worker_edit = WorkerEdit::of(
+            &edit,
+            |_| None,
+            |_| None,
+            |_| None,
+            |_| None,
+            |_| None,
+            |_| None,
+        )
+        .unwrap();
         let bytes = postcard::to_allocvec(&worker_edit).unwrap();
         let back = postcard::from_bytes::<WorkerEdit>(&bytes).unwrap();
         assert_eq!(back, worker_edit);
@@ -3670,7 +3804,15 @@ mod tests {
             image: Some(StampImageId(99)),
         };
         assert_eq!(
-            WorkerEdit::of(&pic_edit, |_| None, |_| None, |_| None, |_| None, |_| None),
+            WorkerEdit::of(
+                &pic_edit,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None,
+                |_| None
+            ),
             Err(UnknownFile::Picture)
         );
 
@@ -3685,6 +3827,7 @@ mod tests {
                     None
                 }
             },
+            |_| None,
             |_| None,
             |_| None,
             |_| None,

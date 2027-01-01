@@ -40,6 +40,8 @@ enum Kind {
     OpenBatchFiles,
     /// The one PDF file whose pages are put into the document (B2-06).
     OpenPagesSource,
+    /// The one file, of any type, that is attached to the document (B14-01).
+    OpenAttachment,
     /// PDF files to combine into a new PDF (B5-03, ADR 0032); several can be picked.
     OpenMergeSources,
     /// Where to save a merged PDF (B5-03, ADR 0032), suggesting `file_name`.
@@ -455,6 +457,14 @@ pub async fn pick_pages_source(window: &WebviewWindow) -> Result<Option<PathBuf>
         .and_then(|mut paths| paths.pop()))
 }
 
+/// Asks for the file that is attached to a document (B14-01): one, of any type. `None` if the user
+/// cancelled.
+pub async fn pick_attachment_file(window: &WebviewWindow) -> Result<Option<PathBuf>, IpcError> {
+    Ok(run(window, Kind::OpenAttachment)
+        .await?
+        .and_then(|mut paths| paths.pop()))
+}
+
 /// Asks for a folder (the one exported page images go to, or the files of a split document),
 /// under `title`.
 pub async fn pick_folder(
@@ -521,6 +531,7 @@ fn options(kind: &Kind, defaults: FILEOPENDIALOGOPTIONS) -> FILEOPENDIALOGOPTION
         Kind::OpenLanguageData
         | Kind::OpenFont
         | Kind::OpenPagesSource
+        | Kind::OpenAttachment
         | Kind::OpenXfdf
         | Kind::OpenFormData
         | Kind::OpenImage
@@ -624,6 +635,7 @@ fn new_dialog(kind: &Kind) -> windows::core::Result<IFileDialog> {
             Kind::OpenPdfs
             | Kind::OpenBatchFiles
             | Kind::OpenPagesSource
+            | Kind::OpenAttachment
             | Kind::OpenXfdf
             | Kind::OpenFormData
             | Kind::OpenMergeSources
@@ -804,6 +816,10 @@ fn configure(dialog: &IFileDialog, kind: &Kind, strings: &Strings) -> windows::c
         Kind::OpenPagesSource => (
             strings.pages_source_dialog_title,
             one(strings.pdf_filter_name, "*.pdf"),
+        ),
+        Kind::OpenAttachment => (
+            strings.attach_file_dialog_title,
+            one(strings.all_files_filter_name, "*.*"),
         ),
         Kind::OpenMergeSources => (
             strings.merge_sources_dialog_title,
@@ -1097,6 +1113,15 @@ mod tests {
             source(FOS_DONTADDTORECENT) && source(FOS_FORCEFILESYSTEM) && source(FOS_FILEMUSTEXIST)
         );
         assert!(!source(FOS_ALLOWMULTISELECT));
+
+        // One file to attach (B14-01), not several.
+        let attached = options_of(Kind::OpenAttachment);
+        assert!(
+            attached(FOS_DONTADDTORECENT)
+                && attached(FOS_FORCEFILESYSTEM)
+                && attached(FOS_FILEMUSTEXIST)
+        );
+        assert!(!attached(FOS_ALLOWMULTISELECT));
 
         let folder = options_of(Kind::PickFolder {
             title: crate::strings::ZH_TW.export_images_dialog_title,

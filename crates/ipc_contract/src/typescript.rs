@@ -290,6 +290,8 @@ pub fn bindings() -> String {
         AttachmentId,
         AttachmentSource,
         AttachmentInfo,
+        AttachmentFileId,
+        AttachmentFile,
         SaveAttachmentResult,
         RecognisedWord,
         RecognisedWordsUnusable,

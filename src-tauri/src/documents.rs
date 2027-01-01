@@ -8,6 +8,7 @@
 //! worker have to be restarted, and a journal of them in the app's data folder, to make them again
 //! should the app end first (B2-13, src/recovery.rs).
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
@@ -15,26 +16,28 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use ipc_contract::attachments::{attachment_extension, clean_attachment_name};
 use ipc_contract::form_data::FormDataFormat;
 use ipc_contract::form_detection::FieldDetection;
+use ipc_contract::frame::encoded_len;
 use ipc_contract::limits::{
-    MAX_CREATE_SOURCES, MAX_DISPLAY_NAME_BYTES, MAX_FORM_IMPORT_BYTES, MAX_PAGE_COUNT,
-    MAX_SCAN_PAGES, MAX_SOURCE_BYTES, MAX_STAMP_SOURCE_BYTES, MAX_TABS, MAX_TEXT_BYTES,
-    MAX_UNDO_EDITS, MAX_XFDF_IMPORT_BYTES,
+    MAX_CREATE_SOURCES, MAX_DISPLAY_NAME_BYTES, MAX_FORM_IMPORT_BYTES, MAX_FRAME_BYTES,
+    MAX_PAGE_COUNT, MAX_SCAN_PAGES, MAX_SOURCE_BYTES, MAX_STAMP_SOURCE_BYTES, MAX_TABS,
+    MAX_TEXT_BYTES, MAX_UNDO_EDITS, MAX_XFDF_IMPORT_BYTES,
 };
 use ipc_contract::raster::{check_region, encode_raster, fit_scale};
 use ipc_contract::text::{clean_display_text, is_web_address};
 use ipc_contract::types::{
-    AccessibilityReport, AnnotationId, AnnotationSummary, AttachmentId, AttachmentInfo,
-    AttachmentSource, BatchOperation, BlockedAction, Certification, CertifyRefusal, CompressResult,
-    CreateKind, CreateResult, DocumentFonts, DocumentId, DocumentInfo, DocumentPermissions,
-    DocumentProperties, Edit, EditArgs, ErrorCode, FindPersonalDataQuery, FontInfo,
-    FormDataImportOutcome, FormDataRefusalReason, FormField, ImageQuality, IpcError, LayersResult,
-    LinkArgs, LinkPreview, LinkTarget, MarkCheck, NewLinkTarget, NotRemembered, OpenEvent,
-    OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksError, PageSize, PageText,
-    PagesSource, Password, PersonalDataMatches, PreparedTextBox, Recovery, RedactionSummary,
-    RememberedPasswords, RemoteAddressArgs, RenderPageArgs, Restrictions, SanitizeOptions,
-    SanitizeResult, SaveAttachmentResult, SaveResult, SearchHit, SearchableCopyResult,
-    SecurityReport, SignCheck, SignatureReport, SignatureStatus, SourceId, StampImageInfo, TabId,
-    TextBoxInfo, ToggleLayerArgs, UnlockOutcome, XfdfImportOutcome, XfdfRefusalReason,
+    AccessibilityReport, AnnotationId, AnnotationSummary, AttachmentFile, AttachmentId,
+    AttachmentInfo, AttachmentSource, BatchOperation, BlockedAction, Certification, CertifyRefusal,
+    CompressResult, CreateKind, CreateResult, DocumentFonts, DocumentId, DocumentInfo,
+    DocumentPermissions, DocumentProperties, Edit, EditArgs, ErrorCode, FindPersonalDataQuery,
+    FontInfo, FormDataImportOutcome, FormDataRefusalReason, FormField, ImageQuality, IpcError,
+    LayersResult, LinkArgs, LinkPreview, LinkTarget, MarkCheck, NewLinkTarget, NotRemembered,
+    OpenEvent, OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksError, PageSize,
+    PageText, PagesSource, Password, PersonalDataMatches, PreparedTextBox, Recovery,
+    RedactionSummary, RememberedPasswords, RemoteAddressArgs, RenderPageArgs, Restrictions,
+    SanitizeOptions, SanitizeResult, SaveAttachmentResult, SaveResult, SearchHit,
+    SearchableCopyResult, SecurityReport, SignCheck, SignatureReport, SignatureStatus, SourceId,
+    StampImageInfo, TabId, TextBoxInfo, ToggleLayerArgs, UnlockOutcome, XfdfImportOutcome,
+    XfdfRefusalReason,
 };
 use ipc_contract::validate::{
     Validate, check_editable_line_text, check_page_index, check_prepared_text_boxes_count,
@@ -59,7 +62,7 @@ use crate::pictures::{Full, Pictures};
 use crate::recovery::{Found, JournalId, Journals, Named, TooLarge};
 use crate::saving::{self, FileIdentity, Temporary};
 use crate::signing::{self, Signer};
-use crate::sources::{Full as SourcesFull, Source, Sources};
+use crate::sources::{AttachedFile, Full as SourcesFull, Source, Sources};
 use crate::text_boxes::{Full as TextBoxesFull, TextBoxes};
 use crate::text_index::IndexFacts;
 
@@ -2537,6 +2540,17 @@ impl Documents {
         })
     }
 
+    /// Whether files may be attached to `doc` (B14-01): checked before showing the open dialog.
+    pub fn check_can_attach(&self, doc: DocumentId) -> Result<(), IpcError> {
+        self.with_document(doc, |document| {
+            if document.info.permissions.modify {
+                Ok(())
+            } else {
+                Err(not_allowed())
+            }
+        })
+    }
+
     /// Whether annotations may be added to `doc` (B5-10, #447, ADR 0033): checked before showing
     /// the XFDF open dialog.
     pub fn check_can_annotate(&self, doc: DocumentId) -> Result<(), IpcError> {
@@ -3008,6 +3022,38 @@ impl Documents {
                 pages,
                 has_layers: false,
             })
+        })
+    }
+
+    /// Reads the file at `path`, one the user chose to attach to `doc` (B14-01), and keeps it for
+    /// the edit that attaches it. Its path goes no further than this; its name is cleaned as the
+    /// names of attachments are, and nothing else of it is kept but its bytes, which nobody reads.
+    pub fn keep_attachment_file(
+        &self,
+        doc: DocumentId,
+        path: &Path,
+    ) -> Result<AttachmentFile, IpcError> {
+        // Read before the document is locked: a slow disk holds up nothing else.
+        let name = clean_attachment_name(&display_name(path), 1);
+        let bytes = read_attachment_file(path)?;
+        self.with_document(doc, |document| {
+            if !document.info.permissions.modify {
+                return Err(not_allowed());
+            }
+            let file = document
+                .sources
+                .add_attachment(
+                    AttachedFile {
+                        name: name.clone(),
+                        bytes,
+                    },
+                    document.history.all(),
+                )
+                .map_err(|SourcesFull| IpcError {
+                    code: ErrorCode::LimitExceeded,
+                    message: "too many files in the unsaved changes: save first".to_owned(),
+                })?;
+            Ok(AttachmentFile { file, name })
         })
     }
 
@@ -4118,13 +4164,14 @@ pub struct PreparedLineFont {
     pub advance: f32,
 }
 
-/// Whether `edit` may take long: it takes the pages of a file, and carries the file, or fills in
-/// a whole form at once (B9-05).
+/// Whether `edit` may take long: it takes the pages of a file, or attaches one, and carries the
+/// file, or fills in a whole form at once (B9-05).
 fn takes_long(edit: &WorkerEdit) -> bool {
     matches!(
         edit,
         WorkerEdit::InsertPages { .. }
             | WorkerEdit::ReplacePages { .. }
+            | WorkerEdit::AddAttachment { .. }
             | WorkerEdit::ImportFormData { .. }
     )
 }
@@ -4245,6 +4292,14 @@ fn pages_after(
             return Ok(page_count);
         }
         Edit::RenameBookmark { .. } | Edit::DeleteBookmark { .. } | Edit::MoveBookmark { .. } => {
+            if !permissions.modify {
+                return Err(not_allowed());
+            }
+            return Ok(page_count);
+        }
+        // Deleting one that is on a page takes its annotation too: the worker, which finds out
+        // where it is, asks for the permission to annotate then.
+        Edit::AddAttachment { .. } | Edit::DeleteAttachment { .. } => {
             if !permissions.modify {
                 return Err(not_allowed());
             }
@@ -4449,17 +4504,24 @@ fn pages_after(
         | Edit::UpdateField { .. }
         | Edit::MoveField { .. }
         | Edit::DeleteField { .. }
-        | Edit::SetTabOrder { .. } => Ok(page_count),
+        | Edit::SetTabOrder { .. }
+        | Edit::AddAttachment { .. }
+        | Edit::DeleteAttachment { .. } => Ok(page_count),
     }
 }
 
 /// What the crash recovery journal keeps of the edits a document has (B2-06): those before the
-/// first that takes the pages of another file, which it cannot keep, and how many edits are left
-/// out (that one, and those after it, which are made on the pages it put in).
+/// first that takes the pages of another file or attaches one (B14-01), which it cannot keep, and
+/// how many edits are left out (that one, and those after it, which are made on what it put in).
 fn journalled(applied: &[Edit]) -> (&[Edit], u32) {
     let kept = applied
         .iter()
-        .position(|edit| matches!(edit, Edit::InsertPages { .. } | Edit::ReplacePages { .. }))
+        .position(|edit| {
+            matches!(
+                edit,
+                Edit::InsertPages { .. } | Edit::ReplacePages { .. } | Edit::AddAttachment { .. }
+            )
+        })
         .unwrap_or(applied.len());
     (
         &applied[..kept],
@@ -4558,8 +4620,8 @@ fn replay(document: &mut OpenDocument, edits: &[Edit]) -> Result<(), IpcError> {
 }
 
 /// `edit` as the worker is asked to make it: an edit that takes the pages of a file is sent with
-/// the clean copy of the file (B2-06), a picture stamp with its picture (B2-08) and a text box
-/// with its prepared words (B2-29).
+/// the clean copy of the file (B2-06), one that attaches a file with that file (B14-01), a picture
+/// stamp with its picture (B2-08) and a text box with its prepared words (B2-29).
 fn worker_edit(
     sources: &Sources,
     pictures: &Pictures,
@@ -4575,6 +4637,7 @@ fn worker_edit(
         |model| text_boxes.model(model),
         |import| imports.items(import),
         |import| form_imports.items(import),
+        |file| sources.attachment(file),
     )
     .map_err(|unknown| match unknown {
         UnknownFile::Source => invalid_argument("no such source file"),
@@ -4582,6 +4645,7 @@ fn worker_edit(
         UnknownFile::TextBox => invalid_argument("no such prepared text"),
         UnknownFile::Import => invalid_argument("no such prepared annotation import"),
         UnknownFile::FormData => invalid_argument("no such prepared form data import"),
+        UnknownFile::Attachment => invalid_argument("no such file to attach"),
     })
 }
 
@@ -4610,17 +4674,21 @@ fn edit_in_worker(
 /// Opens the document again in its worker from the bytes the worker keeps and applies `edits`
 /// (undo, ADR 0013); returns the document's pages and page labels after them. `password`: the user's, for a
 /// document opened with one.
+///
+/// The files the edits are made with may be more than one message takes: the edits that do not fit
+/// are then sent one by one, as they were the first time.
 fn revert_in_worker(
     document: &mut OpenDocument,
-    edits: Vec<WorkerEdit>,
+    mut edits: Vec<WorkerEdit>,
     password: Option<Password>,
 ) -> Result<(Vec<PageSize>, Option<Vec<String>>), IpcError> {
+    let later = edits.split_off(fitting(&edits, MAX_REVERT_EDITS_BYTES));
     let send = if edits.iter().any(takes_long) {
         request_long
     } else {
         request
     };
-    match send(document, |request, doc| WorkerRequest::Revert {
+    let mut after = match send(document, |request, doc| WorkerRequest::Revert {
         request,
         doc,
         edits,
@@ -4628,9 +4696,32 @@ fn revert_in_worker(
     })? {
         WorkerResponse::Edited {
             pages, page_labels, ..
-        } => Ok((pages, page_labels)),
-        _ => Err(unexpected_on(document, "Revert")),
+        } => (pages, page_labels),
+        _ => return Err(unexpected_on(document, "Revert")),
+    };
+    for edit in later {
+        // The worker's document is now neither as it was nor as it should be.
+        after = edit_in_worker(document, &edit).inspect_err(|_| document.lost = true)?;
     }
+    Ok(after)
+}
+
+/// Most of a `Revert` that its edits may be: what is left of a frame is for the rest of it.
+const MAX_REVERT_EDITS_BYTES: usize = MAX_FRAME_BYTES - 1024 * 1024;
+
+/// How many of `edits`, from the first, are no longer than `limit` together in a message.
+fn fitting(edits: &[WorkerEdit], limit: usize) -> usize {
+    let mut room = limit;
+    edits
+        .iter()
+        .take_while(|edit| {
+            let left = encoded_len(edit)
+                .ok()
+                .and_then(|length| room.checked_sub(length));
+            room = left.unwrap_or(0);
+            left.is_some()
+        })
+        .count()
 }
 
 /// What the frontend is told of the history: unsaved changes, and whether undo and redo can be
@@ -5174,7 +5265,7 @@ fn credentials_error(error: CredentialError) -> IpcError {
     }
 }
 
-/// Opens a file a PDF is made of (B3-03), read-only, for the worker: it exists, is a regular file,
+/// Opens a file a PDF is made of (B3-03) or one to attach, read-only: it exists, is a regular file,
 /// and is no larger than a source may be. Checked on the open file, so that it cannot change
 /// between the check and the reading.
 fn open_create_source(path: &Path) -> Result<std::fs::File, IpcError> {
@@ -5194,6 +5285,27 @@ fn open_create_source(path: &Path) -> Result<std::fs::File, IpcError> {
         });
     }
     Ok(file)
+}
+
+/// The bytes of a file to attach (B14-01): a regular file no larger than a source may be.
+fn read_attachment_file(path: &Path) -> Result<Vec<u8>, IpcError> {
+    let mut file = open_create_source(path)?;
+    let mut bytes = Vec::new();
+    // It may have grown since it was looked at.
+    file.by_ref()
+        .take(MAX_SOURCE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| IpcError {
+            code: ErrorCode::Unreadable,
+            message: "the file cannot be read".to_owned(),
+        })?;
+    if bytes.len() > MAX_SOURCE_BYTES {
+        return Err(IpcError {
+            code: ErrorCode::TooLarge,
+            message: format!("larger than {MAX_SOURCE_BYTES} bytes"),
+        });
+    }
+    Ok(bytes)
 }
 
 /// Maps a host error to what the frontend receives. The message never includes worker text
@@ -5732,6 +5844,7 @@ mod tests {
 #[cfg(test)]
 mod with_worker {
     use ipc_contract::limits::MAX_RASTER_PIXELS;
+    use ipc_contract::types::AttachmentFileId;
     use ipc_contract::types::{
         AnnotationId, AnnotationKind, CropMargins, FieldId, HighlightColor, HighlightMark,
         InkColor, InkWidth, Point, Quad, Rect, RequestId, Rgb, Rotation, Shape, StampImageId,
@@ -15792,6 +15905,256 @@ mod with_worker {
         assert!(copy.exists());
         let _ = std::fs::remove_file(&copy);
         let _ = std::fs::remove_file(path);
+    }
+
+    /// A file named `name` with `bytes` in a folder of its own, for a test that attaches it.
+    fn to_attach(test: &str, name: &str, bytes: &[u8]) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("b1401-{}-{test}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn attach(documents: &Documents, doc: &mut DocumentId, path: &Path) {
+        let kept = documents.keep_attachment_file(*doc, path).unwrap();
+        edited_pages(documents, doc, Edit::AddAttachment { file: kept.file });
+    }
+
+    fn attachment_names(documents: &Documents, doc: DocumentId) -> Vec<String> {
+        let listed = documents.attachments(doc).unwrap();
+        listed
+            .into_iter()
+            .map(|attachment| attachment.name)
+            .collect()
+    }
+
+    fn delete_attachment(documents: &Documents, doc: &mut DocumentId, name: &str) {
+        let listed = documents.attachments(*doc).unwrap();
+        let attachment = listed.iter().find(|item| item.name == name).unwrap().id;
+        edited_pages(documents, doc, Edit::DeleteAttachment { attachment });
+    }
+
+    #[test]
+    fn a_file_is_attached_saved_and_deleted_and_each_can_be_undone() {
+        let (documents, info, path) = open("attach", 1);
+        let bytes: Vec<u8> = (0..=255).cycle().take(70_000).collect();
+        let file = to_attach("attach", "量測 data.csv", &bytes);
+        let mut doc = info.doc;
+        let kept = documents.keep_attachment_file(doc, &file).unwrap();
+        assert_eq!(kept.name, "量測 data.csv");
+        // Choosing a file changes nothing yet.
+        assert!(attachment_names(&documents, doc).is_empty());
+        // The edit is made with what was read, whatever becomes of the file.
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        let changed = opened_info(
+            documents
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: Edit::AddAttachment { file: kept.file },
+                })
+                .unwrap(),
+        );
+        assert!(changed.unsaved && changed.can_undo);
+        doc = changed.doc;
+        assert_eq!(attachment_names(&documents, doc), ["量測 data.csv"]);
+
+        doc = opened_info(documents.undo(doc, None).unwrap()).doc;
+        assert!(attachment_names(&documents, doc).is_empty());
+        doc = opened_info(documents.redo(doc).unwrap()).doc;
+        assert_eq!(attachment_names(&documents, doc), ["量測 data.csv"]);
+        // The worker dies: the edit is made again with the file the main process keeps.
+        documents
+            .with_document(doc, |document| {
+                document.lost = true;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(attachment_names(&documents, doc), ["量測 data.csv"]);
+
+        let saved = opened_info(documents.save(doc, None).unwrap().1);
+        doc = saved.doc;
+        assert_eq!(documents.kept_source_bytes(doc), Some(0));
+        let raw = std::fs::read(&path).unwrap();
+        assert!(
+            raw.windows(bytes.len()).any(|window| window == bytes),
+            "the file is in the document as it was"
+        );
+
+        delete_attachment(&documents, &mut doc, "量測 data.csv");
+        assert!(attachment_names(&documents, doc).is_empty());
+        doc = opened_info(documents.undo(doc, None).unwrap()).doc;
+        assert_eq!(attachment_names(&documents, doc), ["量測 data.csv"]);
+        doc = opened_info(documents.redo(doc).unwrap()).doc;
+        documents.save(doc, None).unwrap();
+        let raw = std::fs::read(&path).unwrap();
+        for gone in [&bytes[..64], b"data.csv", b"EmbeddedFile"] {
+            assert!(!raw.windows(gone.len()).any(|window| window == gone));
+        }
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_attached_is_refused_and_the_document_stays() {
+        let (documents, info, path) = open("attach-refused", 1);
+        let code = |path: &Path| {
+            let refused = documents.keep_attachment_file(info.doc, path);
+            refused.unwrap_err().code
+        };
+        let folder = std::env::temp_dir();
+        assert_eq!(
+            code(&folder.join("b1401-not-there.bin")),
+            ErrorCode::Unreadable
+        );
+        assert!(matches!(
+            code(&folder),
+            ErrorCode::Unreadable | ErrorCode::InvalidArgument
+        ));
+        let large = to_attach("attach-refused", "large.bin", b"");
+        std::fs::File::create(&large)
+            .unwrap()
+            .set_len(MAX_SOURCE_BYTES as u64 + 1)
+            .unwrap();
+        assert_eq!(code(&large), ErrorCode::TooLarge);
+        std::fs::remove_dir_all(large.parent().unwrap()).unwrap();
+        // A number nothing was kept under, an attachment the document does not have.
+        let refused = |edit| {
+            let args = EditArgs {
+                doc: info.doc,
+                edit,
+            };
+            documents.apply_edit(&args).unwrap_err().code
+        };
+        assert_eq!(
+            refused(Edit::AddAttachment {
+                file: AttachmentFileId(7)
+            }),
+            ErrorCode::InvalidArgument
+        );
+        for attachment in [0, 1, 9_999] {
+            assert_eq!(
+                refused(Edit::DeleteAttachment {
+                    attachment: AttachmentId(attachment)
+                }),
+                ErrorCode::InvalidArgument
+            );
+        }
+        assert!(attachment_names(&documents, info.doc).is_empty());
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_document_that_may_not_be_changed_gets_no_attachments() {
+        let documents = Documents::new(worker());
+        let info = open_in(&documents, &corpus_path("benign/restricted-no-modify.pdf"));
+        assert!(!info.permissions.modify);
+        let file = to_attach("attach-restricted", "a.txt", b"a");
+        let not_allowed = not_allowed().code;
+        let refused = documents.check_can_attach(info.doc).unwrap_err();
+        assert_eq!(refused.code, not_allowed);
+        let refused = documents.keep_attachment_file(info.doc, &file).unwrap_err();
+        assert_eq!(refused.code, not_allowed);
+        for edit in [
+            Edit::AddAttachment {
+                file: AttachmentFileId(0),
+            },
+            Edit::DeleteAttachment {
+                attachment: AttachmentId(1),
+            },
+        ] {
+            let args = EditArgs {
+                doc: info.doc,
+                edit,
+            };
+            assert_eq!(documents.apply_edit(&args).unwrap_err().code, not_allowed);
+        }
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn undo_works_when_the_attached_files_are_more_than_one_message_takes() {
+        let (documents, info, path) = open("attach-large", 1);
+        let mut doc = info.doc;
+        let large = MAX_FRAME_BYTES / 2 + 1024;
+        for name in ["first.bin", "second.bin"] {
+            let file = to_attach("attach-large", name, &vec![7; large]);
+            attach(&documents, &mut doc, &file);
+        }
+        edited_pages(&documents, &mut doc, turn(0));
+        // The turn goes; the two files are made again, which does not fit in one message.
+        let undone = opened_info(documents.undo(doc, None).unwrap());
+        assert_eq!(undone.pages, [LETTER]);
+        doc = undone.doc;
+        assert_eq!(
+            attachment_names(&documents, doc),
+            ["first.bin", "second.bin"]
+        );
+        doc = opened_info(documents.undo(doc, None).unwrap()).doc;
+        assert_eq!(attachment_names(&documents, doc), ["first.bin"]);
+        doc = opened_info(documents.redo(doc).unwrap()).doc;
+        let redone = opened_info(documents.redo(doc).unwrap());
+        assert_eq!(redone.pages, [LANDSCAPE]);
+        assert_eq!(
+            attachment_names(&documents, redone.doc),
+            ["first.bin", "second.bin"]
+        );
+        std::fs::remove_dir_all(to_attach("attach-large", "x", b"").parent().unwrap()).unwrap();
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn as_many_edits_go_in_one_message_as_fit() {
+        let edit = |len: usize| WorkerEdit::AddAttachment {
+            name: "a".to_owned(),
+            bytes: vec![0; len],
+        };
+        let length = encoded_len(&edit(100)).unwrap();
+        let edits = [edit(100), edit(100), edit(100)];
+        assert_eq!(fitting(&edits, 3 * length), 3);
+        assert_eq!(fitting(&edits, 3 * length - 1), 2);
+        assert_eq!(fitting(&edits, length - 1), 0);
+        // Only a run from the first: the edits are made in order.
+        assert_eq!(fitting(&[edit(1), edit(1000), edit(1)], length), 1);
+        assert_eq!(fitting(&[], length), 0);
+    }
+
+    #[test]
+    fn a_journal_stops_before_an_attached_file_and_keeps_a_deleted_one() {
+        let data = DataFolder::new("attach-partial");
+        let original = std::fs::read(corpus_path("benign/attachment-text.pdf")).unwrap();
+        let path = write_pdf("b1401-partial", &original);
+        let file = to_attach("attach-partial", "secret-plan.txt", b"SECRET-CONTENT");
+        let earlier = data.documents();
+        let mut doc = open_in(&earlier, &path).doc;
+        delete_attachment(&earlier, &mut doc, "sample.txt");
+        attach(&earlier, &mut doc, &file);
+        edited_pages(&earlier, &mut doc, turn(0));
+        let journal = std::fs::read_dir(data.recovery()).unwrap().next().unwrap();
+        let journal = std::fs::read_to_string(journal.unwrap().path()).unwrap();
+        let kept: serde_json::Value = serde_json::from_str(&journal).unwrap();
+        assert_eq!(kept["edits"].as_array().unwrap().len(), 1);
+        assert_eq!(kept["lost"], 2);
+        assert!(!journal.contains("secret-plan") && !journal.contains("SECRET-CONTENT"));
+        drop(earlier);
+
+        let later = data.documents();
+        let reopened = open_in(&later, &path);
+        assert_eq!(reopened.recovery, Recovery::Partial);
+        assert_eq!(attachment_names(&later, reopened.doc), ["sample.txt"]);
+        let recovered = opened_info(later.recover(reopened.doc).unwrap());
+        assert!(attachment_names(&later, recovered.doc).is_empty());
+        drop(later);
+
+        // A journal that says it has one was not written by the app.
+        let planted = DataFolder::new("attach-planted");
+        planted.leave(
+            &path,
+            serde_json::json!([{ "kind": "addAttachment", "file": 0 }]),
+        );
+        let documents = planted.documents();
+        assert_eq!(open_in(&documents, &path).recovery, Recovery::None);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::remove_file(path).ok();
     }
 
     #[test]
