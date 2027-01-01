@@ -34,8 +34,9 @@ const MAX_NAMES: usize = 100_000;
 /// Where a file specification has its file, in the order they are looked for.
 const FILE_KEYS: [&str; 5] = ["UF", "F", "DOS", "Mac", "Unix"];
 
-/// What a file specification may have in it. Deleting a file takes its specifications out of the
-/// document: with anything else in it, one may be a page or another part of the document too.
+/// What a file specification has in it by the PDF standard. Some programs add keys of their own:
+/// with those, a dictionary is one only where a file specification belongs. Anywhere else it may be
+/// a page or another part of the document, and deleting a file takes its specifications out.
 const SPECIFICATION_KEYS: [&[u8]; 16] = [
     b"Type",
     b"FS",
@@ -160,7 +161,8 @@ impl PdfDocument {
     /// Removes attachment `id` (B14-01) everywhere the document has it: its names, the file
     /// attachment annotations with it, on any page, with their replies and pop-ups, and every
     /// other file specification of it, such as an associated file (/AF). A rewrite then leaves its
-    /// content and its name out of the file ([`crate::unlink`]).
+    /// content out of the file ([`crate::unlink`]), and its name too, except for the limits a name
+    /// tree of another kind may have in its nodes.
     ///
     /// The author's permission to annotate is asked for only when there is such an annotation. A
     /// file that is also something else, such as what a page shows, is refused as damage: that
@@ -318,9 +320,11 @@ impl PdfDocument {
     fn uses_of(&self, number: i32) -> Result<Uses, EngineError> {
         let mut uses = Uses::default();
         // How many references there are to the file, and how many of them file specifications have.
-        // Related files (/RF) are a part of one, and have the file itself among them.
         let (mut all, mut as_file) = (0, 0);
         let (mut counted, mut listed) = (HashSet::new(), HashSet::new());
+        // The objects that are a file specification of it if one belongs where they are, with their
+        // references to it, and the objects that are where one belongs.
+        let (mut doubtful, mut placed) = (Vec::new(), HashSet::new());
         each_node(&self.doc, |node, values, itself| {
             let mut holds = false;
             for value in values {
@@ -335,30 +339,40 @@ impl PdfDocument {
                 }
                 return Ok(());
             }
-            // A list that is an object of its own may be in several places.
-            let mut list = |found: Option<PdfObject>, lists: &mut Vec<PdfObject>| {
-                if let Some(found) = found
-                    && found.is_array()?
-                    && indirect_number(&found).is_none_or(|number| listed.insert(number))
-                {
-                    lists.push(found);
-                }
-                Ok::<(), EngineError>(())
+
+            // Where a file specification belongs: a name for it, an associated file, and what a
+            // file attachment annotation is about.
+            let names = new_list(node.get_dict("Names")?, &mut listed)?;
+            let files = new_list(node.get_dict("AF")?, &mut listed)?;
+            let attached = if is_file_attachment(&node)? {
+                node.get_dict("FS")?
+            } else {
+                None
             };
-            list(node.get_dict("Names")?, &mut uses.pairs)?;
-            list(node.get_dict("AF")?, &mut uses.files)?;
-            let (files, related) = (node.get_dict("EF")?, node.get_dict("RF")?);
-            if (files.is_some() || related.is_some()) && is_specification(&node)? {
-                if let Some(files) = files {
-                    as_file += references(&files, number, &mut counted)?;
+            let mut places = Vec::new();
+            if let Some(names) = &names {
+                places.extend(crate::unlink::values(names)?.into_iter().skip(1).step_by(2));
+            }
+            if let Some(files) = &files {
+                places.extend(crate::unlink::values(files)?);
+            }
+            places.extend(attached);
+            for value in places {
+                if let Some(to) = indirect_number(&value) {
+                    placed.insert(to);
+                } else if may_specify(&value, number)? && !is_specification(&value)? {
+                    as_file += file_references(&value, number, &mut counted)?;
+                    holds = true;
                 }
-                if let Some(related) = related {
-                    as_file += references(&related, number, &mut counted)?;
+            }
+            uses.pairs.extend(names);
+            uses.files.extend(files);
+
+            if is_specification(&node)? {
+                as_file += file_references(&node, number, &mut counted)?;
+                if let Some(related) = node.get_dict("RF")? {
                     for pairs in crate::unlink::values(&related)? {
-                        if pairs.is_array()? {
-                            as_file += references(&pairs, number, &mut counted)?;
-                            list(Some(pairs), &mut uses.pairs)?;
-                        }
+                        uses.pairs.extend(new_list(Some(pairs), &mut listed)?);
                     }
                 }
                 if let Some(itself) = itself
@@ -366,6 +380,11 @@ impl PdfDocument {
                 {
                     uses.specifications.insert(itself);
                 }
+            } else if let Some(itself) = itself
+                && may_specify(&node, number)?
+            {
+                let references = file_references(&node, number, &mut counted)?;
+                doubtful.push((itself, references));
             }
             uses.targets.extend(target_of_link(&node)?);
             if holds {
@@ -373,6 +392,12 @@ impl PdfDocument {
             }
             Ok(())
         })?;
+        for (itself, references) in doubtful {
+            if placed.contains(&itself) {
+                as_file += references;
+                uses.specifications.insert(itself);
+            }
+        }
         uses.other = all > as_file;
         Ok(uses)
     }
@@ -404,7 +429,7 @@ impl PdfDocument {
         }
         let is_it = |value: &PdfObject| match indirect_number(value) {
             Some(to) => Ok(to == number || uses.specifications.contains(&to)),
-            None => specifies(value, number),
+            None => may_specify(value, number),
         };
         for mut pairs in uses.pairs {
             take_out(&mut pairs, 2, is_it)?;
@@ -424,6 +449,7 @@ impl PdfDocument {
             }
         }
         for mut holder in uses.holders {
+            let attachment = is_file_attachment(&holder)?;
             // Keys first: changing an entry while going through them by index is not safe.
             let mut cut = Vec::new();
             for index in 0..holder.dict_len()? {
@@ -431,13 +457,15 @@ impl PdfDocument {
                     holder.get_dict_key(int(index))?,
                     holder.get_dict_val(int(index))?,
                 ) && indirect_number(&value).is_none()
-                    && specifies(&value, number)?
+                    && (specifies(&value, number)?
+                        || (attachment && key.as_name()? == b"FS" && may_specify(&value, number)?))
                 {
                     cut.push(key);
                 }
             }
+            // Not deleted: with a great many of them that takes minutes.
             for key in cut {
-                holder.dict_delete(key)?;
+                holder.dict_put(key, PdfObject::new_null())?;
             }
         }
         gone.extend(uses.specifications);
@@ -616,13 +644,25 @@ struct Uses {
     targets: Vec<PdfObject>,
 }
 
-/// Whether `node` is a file specification and nothing else.
-fn is_specification(node: &PdfObject) -> Result<bool, EngineError> {
+/// Whether `node` can be a file specification: nothing in it says that it is something else.
+fn may_be_specification(node: &PdfObject) -> Result<bool, EngineError> {
     if !node.is_dict()? || node.is_stream()? {
         return Ok(false);
     }
-    if let Some(kind) = node.get_dict("Type")?
-        && !(kind.is_name()? && matches!(kind.as_name()?.as_slice(), b"Filespec" | b"F"))
+    Ok(match node.get_dict("Type")? {
+        // `FileSpec` is a common mistake, which MuPDF accepts too.
+        Some(kind) => {
+            kind.is_name()?
+                && matches!(kind.as_name()?.as_slice(), b"Filespec" | b"FileSpec" | b"F")
+        }
+        None => true,
+    })
+}
+
+/// Whether `node` is a file specification and nothing else, wherever it is.
+fn is_specification(node: &PdfObject) -> Result<bool, EngineError> {
+    if (node.get_dict("EF")?.is_none() && node.get_dict("RF")?.is_none())
+        || !may_be_specification(node)?
     {
         return Ok(false);
     }
@@ -640,6 +680,50 @@ fn is_specification(node: &PdfObject) -> Result<bool, EngineError> {
 /// Whether `value` is a file specification of the embedded file `number`.
 fn specifies(value: &PdfObject, number: i32) -> Result<bool, EngineError> {
     Ok(embedded_number(value) == Some(number) && is_specification(value)?)
+}
+
+/// The same for a value that is where a file specification belongs: it may have keys of its own.
+fn may_specify(value: &PdfObject, number: i32) -> Result<bool, EngineError> {
+    Ok(embedded_number(value) == Some(number) && may_be_specification(value)?)
+}
+
+/// `found`, if it is a list that is not in `listed` yet. One that is an object of its own may be in
+/// several places.
+fn new_list(
+    found: Option<PdfObject>,
+    listed: &mut HashSet<i32>,
+) -> Result<Option<PdfObject>, EngineError> {
+    Ok(match found {
+        Some(list)
+            if list.is_array()?
+                && indirect_number(&list).is_none_or(|number| listed.insert(number)) =>
+        {
+            Some(list)
+        }
+        _ => None,
+    })
+}
+
+/// How many references the file specification `node` has to the embedded file `number`. Related
+/// files (/RF) are a part of it, and have the file itself among them.
+fn file_references(
+    node: &PdfObject,
+    number: i32,
+    counted: &mut HashSet<i32>,
+) -> Result<usize, EngineError> {
+    let mut found = 0;
+    if let Some(files) = node.get_dict("EF")? {
+        found += references(&files, number, counted)?;
+    }
+    if let Some(related) = node.get_dict("RF")? {
+        found += references(&related, number, counted)?;
+        for pairs in crate::unlink::values(&related)? {
+            if pairs.is_array()? {
+                found += references(&pairs, number, counted)?;
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// What `node` points to when it is a link into an attachment of this document (/GoToE), which it
@@ -1390,14 +1474,93 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_file_specification_may_have_keys_of_its_own_where_one_belongs() {
+        let name = "SECRET-NAME.txt";
+        let annotation = |specification: &str| {
+            format!(
+                "<< /Type /Annot /Subtype /FileAttachment /Rect [1 1 9 9] /FS {specification} >>"
+            )
+        };
+        let named = "/Names << /EmbeddedFiles << /Names [(a) 5 0 R] >> >>";
+        for more in [
+            "/Type /FileSpec",
+            "/Type /Filespec /ABCD_Info (x)",
+            "/Subtype /Image /Params << /Size 3 >>",
+            "/Metadata 7 0 R /AF [7 0 R]",
+        ] {
+            let own = format!("<< {more} /F ({name}) /EF << /F 4 0 R >> >>");
+            for (catalog, page, last) in [
+                (named.to_owned(), String::new(), "null".to_owned()),
+                (
+                    format!("/Names << /EmbeddedFiles << /Names [(a) {own}] >> >> /AF [{own}]"),
+                    String::new(),
+                    "null".to_owned(),
+                ),
+                (
+                    format!("{named} /AF [5 0 R]"),
+                    "/Annots [6 0 R]".to_owned(),
+                    annotation("5 0 R"),
+                ),
+                (
+                    String::new(),
+                    format!("/Annots [6 0 R {}]", annotation(&own)),
+                    annotation(&own),
+                ),
+                // Not on any page.
+                (
+                    format!("{named} /PieceInfo 6 0 R"),
+                    String::new(),
+                    annotation(&own),
+                ),
+            ] {
+                let what = format!("{more}: {catalog} {page}");
+                let fifth = if format!("{catalog}{last}").contains("5 0 R") {
+                    own.clone()
+                } else {
+                    "null".into()
+                };
+                let mut doc = open(&sample(
+                    &catalog,
+                    &page,
+                    &[file(CONTENT), fifth, last, "(x)".into()],
+                ));
+                let id = doc.list_attachments()[0].id;
+                doc.delete_attachment(id).expect(&what);
+                let out = saved(&doc);
+                assert!(!has(&out, CONTENT) && !has(&out, name), "{what}");
+                assert!(open(&out).list_attachments().is_empty(), "{what}");
+            }
+            // Anywhere else nothing says that it is one.
+            let mut doc = open(&sample(
+                &format!("{named} /PieceInfo << /Private 6 0 R >>"),
+                "",
+                &[
+                    file(CONTENT),
+                    spec("a.txt", 4),
+                    format!("<< {more} /Private 1 /EF << /F 4 0 R >> >>"),
+                    "(x)".into(),
+                ],
+            ));
+            let id = id_of(&doc, "a.txt");
+            assert!(matches!(
+                doc.delete_attachment(id),
+                Err(EngineError::CorruptedAttachments)
+            ));
+        }
+    }
+
     /// As many as a hostile file of a few megabytes can have: one at a time this takes minutes.
     #[test]
     fn a_file_listed_a_great_many_times_is_deleted_in_one_go() {
-        const TIMES: usize = 100_000;
+        const TIMES: usize = 120_000;
         let list = |one: &str| one.repeat(TIMES);
+        let in_place: String = (0..TIMES / 4)
+            .map(|index| format!("/X{index} << /EF << /F 4 0 R >> >> "))
+            .collect();
         let mut doc = open(&sample(
             &format!(
-                "/Names << /EmbeddedFiles << /Names [(a) 6 0 R] >> >> /AF [{}] /PieceInfo << /Names [{}] >>",
+                "/Names << /EmbeddedFiles << /Names [(a) 6 0 R] >> >> /AF [{}] /PieceInfo << {in_place} /Names [{}] >>",
                 list("6 0 R 7 0 R "),
                 list("(a) 6 0 R (b) 7 0 R "),
             ),
@@ -1417,7 +1580,9 @@ mod tests {
         let files = catalog.get_dict("AF").expect("read").expect("AF");
         assert_eq!(files.len().expect("length"), TIMES);
         let out = saved(&doc);
-        assert!(!has(&out, CONTENT) && !has(&out, "(a)") && has(&out, "content b"));
+        assert!(!has(&out, CONTENT), "the content is still there");
+        assert!(!has(&out, "(a)"), "a name is still there");
+        assert!(has(&out, "content b"), "the other file is gone");
     }
 
     #[test]
