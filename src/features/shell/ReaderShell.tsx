@@ -1,3 +1,4 @@
+import { editFailure } from "@/features/saving/messages";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { cn } from "@/lib/utils";
@@ -1258,13 +1259,13 @@ export function ReaderShell({
           setUndoPassword({ wrong: password !== undefined });
         } else {
           setUndoPassword(null);
-          showHint(strings.pages.failed);
+          showHint(editFailure(error, strings.pages.failed));
         }
       },
     );
   };
   const redo = () => {
-    if (redoable) editingApi!.redo(doc!).catch(() => showHint(strings.pages.failed));
+    if (redoable) editingApi!.redo(doc!).catch((error: unknown) => showHint(editFailure(error, strings.pages.failed)));
   };
   // Filling in the form (B2-09); the author's permission to fill in forms covers it, and flattening (MVP-19).
   const fillForms = permissions.fillForms && doc !== undefined && editingApi !== undefined;
@@ -1284,7 +1285,7 @@ export function ReaderShell({
     return edits
       .run(() => applyFieldEdit(edit, started))
       .catch((error: unknown) => {
-        showHint(errorCodeOf(error) === "limitExceeded" ? strings.pages.saveFirst : strings.forms.failed);
+        showHint(editFailure(error, strings.forms.failed));
         throw error;
       });
   };
@@ -1895,7 +1896,7 @@ export function ReaderShell({
     (restore ? editingApi.recover(doc) : editingApi.discardRecovered(doc))
       .catch((error: unknown) =>
         // Restoring is refused while the document has edits of its own.
-        showHint(restore && errorCodeOf(error) === "invalidArgument" ? strings.recovery.ownChanges : strings.recovery.failed),
+        showHint(restore && errorCodeOf(error) === "invalidArgument" ? strings.recovery.ownChanges : editFailure(error, strings.recovery.failed)),
       )
       .finally(() => setRecoveryBusy(false));
   };
@@ -2458,11 +2459,7 @@ export function ReaderShell({
         properties: defaultNewFieldProperties(kind),
       }).catch((error: unknown) => {
         pendingSelectNewFieldRef.current = null;
-        showHint(
-          errorCodeOf(error) === "limitExceeded"
-            ? strings.pages.saveFirst
-            : strings.forms.editMode.errors.addFailed,
-        );
+        showHint(editFailure(error, strings.forms.editMode.errors.addFailed));
       });
     },
     [editFormStructure, formPageFields],
@@ -2486,11 +2483,7 @@ export function ReaderShell({
     const edit = detection.review ? addFieldsEdit(detection.review) : null;
     if (!edit) return;
     void editFormStructure(edit).then(detection.close, (error: unknown) => {
-      showHint(
-        errorCodeOf(error) === "limitExceeded"
-          ? strings.pages.saveFirst
-          : strings.forms.editMode.detect.addFailed,
-      );
+      showHint(editFailure(error, strings.forms.editMode.detect.addFailed));
     });
   };
 
@@ -2509,11 +2502,7 @@ export function ReaderShell({
   const handleMoveFormField = useCallback(
     (field: FieldId, rect: Rect): Promise<void> =>
       editFormStructure({ kind: "moveField", field, rect }).catch((error: unknown) => {
-        showHint(
-          errorCodeOf(error) === "limitExceeded"
-            ? strings.pages.saveFirst
-            : strings.forms.editMode.errors.moveFailed,
-        );
+        showHint(editFailure(error, strings.forms.editMode.errors.moveFailed));
         throw error;
       }),
     [editFormStructure],
@@ -2522,9 +2511,8 @@ export function ReaderShell({
   const handleUpdateFormField = useCallback(
     (field: FieldId, properties: FieldPropertiesPatch): Promise<void> =>
       editFormStructure({ kind: "updateField", field, properties }).catch((error: unknown) => {
-        if (errorCodeOf(error) === "limitExceeded") {
-          showHint(strings.pages.saveFirst);
-        }
+        const reason = editFailure(error, "");
+        if (reason) showHint(reason);
         throw error;
       }),
     [editFormStructure],
@@ -2537,11 +2525,7 @@ export function ReaderShell({
           setSelectedFormField((curr) => (curr?.id === field ? null : curr));
         })
         .catch((error: unknown) => {
-          showHint(
-            errorCodeOf(error) === "limitExceeded"
-              ? strings.pages.saveFirst
-              : strings.forms.editMode.errors.deleteFailed,
-          );
+          showHint(editFailure(error, strings.forms.editMode.errors.deleteFailed));
           throw error;
         }),
     [editFormStructure],
@@ -2567,11 +2551,7 @@ export function ReaderShell({
         properties: defaultNewFieldProperties("radio", { radioGroup: field.group }),
       }).catch((error: unknown) => {
         pendingSelectNewFieldRef.current = null;
-        showHint(
-          errorCodeOf(error) === "limitExceeded"
-            ? strings.pages.saveFirst
-            : strings.forms.editMode.errors.addFailed,
-        );
+        showHint(editFailure(error, strings.forms.editMode.errors.addFailed));
         throw error;
       });
     },
@@ -2583,9 +2563,8 @@ export function ReaderShell({
       const pageIndex = Math.max(0, currentPage - 1);
       return editFormStructure({ kind: "setTabOrder", page: pageIndex, fields: orderedIds }).catch(
         (error: unknown) => {
-          if (errorCodeOf(error) === "limitExceeded") {
-            showHint(strings.pages.saveFirst);
-          }
+          const reason = editFailure(error, "");
+        if (reason) showHint(reason);
           throw error;
         },
       );

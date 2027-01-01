@@ -487,13 +487,15 @@ impl PdfDocument {
     }
 
     /// Makes the copy the document's form scripts are to run in. Runs nothing. `TooComplex` when
-    /// the scripts are over the limits, `OutputTooLarge` when the document is.
+    /// the scripts are over the limits, `OutputTooLarge` when the document is, `Damaged` when the
+    /// copy would lack edits, pages or fields (#958).
     pub fn prepare_form_scripts(&self) -> Result<FormScriptSession, EngineError> {
         if !self.permissions().fill_forms {
             return Err(EngineError::NotAllowed("filling in the form"));
         }
         // No garbage collection: the objects keep their numbers, which say what field is which.
         let mut bytes = Vec::new();
+        self.before_rewrite()?;
         self.write_open_unencrypted_at_most(
             &mut bytes,
             PdfWriteOptions::default(),
