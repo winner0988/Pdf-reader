@@ -134,6 +134,7 @@ impl PdfDocument {
         options.set_encryption(Encryption::None);
 
         let mut mem = Vec::new();
+        self.before_rewrite()?;
         self.write_open_unencrypted(&mut mem, options)?;
         let copy = PdfDocument::open(&mem, None)?;
         drop(mem);
