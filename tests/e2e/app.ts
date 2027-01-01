@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { chromium, test as base, type Browser, type CDPSession, type Locator, type Page, type Request } from "@playwright/test";
+import { chromium, errors, test as base, type Browser, type CDPSession, type Locator, type Page, type Request } from "@playwright/test";
 
 import { strings } from "../../src/i18n/zh-TW";
 import { removeTemporaryFolder } from "./cleanup";
@@ -405,6 +405,8 @@ async function waitForApp(page: Page, running: Running) {
         timeout: Math.max(1, deadline - Date.now()),
       })
       .catch((error: unknown) => {
+        // Anything else, such as the app ending meanwhile, is reported as it is.
+        if (!(error instanceof errors.TimeoutError)) throw error;
         throw new Error("the app's page was never painted (is its window minimised?)", { cause: error });
       });
   } finally {
