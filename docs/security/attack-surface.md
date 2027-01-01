@@ -298,7 +298,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | Windows CryptoAPI（`crypt.rs`） | 簽章的 CMS 與憑證；憑證鏈只用本機的快取 | Windows | 沒有：Linux 的 fuzz 跑不到（#426 只 fuzz 讀簽章欄位） |
 | jpeg-encoder 0.7.1 | 只編碼 worker 自己渲染的像素，不解析輸入 | 純 Rust（不開 `simd`） | 不需要 |
 
-### 2.4 worker 的請求（73 個）
+### 2.4 worker 的請求（74 個）
 
 除了另外註明的，請求都送到那個分頁自己的 worker（ADR 0012）。用新的 worker 的有：驗證剛簽好的副本、批次的每個檔案、`CreatePdf`、`InspectFont`、批次的浮水印圖片、多份合併專用 worker（`MergeAddSource`、`MergeRemoveSource`、`MergeAppend`、`MergeWrite`），以及掃描專用 worker（`ScanAddPage`、`ScanAppendPage`、`ScanWritePdf`、`ScanBuildSource`）。
 
@@ -339,6 +339,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `Edit` | 53 種編輯（§2.5） | `engine.rs`、`engine/form_edits.rs` 等 | worker `saving.rs`、`merge.rs`、`outline_edit.rs`、`stamp_image.rs`、`text_box_worker.rs`、`watermark.rs`、`links.rs`、`correct_recognised_text.rs`、`edit_text_line.rs`、`edit_scanned_text.rs`、`replies.rs`、`xfdf_import.rs`、`form_data_import.rs`、`form_field_edits.rs`、`form_detection.rs`；`engine/attachments.rs`（單元測試） | `edit_document`（53 種） |
 | `ExportDocx` | 頁面的文字、圖片與（`keep_layout = true` 時）段落、表格、多欄、頁首頁尾、清單、圖文並排與直書的版面，寫成 .docx（#877、#878、#879） | `engine/docx.rs`、`engine/docx/layout.rs`、`engine/docx/layout/vertical.rs`、`engine/docx/hf.rs`、`engine/docx/list.rs` | worker `docx.rs` | `open_document`（兩種 `keep_layout` 值） |
 | `Revert` | 從保留的位元組重新開啟，再做一次編輯 | `engine.rs` | worker `saving.rs`、`merge.rs` | `edit_document` |
+| `Reopen` | 同 `Revert`，並帶著已辨識的文字與圖層的顯示；文件寫出後，下一個編輯或已簽章的文件再次存檔之前用 | `serve.rs`、`engine.rs` | `documents.rs`（真正的 worker） | `edit_document` |
 | `Rebase` | 把剛存的檔案當成 undo 的起點；只保留位元組，不解析 | `serve.rs` | worker `saving.rs` | 不需要 |
 | `Save` | 寫出整份文件；已簽章的文件以增量更新 | `engine.rs` | worker `saving.rs`、`save_poc.rs` | `text_box_font`、`edit_document` |
 | `SavePages` | 只寫出某些頁 | `engine.rs` | worker `saving.rs`；`split.spec.ts` | `edit_document` |

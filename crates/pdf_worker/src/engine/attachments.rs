@@ -1021,6 +1021,7 @@ fn attachment(
 
 #[cfg(test)]
 mod tests {
+    use ipc_contract::worker::WorkerEdit;
     use mupdf::pdf::{Encryption, PdfWriteOptions, Permission};
 
     use super::*;
@@ -1552,6 +1553,53 @@ mod tests {
                 doc.delete_attachment(id),
                 Err(EngineError::CorruptedAttachments)
             ));
+        }
+    }
+
+    /// The cross-reference table gives a wrong place for one object: MuPDF finds out when it reads
+    /// that one, repairs the document and forgets what was done to it until then (#958). Of a
+    /// deleted attachment nothing may come back with that.
+    #[test]
+    fn a_deleted_attachment_stays_deleted_when_the_file_is_repaired() {
+        let inline = "<< /Type /Filespec /F (a.txt) /UF (a.txt) /EF << /F 4 0 R >> >>";
+        let bytes = sample(
+            &format!(
+                "/Names << /EmbeddedFiles << /Names [(a.txt) 5 0 R (b.txt) 6 0 R] >> >> \
+                 /AF [{inline} 5 0 R]"
+            ),
+            &format!("/AF [{inline}] /Contents 8 0 R"),
+            &[
+                file(CONTENT),
+                spec("a.txt", 4),
+                spec("b.txt", 7),
+                file("content b"),
+                "<< /Length 0 >>\nstream\n\nendstream".to_owned(),
+            ],
+        );
+        let entries = bytes
+            .windows(18)
+            .position(|window| window == b"0000000000 65535 f")
+            .expect("a table");
+        for number in 4..=8 {
+            let mut bytes = bytes.clone();
+            let entry = entries + number * 20;
+            let place: usize = str::from_utf8(&bytes[entry..entry + 10])
+                .unwrap()
+                .parse()
+                .unwrap();
+            bytes[entry..entry + 10].copy_from_slice(format!("{:010}", place + 7).as_bytes());
+            let mut doc = open(&bytes);
+            let edit = WorkerEdit::DeleteAttachment {
+                attachment: id_of(&doc, "a.txt"),
+            };
+            crate::serve::apply(&mut doc, &edit).unwrap_or_else(|e| panic!("{number}: {e:?}"));
+            let out = saved(&doc);
+            assert!(!has(&out, "a.txt"), "{number}: the name is still there");
+            assert!(!has(&out, CONTENT), "{number}: the content is still there");
+            for doc in [&doc, &open(&out)] {
+                assert_eq!(names_of(doc), ["b.txt"], "{number}");
+                assert_eq!(content_of(doc, "b.txt"), b"content b", "{number}");
+            }
         }
     }
 

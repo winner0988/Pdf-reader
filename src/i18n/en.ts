@@ -89,6 +89,8 @@ export const strings: Strings = {
       textNotSupported: "Text contains characters that cannot currently be typeset (e.g. Arabic, Hebrew, Indic scripts). Please remove these characters.",
       credentialsUnavailable: "Windows Credential Manager is unavailable. Please try again later.",
       pictureNotCleaned: "An image storage format prevented safely removing its EXIF data, so no copy was created.",
+      damaged:
+        "This PDF file is damaged inside, and repairing it would lose pages, fields or your changes, so nothing was done. The original file has not changed.",
       batesOverflow: "Bates number exceeds the maximum number of digits.",
       noPageToMark: "This document has no pages to mark, or the page range exceeds its page count.",
       certificateUnreadable: "Incorrect password, or file is not a certificate.",
@@ -355,6 +357,8 @@ export const strings: Strings = {
     failedTitle: "Could not save",
     keptChanges: "Changes remain here and have not been lost.",
     trySaveAs: "You can use \"Save As\" to save to a different file instead.",
+    passwordAgain:
+      "This document has a digital signature and a password. To save it again it must be reopened, which needs the password: choose Undo and type it, then Redo, then save.",
     saveAs: "Save As…",
     ok: "OK",
     askTitle: "Save changes?",
