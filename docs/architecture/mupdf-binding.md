@@ -34,7 +34,7 @@
 ### `mupdf-sys` 的來源
 
 - **為什麼用 fork**：crates.io 停在 0.8.0，內附的是 1.27.2。第一次建置時 cargo 要下載 MuPDF 與它所有第三方函式庫的 git 歷史（約 850 MB），之後存在 `~/.cargo/git`。
-- **分支與 commit**：來源是 <https://github.com/winner0988/mupdf-rs> 的分支 `fix/pdf-reader-redaction-glyph-boxes`（接在 `fix/pdf-reader-structure-parent-leak` 的 `7bb93b29e1b0eda481842c51aa3df053358b8f52` 之後，再往前是 `fix/pdf-reader-device-names-appearance-loops` 的 `4ba654f52147af6d70c31d96a397574b60de3f69`，後者接在 `pdf-reader-238-form-scripts` 的 `612fe5514e0627e209a3687dec0d3bacece39064` 之後；`pdf-reader-238-form-scripts` 由 `v0.8.0-mupdf-1.28` 的 `3add151ab69942749e794e46358a02f8d34a2f45` 分出），commit 為 `48a8786619a3fdb0685d756796f48eafd29a651c`。它帶了：
+- **分支與 commit**：來源是 <https://github.com/winner0988/mupdf-rs> 的分支 `fix/pdf-reader-redaction-glyph-boxes`（接在 `fix/pdf-reader-structure-parent-leak` 的 `7bb93b29e1b0eda481842c51aa3df053358b8f52` 之後，再往前是 `fix/pdf-reader-device-names-appearance-loops` 的 `4ba654f52147af6d70c31d96a397574b60de3f69`，後者接在 `pdf-reader-238-form-scripts` 的 `612fe5514e0627e209a3687dec0d3bacece39064` 之後；`pdf-reader-238-form-scripts` 由 `v0.8.0-mupdf-1.28` 的 `3add151ab69942749e794e46358a02f8d34a2f45` 分出），commit 為 `17332126ca9c4dbc32194f7644eab003f9085583`。它帶了：
   - 子模組指到 MuPDF 1.28.7（`7f219ad862f17bb33eb1f4f716a8c03c1b588d9e`，#799）；
   - `src/page.rs` 補上 `table_hunt_options`（`vertically_collapse_bordered_cells: 0`，行為與 1.27.2 相同）；
   - 根目錄 `Cargo.toml` 的字型 crate 拿掉 `path`，改從 crates.io 取；
@@ -88,10 +88,10 @@
     - `37d283e0`（master，2026-10-26）：同一個檔案的 `segment_to_array`，有水平縮放（`Tz`）的 `TJ` 也一樣；
     - `63e3525a`（master，2026-11-10）：同一個函式遇到不能反轉的文字矩陣時改為警告，除錯建置不會中止。另外兩處是我們自己寫的：很小的文字矩陣（配很大的字級）也反轉，上游把它當成不能反轉；拿掉旋轉文字因捨入誤差而中止除錯建置的兩個 `assert`；
     - `148b7226`（1.28.x，2026-12-02）的 `source/fitz/stext-device.c`：沒有分解方式的相容字形（例如 U+FDE2、U+FB07）照原樣擷取。同一個 commit 對 XML 輸出的修改我們沒有用到，不套。
-  - 套用遮蔽時也看字實際畫在哪裡，是我們自己寫的（上游的 1.28.x 與 master 到 2026-12-31 都沒有）：字寬來自檔案，不一定和字形相符。`filter_show_char` 先照上游用字寬算的字框問一次；字形畫出的範圍（Type3 字型量字形的顯示清單，不用檔案寫的 `d1` 範圍；其他字型有逐字的範圍時用 `fz_bound_glyph`，沒有時量外框 `fz_outline_glyph`，因為前者這時會回傳整套字型的範圍）的中心不在那個字框（左右上下各縮 10%，和 `pdf_redact_text_filter` 相同）裡時，再用畫出的範圍問一次，任一次碰到遮蔽範圍就移除，所以只會多移除、不會少移除。只有 #803 的 `pdf_redact_page_strip_marked_content_alt_text` 用的過濾會這樣做，worker 套用遮蔽一律走它；`PdfPage::filter_text`（#748）每個字仍然只問一次。
+  - 套用遮蔽時也看字實際畫在哪裡，是我們自己寫的（上游的 1.28.x 與 master 到 2026-12-31 都沒有）：字寬來自檔案，不一定和字形相符。`filter_show_char` 先照上游用字寬算的字框問一次；那個字框不像是字畫的地方時，再用字形畫出的範圍問一次，任一次碰到遮蔽範圍就移除，所以只會多移除、不會少移除。Type3 字型量字形的內容，不用檔案寫的 `d1` 範圍；其他字型有逐字的範圍時用 `fz_bound_glyph`，沒有時量外框 `fz_outline_glyph`，因為前者這時會回傳整套字型的範圍。只有 #803 的 `pdf_redact_page_strip_marked_content_alt_text` 用的過濾會這樣做，worker 套用遮蔽一律走它；`PdfPage::filter_text`（#748）每個字仍然只問一次。
 - **已移除的建置期修補**：OpenJPEG（#539）與 lcms2（#562）的修正已經在 1.28.6 內附的版本裡，建置期修補已經拿掉。
 - **舊分支保留**：`v0.8.0-bundled-fixes`（`1989036c0019c1b7f23ccf075024e3997a66c1bc`）保留不動。
-- 根目錄與 `fuzz/` 的 `Cargo.toml` 以 `[patch.crates-io]` 指向同一個 `rev`（`48a8786619a3fdb0685d756796f48eafd29a651c`），`deny.toml` 的 `allow-git` 允許此 repository。
+- 根目錄與 `fuzz/` 的 `Cargo.toml` 以 `[patch.crates-io]` 指向同一個 `rev`（`17332126ca9c4dbc32194f7644eab003f9085583`），`deny.toml` 的 `allow-git` 允許此 repository。
 - **什麼時候可以拿掉 fork**：MuPDF 內附的 Tesseract 到 5.5.4 以上時，Tesseract 的修補與上面的檢查都拿掉；MuPDF 內附的 FreeType 到 2.15.0 以上時，FreeType 的修補拿掉；crates.io 上的 `mupdf`、`mupdf-sys` 也帶了這樣的 MuPDF 時，在升級的 PR 裡刪除兩個 `Cargo.toml` 的 `[patch.crates-io]` 與 `deny.toml` 的 `allow-git`，這一節改回 crates.io。
   - fork 也以 `FZ_ENABLE_MD=0` 關掉 Markdown 讀取器（#572）：crates.io 的 `mupdf-sys` 也要能關掉它，才能拿掉 fork，否則 `markdown_reader_is_compiled_out` 會失敗。
   - 文字擷取的修補（#628、#629、#638、#678）也要上游修好才能拿掉，否則 `crates/pdf_worker/tests/text.rs` 的 `text_that_is_drawn_and_clipped_comes_out_once`、`a_text_object_that_clips_and_then_draws_keeps_its_clip`、`a_clipped_glyph_that_stands_for_two_letters_gives_both` 與 `glyph_names_give_the_characters_they_stand_for` 會失敗。

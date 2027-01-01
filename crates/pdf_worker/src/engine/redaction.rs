@@ -410,50 +410,115 @@ fn page_number(page: &PdfPage) -> Result<i32, EngineError> {
 const MAX_ADVANCE_EMS: f32 = 10.0;
 const MAX_HEIGHT_EMS: f32 = 4.0;
 
-/// A character without an advance that starts closer than this (in ems) to the end of the one
-/// before it belongs to that one: a mark over it, or a later letter of a ligature.
+/// A character without an advance whose origin is on the letter before or after it, or closer than
+/// this (in ems), belongs to that one: a mark over it, or a later letter of a ligature. It has to be
+/// as far inside an area to be in it, since the letters beside it end and start where it is.
 const JOINED_EMS: f32 = 0.1;
+
+/// Where to look for a character in an area, and how far inside the area it has to be.
+struct Places {
+    middle: (f32, f32),
+    drawn: Option<(f32, f32)>,
+    margin: f32,
+}
+
+impl Places {
+    fn are_in(&self, area: &mupdf::Rect) -> bool {
+        let inside = |(x, y): (f32, f32)| {
+            area.x0 + self.margin <= x
+                && x <= area.x1 - self.margin
+                && area.y0 + self.margin <= y
+                && y <= area.y1 - self.margin
+        };
+        inside(self.middle) || self.drawn.is_some_and(inside)
+    }
+}
 
 /// Where to look for a character in an area: the middle of its box, and, when its box does not
 /// tell where it is drawn, also a quarter of an em right of and above its origin, where its glyph
 /// is. Every other character has one place only, so that an area may end a little into it.
 ///
 /// `direction` is the way its line is written, whatever the sign of its advance; None for vertical
-/// writing, where the middle of the box is all there is. `end` is where the character before it on
-/// the line ends, spaces left out: one MuPDF adds ends where the character after it starts.
-fn places_of(
-    ch: &TextChar<'_>,
-    direction: Option<Point>,
-    end: Option<Point>,
-) -> [Option<(f32, f32)>; 2] {
+/// writing, where the middle of the box is all there is. `joined` is true for a character that
+/// belongs to another when it has no advance ([`JOINED_EMS`]).
+fn places_of(ch: &TextChar<'_>, direction: Option<Point>, joined: bool) -> Places {
     let (quad, origin, em) = (ch.quad(), ch.origin(), ch.size());
-    let middle = (
-        (quad.ul.x + quad.ur.x + quad.ll.x + quad.lr.x) / 4.0,
-        (quad.ul.y + quad.ur.y + quad.ll.y + quad.lr.y) / 4.0,
-    );
+    let mut places = Places {
+        middle: (
+            (quad.ul.x + quad.ur.x + quad.ll.x + quad.lr.x) / 4.0,
+            (quad.ul.y + quad.ur.y + quad.ll.y + quad.lr.y) / 4.0,
+        ),
+        drawn: None,
+        margin: 0.0,
+    };
     let Some(direction) = direction else {
-        return [Some(middle), None];
+        return places;
     };
     let up = (quad.ul.x - quad.ll.x, quad.ul.y - quad.ll.y);
     let height = up.0.hypot(up.1);
-    let advance = (quad.lr.x - quad.ll.x) * direction.x + (quad.lr.y - quad.ll.y) * direction.y;
-    let odd = if advance.abs() < em / 1000.0 {
-        end.is_none_or(|end| (origin.x - end.x).hypot(origin.y - end.y) > em * JOINED_EMS)
-    } else {
+    let odd = if has_advance(ch) {
+        let along = advance_of(ch);
+        let advance = along.0 * direction.x + along.1 * direction.y;
         advance < 0.0 || advance > em * MAX_ADVANCE_EMS || height > em * MAX_HEIGHT_EMS
+    } else {
+        if joined {
+            places.margin = em * JOINED_EMS;
+        }
+        !joined
     };
-    if !odd || height <= 0.0 {
-        return [Some(middle), None];
+    if odd && height > 0.0 {
+        places.drawn = Some((
+            origin.x + (direction.x + up.0 / height) * em / 4.0,
+            origin.y + (direction.y + up.1 / height) * em / 4.0,
+        ));
     }
-    let drawn = (
-        origin.x + (direction.x + up.0 / height) * em / 4.0,
-        origin.y + (direction.y + up.1 / height) * em / 4.0,
-    );
-    [Some(middle), Some(drawn)]
+    places
 }
 
-/// The text of `page` in each of `areas`: the characters with one of their places
-/// ([`places_of`]) in the area, a line after another with a space between.
+fn advance_of(ch: &TextChar<'_>) -> (f32, f32) {
+    let quad = ch.quad();
+    (quad.lr.x - quad.ll.x, quad.lr.y - quad.ll.y)
+}
+
+fn has_advance(ch: &TextChar<'_>) -> bool {
+    let (x, y) = advance_of(ch);
+    x.hypot(y) >= ch.size() / 1000.0
+}
+
+/// For each character of a line, whether its origin is on the letter with an advance before or
+/// after it ([`JOINED_EMS`]). Spaces are no letters: one MuPDF adds fills the gap between two.
+fn joined(line: &[TextChar<'_>]) -> Vec<bool> {
+    let on = |letter: Option<&TextChar<'_>>, at: Point| {
+        letter.is_some_and(|letter| {
+            let (x, y) = advance_of(letter);
+            let (origin, advance) = (letter.origin(), x.hypot(y));
+            let along = ((at.x - origin.x) * x + (at.y - origin.y) * y) / advance;
+            let near = letter.size() * JOINED_EMS;
+            advance <= letter.size() * MAX_ADVANCE_EMS && -near <= along && along <= advance + near
+        })
+    };
+    let is_letter =
+        |ch: &TextChar<'_>| has_advance(ch) && ch.char().is_some_and(|c| !c.is_whitespace());
+    let mut found = vec![false; line.len()];
+    let mut letter = None;
+    for (ch, found) in line.iter().zip(&mut found) {
+        *found = on(letter, ch.origin());
+        if is_letter(ch) {
+            letter = Some(ch);
+        }
+    }
+    letter = None;
+    for (ch, found) in line.iter().zip(&mut found).rev() {
+        *found |= on(letter, ch.origin());
+        if is_letter(ch) {
+            letter = Some(ch);
+        }
+    }
+    found
+}
+
+/// The text of `page` in each of `areas`: the characters with one of their [`Places`] in the area,
+/// a line after another with a space between.
 fn text_in_areas(
     page: &PdfPage,
     areas: &[mupdf::Rect],
@@ -464,25 +529,14 @@ fn text_in_areas(
         for line in block.lines() {
             let mut in_line: Vec<bool> = vec![false; areas.len()];
             let direction = (line.wmode() == WriteMode::Horizontal).then(|| line.direction());
-            let mut end = None;
-            for ch in line.chars() {
-                let places = places_of(&ch, direction, end);
+            let chars: Vec<TextChar<'_>> = line.chars().collect();
+            for (ch, joined) in chars.iter().zip(joined(&chars)) {
                 let Some(c) = ch.char() else {
                     continue;
                 };
-                if !c.is_whitespace() {
-                    let (quad, origin) = (ch.quad(), ch.origin());
-                    end = Some(Point {
-                        x: origin.x + quad.lr.x - quad.ll.x,
-                        y: origin.y + quad.lr.y - quad.ll.y,
-                    });
-                }
+                let places = places_of(ch, direction, joined);
                 for (index, area) in areas.iter().enumerate() {
-                    if places
-                        .iter()
-                        .flatten()
-                        .any(|&(x, y)| area.x0 <= x && x <= area.x1 && area.y0 <= y && y <= area.y1)
-                    {
+                    if places.are_in(area) {
                         if !in_line[index] && !found[index].is_empty() {
                             found[index].push(' ');
                         }
@@ -1237,6 +1291,27 @@ mod tests {
             doc.apply_redactions_with(ONLY_COVER).expect("apply");
             assert_eq!(places(&doc), Some(1), "one line");
         }
+        // One without an advance 0.5 ems after an ordinary letter, and one on the box of a letter
+        // whose advance is no letter's.
+        let mut list = vec!["0".to_owned(); 95];
+        list[usize::from(b'S' - b' ')] = "30000".to_owned();
+        let font =
+            type3_font(0, "0.001", FONT_BOX).replace(&vec!["0"; 95].join(" "), &list.join(" "));
+        for (content, x) in [
+            ("/F1 18 Tf 72 650 Td (H) Tj 22 0 Td /F2 18 Tf (E) Tj", 94.0),
+            ("/F2 18 Tf 72 650 Td [(S) 25000 (E)] TJ", 72.0 + 5.0 * 18.0),
+        ] {
+            let bytes = font_page(&format!("BT {content} ET"), font.clone(), GLYPH);
+            let mut doc = PdfDocument::from_bytes(&bytes).expect("open");
+            let area = Rect {
+                x0: x + 1.5,
+                x1: x + 9.0,
+                ..AREA
+            };
+            doc.add_redaction(0, area).expect("mark");
+            doc.apply_redactions_with(ONLY_COVER).expect("apply");
+            assert_eq!(places(&doc), Some(1), "{content}");
+        }
     }
 
     /// In vertical writing a character is looked for in the middle of its box only.
@@ -1384,19 +1459,73 @@ mod tests {
             let bytes = font_page(&content, widths(narrow), GLYPH);
             let (c, _, quad) = characters(&bytes).swap_remove(index);
             assert_eq!(c, 'C', "{shown}");
-            let mut doc = PdfDocument::from_bytes(&bytes).expect("open");
-            let area = Rect {
-                x0: quad.ul.x + 1.0,
-                y0: quad.ul.y,
-                x1: quad.lr.x - 1.0,
-                y1: quad.lr.y,
+            // Its box, as a selection marks it, and a little less and more.
+            for inset in [0.0, 1.0, -0.5] {
+                let mut doc = PdfDocument::from_bytes(&bytes).expect("open");
+                let area = Rect {
+                    x0: quad.ul.x + inset,
+                    y0: quad.ul.y,
+                    x1: quad.lr.x - inset,
+                    y1: quad.lr.y,
+                };
+                doc.add_redaction(0, area).expect("mark");
+                doc.apply_redactions().expect("apply");
+                let (saved, check) = saved_check(&doc);
+                let shown_now: String = characters(&saved).iter().map(|ch| ch.0).collect();
+                assert_eq!(shown_now, left, "{shown} {inset}");
+                assert_eq!(check.map(|check| check.places), Some(0), "{shown} {inset}");
+            }
+        }
+    }
+
+    /// A mark without an advance is drawn over its base, wherever its origin is: after the base as
+    /// in most scripts, or before it as in text written from right to left. An area over a letter
+    /// beside the base has nothing of it.
+    #[test]
+    fn a_mark_belongs_to_the_letter_it_is_over() {
+        // The base is the first E, the mark C. `at` is the origin of the mark from that of the base.
+        for (first, at) in [
+            (false, 600),
+            (false, 680),
+            (false, 400),
+            (true, 600),
+            (true, 450),
+            (true, 0),
+            (true, -80),
+        ] {
+            let mut list = vec!["600".to_owned(); 95];
+            list[usize::from(b'C' - b' ')] = "0".to_owned();
+            let font = type3_font(600, "0.001", FONT_BOX)
+                .replace(&vec!["600"; 95].join(" "), &list.join(" "))
+                .replace("/g67 7 0 R", "/g67 9 0 R");
+            let content = if first {
+                format!("[(S) {} (C) {at} (ERET)] TJ", -at)
+            } else {
+                format!("[(SE) {} (C) {} (RET)] TJ", 600 - at, at - 600)
             };
-            doc.add_redaction(0, area).expect("mark");
-            doc.apply_redactions().expect("apply");
-            let (saved, check) = saved_check(&doc);
-            let shown_now: String = characters(&saved).iter().map(|ch| ch.0).collect();
-            assert_eq!(shown_now, left, "{shown}");
-            assert_eq!(check.map(|check| check.places), Some(0), "{shown}");
+            let mark = format!("0 0 d0 {} 750 160 100 re f", 220 - at);
+            let content = format!("BT /F2 18 Tf 72 650 Td {content} ET");
+            let bytes = font_page_with(&content, font, GLYPH, &[&mark]);
+            let before = characters(&bytes);
+            for letter in ['S', 'R'] {
+                let quad = &before.iter().find(|ch| ch.0 == letter).expect("letter").2;
+                for inset in [0.0, 1.0, 2.5, -1.0] {
+                    let what = format!("{first} {at} {letter} {inset}");
+                    let area = Rect {
+                        x0: quad.ul.x + inset,
+                        y0: quad.ul.y,
+                        x1: quad.lr.x - inset,
+                        y1: quad.lr.y,
+                    };
+                    let mut doc = PdfDocument::from_bytes(&bytes).expect("open");
+                    doc.add_redaction(0, area).expect("mark");
+                    doc.apply_redactions().expect("apply");
+                    let (saved, check) = saved_check(&doc);
+                    assert_eq!(check.map(|check| check.places), Some(0), "{what}");
+                    let left: String = characters(&saved).iter().map(|ch| ch.0).collect();
+                    assert_eq!(left.replace('C', ""), "SERET".replace(letter, ""), "{what}");
+                }
+            }
         }
     }
 
