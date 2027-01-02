@@ -88,6 +88,8 @@ export const strings = {
       textNotSupported: "文字含有目前無法排版的文字（例如阿拉伯文、希伯來文、印度系文字），請移除這些字。",
       credentialsUnavailable: "無法使用 Windows 認證管理員，請稍後再試。",
       pictureNotCleaned: "有一張圖片的儲存方式無法安全清除它的 EXIF，所以沒有建立副本。",
+      damaged:
+        "這個 PDF 檔案的內部已損壞，修復後會少掉頁面、欄位或你的修改，所以沒有做這個動作。原來的檔案沒有改變。",
       batesOverflow: "Bates 編號超出位數上限。",
       noPageToMark: "這份文件沒有要加標記的頁面，或頁面範圍超出它的頁數。",
       certificateUnreadable: "密碼不對，或檔案不是憑證。",
@@ -332,6 +334,9 @@ export const strings = {
   saving: {
     saved: "已儲存。",
     savedIncremental: "已儲存。為了保留數位簽章，變更附加在檔案後面：刪除的內容仍會留在檔案中。",
+    /** The same for a document with a certifying signature (B9-03). */
+    savedIncrementalCertified:
+      "已儲存，變更附加在檔案後面：刪除的內容仍會留在檔案中。改了作者不允許的內容會讓認證失效，請到簽章面板查看。",
     /** After redacting (B2-20, ADR 0016, ADR 0038): the saved file was read again. */
     redactionVerified: "已儲存，已遮蔽並驗證：寫出的檔案裡，遮蔽的範圍沒有文字，也找不到被移除的字。",
     redactionFailed: (places: number) =>
@@ -352,6 +357,9 @@ export const strings = {
     /** After the reason: what the user still has, and what to try. */
     keptChanges: "變更仍保留在這裡，沒有遺失。",
     trySaveAs: "可以改用「另存新檔」存成另一個檔案。",
+    /** A signed document opened with a password, saved for the second time. */
+    passwordAgain:
+      "這份文件有數位簽章和密碼，再次儲存要重新開啟文件，所以需要密碼。請按「復原」並輸入密碼，再按「重做」，然後儲存。",
     saveAs: "另存新檔…",
     ok: "確定",
     askTitle: "要儲存變更嗎？",
@@ -396,6 +404,8 @@ export const strings = {
     exportData: "匯出表單資料…",
     exportDone: (count: number) => `已匯出 ${count} 個表單欄位。`,
     exportTruncated: "（欄位太多或內容過長，其餘未匯出）",
+    exportSeveralChoices: (count: number) => `有 ${count} 個清單選了兩項以上，沒有匯出。`,
+    exportOnlySeveralChoices: "沒有匯出：這份文件的清單都選了兩項以上，匯出的格式一個欄位只能有一個值。",
     exportEmpty: "這份文件沒有可以匯出的表單欄位。",
     exportNoFields: "沒有可匯出的欄位",
     exportFailed: "無法匯出表單資料，請再試一次。",

@@ -122,7 +122,7 @@ async function setup({
     exportPages: vi.fn<ExportApi["exportPages"]>(),
     cancel: vi.fn<ExportApi["cancel"]>(() => Promise.resolve()),
     exportFormData: vi.fn<NonNullable<ExportApi["exportFormData"]>>(() =>
-      Promise.resolve({ kind: "written", count: 10, truncated: false }),
+      Promise.resolve({ kind: "written", count: 10, truncated: false, severalChoices: 0 }),
     ),
     pickFormDataImport: vi.fn<NonNullable<ExportApi["pickFormDataImport"]>>(() =>
       Promise.resolve({ kind: "cancelled" }),
@@ -655,6 +655,219 @@ describe("sending values one after another (B2-09)", () => {
     expect(medium).not.toBeChecked();
   });
 
+  /** The fields as the document has them once `id` has `value`. */
+  const having = (id: number, value: string) => FIELDS.map((each) => (each.id === id ? { ...each, value } : each));
+
+  /** Holds back the fields of document 6, the one the first edit makes. */
+  function holdFirstReply(formsApi: Awaited<ReturnType<typeof setup>>["formsApi"]) {
+    let answer!: (fields: FormField[]) => void;
+    const first = new Promise<FormField[]>((resolve) => { answer = resolve; });
+    formsApi.getPageFields.mockImplementation((doc, page) => {
+      if (page !== 0) return Promise.resolve([]);
+      return doc === 6 ? first : Promise.resolve(FIELDS);
+    });
+    return answer;
+  }
+
+  it("keeps a check box as the user left it when an older page reply arrives", async () => {
+    const { editing, main, user, box, formsApi, show } = await setup({ live: true });
+    const agree = box("I agree");
+    const answer = holdFirstReply(formsApi);
+    await user.click(agree);
+    show(main.doc);
+    await waitFor(() => expect(formsApi.getPageFields).toHaveBeenCalledWith(6, 0));
+    await user.click(agree);
+    await act(async () => answer(having(11, "Yes")));
+    expect(agree).not.toBeChecked();
+    await user.click(agree);
+    expect(editing.applyEdit).toHaveBeenLastCalledWith(7, { kind: "setFieldValue", page: 0, field: 11, value: "Yes" });
+  });
+
+  it("keeps a drop-down as the user left it when an older page reply arrives", async () => {
+    const { main, user, box, formsApi, show } = await setup({ live: true });
+    const answer = holdFirstReply(formsApi);
+    await user.selectOptions(box("Country"), "JP");
+    show(main.doc);
+    await waitFor(() => expect(formsApi.getPageFields).toHaveBeenCalledWith(6, 0));
+    await user.selectOptions(box("Country"), "TW");
+    await act(async () => answer(having(22, "JP")));
+    expect(box("Country")).toHaveValue("TW");
+  });
+
+  it("keeps what is being typed when the value sent before it arrives", async () => {
+    const { editing, main, user, box, formsApi, show } = await setup({ live: true });
+    const answer = holdFirstReply(formsApi);
+    await user.type(box("Notes"), "one");
+    await user.tab();
+    show(main.doc);
+    await waitFor(() => expect(formsApi.getPageFields).toHaveBeenCalledWith(6, 0));
+    await user.type(box("Notes"), " two");
+    await act(async () => answer(having(7, "one")));
+    expect(box("Notes")).toHaveValue("one two");
+    await user.tab();
+    expect(editing.applyEdit).toHaveBeenLastCalledWith(6, { kind: "setFieldValue", page: 0, field: 7, value: "one two" });
+  });
+
+  it("sends a value typed back to what the page still lists", async () => {
+    const { editing, user, box } = await setup({ live: true });
+    await user.type(box("Notes"), "one");
+    await user.tab();
+    await user.clear(box("Notes"));
+    await user.tab();
+    expect(editing.applyEdit).toHaveBeenLastCalledWith(6, { kind: "setFieldValue", page: 0, field: 7, value: "" });
+  });
+
+  /** A field of each kind, and a value to give it. */
+  const KINDS = [
+    { label: "I agree", id: 11, value: "Yes" },
+    { label: "Country", id: 22, value: "JP" },
+    { label: "Fruit", id: 23, value: "apple" },
+    { label: "Notes", id: 7, value: "typed" },
+  ];
+  const valueOf = (control: HTMLInputElement) =>
+    control.type === "checkbox" ? (control.checked ? "Yes" : "Off") : control.value;
+  async function give(user: Awaited<ReturnType<typeof setup>>["user"], control: HTMLElement, value: string) {
+    if (control instanceof HTMLSelectElement) await user.selectOptions(control, value);
+    else if (control instanceof HTMLTextAreaElement) await user.type(control, value);
+    else await user.click(control);
+    await user.tab();
+  }
+
+  it.each(KINDS)("shows what the document has again after an undo: $label", async ({ label, id, value }) => {
+    const { editing, main, user, box, formsApi, show } = await setup({ live: true });
+    const control = box(label) as HTMLInputElement;
+    const before = valueOf(control);
+    formsApi.getPageFields.mockImplementation(async (doc, page) => {
+      if (page !== 0) return [];
+      return doc === 6 ? having(id, value) : FIELDS;
+    });
+    await give(user, control, value);
+    await act(async () => show(main.doc));
+    expect(valueOf(control)).toBe(value);
+    main.doc = 7; // Undo.
+    await act(async () => show(main.doc));
+    await waitFor(() => expect(formsApi.getPageFields).toHaveBeenCalledWith(7, 0));
+    await waitFor(() => expect(valueOf(control)).toBe(before));
+    // Only passing through the field must not send the undone value again.
+    act(() => control.focus());
+    await user.tab();
+    expect(editing.applyEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats the check boxes of one field as one choice in rapid clicks", async () => {
+    const { editing, main, user, box, formsApi, show } = await setup({ live: true });
+    const pair = [
+      field(31, "Agree", { kind: "checkbox", group: 30, value: "Off", onValue: "yes" }),
+      field(32, "Disagree", { kind: "checkbox", group: 30, value: "Off", onValue: "no" }),
+    ];
+    formsApi.getPageFields.mockImplementation(async (_doc, page) => (page === 0 ? pair : []));
+    main.doc = 6;
+    show(main.doc);
+    await waitFor(() => expect(box("Agree")).toBeInTheDocument());
+    const first = holdNextEdit(editing);
+    await user.click(box("Agree"));
+    await user.click(box("Disagree"));
+    expect(box("Agree")).not.toBeChecked();
+    await user.click(box("Agree"));
+    expect(box("Disagree")).not.toBeChecked();
+    await act(async () => first.finish());
+    expect(editing.applyEdit.mock.calls.map(([, edit]) => edit)).toEqual([
+      { kind: "setFieldValue", page: 0, field: 31, value: "yes" },
+      { kind: "setFieldValue", page: 0, field: 32, value: "no" },
+      { kind: "setFieldValue", page: 0, field: 31, value: "yes" },
+    ]);
+  });
+
+  /** Shows a page with only these fields. */
+  async function showOnly(fields: FormField[]) {
+    const view = await setup({ live: true });
+    view.formsApi.getPageFields.mockImplementation(async (_doc, page) => (page === 0 ? fields : []));
+    view.main.doc = 6;
+    view.show(6);
+    await waitFor(() => expect(view.box(fields[0]!.label!)).toBeInTheDocument());
+    return view;
+  }
+
+  it("treats the boxes of one text field as one value in rapid edits", async () => {
+    const { editing, user, box } = await showOnly([
+      field(41, "Name here", { group: 40 }),
+      field(42, "Name there", { group: 40 }),
+    ]);
+    const fill = async (label: string, value: string) => {
+      await user.clear(box(label));
+      await user.type(box(label), value);
+      await user.tab();
+    };
+    const first = holdNextEdit(editing);
+    await fill("Name here", "x");
+    expect(box("Name there")).toHaveValue("x");
+    await fill("Name there", "y");
+    expect(box("Name here")).toHaveValue("y");
+    await fill("Name here", "x");
+    await act(async () => first.finish());
+    expect(editing.applyEdit.mock.calls.map(([, edit]) => edit)).toEqual([
+      { kind: "setFieldValue", page: 0, field: 41, value: "x" },
+      { kind: "setFieldValue", page: 0, field: 42, value: "y" },
+      { kind: "setFieldValue", page: 0, field: 41, value: "x" },
+    ]);
+  });
+
+  it("sends what is typed in a drop-down, and shows the document's value after an undo", async () => {
+    const options = [{ value: "red", label: "Red" }];
+    const colour = (value: string) => [field(43, "Colour", { kind: "combo", editable: true, options, value })];
+    const { editing, main, user, box, formsApi, show } = await showOnly(colour("red"));
+    await user.clear(box("Colour"));
+    await user.type(box("Colour"), "teal{Enter}");
+    expect(editing.applyEdit.mock.calls).toEqual([[6, { kind: "setFieldValue", page: 0, field: 43, value: "teal" }]]);
+    formsApi.getPageFields.mockImplementation(async (doc, page) => (page === 0 ? colour(doc === 7 ? "teal" : "red") : []));
+    await act(async () => show(main.doc));
+    expect(box("Colour")).toHaveValue("teal");
+    main.doc = 8; // Undo.
+    await act(async () => show(main.doc));
+    await waitFor(() => expect(box("Colour")).toHaveValue("red"));
+  });
+
+  it("sends nothing when what was typed is taken back", async () => {
+    const { editing, user, box } = await setup({ live: true });
+    await user.type(box("Notes"), "x{Backspace}");
+    await user.tab();
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+  });
+
+  it("keeps a value that is being applied when the page of the document before it arrives", async () => {
+    const { editing, user, box, formsApi, show } = await setup({ live: true });
+    await user.click(box("I agree"));
+    holdNextEdit(editing);
+    await user.selectOptions(box("Country"), "JP");
+    await waitFor(() => expect(editing.applyEdit).toHaveBeenCalledTimes(2));
+    await act(async () => show(6));
+    await waitFor(() => expect(formsApi.getPageFields).toHaveBeenCalledWith(6, 0));
+    expect(box("Country")).toHaveValue("JP");
+  });
+
+  it("keeps the newest value when an older one of the same field starts to be applied", async () => {
+    const { editing, user, box } = await setup({ live: true });
+    const first = holdNextEdit(editing);
+    holdNextEdit(editing);
+    await user.click(box("I agree"));
+    await user.selectOptions(box("Country"), "JP");
+    await user.selectOptions(box("Country"), "TW");
+    await act(async () => first.finish());
+    await waitFor(() => expect(editing.applyEdit).toHaveBeenCalledTimes(2));
+    expect(box("Country")).toHaveValue("TW");
+  });
+
+  it.each(KINDS)("skips a page from before the newest value: $label", async ({ label, id, value }) => {
+    const { editing, main, user, box, formsApi, show } = await setup({ live: true });
+    const control = box(label) as HTMLInputElement;
+    main.doc = 7; // Edits elsewhere in the document, which the page has yet to catch up with.
+    await give(user, control, value);
+    expect(editing.applyEdit).toHaveBeenLastCalledWith(7, { kind: "setFieldValue", page: 0, field: id, value });
+    await act(async () => show(6));
+    await waitFor(() => expect(formsApi.getPageFields).toHaveBeenCalledWith(6, 0));
+    expect(valueOf(control)).toBe(value);
+  });
+
   it("waits for the document an edit made to be announced, which can come after the answer", async () => {
     const { editing, user, box } = await setup({ live: true, announceAfterMs: 100 });
     await user.selectOptions(box("Country"), "JP");
@@ -730,6 +943,138 @@ describe("sending values one after another (B2-09)", () => {
   });
 });
 
+describe("leaving a field by scrolling its page away (#996)", () => {
+  const COLOUR = field(28, "Colour", { kind: "combo", editable: true, options: [{ value: "red", label: "Red" }], value: "red" });
+
+  /** A form whose first page, with every field, can be scrolled out of what is kept mounted. */
+  async function setupScrolling() {
+    const view = await setup({ live: true });
+    /** What the document has now: each value that is sent changes it. */
+    let fields = [...FIELDS, COLOUR];
+    view.formsApi.getPageFields.mockImplementation(async (_doc, page) => (page === 0 ? fields : []));
+    const apply = view.editing.applyEdit.getMockImplementation()!;
+    view.editing.applyEdit.mockImplementation(async (doc, edit) => {
+      await apply(doc, edit);
+      if (edit.kind === "setFieldValue") {
+        fields = fields.map((each) => (each.id === edit.field ? { ...each, value: edit.value } : each));
+      }
+    });
+    view.main.doc = 6;
+    view.show(6);
+    await waitFor(() => expect(view.box("Colour")).toBeInTheDocument());
+    const canvas = screen.getByRole("main");
+    // Browsers fire `scroll` after scrollTop changes; jsdom does not.
+    const scrollTo = (top: number) =>
+      act(() => {
+        canvas.scrollTop = top;
+        canvas.dispatchEvent(new Event("scroll"));
+      });
+    return {
+      ...view,
+      scrollTo,
+      /** Saves, which waits for every value on its way: the document must be this one by then. */
+      expectSaved: async (doc: number) => {
+        await view.user.keyboard("{Control>}s{/Control}");
+        await waitFor(() => expect(view.saving.save).toHaveBeenCalled());
+        expect(view.saving.save.mock.calls).toEqual([[doc]]);
+      },
+      /** Like the wheel: the focus does not move first, so the field gets no blur event from the user. */
+      scrollAway: () => {
+        scrollTo(6000);
+        expect(screen.queryByLabelText("Your name")).not.toBeInTheDocument();
+      },
+      scrollBack: async () => {
+        scrollTo(0);
+        await screen.findByLabelText("Your name");
+      },
+    };
+  }
+  const sent = (field: number, value: string) => ({ kind: "setFieldValue", page: 0, field, value });
+
+  it.each([
+    { what: "a text field", label: "Your name", id: 6, typed: "Jane Doe" },
+    { what: "a text field with several lines", label: "Notes", id: 7, typed: "one\ntwo" },
+    { what: "a drop-down that can be typed in", label: "Colour", id: 28, typed: "teal" },
+  ])("sends what was typed in $what, once, and still shows it", async ({ label, id, typed }) => {
+    const { editing, main, user, box, show, scrollAway, scrollBack, expectSaved } = await setupScrolling();
+    await user.clear(box(label));
+    await user.type(box(label), typed.replaceAll("\n", "{Enter}"));
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+    scrollAway();
+    await waitFor(() => expect(main.doc).toBe(7));
+    expect(editing.applyEdit.mock.calls).toEqual([[6, sent(id, typed)]]);
+    // Both before and after the page shows the document that has it.
+    await scrollBack();
+    expect(box(label)).toHaveValue(typed);
+    await act(async () => show(main.doc));
+    expect(box(label)).toHaveValue(typed);
+    scrollAway();
+    await expectSaved(7);
+    expect(editing.applyEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends it when another page is turned to, without continuous scrolling", async () => {
+    const { editing, user, scrollTo } = await setupScrolling();
+    await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: strings.menu.continuousScrolling }));
+    await user.type(await screen.findByLabelText("Your name"), "!");
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+    // The wheel at the end of the page turns to the next one, and only that one is kept mounted.
+    scrollTo(6000);
+    act(() => void screen.getByRole("main").dispatchEvent(new WheelEvent("wheel", { deltaY: 100, cancelable: true })));
+    expect(screen.queryByLabelText("Your name")).not.toBeInTheDocument();
+    await waitFor(() => expect(editing.applyEdit.mock.calls).toEqual([[6, sent(6, "Jane!")]]));
+  });
+
+  it("has it saved by Ctrl+S right after", async () => {
+    const { editing, user, box, scrollAway, expectSaved } = await setupScrolling();
+    await user.type(box("Your name"), "!");
+    scrollAway();
+    await expectSaved(7);
+    expect(editing.applyEdit.mock.calls).toEqual([[6, sent(6, "Jane!")]]);
+  });
+
+  it("goes back to what the document has, and says so, when it could not be made", async () => {
+    const { editing, user, box, scrollAway, scrollBack } = await setupScrolling();
+    editing.applyEdit.mockRejectedValueOnce({ code: "invalidArgument", message: "" });
+    await user.type(box("Your name"), "!");
+    scrollAway();
+    expect(await screen.findByText(t.failed)).toBeInTheDocument();
+    await scrollBack();
+    expect(box("Your name")).toHaveValue("Jane");
+  });
+
+  it.each([
+    { what: "was given up with Escape", label: "Your name", keys: "!{Escape}" },
+    { what: "was taken back", label: "Your name", keys: "!{Backspace}" },
+    { what: "is a password (#864)", label: "Secret", keys: "Pass123" },
+    { what: "is nothing", label: "Your name", keys: "{ArrowLeft}" },
+  ])("sends nothing when what was typed $what", async ({ label, keys }) => {
+    const { editing, user, box, scrollAway, scrollBack } = await setupScrolling();
+    await user.type(box(label), keys);
+    scrollAway();
+    await scrollBack();
+    expect(editing.applyEdit).not.toHaveBeenCalled();
+    expect(box("Your name")).toHaveValue("Jane");
+  });
+
+  it("does not send again what leaving the field already sent, when both happen at once", async () => {
+    const { editing, user, box, expectSaved } = await setupScrolling();
+    const name = box("Your name");
+    await user.type(name, "!");
+    const canvas = screen.getByRole("main");
+    // One update of the page for both: the field never shows that it was left.
+    act(() => {
+      name.blur();
+      canvas.scrollTop = 6000;
+      canvas.dispatchEvent(new Event("scroll"));
+    });
+    expect(name).not.toBeInTheDocument();
+    await expectSaved(7);
+    expect(editing.applyEdit.mock.calls).toEqual([[6, sent(6, "Jane!")]]);
+  });
+});
+
 describe("resetting the form (B8-02)", () => {
   const openMenu = async (user: ReturnType<typeof userEvent.setup>) => {
     await user.click(screen.getByRole("button", { name: strings.toolbar.more }));
@@ -745,6 +1090,22 @@ describe("resetting the form (B8-02)", () => {
     await user.click(within(dialog).getByRole("button", { name: t.resetDialog.confirm }));
     await waitFor(() => expect(editing.applyEdit).toHaveBeenCalledWith(5, { kind: "resetForm" }));
     expect(await screen.findByText(t.resetDone)).toBeInTheDocument();
+  });
+
+  it("shows the cleared fields, not what was filled in before", async () => {
+    const { editing, main, user, box, formsApi, show } = await setup({ live: true });
+    formsApi.getPageFields.mockImplementation(async (doc, page) => {
+      if (page !== 0) return [];
+      return doc === 6 ? FIELDS.map((each) => (each.id === 11 ? { ...each, value: "Yes" } : each)) : FIELDS;
+    });
+    await user.click(box("I agree"));
+    await act(async () => show(main.doc));
+    await user.click(await openMenu(user));
+    const dialog = await screen.findByRole("dialog", { name: t.resetDialog.title });
+    await user.click(within(dialog).getByRole("button", { name: t.resetDialog.confirm }));
+    await waitFor(() => expect(editing.applyEdit).toHaveBeenLastCalledWith(6, { kind: "resetForm" }));
+    await act(async () => show(main.doc));
+    await waitFor(() => expect(box("I agree")).not.toBeChecked());
   });
 
   it("can be cancelled without applying an edit", async () => {
@@ -858,9 +1219,25 @@ describe("exporting form data (B9-05)", () => {
 
   it("announces truncation when the exported field list or values were truncated", async () => {
     const { exportApi, user } = await setup();
-    exportApi.exportFormData.mockResolvedValueOnce({ kind: "written", count: 10000, truncated: true });
+    exportApi.exportFormData.mockResolvedValueOnce({ kind: "written", count: 10000, truncated: true, severalChoices: 0 });
     await user.click(await openMenu(user));
     expect(await screen.findByText(`${t.exportDone(10000)}${t.exportTruncated}`)).toBeInTheDocument();
+  });
+
+  it("warns of lists with several choices, which are not in the file", async () => {
+    const { exportApi, user } = await setup();
+    exportApi.exportFormData.mockResolvedValueOnce({ kind: "written", count: 3, truncated: false, severalChoices: 2 });
+    await user.click(await openMenu(user));
+    expect(await screen.findByText(`${t.exportDone(3)}${t.exportSeveralChoices(2)}`)).toBeInTheDocument();
+    expect(screen.getByRole("status").querySelector("svg")).toBeNull();
+  });
+
+  it("says why nothing is exported when every list has several choices, and can be tried again", async () => {
+    const { exportApi, user } = await setup();
+    exportApi.exportFormData.mockResolvedValueOnce({ kind: "empty", severalChoices: 2 });
+    await user.click(await openMenu(user));
+    expect(await screen.findByText(t.exportOnlySeveralChoices)).toBeInTheDocument();
+    expect(await openMenu(user)).not.toHaveAttribute("aria-disabled", "true");
   });
 
   it("commits pending field edits before calling exportFormData with the latest doc id", async () => {
@@ -891,7 +1268,7 @@ describe("exporting form data (B9-05)", () => {
 
   it("announces empty and disables the menu item when there are no exportable fields", async () => {
     const { exportApi, user } = await setup();
-    exportApi.exportFormData.mockResolvedValueOnce({ kind: "empty" });
+    exportApi.exportFormData.mockResolvedValueOnce({ kind: "empty", severalChoices: 0 });
     await user.click(await openMenu(user));
     expect(await screen.findByText(t.exportEmpty)).toBeInTheDocument();
 

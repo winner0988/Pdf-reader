@@ -4556,6 +4556,9 @@ pub enum ErrorCode {
     /// A picture of the document is stored in a way its metadata (EXIF) cannot be taken out of
     /// without changing it (B3-04): no copy was made.
     PictureNotCleaned,
+    /// The file is damaged in a way only found after it was opened, and repairing it took pages,
+    /// fields or edits away (#958): nothing was written, and the file is as it was.
+    Damaged,
     /// A batch copy with page marks: the Bates numbering overflows the configured digits for this file (B3-19).
     BatesOverflow,
     /// A batch copy with page marks: the file has no pages to mark or custom pages are out of range (B3-19).
@@ -4898,13 +4901,21 @@ pub struct ExportFormDataArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum FormDataExportOutcome {
-    /// The document has no exportable form fields: nothing was asked or written.
-    Empty,
+    /// The document has no exportable form fields: nothing was asked or written. With
+    /// `several_choices`, it has that many list boxes, but each with more than one choice made.
+    #[serde(rename_all = "camelCase")]
+    Empty { several_choices: u32 },
     /// The user closed the save dialog: nothing was written.
     Cancelled,
     /// The file lists `count` fields; `truncated`: the document has more fields or longer values
-    /// than the limits allow.
-    Written { count: u32, truncated: bool },
+    /// than the limits allow; `several_choices` list boxes with more than one choice made are not in
+    /// the file.
+    #[serde(rename_all = "camelCase")]
+    Written {
+        count: u32,
+        truncated: bool,
+        several_choices: u32,
+    },
 }
 
 /// An opaque id of a prepared form data import kept by the main process (B9-05, #905, ADR 0042).
