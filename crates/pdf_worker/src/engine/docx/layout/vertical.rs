@@ -683,14 +683,10 @@ fn stand_rows(mut items: Vec<PageItem>, room: &Room) -> Vec<PageItem> {
             }
             item => {
                 push_row(std::mem::take(&mut row), room, &mut left, &mut out);
-                // Word makes one table of two in a row, and its columns narrower.
+                // Word makes one table of two in a row, and its columns narrower (#951).
                 let above = match (&item, out.last()) {
                     (PageItem::Table(_), Some(PageItem::Standing(above))) => Some(above.y1),
-                    (PageItem::Table(table), Some(PageItem::Table(above)))
-                        if stands(table) || stands(above) =>
-                    {
-                        Some(above.bounds.y1)
-                    }
+                    (PageItem::Table(_), Some(PageItem::Table(above))) => Some(above.bounds.y1),
                     _ => None,
                 };
                 if let (PageItem::Table(table), Some(y1)) = (&item, above) {
@@ -704,12 +700,6 @@ fn stand_rows(mut items: Vec<PageItem>, room: &Room) -> Vec<PageItem> {
     }
     push_row(row, room, &mut left, &mut out);
     out
-}
-
-/// Whether a cell of `table` has vertical text.
-fn stands(table: &TableDoc) -> bool {
-    let mut cells = table.rows.iter().flatten();
-    cells.any(|cell| cell.standing_height.is_some())
 }
 
 /// The room between what ends at `y1` and what begins at `y0`, in points.
