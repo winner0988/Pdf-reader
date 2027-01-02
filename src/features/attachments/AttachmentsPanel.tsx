@@ -51,6 +51,9 @@ function editFailure(code: ErrorCode): string {
       return errors.unreadable;
     case "notAllowed":
       return errors.notAllowed;
+    // Repairing the file would take pages or fields away (#958): trying again does not help.
+    case "damaged":
+      return strings.error.messages.damaged;
     default:
       return errors.other;
   }
