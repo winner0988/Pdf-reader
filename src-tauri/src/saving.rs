@@ -179,16 +179,16 @@ impl Temporary {
         Ok(())
     }
 
-    /// As [`check`](Self::check), for a Word document (B3-02): a ZIP file as the worker writes
-    /// one, which starts with the header of its first file and ends with the record that closes
-    /// its directory (22 bytes, with no comment). The file's content is not parsed.
+    /// As [`check`](Self::check), for a Word document (B3-02) or an Excel workbook (#964): a ZIP
+    /// file as the worker writes one, which starts with the header of its first file and ends with
+    /// the record that closes its directory (22 bytes, with no comment). The file's content is not parsed.
     pub fn check_zip(&mut self, bytes: u64) -> Result<(), IpcError> {
         let file = self.file.as_mut().expect("open until replaced");
         file.sync_all().map_err(|error| write_error(&error))?;
         let len = file.metadata().map_err(|error| write_error(&error))?.len();
         let incomplete = || IpcError {
             code: ErrorCode::Unwritable,
-            message: "the written file is not a complete Word document".to_owned(),
+            message: "the written file is not a complete package".to_owned(),
         };
         if len != bytes || len < (ZIP_HEADER.len() + ZIP_END_LEN) as u64 {
             return Err(incomplete());
