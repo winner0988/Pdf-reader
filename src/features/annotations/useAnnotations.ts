@@ -3,6 +3,7 @@
 // note, and (B2-30) putting down and changing text boxes. Each is an edit of the document, sent as
 // any edit is; the tab's new state comes back on the open-events channel.
 
+import { editFailure } from "@/features/saving/messages";
 import { useEffect, useRef, useState, type RefObject } from "react";
 
 import type { InlineTextDraft, InlineTextStart } from "@/features/annotations/InlineTextEditor";
@@ -156,7 +157,7 @@ export function useAnnotations({
     if (!enabled || activeDoc === undefined) return;
     editing.applyEdit(activeDoc, change).catch((error: unknown) => {
       // Too many unsaved changes to keep (B2-13): saving makes room.
-      onProblem(errorCodeOf(error) === "limitExceeded" ? strings.pages.saveFirst : strings.annotations.failed);
+      onProblem(editFailure(error, strings.annotations.failed));
     });
   };
 
