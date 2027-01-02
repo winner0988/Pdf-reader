@@ -53,7 +53,7 @@ import type { AnnotationsApi, AnnotationSource } from "@/features/annotations/so
 import { DetectedFieldsOverlay } from "@/features/forms/DetectedFields";
 import { PageEditableFields, type FormEditSession } from "@/features/forms/PageEditableFields";
 import { PageFields } from "@/features/forms/PageFields";
-import { useRadioDrafts } from "@/features/forms/radioDrafts";
+import { useFieldDrafts } from "@/features/forms/fieldDrafts";
 import type { FormSource } from "@/features/forms/source";
 import { linkHoverText } from "@/features/links/text";
 import type { LinkSource } from "@/features/links/source";
@@ -371,7 +371,7 @@ export function DocumentView({
   requestDelayMs = REQUEST_DELAY_MS,
   ref,
 }: DocumentViewProps) {
-  const radios = useRadioDrafts(session, doc, latest);
+  const fieldDrafts = useFieldDrafts(session, doc, latest);
   // Measured after the first commit: measuring during render would see the container before
   // siblings such as the sidebar take their space, and the first renders would use the wrong
   // scale. No page mounts until the viewport is known. (A layout effect would run before the
@@ -1143,7 +1143,7 @@ export function DocumentView({
       } else {
         slots.push(
           <PageFields
-            radios={radios}
+            drafts={fieldDrafts}
             key={`fields-${index}`}
             source={forms}
             doc={doc}
