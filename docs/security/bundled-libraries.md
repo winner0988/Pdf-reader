@@ -6,7 +6,7 @@
 
 - **查驗基準版本**：MuPDF 1.28.7（git commit [`7f219ad862f17bb33eb1f4f716a8c03c1b588d9e`](https://github.com/ArtifexSoftware/mupdf/commit/7f219ad862f17bb33eb1f4f716a8c03c1b588d9e)）
 - **mupdf-sys 來源**：[`winner0988/mupdf-rs`](https://github.com/winner0988/mupdf-rs) 的 `fix/pdf-reader-redaction-glyph-boxes` 分支（接在 `fix/pdf-reader-structure-parent-leak` 之後，commit `17332126ca9c4dbc32194f7644eab003f9085583`，見 [mupdf-binding.md](../architecture/mupdf-binding.md)）
-- **查驗日期**：2027-01-01（在建置時多套五個 MuPDF 上游修正 `4b85a3e5`、`ab8c1a1b`、`37d283e0`、`63e3525a`、`148b7226`，以及套用遮蔽時看字實際畫在哪裡的修補；MuPDF 1.28.7 的 commit 與下表第三方函式庫版本與 commit 皆未變動。這次沒有重新對照各函式庫的已知問題）
+- **查驗日期**：2026-12-31（對照各函式庫的已知問題）。2027-01-01 換了 fork 的 commit：在建置時多套五個 MuPDF 上游修正 `4b85a3e5`、`ab8c1a1b`、`37d283e0`、`63e3525a`、`148b7226`，以及套用遮蔽時看字實際畫在哪裡的修補；MuPDF 1.28.7 的 commit 與下表第三方函式庫版本與 commit 皆未變動
 - **1.28.7 的第三方函式庫**：MuPDF 1.28.7 的 `thirdparty/` 子模組（18 個）commit 和 1.28.6 完全相同，下表第三方函式庫的版本與 commit 都沒有變（#799）。
 
 ---

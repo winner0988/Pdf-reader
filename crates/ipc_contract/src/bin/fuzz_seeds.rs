@@ -1948,6 +1948,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 cloudy: true,
             },
         },
+        WorkerRequest::Reopen {
+            request,
+            doc,
+            edits: vec![WorkerEdit::RotatePages {
+                pages: vec![0],
+                degrees: 90,
+            }],
+            password: None,
+        },
         WorkerRequest::Revert {
             request,
             doc,
