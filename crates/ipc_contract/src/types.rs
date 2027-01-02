@@ -4556,6 +4556,9 @@ pub enum ErrorCode {
     /// A picture of the document is stored in a way its metadata (EXIF) cannot be taken out of
     /// without changing it (B3-04): no copy was made.
     PictureNotCleaned,
+    /// The file is damaged in a way only found after it was opened, and repairing it took pages,
+    /// fields or edits away (#958): nothing was written, and the file is as it was.
+    Damaged,
     /// A batch copy with page marks: the Bates numbering overflows the configured digits for this file (B3-19).
     BatesOverflow,
     /// A batch copy with page marks: the file has no pages to mark or custom pages are out of range (B3-19).
