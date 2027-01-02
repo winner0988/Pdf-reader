@@ -1405,6 +1405,9 @@ pub fn sweep_file(
                     (SweepResultKind::Unreadable, format!("{:?}", io_err.kind()))
                 }
                 HostError::TooLarge => (SweepResultKind::OpenFailed, "TooLarge".into()),
+                HostError::RequestTooLarge => {
+                    (SweepResultKind::OpenFailed, "RequestTooLarge".into())
+                }
                 HostError::Spawn(e) => (SweepResultKind::WorkerCrashed, format!("{:?}", e.kind())),
             };
             return FileResult {
@@ -1513,6 +1516,9 @@ pub fn sweep_file(
                         (SweepResultKind::Unreadable, format!("{:?}", io_err.kind()))
                     }
                     HostError::TooLarge => (SweepResultKind::RenderFailed, "TooLarge".into()),
+                    HostError::RequestTooLarge => {
+                        (SweepResultKind::RenderFailed, "RequestTooLarge".into())
+                    }
                     HostError::Spawn(e) => {
                         (SweepResultKind::WorkerCrashed, format!("{:?}", e.kind()))
                     }
@@ -1604,6 +1610,9 @@ pub fn sweep_file(
                         (SweepResultKind::Unreadable, format!("{:?}", io_err.kind()))
                     }
                     HostError::TooLarge => (SweepResultKind::GetTextFailed, "TooLarge".into()),
+                    HostError::RequestTooLarge => {
+                        (SweepResultKind::GetTextFailed, "RequestTooLarge".into())
+                    }
                     HostError::Spawn(e) => {
                         (SweepResultKind::WorkerCrashed, format!("{:?}", e.kind()))
                     }

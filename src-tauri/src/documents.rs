@@ -31,8 +31,8 @@ use ipc_contract::types::{
     LayersResult, LinkArgs, LinkPreview, LinkTarget, MarkCheck, NewLinkTarget, NotRemembered,
     OpenEvent, OutlineLinkArgs, OutlineResult, PageAnnotation, PageLink, PageMarksError, PageSize,
     PageText, PagesSource, Password, PersonalDataMatches, PreparedTextBox, Recovery,
-    RedactionSummary, RememberedPasswords, RemoteAddressArgs, RenderPageArgs, Restrictions,
-    SanitizeOptions, SanitizeResult, SaveAttachmentResult, SaveResult, SearchHit,
+    RedactionCheck, RedactionSummary, RememberedPasswords, RemoteAddressArgs, RenderPageArgs,
+    Restrictions, SanitizeOptions, SanitizeResult, SaveAttachmentResult, SaveResult, SearchHit,
     SearchableCopyResult, SecurityReport, SignCheck, SignatureReport, SignatureStatus, SourceId,
     StampImageInfo, TabId, TextBoxInfo, ToggleLayerArgs, UnlockOutcome, XfdfImportOutcome,
     XfdfRefusalReason,
@@ -829,13 +829,14 @@ impl Documents {
                 code: ErrorCode::LimitExceeded,
                 message: "too many unsaved changes to keep safe: save first".to_owned(),
             })?;
-            let (pages, page_labels) = edit_in_worker(document, &edit).inspect_err(|error| {
-                // The worker failed partway through: its copy may be half edited. Opened again
-                // from the file with the edits made so far, it is as it was.
-                if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
-                    document.lost = true;
-                }
-            })?;
+            let (pages, page_labels) =
+                self.edit_in_worker(document, &edit).inspect_err(|error| {
+                    // The worker failed partway through: its copy may be half edited. Opened again
+                    // from the file with the edits made so far, it is as it was.
+                    if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
+                        document.lost = true;
+                    }
+                })?;
             if pages.len() != expected_pages as usize {
                 return Err(unexpected_on(document, "Edit"));
             }
@@ -925,11 +926,12 @@ impl Documents {
                         edit,
                     )
                 })?;
-            let (pages, page_labels) = edit_in_worker(document, &edit).inspect_err(|error| {
-                if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
-                    document.lost = true;
-                }
-            })?;
+            let (pages, page_labels) =
+                self.edit_in_worker(document, &edit).inspect_err(|error| {
+                    if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
+                        document.lost = true;
+                    }
+                })?;
             document.history.redone();
             document.edit_count += 1;
             document.info.pages = pages;
@@ -989,7 +991,7 @@ impl Documents {
             document.form_imports.restore(form_imports);
             // On failure the offer stays: the worker may only have been unlucky. An edit that was
             // undone may still be made again, with the import it was made with.
-            if let Err(error) = replay(document, &edits) {
+            if let Err(error) = self.replay(document, &edits) {
                 (document.imports, document.form_imports) = kept;
                 return Err(error);
             }
@@ -1004,6 +1006,66 @@ impl Documents {
             Ok(())
         })?;
         Ok(event)
+    }
+
+    /// Makes `edits` (from a recovery journal, B2-13) on `document`, which has no edits applied, and
+    /// makes them its history. Checked first, as edits from the page are; if the worker fails
+    /// partway, the document is opened again from its file before the next request.
+    fn replay(&self, document: &mut OpenDocument, edits: &[Edit]) -> Result<(), IpcError> {
+        let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
+        let expected = pages_after_all(edits, page_count, document.info.permissions)?;
+        if edits.len() > MAX_UNDO_EDITS as usize {
+            return Err(IpcError {
+                code: ErrorCode::LimitExceeded,
+                message: format!("at most {MAX_UNDO_EDITS} edits between saves"),
+            });
+        }
+        // Each is in the history as soon as it is made: the worker may ask to open the document
+        // again before the next one, and then it gets the edits in there.
+        let before = (
+            std::mem::take(&mut document.history),
+            document.info.pages.clone(),
+            document.info.page_labels.clone(),
+        );
+        let made = self.replay_each(document, edits, expected as usize);
+        if made.is_err() {
+            (
+                document.history,
+                document.info.pages,
+                document.info.page_labels,
+            ) = before;
+        }
+        show_history(document);
+        made
+    }
+
+    /// The edits of [`replay`](Self::replay), one after the other.
+    fn replay_each(
+        &self,
+        document: &mut OpenDocument,
+        edits: &[Edit],
+        expected_pages: usize,
+    ) -> Result<(), IpcError> {
+        for edit in edits {
+            let made = worker_edit(
+                &document.sources,
+                &document.pictures,
+                &document.text_boxes,
+                &document.imports,
+                &document.form_imports,
+                edit,
+            )?;
+            let (pages, page_labels) = self.edit_in_worker(document, &made).inspect_err(|_| {
+                document.lost = true;
+            })?;
+            document.history.push(edit.clone());
+            document.info.pages = pages;
+            document.info.page_labels = page_labels;
+        }
+        if document.info.pages.len() != expected_pages {
+            return Err(unexpected_on(document, "Edit"));
+        }
+        Ok(())
     }
 
     /// Discards the edits an earlier run left for the file of `doc` (B2-13): their journal is
@@ -1058,20 +1120,7 @@ impl Documents {
             };
             saving::check_writable(&destination)?;
             let mut temporary = Temporary::new(&destination)?;
-            let worker_doc = live_worker(document)?;
-            let response = document
-                .host
-                .save(worker_doc, temporary.file())
-                .map_err(|error| lost_on(document, &error))?;
-            let WorkerResponse::Saved {
-                bytes,
-                incremental,
-                redaction,
-                ..
-            } = response
-            else {
-                return Err(unexpected_on(document, "Save"));
-            };
+            let (bytes, incremental, redaction) = self.write_to(document, &temporary)?;
             temporary.check(bytes)?;
             temporary.replace(&destination)?;
             document.identity = FileIdentity::of(&destination);
@@ -1102,6 +1151,129 @@ impl Documents {
                 redaction,
             })
         })
+    }
+
+    /// Has the worker write `document` to `temporary`, for `save`; returns the bytes written,
+    /// whether they were appended to its file, and what became of redactions.
+    ///
+    /// The worker cannot append to a signed document that it wrote before, saved or as a copy: it
+    /// says so, and opens it again first.
+    fn write_to(
+        &self,
+        document: &mut OpenDocument,
+        temporary: &Temporary,
+    ) -> Result<(u64, bool, Option<RedactionCheck>), IpcError> {
+        let mut opened_again = false;
+        loop {
+            let worker_doc = live_worker(document)?;
+            match document.host.save(worker_doc, temporary.file()) {
+                Ok(WorkerResponse::Saved {
+                    bytes,
+                    incremental,
+                    redaction,
+                    ..
+                }) => return Ok((bytes, incremental, redaction)),
+                Ok(_) => return Err(unexpected_on(document, "Save")),
+                Err(HostError::Worker(error))
+                    if error.code == WorkerErrorCode::ReopenFirst && !opened_again => {}
+                Err(error) => return Err(lost_on(document, &error)),
+            }
+            self.open_again(document)?;
+            opened_again = true;
+        }
+    }
+
+    /// Applies `edit` in the document's worker and returns the document's pages and page labels
+    /// after it.
+    ///
+    /// The worker asks to open a document again before the first edit after it was written, saved
+    /// or as a copy. If it cannot be (the app does not have its password), the edit is made on
+    /// the document as it is.
+    fn edit_in_worker(
+        &self,
+        document: &mut OpenDocument,
+        edit: &WorkerEdit,
+    ) -> Result<(Vec<PageSize>, Option<Vec<String>>), IpcError> {
+        let mut asked = false;
+        loop {
+            let doc = live_worker(document)?;
+            let make = |request| WorkerRequest::Edit {
+                request,
+                doc,
+                edit: edit.clone(),
+            };
+            let response = if takes_long(edit) {
+                document.host.request_long(make)
+            } else {
+                document.host.request(make)
+            };
+            match response {
+                Ok(WorkerResponse::Edited {
+                    pages, page_labels, ..
+                }) => return Ok((pages, page_labels)),
+                Ok(_) => return Err(unexpected_on(document, "Edit")),
+                Err(HostError::Worker(error))
+                    if error.code == WorkerErrorCode::ReopenFirst && !asked =>
+                {
+                    let _ = self.open_again(document);
+                    asked = true;
+                }
+                Err(error) => return Err(lost_on(document, &error)),
+            }
+        }
+    }
+
+    /// Has the worker open `document` again from the bytes it keeps (its file as it is now), with
+    /// the edits not yet saved: nothing changes for the user. If it fails, the document stays as
+    /// it is.
+    ///
+    /// A document opened with a password needs it for that. Without one the app remembers, this
+    /// answers `encrypted`, and the changes stay in the app.
+    fn open_again(&self, document: &mut OpenDocument) -> Result<(), IpcError> {
+        let password = if document.protected {
+            Some(self.recalled(document).ok_or_else(|| IpcError {
+                code: ErrorCode::Encrypted,
+                message: "the document's password is needed to save it again".to_owned(),
+            })?)
+        } else {
+            None
+        };
+        let edits = document
+            .history
+            .applied()
+            .iter()
+            .map(|edit| {
+                worker_edit(
+                    &document.sources,
+                    &document.pictures,
+                    &document.text_boxes,
+                    &document.imports,
+                    &document.form_imports,
+                    edit,
+                )
+            })
+            .collect::<Result<_, _>>()?;
+        let doc = live_worker(document)?;
+        // As long as saving may take: this is a part of it.
+        let response = document.host.request_long(|request| WorkerRequest::Reopen {
+            request,
+            doc,
+            edits,
+            password,
+        });
+        match response {
+            Ok(WorkerResponse::Edited { pages, .. }) if pages == document.info.pages => Ok(()),
+            Ok(_) => Err(unexpected_on(document, "Reopen")),
+            // The files the edits carry do not go in one message: one at a time they do, as after
+            // a worker that stopped.
+            Err(HostError::RequestTooLarge)
+                if !document.protected && unchanged_on_disk(document) =>
+            {
+                document.lost = true;
+                Ok(())
+            }
+            Err(error) => Err(lost_on(document, &error)),
+        }
     }
 
     /// What writing the sensitive mark into the file of `doc`, or taking it out, would do (B3-05,
@@ -4080,7 +4252,7 @@ impl Documents {
             document.text_boxes.restore(found.text_boxes.clone());
             document.imports.restore(found.imports.clone());
             document.form_imports.restore(found.form_imports.clone());
-            if replay(document, &found.edits).is_ok() {
+            if self.replay(document, &found.edits).is_ok() {
                 document.journal = Some(found.id);
                 self.keep_journal(document);
                 return;
@@ -4192,6 +4364,14 @@ fn lost_on(document: &mut OpenDocument, error: &HostError) -> IpcError {
         error,
         HostError::Crashed | HostError::Timeout | HostError::ProtocolViolation(_)
     ) {
+        document.lost = true;
+    }
+    // The worker's document is not the one the user sees any more (#958): opened again from the
+    // file, with the edits. Not one that would need its password for that; the worker refuses to
+    // change or write it until it is opened again.
+    if matches!(error, HostError::Worker(error) if error.code == WorkerErrorCode::Damaged)
+        && !document.protected
+    {
         document.lost = true;
     }
     ipc_error(error)
@@ -4554,47 +4734,6 @@ fn within_pages(fields: &[PreparedFieldValue], page_count: u32) -> bool {
         .all(|widget| widget.page < page_count)
 }
 
-/// Makes `edits` (from a recovery journal, B2-13) on `document`, which has no edits applied, and
-/// makes them its history. Checked first, as edits from the page are; if the worker fails
-/// partway, the document is opened again from its file before the next request.
-fn replay(document: &mut OpenDocument, edits: &[Edit]) -> Result<(), IpcError> {
-    let page_count = u32::try_from(document.info.pages.len()).unwrap_or(u32::MAX);
-    let expected = pages_after_all(edits, page_count, document.info.permissions)?;
-    if edits.len() > MAX_UNDO_EDITS as usize {
-        return Err(IpcError {
-            code: ErrorCode::LimitExceeded,
-            message: format!("at most {MAX_UNDO_EDITS} edits between saves"),
-        });
-    }
-    let mut pages = document.info.pages.clone();
-    let mut page_labels = document.info.page_labels.clone();
-    for edit in edits {
-        let edit = worker_edit(
-            &document.sources,
-            &document.pictures,
-            &document.text_boxes,
-            &document.imports,
-            &document.form_imports,
-            edit,
-        )?;
-        let (next_pages, next_labels) = edit_in_worker(document, &edit).inspect_err(|_| {
-            document.lost = true;
-        })?;
-        pages = next_pages;
-        page_labels = next_labels;
-    }
-    if pages.len() != expected as usize {
-        return Err(unexpected_on(document, "Edit"));
-    }
-    for edit in edits {
-        document.history.push(edit.clone());
-    }
-    document.info.pages = pages;
-    document.info.page_labels = page_labels;
-    show_history(document);
-    Ok(())
-}
-
 /// `edit` as the worker is asked to make it: an edit that takes the pages of a file is sent with
 /// the clean copy of the file (B2-06), a picture stamp with its picture (B2-08) and a text box
 /// with its prepared words (B2-29).
@@ -4621,28 +4760,6 @@ fn worker_edit(
         UnknownFile::Import => invalid_argument("no such prepared annotation import"),
         UnknownFile::FormData => invalid_argument("no such prepared form data import"),
     })
-}
-
-/// Applies `edit` in the document's worker and returns the document's pages and page labels after it.
-fn edit_in_worker(
-    document: &mut OpenDocument,
-    edit: &WorkerEdit,
-) -> Result<(Vec<PageSize>, Option<Vec<String>>), IpcError> {
-    let send = if takes_long(edit) {
-        request_long
-    } else {
-        request
-    };
-    match send(document, |request, doc| WorkerRequest::Edit {
-        request,
-        doc,
-        edit: edit.clone(),
-    })? {
-        WorkerResponse::Edited {
-            pages, page_labels, ..
-        } => Ok((pages, page_labels)),
-        _ => Err(unexpected_on(document, "Edit")),
-    }
 }
 
 /// Opens the document again in its worker from the bytes the worker keeps and applies `edits`
@@ -4828,15 +4945,32 @@ fn unexpected_on(document: &mut OpenDocument, request: &str) -> IpcError {
     )
 }
 
-/// Opens the document's file again in a fresh worker and applies the edits not yet saved; it
-/// must then have the same pages as before.
+/// Opens the document's file again, in a fresh worker if the one that had it died, and applies the
+/// edits not yet saved; it must then have the same pages as before.
 fn reopen(document: &mut OpenDocument) -> Result<DocumentId, IpcError> {
     check_file(&document.path)?;
+    // A worker that still runs would keep the old one, and every byte of its file (#958).
+    let _ = document.host.notify(&WorkerRequest::Close {
+        doc: document.worker_doc,
+    });
     let (doc, response) = document
         .host
         .open(&document.path)
         .map_err(|error| ipc_error(&error))?;
-    let mut pages = document_info(doc, document.info.display_name.clone(), response)?
+    let applied = apply_history(document, doc, response);
+    if applied.is_err() {
+        let _ = document.host.notify(&WorkerRequest::Close { doc });
+    }
+    applied.map(|()| doc)
+}
+
+/// Applies the edits not yet saved to `doc`, just `opened` from the document's file.
+fn apply_history(
+    document: &mut OpenDocument,
+    doc: DocumentId,
+    opened: WorkerResponse,
+) -> Result<(), IpcError> {
+    let mut pages = document_info(doc, document.info.display_name.clone(), opened)?
         .0
         .pages;
     for edit in document.history.applied() {
@@ -4862,13 +4996,12 @@ fn reopen(document: &mut OpenDocument) -> Result<DocumentId, IpcError> {
         }
     }
     if pages != document.info.pages {
-        let _ = document.host.notify(&WorkerRequest::Close { doc });
         return Err(IpcError {
             code: ErrorCode::Corrupted,
             message: "the file changed on disk after it was opened".to_owned(),
         });
     }
-    Ok(doc)
+    Ok(())
 }
 
 fn unknown_document() -> IpcError {
@@ -5244,6 +5377,7 @@ pub fn ipc_error(error: &HostError) -> IpcError {
         HostError::ProtocolViolation(_) => "the PDF engine sent an invalid message".to_owned(),
         HostError::Unreadable(error) => format!("the file could not be read ({:?})", error.kind()),
         HostError::TooLarge => format!("larger than {MAX_DOCUMENT_BYTES} bytes"),
+        HostError::RequestTooLarge => error.to_string(),
         HostError::Worker(error) => format!("the PDF engine reported {:?}", error.code),
     };
     IpcError {
@@ -6643,6 +6777,651 @@ mod with_worker {
         std::fs::remove_file(path).ok();
     }
 
+    /// The signed file of the corpus, open from a file of its own.
+    fn open_signed(name: &str) -> (Documents, DocumentInfo, PathBuf) {
+        let signed =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign/signed.pdf");
+        open_bytes(name, &std::fs::read(signed).unwrap())
+    }
+
+    /// A page is turned, and another put before it: the document has one page more, and the first
+    /// one shows whether the edits before are in it.
+    fn turn_and_insert(documents: &Documents, doc: DocumentId) -> DocumentInfo {
+        let turned = opened_info(documents.apply_edit(&rotate(doc, vec![0])).unwrap());
+        let insert = Edit::InsertBlankPage { at: 0, like: 0 };
+        opened_info(
+            documents
+                .apply_edit(&EditArgs {
+                    doc: turned.doc,
+                    edit: insert,
+                })
+                .unwrap(),
+        )
+    }
+
+    /// The file at `path` is whole, has the pages `expected`, and begins with the bytes `before`,
+    /// which a signature or an earlier save covers. Returns its bytes.
+    fn check_appended(path: &Path, expected: &[PageSize], before: &[u8]) -> Vec<u8> {
+        check_qpdf(path);
+        assert_eq!(open_in(&Documents::new(worker()), path).pages, expected);
+        let bytes = std::fs::read(path).unwrap();
+        assert!(bytes.len() > before.len() && bytes.starts_with(before));
+        bytes
+    }
+
+    #[test]
+    fn a_signed_document_saved_again_and_again_keeps_every_change() {
+        let (documents, mut info, path) = open_signed("signed-again");
+        let mut bytes = std::fs::read(&path).unwrap();
+        for pages in 2..=4 {
+            let edited = turn_and_insert(&documents, info.doc);
+            let (result, event) = documents.save(edited.doc, None).unwrap();
+            assert!(result.incremental);
+            info = opened_info(event);
+            assert_eq!(info.doc, edited.doc);
+            assert!(!info.unsaved);
+            assert_eq!(info.pages.len(), pages);
+            bytes = check_appended(&path, &info.pages, &bytes);
+        }
+        // Undone and made again, the edits since the last save are in the file as well.
+        let edited = turn_and_insert(&documents, info.doc);
+        let undone = opened_info(documents.undo(edited.doc, None).unwrap());
+        let redone = opened_info(documents.redo(undone.doc).unwrap());
+        assert_eq!(redone.pages, edited.pages);
+        documents.save(redone.doc, None).unwrap();
+        check_appended(&path, &edited.pages, &bytes);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_signed_document_saved_as_another_file_is_saved_again_there() {
+        let (documents, info, path) = open_signed("signed-as");
+        let original = std::fs::read(&path).unwrap();
+        let copy = path.with_file_name(format!("signed-as-copy-{}.pdf", std::process::id()));
+        std::fs::remove_file(&copy).ok();
+        let edited = turn_and_insert(&documents, info.doc);
+        let (_, event) = documents.save(edited.doc, Some(copy.clone())).unwrap();
+        let bytes = check_appended(&copy, &edited.pages, &original);
+        let edited = turn_and_insert(&documents, opened_info(event).doc);
+        documents.save(edited.doc, None).unwrap();
+        check_appended(&copy, &edited.pages, &bytes);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        std::fs::remove_file(copy).ok();
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_signed_document_that_could_not_be_saved_is_saved_whole_the_next_time() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (documents, info, path) = open_signed("signed-retry");
+        let original = std::fs::read(&path).unwrap();
+        let edited = turn_and_insert(&documents, info.doc);
+        // Another program has the file open, and lets others read it but not replace it.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        documents.save(edited.doc, None).unwrap_err();
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        drop(held);
+        let (_, event) = documents.save(edited.doc, None).unwrap();
+        let saved = opened_info(event);
+        assert!(!saved.unsaved);
+        assert_eq!(saved.pages, edited.pages);
+        check_appended(&path, &edited.pages, &original);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// As `open_signed`, with a cross-reference stream instead of a table, as most files have now.
+    fn open_signed_with_stream(name: &str) -> (Documents, DocumentInfo, PathBuf) {
+        let path = write_pdf(name, b"");
+        let status = std::process::Command::new(find_qpdf())
+            .arg("--object-streams=generate")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign/signed.pdf"))
+            .arg(&path)
+            .status()
+            .expect("qpdf rewrites the signed file");
+        assert!(status.success());
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.windows(5).any(|window| window == b"/XRef"));
+        std::fs::remove_file(path).ok();
+        open_bytes(name, &bytes)
+    }
+
+    fn note(text: &str) -> Edit {
+        Edit::AddNote {
+            page: 0,
+            at: Point { x: 300.0, y: 300.0 },
+            text: text.to_owned(),
+            author: None,
+        }
+    }
+
+    /// The numbers and the texts of the notes on the first page.
+    fn notes(documents: &Documents, doc: DocumentId) -> Vec<(AnnotationId, Option<String>)> {
+        documents
+            .page_annotations(doc, 0)
+            .unwrap()
+            .into_iter()
+            .map(|annotation| (annotation.id, annotation.text))
+            .collect()
+    }
+
+    #[test]
+    fn notes_keep_their_numbers_when_a_signed_document_is_saved_again() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for (documents, info, path) in [
+            open_signed("signed-notes"),
+            open_signed_with_stream("signed-notes-stream"),
+        ] {
+            let mut doc = info.doc;
+            let apply = |doc: &mut DocumentId, edit: Edit| {
+                edited_pages(&documents, doc, edit);
+                documents
+                    .render(&args(*doc, 0, 0.5, Rotation::None))
+                    .unwrap();
+            };
+            let mut before = std::fs::read(&path).unwrap();
+            for text in ["one", "two", "three"] {
+                apply(&mut doc, note(text));
+                let (annotation, _) = notes(&documents, doc).pop().unwrap();
+                // Another program has the file open: the save fails, and the work goes on.
+                let held = std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(1)
+                    .open(&path)
+                    .unwrap();
+                documents.save(doc, None).unwrap_err();
+                drop(held);
+                assert_eq!(std::fs::read(&path).unwrap(), before);
+                apply(&mut doc, note("more"));
+                // The page still knows the note by its number.
+                let changed = Edit::SetNoteText {
+                    page: 0,
+                    annotation,
+                    text: format!("{text}!"),
+                };
+                apply(&mut doc, changed);
+                let shown = notes(&documents, doc);
+                let (_, event) = documents.save(doc, None).unwrap();
+                let saved = opened_info(event);
+                assert_eq!(saved.doc, doc);
+                before = check_appended(&path, &saved.pages, &before);
+                assert_eq!(notes(&documents, doc), shown);
+                let fresh = Documents::new(worker());
+                let reopened = open_in(&fresh, &path);
+                assert_eq!(notes(&fresh, reopened.doc), shown);
+            }
+            assert_eq!(notes(&documents, doc).len(), 6);
+            std::fs::remove_file(path).ok();
+        }
+    }
+
+    /// A form with two text fields, a highlight and the mark of a signed document, none of them
+    /// with an appearance: MuPDF makes one when it draws the page. Written to a file of its own: with a cross-reference table, or as qpdf writes it with `qpdf_args`.
+    fn write_signed_form(name: &str, qpdf_args: &[&str]) -> PathBuf {
+        let field = |name: &str, bottom: u32| {
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /P 3 0 R /F 4 \
+                 /Rect [72 {bottom} 300 {}] /DA (/Helv 12 Tf 0 g) >>",
+                bottom + 24
+            )
+        };
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /SigFlags 3 \
+             /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>"
+                .to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> \
+             /Annots [4 0 R 5 0 R 7 0 R] >>"
+                .to_owned(),
+            field("first", 600),
+            field("second", 500),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            "<< /Type /Annot /Subtype /Highlight /P 3 0 R /F 4 /Rect [72 400 300 424] /C [1 1 0] \
+             /QuadPoints [72 424 300 424 72 400 300 400] >>"
+                .to_owned(),
+        ];
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend(format!("{} 0 obj\n{body}\nendobj\n", index + 1).into_bytes());
+        }
+        let xref = bytes.len();
+        bytes.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).into_bytes());
+        for offset in offsets {
+            bytes.extend(format!("{offset:010} 00000 n \n").into_bytes());
+        }
+        let size = objects.len() + 1;
+        bytes.extend(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                .into_bytes(),
+        );
+        let path = write_pdf(name, &bytes);
+        if !qpdf_args.is_empty() {
+            let plain = path.with_extension("plain.pdf");
+            std::fs::rename(&path, &plain).unwrap();
+            let status = std::process::Command::new(find_qpdf())
+                .arg(&plain)
+                .args(qpdf_args)
+                .arg(&path)
+                .status()
+                .expect("qpdf rewrites the form");
+            assert!(status.success());
+            std::fs::remove_file(plain).ok();
+        }
+        path
+    }
+
+    /// What is in the fields, and what the annotations are, of the first page.
+    fn content(documents: &Documents, doc: DocumentId) -> (Vec<String>, Vec<(AnnotationId, Rect)>) {
+        let fields = documents.page_fields(doc, 0).unwrap();
+        let annotations = documents.page_annotations(doc, 0).unwrap();
+        (
+            fields.into_iter().map(|field| field.value).collect(),
+            annotations
+                .into_iter()
+                .map(|annotation| (annotation.id, annotation.rect))
+                .collect(),
+        )
+    }
+
+    /// Fills in `doc` at `path`, signed, and stamps it, saving it again and again. Every kind of
+    /// edit here uses a font or a picture that MuPDF already added to the document before, and
+    /// each is changed once more after the document was exported. `open` opens the saved file.
+    fn fill_in_and_save_again(
+        documents: &Documents,
+        mut doc: DocumentId,
+        path: &Path,
+        export: bool,
+        reopen: &dyn Fn(&Path) -> (Documents, DocumentId),
+    ) {
+        let picture = std::fs::File::open(corpus_path("images/stamp-exif.jpg")).unwrap();
+        let picture = documents.prepare_stamp_image(doc, &picture).unwrap().image;
+        let fields: Vec<_> = documents.page_fields(doc, 0).unwrap();
+        let [first, second] = [fields[0].id, fields[1].id];
+        let fill = |field, value: &str| Edit::SetFieldValue {
+            page: 0,
+            field,
+            value: value.to_owned(),
+        };
+        let stamp = Edit::AddStamp {
+            page: 0,
+            rect: Rect {
+                x0: 300.0,
+                y0: 300.0,
+                x1: 420.0,
+                y1: 340.0,
+            },
+            stamp: ipc_contract::types::StampName::Approved,
+            author: None,
+        };
+        let draw = |doc| {
+            documents
+                .render(&args(doc, 0, 1.0, Rotation::None))
+                .unwrap()
+        };
+        let mut before = std::fs::read(path).unwrap();
+        for round in 0..3 {
+            draw(doc);
+            edited_pages(documents, &mut doc, fill(first, &format!("words {round}")));
+            draw(doc);
+            edited_pages(
+                documents,
+                &mut doc,
+                fill(second, &format!("\u{6797}\u{5c0f}\u{660e} {round}")),
+            );
+            edited_pages(documents, &mut doc, stamp.clone());
+            edited_pages(documents, &mut doc, picture_stamp(0, picture));
+            if export {
+                let copy = path.with_extension("copy.pdf");
+                documents.save_pages(doc, &[0], &copy).unwrap();
+                std::fs::remove_file(copy).ok();
+            }
+            draw(doc);
+            edited_pages(
+                documents,
+                &mut doc,
+                fill(first, &format!("other words {round}")),
+            );
+            let (annotation, rect) = *content(documents, doc).1.last().unwrap();
+            let moved = Edit::SetAnnotationRect {
+                page: 0,
+                annotation,
+                rect: Rect {
+                    y0: rect.y0 + 50.0,
+                    y1: rect.y1 + 50.0,
+                    ..rect
+                },
+            };
+            edited_pages(documents, &mut doc, moved);
+            let shown = content(documents, doc);
+            assert_eq!(shown.0[0], format!("other words {round}"));
+            let (result, event) = documents.save(doc, None).unwrap();
+            assert!(result.incremental);
+            // The page is not told that anything changed: what it knows still holds.
+            assert_eq!(opened_info(event).doc, doc);
+            assert_eq!(content(documents, doc), shown);
+            let bytes = std::fs::read(path).unwrap();
+            assert!(bytes.len() > before.len() && bytes.starts_with(&before));
+            before = bytes;
+            let (fresh, reopened) = reopen(path);
+            assert_eq!(content(&fresh, reopened), shown);
+        }
+        assert_eq!(content(documents, doc).1.len(), 7);
+    }
+
+    #[test]
+    fn a_signed_form_is_filled_in_stamped_and_saved_again_and_again() {
+        for (name, qpdf_args) in [
+            ("signed-form", &[][..]),
+            ("signed-form-stream", &["--object-streams=generate"]),
+        ] {
+            for export in [false, true] {
+                let path = write_signed_form(&format!("{name}-{export}"), qpdf_args);
+                let documents = Documents::new(worker());
+                let info = open_in(&documents, &path);
+                assert!(info.has_form);
+                fill_in_and_save_again(&documents, info.doc, &path, export, &|path| {
+                    check_qpdf(path);
+                    let fresh = Documents::new(worker());
+                    let doc = open_in(&fresh, path).doc;
+                    (fresh, doc)
+                });
+                std::fs::remove_file(path).ok();
+            }
+        }
+    }
+
+    #[test]
+    fn what_was_done_after_saving_or_exporting_can_be_undone_one_by_one() {
+        for export in [false, true] {
+            let (documents, info, path) = open(&format!("undo-after-{export}"), 1);
+            let mut doc = info.doc;
+            let picture = std::fs::File::open(corpus_path("images/stamp-exif.jpg")).unwrap();
+            let picture = documents.prepare_stamp_image(doc, &picture).unwrap().image;
+            edited_pages(&documents, &mut doc, picture_stamp(0, picture));
+            if export {
+                let copy = path.with_extension("copy.pdf");
+                documents.save_pages(doc, &[0], &copy).unwrap();
+                std::fs::remove_file(copy).ok();
+            } else {
+                documents.save(doc, None).unwrap();
+            }
+            // The picture is in the document already.
+            edited_pages(&documents, &mut doc, picture_stamp(0, picture));
+            let (annotation, rect) = *content(&documents, doc).1.last().unwrap();
+            let moved = Edit::SetAnnotationRect {
+                page: 0,
+                annotation,
+                rect: Rect {
+                    y0: rect.y0 + 50.0,
+                    y1: rect.y1 + 50.0,
+                    ..rect
+                },
+            };
+            edited_pages(&documents, &mut doc, moved);
+            let shown = content(&documents, doc);
+            let turn = rotate(doc, vec![0]).edit;
+            edited_pages(&documents, &mut doc, turn);
+            let undone = opened_info(documents.undo(doc, None).unwrap());
+            assert_eq!(content(&documents, undone.doc), shown);
+            std::fs::remove_file(path).ok();
+        }
+    }
+
+    #[test]
+    fn the_layers_shown_stay_when_a_saved_document_is_edited() {
+        let layers = std::fs::read(corpus_path("benign/layers-panel.pdf")).unwrap();
+        let (documents, info, path) = open_bytes("layers-after-save", &layers);
+        let mut doc = info.doc;
+        let as_opened = documents.layers(doc).unwrap();
+        let shown = documents
+            .toggle_layer(ipc_contract::types::ToggleLayerArgs { doc, index: 1 })
+            .unwrap();
+        assert_ne!(shown, as_opened);
+        edited_pages(&documents, &mut doc, note("first"));
+        documents.save(doc, None).unwrap();
+        edited_pages(&documents, &mut doc, note("second"));
+        assert_eq!(documents.layers(doc).unwrap(), shown);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_signed_form_with_a_remembered_password_is_saved_again_and_again() {
+        let store = Store::new("signed-form");
+        let documents = remembering(&store);
+        let encrypt = ["--encrypt", "user", "owner", "256", "--"];
+        let path = write_signed_form("signed-form-remembered", &encrypt);
+        let (tab, _) = load_tab(&documents, &path);
+        let (_, event) = type_password(&documents, tab, "user", true);
+        fill_in_and_save_again(&documents, opened_info(event).doc, &path, false, &|path| {
+            check_qpdf_encrypted(path, Some("user"));
+            let fresh = Documents::new(worker());
+            let (tab, _) = load_tab(&fresh, path);
+            let doc = opened_info(type_password(&fresh, tab, "user", false).1).doc;
+            (fresh, doc)
+        });
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_signed_document_exported_before_it_is_saved_keeps_its_changes() {
+        type Export = fn(&Documents, DocumentId, &Path);
+        let exports: [Export; 3] = [
+            |documents, doc, copy| documents.privacy_export(doc, copy).unwrap(),
+            |documents, doc, copy| documents.save_pages(doc, &[0], copy).unwrap(),
+            |documents, doc, copy| {
+                let marks = ipc_contract::types::PageMarks {
+                    page_number: Some(ipc_contract::types::PageNumberMark {
+                        format: ipc_contract::types::PageNumberFormat::Page,
+                        start: 1,
+                        position: ipc_contract::types::PageMarkPosition::BottomCenter,
+                    }),
+                    bates: None,
+                    header_footer: None,
+                    font_size: 12.0,
+                    color: ipc_contract::types::Rgb { r: 0, g: 0, b: 0 },
+                    margin_pt: 36.0,
+                    pages: ipc_contract::types::PageMarkPages::All,
+                };
+                documents.page_marks_copy(doc, copy, marks).unwrap();
+            },
+        ];
+        for (index, export) in exports.into_iter().enumerate() {
+            for (documents, info, path) in [
+                open_signed(&format!("signed-export-{index}")),
+                open_signed_with_stream(&format!("signed-export-stream-{index}")),
+            ] {
+                let original = std::fs::read(&path).unwrap();
+                let copy = path.with_extension("copy.pdf");
+                let edited = turn_and_insert(&documents, info.doc);
+                export(&documents, edited.doc, &copy);
+                check_qpdf(&copy);
+                let (_, event) = documents.save(edited.doc, None).unwrap();
+                let bytes = check_appended(&path, &edited.pages, &original);
+                // And with an edit after the copy.
+                let edited = turn_and_insert(&documents, opened_info(event).doc);
+                export(&documents, edited.doc, &copy);
+                let edited = turn_and_insert(&documents, edited.doc);
+                documents.save(edited.doc, None).unwrap();
+                check_appended(&path, &edited.pages, &bytes);
+                std::fs::remove_file(copy).ok();
+                std::fs::remove_file(path).ok();
+            }
+        }
+    }
+
+    /// `signed.pdf` with an object that nothing uses, whose place in the cross-reference table is
+    /// wrong. It is only read when the document is written whole, and then MuPDF repairs the
+    /// document: nothing can be appended to it any more, and the edits made before are gone (#958).
+    fn signed_with_a_wrong_place() -> Vec<u8> {
+        let original = corpus_bytes("benign/signed.pdf");
+        let text: String = original.iter().map(|&byte| char::from(byte)).collect();
+        let after = |what: &str| text.rfind(what).unwrap() + what.len();
+        let number = |from: usize| -> usize {
+            let digits = text[from..].split(|c: char| !c.is_ascii_digit()).next();
+            digits.unwrap().parse().unwrap()
+        };
+        let (size, previous) = (number(after("/Size ")), number(after("startxref\n")));
+        let root = number(after("/Root "));
+        let mut bytes = original;
+        bytes.extend_from_slice(format!("\n{size} 0 obj\n(not used)\nendobj\n").as_bytes());
+        let table = bytes.len();
+        bytes.extend_from_slice(
+            format!(
+                "xref\n{size} 1\n{:010} 00000 n \ntrailer\n<< /Size {} /Root {root} 0 R /Prev {previous} \
+                 >>\nstartxref\n{table}\n%%EOF\n",
+                30,
+                size + 1
+            )
+            .as_bytes(),
+        );
+        bytes
+    }
+
+    #[test]
+    fn a_damaged_signed_document_is_still_saved_after_a_copy_of_it_was_written() {
+        let original = signed_with_a_wrong_place();
+        let appended = |path: &Path, expected: &[PageSize], before: &[u8]| {
+            assert_eq!(open_in(&Documents::new(worker()), path).pages, expected);
+            let bytes = std::fs::read(path).unwrap();
+            assert!(bytes.len() > before.len() && bytes.starts_with(before));
+            bytes
+        };
+        let (documents, info, path) = open_bytes("signed-wrong-place", &original);
+        let copy = path.with_extension("copy.pdf");
+        // Nothing changed yet: the copy is written, and the document can be changed after it.
+        documents.save_pages(info.doc, &[0], &copy).unwrap();
+        let edited = turn_and_insert(&documents, info.doc);
+        let (result, event) = documents.save(edited.doc, None).unwrap();
+        assert!(result.incremental);
+        let bytes = appended(&path, &edited.pages, &original);
+
+        // With edits not saved, a copy would lack them: refused, and they are still there.
+        let edited = turn_and_insert(&documents, opened_info(event).doc);
+        std::fs::remove_file(&copy).unwrap();
+        let error = documents.save_pages(edited.doc, &[0], &copy).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Damaged);
+        assert!(!copy.exists());
+        let (result, event) = documents.save(edited.doc, None).unwrap();
+        assert!(result.incremental);
+        let bytes = appended(&path, &edited.pages, &bytes);
+
+        // And once more, with an edit after the copy that was refused.
+        let edited = turn_and_insert(&documents, opened_info(event).doc);
+        documents.save_pages(edited.doc, &[0], &copy).unwrap_err();
+        let edited = turn_and_insert(&documents, edited.doc);
+        documents.save(edited.doc, None).unwrap();
+        appended(&path, &edited.pages, &bytes);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_signed_document_is_saved_again_after_its_worker_stopped_or_pages_were_taken() {
+        let (documents, info, path) = open_signed("signed-rich");
+        let original = std::fs::read(&path).unwrap();
+        let edited = turn_and_insert(&documents, info.doc);
+        documents.save(edited.doc, None).unwrap();
+        let bytes = check_appended(&path, &edited.pages, &original);
+        // The pages of another file, which the worker takes again when it opens this one again.
+        let taken = documents
+            .prepare_pages_source(
+                edited.doc,
+                &corpus_path("benign/mixed-page-sizes.pdf"),
+                None,
+            )
+            .unwrap();
+        let mut doc = edited.doc;
+        let pages = edited_pages(&documents, &mut doc, insert_pages(1, taken.source));
+        documents.save(doc, None).unwrap();
+        let bytes = check_appended(&path, &pages, &bytes);
+        // A worker that stopped is replaced: the new one has the file as it is now.
+        let edited = turn_and_insert(&documents, doc);
+        documents
+            .with_document(edited.doc, |document| {
+                document.lost = true;
+                Ok(())
+            })
+            .unwrap();
+        documents.save(edited.doc, None).unwrap();
+        check_appended(&path, &edited.pages, &bytes);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_signed_document_is_saved_with_more_pages_than_one_message_to_the_worker_carries() {
+        // A page with 41 MiB that do not compress: two of them are more than `MAX_FRAME_BYTES`.
+        let mut state = 1u32;
+        let noise: Vec<u8> = std::iter::repeat_with(|| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .take(41 << 20)
+        .collect();
+        let mut source = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+            2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+            3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Resources << \
+            /XObject << /X 4 0 R >> >> >>\nendobj\n4 0 obj\n<< /Type /XObject /Subtype /Form \
+            /BBox [0 0 1 1] /Length "
+            .to_vec();
+        source.extend(format!("{} >>\nstream\n", noise.len()).bytes());
+        source.extend(noise);
+        source.extend(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+        let source_path = write_pdf("signed-large-source", &source);
+        drop(source);
+
+        let (documents, info, path) = open_signed("signed-large");
+        let original = std::fs::read(&path).unwrap();
+        let mut doc = info.doc;
+        let mut pages = Vec::new();
+        for _ in 0..2 {
+            let taken = documents
+                .prepare_pages_source(doc, &source_path, None)
+                .unwrap();
+            pages = edited_pages(&documents, &mut doc, insert_pages(0, taken.source));
+        }
+        let copy = path.with_extension("copy.pdf");
+        documents.save_pages(doc, &[2], &copy).unwrap();
+        // While another program has changed the file, the document cannot be opened from it: it is
+        // edited as it is.
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, b"another file").unwrap();
+        let turn = rotate(doc, vec![2]).edit;
+        let turned = edited_pages(&documents, &mut doc, turn);
+        assert_ne!(turned, pages);
+        std::fs::write(&path, &original).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(modified).unwrap();
+        drop(file);
+        documents.save(doc, None).unwrap();
+        check_appended(&path, &turned, &original);
+        for path in [source_path, copy, path] {
+            std::fs::remove_file(path).ok();
+        }
+    }
+
+    #[test]
+    fn a_saved_signed_document_without_new_changes_is_copied_as_it_is() {
+        let (documents, info, path) = open_signed("signed-unchanged");
+        let edited = turn_and_insert(&documents, info.doc);
+        documents.save(edited.doc, None).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let copy = path.with_extension("copy.pdf");
+        let (result, event) = documents.save(edited.doc, Some(copy.clone())).unwrap();
+        assert!(result.incremental);
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+        // The copy is the document's file now.
+        let edited = turn_and_insert(&documents, opened_info(event).doc);
+        documents.save(edited.doc, None).unwrap();
+        check_appended(&copy, &edited.pages, &bytes);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_file(copy).ok();
+        std::fs::remove_file(path).ok();
+    }
+
     #[test]
     fn apply_edit_updates_page_labels_in_document_info() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -6704,6 +7483,131 @@ mod with_worker {
                 height_pt: 792.0
             }
         );
+        std::fs::remove_file(path).ok();
+    }
+
+    fn corpus_bytes(name: &str) -> Vec<u8> {
+        std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../tests/corpus")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_file_that_would_lose_a_page_is_left_alone_and_opened_again() {
+        let bytes = corpus_bytes("malformed/late-repair-loses-page.pdf");
+        let (documents, info, path) = open_bytes("late-repair-loses-page", &bytes);
+        assert_eq!(info.pages.len(), 2);
+        let error = documents
+            .apply_edit(&rotate(info.doc, vec![0]))
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Damaged);
+        // The document was opened again, so it can still be read. (Its second page cannot be:
+        // drawing it is what makes MuPDF repair the file.)
+        documents
+            .render(&args(info.doc, 0, 1.0, Rotation::None))
+            .unwrap();
+        // Nothing to save, and no copy that lacks a page.
+        let copy = path.with_extension("copy.pdf");
+        let error = documents.save(info.doc, Some(copy.clone())).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Damaged);
+        assert!(!copy.exists());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_document_opened_again_does_not_leave_the_old_one_in_the_worker() {
+        let bytes = corpus_bytes("malformed/late-repair-loses-page.pdf");
+        let (documents, info, path) = open_bytes("late-repair-closed", &bytes);
+        let of_worker = || {
+            documents
+                .with_document(info.doc, |document| Ok(document.worker_doc))
+                .unwrap()
+        };
+        for _ in 0..3 {
+            let old = of_worker();
+            let error = documents
+                .apply_edit(&rotate(info.doc, vec![0]))
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::Damaged);
+            documents
+                .render(&args(info.doc, 0, 1.0, Rotation::None))
+                .unwrap();
+            assert_ne!(of_worker(), old);
+            // The same worker, which no longer knows the one before.
+            let gone = documents.with_document(info.doc, |document| {
+                let request = |request| WorkerRequest::Render {
+                    request,
+                    doc: old,
+                    page_index: 0,
+                    scale: 1.0,
+                    rotation: Rotation::None,
+                };
+                Ok(document.host.request(request))
+            });
+            let gone = gone.unwrap();
+            assert!(
+                matches!(&gone, Err(HostError::Worker(error))
+                    if error.code == WorkerErrorCode::UnknownDocument),
+                "{gone:?}"
+            );
+        }
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_file_repaired_after_opening_is_saved_with_its_edits() {
+        let bytes = corpus_bytes("malformed/late-repair.pdf");
+        let (documents, info, path) = open_bytes("late-repair", &bytes);
+        let edited = opened_info(documents.apply_edit(&rotate(info.doc, vec![0])).unwrap());
+        // Showing a page is what makes MuPDF repair the file, when nothing did before.
+        for page in 0..2 {
+            let _ = documents.render(&args(edited.doc, page, 1.0, Rotation::None));
+        }
+        documents.save(edited.doc, None).unwrap();
+        let again = open_in(&Documents::new(worker()), &path);
+        assert_eq!(again.pages.len(), 2);
+        assert_eq!(again.pages[0], LANDSCAPE);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// `signed.pdf` with a wrong place in its cross-reference table for the content of its page.
+    #[test]
+    fn a_signed_file_that_could_not_be_saved_is_not_edited() {
+        let mut bytes = corpus_bytes("benign/signed.pdf");
+        let find = |from: usize, what: &str| {
+            let found = bytes[from..]
+                .windows(what.len())
+                .position(|window| window == what.as_bytes());
+            from + found.unwrap()
+        };
+        // The page's comes first; the signature has a /Contents of its own, which is a string.
+        let number = find(0, "/Contents ") + "/Contents ".len();
+        let end = find(number, " ");
+        let number: usize = std::str::from_utf8(&bytes[number..end])
+            .unwrap()
+            .parse()
+            .unwrap();
+        let entry = find(find(0, "\nxref\n0 "), "0000000000 65535 f") + number * 20;
+        let offset = std::str::from_utf8(&bytes[entry..entry + 10]).unwrap();
+        let wrong = format!("{:010}", offset.parse::<usize>().unwrap() + 7);
+        bytes[entry..entry + 10].copy_from_slice(wrong.as_bytes());
+
+        let (documents, info, path) = open_bytes("late-repair-signed", &bytes);
+        let _ = documents.render(&args(info.doc, 0, 1.0, Rotation::None));
+        for _ in 0..2 {
+            let error = documents
+                .apply_edit(&rotate(info.doc, vec![0]))
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::Damaged);
+            assert!(documents.unsaved_tabs().is_empty());
+        }
+        // It is still there to be read, and as it was.
+        let _ = documents.render(&args(info.doc, 0, 1.0, Rotation::None));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
         std::fs::remove_file(path).ok();
     }
 
@@ -8878,6 +9782,82 @@ mod with_worker {
         ])
     }
 
+    /// `redaction_sample` with a layer, and the mark for its secret line.
+    fn redaction_sample_with_a_layer() -> (Vec<u8>, Edit) {
+        let content = "BT /F1 18 Tf 72 700 Td (Public line one) Tj ET\n\
+                       BT /F1 18 Tf 72 650 Td (SECRET-ALPHA-123 inside) Tj ET\n\
+                       /OC /L1 BDC BT /F1 18 Tf 72 500 Td (In a layer) Tj ET EMC\n";
+        let bytes = pdf_objects(&[
+            "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /ON [6 0 R] /Order [6 0 R] >> >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /Properties << /L1 6 0 R >> >> >>".into(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+            "<< /Type /OCG /Name (Layer) >>".into(),
+        ]);
+        let mark = Edit::AddRedaction {
+            page: 0,
+            rect: Rect {
+                x0: 60.0,
+                y0: 120.0,
+                x1: 330.0,
+                y1: 150.0,
+            },
+        };
+        (bytes, mark)
+    }
+
+    #[test]
+    fn a_document_with_layers_is_edited_on_after_its_redactions_are_applied() {
+        let (bytes, mark) = redaction_sample_with_a_layer();
+        let (documents, info, path) = open_bytes("i1017-layers", &bytes);
+        let mut doc = info.doc;
+        let secret = |doc| first_page_says(&documents, doc).contains("SECRET");
+        edited_pages(&documents, &mut doc, mark);
+        assert!(secret(doc));
+        edited_pages(&documents, &mut doc, Edit::ApplyRedactions);
+        assert!(!secret(doc));
+        edited_pages(&documents, &mut doc, turn(0));
+        edited_pages(&documents, &mut doc, turn(0));
+        // Undone, made again, and edited after a copy was written: the worker opens it again then.
+        doc = opened_info(documents.undo(doc, None).unwrap()).doc;
+        doc = opened_info(documents.redo(doc).unwrap()).doc;
+        let query = FindPersonalDataQuery {
+            categories: vec![ipc_contract::types::PersonalDataCategory::Email],
+            keyword: None,
+        };
+        documents.find_personal_data(doc, query).unwrap();
+        edited_pages(&documents, &mut doc, turn(0));
+        assert!(!secret(doc));
+        let (result, _) = documents.save(doc, None).unwrap();
+        assert!(result.redaction.is_some());
+        let again = open_in(&documents, &path);
+        assert!(!secret(again.doc));
+        assert!(first_page_says(&documents, again.doc).contains("In a layer"));
+        std::fs::remove_file(path).ok();
+    }
+
+    /// The redactions are still applied when the edits after them are made again.
+    #[test]
+    fn redactions_in_a_document_with_layers_are_recovered_with_the_edits_after_them() {
+        let (bytes, mark) = redaction_sample_with_a_layer();
+        let data = DataFolder::new("layers");
+        let path = write_pdf("i1017-recovered", &bytes);
+        let edits = [mark, Edit::ApplyRedactions, turn(0), turn(0)];
+        data.leave(&path, serde_json::to_value(edits).unwrap());
+        let documents = data.documents();
+        let info = open_in(&documents, &path);
+        assert_eq!(info.recovery, Recovery::Available);
+        let info = opened_info(documents.recover(info.doc).unwrap());
+        assert!(info.unsaved && info.can_undo);
+        assert!(!first_page_says(&documents, info.doc).contains("SECRET"));
+        let (result, _) = documents.save(info.doc, None).unwrap();
+        assert!(result.redaction.is_some());
+        let again = open_in(&documents, &path);
+        assert!(!first_page_says(&documents, again.doc).contains("SECRET"));
+        std::fs::remove_file(path).ok();
+    }
+
     /// What page 0 of `doc` says.
     fn first_page_says(documents: &Documents, doc: DocumentId) -> String {
         documents
@@ -9772,6 +10752,118 @@ mod with_worker {
         let undone = opened_info(documents.undo(edited.doc, None).unwrap());
         assert_eq!(undone.pages, opened.pages);
         assert!(!undone.unsaved && undone.can_redo);
+    }
+
+    /// `signed.pdf` of the corpus, encrypted with the password "user".
+    fn signed_and_encrypted(name: &str) -> PathBuf {
+        let path = write_pdf(name, b"");
+        let status = std::process::Command::new(find_qpdf())
+            .arg(sample("signed.pdf"))
+            .args(["--encrypt", "user", "owner", "256", "--"])
+            .arg(&path)
+            .status()
+            .expect("qpdf encrypts the signed file");
+        assert!(status.success());
+        path
+    }
+
+    #[test]
+    fn a_signed_document_with_a_remembered_password_is_saved_again_without_asking() {
+        let store = Store::new("signed-again");
+        let documents = remembering(&store);
+        let path = signed_and_encrypted("signed-remembered");
+        let (tab, _) = load_tab(&documents, &path);
+        let (_, event) = type_password(&documents, tab, "user", true);
+        let mut info = opened_info(event);
+        for _ in 0..2 {
+            let before = std::fs::read(&path).unwrap();
+            let edited = opened_info(documents.apply_edit(&rotate(info.doc, vec![0])).unwrap());
+            let (result, event) = documents.save(edited.doc, None).unwrap();
+            assert!(result.incremental);
+            info = opened_info(event);
+            check_qpdf_encrypted(&path, Some("user"));
+            assert!(std::fs::read(&path).unwrap().starts_with(&before));
+            assert_eq!(reopened_pages(&path), info.pages);
+        }
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_signed_document_with_a_password_is_not_damaged_by_saving_again() {
+        let documents = Documents::new(worker());
+        let path = signed_and_encrypted("signed-asks");
+        let (tab, _) = load_tab(&documents, &path);
+        let (_, event) = type_password(&documents, tab, "user", false);
+        let edited = opened_info(
+            documents
+                .apply_edit(&rotate(opened_info(event).doc, vec![0]))
+                .unwrap(),
+        );
+        let (_, event) = documents.save(edited.doc, None).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        // Saved as another file without a new change, it is copied: that takes no password.
+        let copy = path.with_extension("copy.pdf");
+        let doc = opened_info(event).doc;
+        let (_, event) = documents.save(doc, Some(copy.clone())).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), saved);
+        std::fs::remove_file(&path).ok();
+        let path = copy;
+        // The password was not kept: nothing is written without it, and the change stays.
+        let insert = EditArgs {
+            doc: opened_info(event).doc,
+            edit: Edit::InsertBlankPage { at: 0, like: 0 },
+        };
+        let edited = opened_info(documents.apply_edit(&insert).unwrap());
+        let error = documents.save(edited.doc, None).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Encrypted);
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        // An undo asks for it and opens the document again: then it can be saved.
+        let undone = opened_info(documents.undo(edited.doc, Some(password("user"))).unwrap());
+        let redone = opened_info(documents.redo(undone.doc).unwrap());
+        documents.save(redone.doc, None).unwrap();
+        check_qpdf_encrypted(&path, Some("user"));
+        assert!(std::fs::read(&path).unwrap().starts_with(&saved));
+        assert_eq!(reopened_pages(&path), edited.pages);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_refused_edit_does_not_keep_a_signed_document_with_a_password_from_being_saved() {
+        let documents = Documents::new(worker());
+        let path = signed_and_encrypted("signed-refused");
+        let (tab, _) = load_tab(&documents, &path);
+        let (_, event) = type_password(&documents, tab, "user", false);
+        let mut doc = opened_info(event).doc;
+        let refused = |doc| {
+            let error = documents
+                .apply_edit(&EditArgs {
+                    doc,
+                    edit: Edit::FlattenForm,
+                })
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidArgument);
+        };
+        let turn = rotate(doc, vec![0]).edit;
+        edited_pages(&documents, &mut doc, turn);
+        refused(doc);
+        documents.save(doc, None).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        // Nor when there is nothing new to save.
+        refused(doc);
+        let copy = path.with_extension("copy.pdf");
+        documents.save(doc, Some(copy.clone())).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), saved);
+        check_qpdf_encrypted(&copy, Some("user"));
+        for path in [path, copy] {
+            std::fs::remove_file(path).ok();
+        }
+    }
+
+    /// The pages of the file at `path`, which the password "user" opens.
+    fn reopened_pages(path: &Path) -> Vec<PageSize> {
+        let documents = Documents::new(worker());
+        let (tab, _) = load_tab(&documents, path);
+        opened_info(type_password(&documents, tab, "user", false).1).pages
     }
 
     #[test]
@@ -16128,6 +17220,22 @@ mod with_worker {
                 .unwrap();
             assert!(found.has_text);
             assert_eq!(found.hits.len(), 1);
+        }
+
+        #[test]
+        fn what_was_read_stays_when_a_saved_document_is_edited() {
+            let scan = std::fs::read(corpus("benign/scanned-text.pdf")).unwrap();
+            let path = write_pdf("ocr-after-save", &scan);
+            let documents = Documents::new(worker());
+            let mut doc = open_in(&documents, &path).doc;
+            run(&documents, &ocr(), &english(), done);
+            edited_pages(&documents, &mut doc, note("first"));
+            documents.save(doc, None).unwrap();
+            edited_pages(&documents, &mut doc, note("second"));
+            let text = documents.page_text(doc, 0).unwrap();
+            assert_eq!(lines(&text), ["PRIVACY FIRST", "SECRET PAPER"]);
+            assert!(text.recognised);
+            std::fs::remove_file(path).ok();
         }
 
         #[test]
