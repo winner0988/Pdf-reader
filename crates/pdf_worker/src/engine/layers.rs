@@ -18,7 +18,7 @@ use mupdf::pdf::{
     Encryption, LayerConfigUiType, PdfDocument as MuPdfDocument, PdfObject, PdfWriteOptions,
 };
 
-use super::{EngineError, PdfDocument, write_limited, write_unencrypted_copy};
+use super::{EngineError, PdfDocument, write_limited};
 
 /// Default-hidden OCG counts obtained by reading `/OCProperties` directly from the catalog
 /// before (or independently of) any in-memory toggle.
@@ -96,6 +96,28 @@ impl PdfDocument {
         self.layers()
     }
 
+    /// Shows and hides the layers as in `before`, the same document opened earlier.
+    pub(super) fn show_layers_of(&mut self, before: &Self) -> Result<(), EngineError> {
+        let total = self.doc.count_layer_config_ui()?;
+        if total != before.doc.count_layer_config_ui()? {
+            return Ok(());
+        }
+        // Shown first: of a group of radio buttons that hides the others. What is left is hidden.
+        for shown in [true, false] {
+            for index in 0..total.min(MAX_LAYERS as usize) {
+                let wanted = before.doc.layer_config_ui_info(index)?;
+                if !matches!(wanted.kind, LayerConfigUiType::Label)
+                    && wanted.selected == shown
+                    && self.doc.layer_config_ui_info(index)?.selected != shown
+                {
+                    self.doc.toggle_layer_config_ui(index)?;
+                }
+            }
+        }
+        self.clear_text_cache();
+        Ok(())
+    }
+
     /// Returns an in-memory copy of this document with catalog `/OCProperties` removed, rewritten,
     /// and reopened so MuPDF's structured text extraction sees text in every layer (including
     /// default-hidden, unlisted, locked, radio-group, `/OCMD`, and `/Usage` layers) without
@@ -112,7 +134,8 @@ impl PdfDocument {
         options.set_encryption(Encryption::None);
 
         let mut mem = Vec::new();
-        write_unencrypted_copy(&self.doc, &mut mem, options)?;
+        self.before_rewrite()?;
+        self.write_open_unencrypted(&mut mem, options)?;
         let copy = PdfDocument::open(&mem, None)?;
         drop(mem);
 
