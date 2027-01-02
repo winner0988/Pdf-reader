@@ -3,6 +3,10 @@
 //! history and cloud clipboard, and away from the programs that watch the clipboard and honour
 //! them. Text copied from any other document goes through the page (`navigator.clipboard`), as
 //! before.
+//!
+//! And reads it, for a PDF made of what the user copied (B10-02, #932,
+//! docs/architecture/create-pdf.md): once, when the user asks for that, never on its own. What is
+//! read of it, and how much, is decided in `copied.rs`.
 
 // The clipboard's Win32 calls; each unsafe block says why it is sound.
 #![allow(unsafe_code)]
@@ -12,12 +16,21 @@ use std::time::Duration;
 use ipc_contract::types::{ErrorCode, IpcError};
 use windows_sys::Win32::Foundation::{GlobalFree, HWND};
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
-use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
+
+use crate::copied::{Copied, Format, Source, copied_from};
 
 /// `CF_UNICODETEXT`: UTF-16 text that ends with a NUL.
 const CF_UNICODETEXT: u32 = 13;
+
+/// `CF_DIB` and `CF_DIBV5`: a bitmap, with a short header and with a long one.
+const CF_DIB: u32 = 8;
+const CF_DIBV5: u32 = 17;
 
 /// The formats Windows reads ("Cloud Clipboard and Clipboard History Formats"): with 0 in the
 /// first two, the clipboard history and the cloud clipboard leave the text out; whatever is in the
@@ -50,6 +63,82 @@ pub fn write_protected(owner: HWND, text: &str) -> Result<(), IpcError> {
     }
     let bytes: Vec<u8> = wide.iter().flat_map(|unit| unit.to_ne_bytes()).collect();
     put(CF_UNICODETEXT, &bytes)
+}
+
+/// The picture or the text that is on the clipboard now, for a PDF to be made of it. The clipboard
+/// is open for as long as it takes to copy that and nothing on it is changed. A program that
+/// promised a format and only makes it when it is asked for is waited for: not for the thread of
+/// the window.
+pub fn read_copied() -> Result<Copied, IpcError> {
+    let png = register("PNG")?;
+    let open = Open::new(std::ptr::null_mut()).map_err(|error| IpcError {
+        code: ErrorCode::ClipboardInUse,
+        message: error.message,
+    })?;
+    copied_from(&Reading { _open: open, png })
+}
+
+/// The open clipboard, being read.
+struct Reading {
+    _open: Open,
+    /// The number of the registered format "PNG".
+    png: u32,
+}
+
+impl Reading {
+    fn number(&self, format: Format) -> u32 {
+        match format {
+            Format::Png => self.png,
+            Format::Dib => CF_DIB,
+            Format::DibV5 => CF_DIBV5,
+            Format::Text => CF_UNICODETEXT,
+        }
+    }
+}
+
+impl Source for Reading {
+    fn formats(&self) -> Vec<Format> {
+        let known = [Format::Png, Format::Dib, Format::DibV5, Format::Text];
+        let mut formats = Vec::new();
+        let mut number = 0;
+        loop {
+            // SAFETY: the clipboard is open by this thread (`Open`); 0 asks for the first format,
+            // and any other number is one this call gave.
+            number = unsafe { EnumClipboardFormats(number) };
+            if number == 0 {
+                return formats;
+            }
+            formats.extend(known.iter().find(|format| self.number(**format) == number));
+        }
+    }
+
+    fn size(&self, format: Format) -> Option<usize> {
+        // SAFETY: the clipboard is open by this thread; the memory it gives stays the
+        // clipboard's, and is only asked for its size.
+        unsafe {
+            let memory = GetClipboardData(self.number(format));
+            (!memory.is_null()).then(|| GlobalSize(memory))
+        }
+    }
+
+    fn append(&self, format: Format, size: usize, bytes: &mut Vec<u8>) -> Result<(), IpcError> {
+        // SAFETY: the clipboard is open by this thread, so that the memory it gives stays as it
+        // is. It is locked for the copy only, and no more of it is read than Windows says there
+        // is.
+        unsafe {
+            let memory = GetClipboardData(self.number(format));
+            if memory.is_null() || GlobalSize(memory) < size {
+                return Err(failed("the clipboard changed while it was read"));
+            }
+            let from = GlobalLock(memory);
+            if from.is_null() {
+                return Err(failed("the clipboard could not be read"));
+            }
+            bytes.extend_from_slice(std::slice::from_raw_parts(from.cast::<u8>(), size));
+            GlobalUnlock(memory);
+        }
+        Ok(())
+    }
 }
 
 /// `text` as `CF_UNICODETEXT` holds it: UTF-16, `\r\n` between lines, a NUL at the end.
@@ -154,16 +243,79 @@ mod tests {
 
     /// The real clipboard: only on a runner that is thrown away (CI), or when asked for with
     /// `PDF_READER_TEST_CLIPBOARD=1`. On anyone's own computer it would replace what they copied.
-    #[test]
-    fn the_text_is_on_the_clipboard_with_the_formats_that_keep_it_out_of_the_history() {
+    /// There is one clipboard: the tests that use it take turns.
+    fn real_clipboard() -> Option<std::sync::MutexGuard<'static, ()>> {
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
         if std::env::var_os("CI").is_none()
             && std::env::var("PDF_READER_TEST_CLIPBOARD").as_deref() != Ok("1")
         {
             eprintln!(
                 "skipped: it replaces what is on the clipboard (PDF_READER_TEST_CLIPBOARD=1)"
             );
-            return;
+            return None;
         }
+        Some(
+            ONE_AT_A_TIME
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    #[test]
+    fn what_was_copied_is_read_a_picture_before_a_text() {
+        use crate::copied::tests::{dib, utf16};
+        use ipc_contract::types::CreateKind;
+
+        let Some(_turn) = real_clipboard() else {
+            return;
+        };
+        let window = MessageWindow::new();
+        let copy = |formats: &[(u32, &[u8])]| {
+            let _open = Open::new(window.0).expect("open");
+            // SAFETY: the clipboard is open, by this thread.
+            assert!(unsafe { EmptyClipboard() } != 0);
+            for (format, bytes) in formats {
+                put(*format, bytes).expect("put");
+            }
+        };
+        let words = utf16("機密 one\r\ntwo\0");
+        let bitmap = dib(40, (3, 2), 24, 0, 0, &[]);
+        let png = b"\x89PNG as a program would put it there";
+
+        copy(&[]);
+        assert_eq!(read_copied().unwrap_err().code, ErrorCode::ClipboardEmpty);
+
+        copy(&[(CF_UNICODETEXT, &words)]);
+        let copied = read_copied().unwrap();
+        assert_eq!(copied.kind, CreateKind::Text);
+        assert_eq!(copied.bytes[2..], utf16("機密 one\r\ntwo"));
+
+        // Windows makes a bitmap with a long header of this one: the short one was put there.
+        // The memory may be a little larger than what was asked for.
+        copy(&[(CF_UNICODETEXT, &words), (CF_DIB, &bitmap)]);
+        let copied = read_copied().unwrap();
+        assert_eq!(copied.kind, CreateKind::Image);
+        assert_eq!(&copied.bytes[..2], b"BM");
+        assert_eq!(copied.bytes[14..14 + bitmap.len()], bitmap);
+
+        copy(&[
+            (CF_UNICODETEXT, &words),
+            (CF_DIB, &bitmap),
+            (register("PNG").unwrap(), png),
+        ]);
+        let copied = read_copied().unwrap();
+        assert_eq!(copied.kind, CreateKind::Image);
+        assert_eq!(copied.bytes[..png.len()], png[..]);
+
+        // It is closed again, and what is on it is still there.
+        assert_eq!(read_copied().unwrap().kind, CreateKind::Image);
+    }
+
+    #[test]
+    fn the_text_is_on_the_clipboard_with_the_formats_that_keep_it_out_of_the_history() {
+        let Some(_turn) = real_clipboard() else {
+            return;
+        };
         let window = MessageWindow::new();
         write_protected(window.0, "機密 line one\nline two").expect("written");
 
@@ -171,10 +323,7 @@ mod tests {
         // SAFETY: the clipboard is open by this thread; each handle it gives is locked and read
         // within the size Windows reports, then unlocked.
         unsafe {
-            use windows_sys::Win32::System::DataExchange::{
-                GetClipboardData, IsClipboardFormatAvailable,
-            };
-            use windows_sys::Win32::System::Memory::GlobalSize;
+            use windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable;
             let read = |format: u32| -> Vec<u8> {
                 let memory = GetClipboardData(format);
                 assert!(!memory.is_null(), "format {format}");

@@ -13,6 +13,8 @@ import { strings } from "@/i18n";
 export function EmptyState({
   onOpen,
   onCreate,
+  onCreateBlank,
+  onCreateFromClipboard,
   onScan,
   onMerge,
   onSearchAll,
@@ -21,6 +23,9 @@ export function EmptyState({
   onOpen: () => void;
   /** Makes a PDF of files (B3-03); without it (demo data, tests) it is not offered. */
   onCreate?: () => void;
+  /** Makes a PDF of blank pages, or of what was copied (B10-02, #932); offered as the one above is. */
+  onCreateBlank?: () => void;
+  onCreateFromClipboard?: () => void;
   /** Creates a PDF from a WIA scanner (B7-07, #689); without it (demo data, tests) it is not offered. */
   onScan?: () => void;
   /** Combines multiple PDFs into a new file (B5-03, #440); without it, not offered. */
@@ -38,11 +43,21 @@ export function EmptyState({
         {t.openButton}
       </Button>
       <p className="text-sm text-muted-foreground">{t.dropHint}</p>
-      {(onCreate || onScan || onMerge || onSearchAll) && (
+      {(onCreate || onCreateBlank || onCreateFromClipboard || onScan || onMerge || onSearchAll) && (
         <div className="flex flex-wrap justify-center gap-2">
           {onCreate && (
             <Button variant="outline" onClick={onCreate}>
               {t.createButton}
+            </Button>
+          )}
+          {onCreateBlank && (
+            <Button variant="outline" onClick={onCreateBlank}>
+              {t.createBlankButton}
+            </Button>
+          )}
+          {onCreateFromClipboard && (
+            <Button variant="outline" onClick={onCreateFromClipboard}>
+              {t.createFromClipboardButton}
             </Button>
           )}
           {onScan && (

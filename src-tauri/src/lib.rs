@@ -14,6 +14,7 @@ mod cli;
 mod clipboard;
 mod commands;
 mod compare;
+mod copied;
 mod create_pdf;
 mod credentials;
 mod documents;
