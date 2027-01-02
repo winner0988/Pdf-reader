@@ -807,7 +807,10 @@ impl Documents {
             // The crash recovery journal must be able to keep it too (B2-13).
             let mut edits = document.history.applied().to_vec();
             edits.push(recorded_edit.clone());
-            let (kept, lost) = journalled(&edits, document.history.first_old_number());
+            // Check the journal limit without cutting at `first_old_number`: undoing a later
+            // edit or reopening clears it and brings these edits back into the journal, which
+            // `redo` does not re-check (#1035).
+            let (kept, lost) = journalled(&edits, None);
             let pictures = document.pictures.used_by(kept);
             let text_boxes = document.text_boxes.used_by(kept);
             let imports = document.imports.used_by(kept);
@@ -1278,6 +1281,7 @@ impl Documents {
                 // `Reopen` verified every applied edit's object numbers and replaced the worker's
                 // document with a fresh one opened from its file (#1035).
                 document.history.reopened();
+                self.keep_journal(document);
                 Ok(())
             }
             Ok(_) => Err(unexpected_on(document, "Reopen")),
@@ -11930,6 +11934,93 @@ mod with_worker {
         assert_eq!(
             kinds_and_texts(&documents, recovered.doc),
             [(AnnotationKind::Stamp, None), (AnnotationKind::Stamp, None)]
+        );
+        std::fs::remove_file(path).ok();
+    }
+
+    /// #1035 follow-up: `apply_edit` checks the recovery journal limit without cutting at
+    /// `first_old_number`, because undoing a later edit or reopening clears `first_old_number`
+    /// and puts those edits back into the journal (which `redo` does not re-check).
+    #[test]
+    fn journal_limit_is_still_checked_after_an_old_number_edit() {
+        let data = DataFolder::new("1035-journal-limit");
+        let documents = data.documents();
+        let path = write_pdf(
+            "1035-journal-limit",
+            &corpus_bytes("benign/encrypted-aes256.pdf"),
+        );
+        let (_, opened) = unlocked(&documents, &path);
+        let mut doc = opened.doc;
+        edited_pages(&documents, &mut doc, note("saved"));
+        doc = opened_info(documents.save(doc, None).unwrap().1).doc;
+        let saved_note = on_first_page(&documents, doc)[0].0;
+
+        let stroke = |n: usize| -> Vec<Point> {
+            (0..n)
+                .map(|i| Point {
+                    x: 100.123 + (i % 400) as f32 * 0.25,
+                    y: 400.456 + (i / 400) as f32 * 0.25,
+                })
+                .collect()
+        };
+        let journal_len = || -> u64 {
+            std::fs::read_dir(data.recovery())
+                .ok()
+                .and_then(|mut it| it.next())
+                .and_then(Result::ok)
+                .and_then(|e| e.metadata().ok())
+                .map(|m| m.len())
+                .unwrap_or(0)
+        };
+        let add_ink = |doc: DocumentId| {
+            documents.apply_edit(&EditArgs {
+                doc,
+                edit: Edit::AddInk {
+                    page: 0,
+                    strokes: vec![stroke(16_000)],
+                    color: InkColor::Black,
+                    width: InkWidth::Thin,
+                    author: None,
+                },
+            })
+        };
+
+        // Fill ~2.5 MiB before the old-number edit (well under MAX_JOURNAL_BYTES = 4 MiB).
+        let mut added = 0usize;
+        while journal_len() < (crate::recovery::MAX_JOURNAL_BYTES as u64) / 2 {
+            doc = opened_info(add_ink(doc).expect("add ink before old-number")).doc;
+            added += 1;
+        }
+        assert!(added > 0);
+
+        // Make an old-number edit on the written (`stale`) document.
+        edited_pages(
+            &documents,
+            &mut doc,
+            Edit::SetNoteText {
+                page: 0,
+                annotation: saved_note,
+                text: "changed".to_owned(),
+            },
+        );
+
+        // Adding the same amount again would push the full history past MAX_JOURNAL_BYTES;
+        // `apply_edit` must refuse it with `LimitExceeded` instead of ignoring the bytes after
+        // `first_old_number`.
+        let mut refused = false;
+        for _ in 0..=added + 2 {
+            match add_ink(doc) {
+                Ok(event) => doc = opened_info(event).doc,
+                Err(error) => {
+                    assert_eq!(error.code, ErrorCode::LimitExceeded);
+                    refused = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            refused,
+            "apply_edit let edits after first_old_number exceed MAX_JOURNAL_BYTES"
         );
         std::fs::remove_file(path).ok();
     }

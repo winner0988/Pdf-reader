@@ -208,8 +208,17 @@ mod tests {
         history.forget_undone();
         assert_eq!(history.first_old_number(), Some(2));
 
-        // `reopened` clears it while keeping applied edits.
+        // A second `redone(true)` keeps the earlier index, and `redone(true)` with nothing to redo
+        // does not set it.
+        history.undone();
+        history.undone();
+        assert_eq!(history.first_old_number(), None);
+        history.redone(true);
+        assert_eq!(history.first_old_number(), Some(1));
+        history.redone(true);
+        assert_eq!(history.first_old_number(), Some(1));
         history.reopened();
+        history.redone(true);
         assert_eq!(history.first_old_number(), None);
         assert_eq!(history.applied().len(), 3);
 
