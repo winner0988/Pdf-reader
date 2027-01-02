@@ -2323,6 +2323,9 @@ pub enum WorkerResponse {
         request: RequestId,
         pages: Vec<PageSize>,
         page_labels: Option<Vec<String>>,
+        /// `Revert` only: the edit that was undone names something by a number that it does not
+        /// have any more, so it cannot be made again (#1031).
+        redo_differs: bool,
     },
     /// `Rebase` is done.
     Rebased {
@@ -2703,6 +2706,9 @@ pub enum WorkerErrorCode {
     Unwritable,
     /// Editing or saving: the document has to be opened again first (`WorkerRequest::Reopen`).
     ReopenFirst,
+    /// Undoing: made again on the file, an edit would change something else (#1031). Nothing was
+    /// changed.
+    Renumbered,
     /// The document is signed, and the request would write into its file (B3-05, ADR 0010).
     Signed,
     /// A text box cannot be set in the font (B2-28).
@@ -2746,6 +2752,7 @@ impl From<WorkerErrorCode> for ErrorCode {
             WorkerErrorCode::UnsupportedText => ErrorCode::TextNotSupported,
             WorkerErrorCode::PictureNotCleaned => ErrorCode::PictureNotCleaned,
             WorkerErrorCode::Damaged => ErrorCode::Damaged,
+            WorkerErrorCode::Renumbered => ErrorCode::CannotUndo,
             WorkerErrorCode::ReopenFirst | WorkerErrorCode::Internal => ErrorCode::Internal,
         }
     }

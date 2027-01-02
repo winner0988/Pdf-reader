@@ -858,6 +858,10 @@ impl Documents {
     /// A document opened with a password needs it again (#94): the password is not kept
     /// (MVP-16). Without one this answers `encrypted`, and the page asks the user for it; it
     /// goes to the worker in that one request and is wiped.
+    ///
+    /// Answers `cannotUndo`, and changes nothing, when an edit before the last one would change
+    /// something else when it is made again (#1031). If only the last one would, it is undone and
+    /// cannot be redone.
     pub fn undo(&self, doc: DocumentId, password: Option<Password>) -> Result<OpenEvent, IpcError> {
         let ((), event) = self.change_document(doc, |document| {
             let password = if document.protected {
@@ -889,16 +893,18 @@ impl Documents {
                     )
                 })
                 .collect::<Result<_, _>>()?;
-            let (pages, page_labels) =
-                revert_in_worker(document, edits, password).inspect_err(|error| {
-                    if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
-                        document.lost = true;
-                    }
-                })?;
+            let reverted = revert_in_worker(document, edits, password).inspect_err(|error| {
+                if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
+                    document.lost = true;
+                }
+            })?;
             document.history.undone();
+            if reverted.redo_differs {
+                document.history.forget_undone();
+            }
             document.edit_count += 1;
-            document.info.pages = pages;
-            document.info.page_labels = page_labels;
+            document.info.pages = reverted.pages;
+            document.info.page_labels = reverted.page_labels;
             show_history(document);
             self.keep_journal(document);
             document.info.doc = DocumentId(self.next_id());
@@ -4725,14 +4731,21 @@ fn worker_edit(
     })
 }
 
+/// A document after `revert_in_worker`.
+struct Reverted {
+    pages: Vec<PageSize>,
+    page_labels: Option<Vec<String>>,
+    /// The edit that came next would change something else if it were made again (#1031).
+    redo_differs: bool,
+}
+
 /// Opens the document again in its worker from the bytes the worker keeps and applies `edits`
-/// (undo, ADR 0013); returns the document's pages and page labels after them. `password`: the user's, for a
-/// document opened with one.
+/// (undo, ADR 0013). `password`: the user's, for a document opened with one.
 fn revert_in_worker(
     document: &mut OpenDocument,
     edits: Vec<WorkerEdit>,
     password: Option<Password>,
-) -> Result<(Vec<PageSize>, Option<Vec<String>>), IpcError> {
+) -> Result<Reverted, IpcError> {
     let send = if edits.iter().any(takes_long) {
         request_long
     } else {
@@ -4745,8 +4758,15 @@ fn revert_in_worker(
         password,
     })? {
         WorkerResponse::Edited {
-            pages, page_labels, ..
-        } => Ok((pages, page_labels)),
+            pages,
+            page_labels,
+            redo_differs,
+            ..
+        } => Ok(Reverted {
+            pages,
+            page_labels,
+            redo_differs,
+        }),
         _ => Err(unexpected_on(document, "Revert")),
     }
 }
@@ -10995,6 +11015,315 @@ mod with_worker {
         doc = undone.doc;
         let redone = opened_info(documents.redo(doc).unwrap());
         assert_eq!(redone.pages, edited.pages);
+    }
+
+    /// The annotations of the first page: their numbers, kinds and texts.
+    fn on_first_page(
+        documents: &Documents,
+        doc: DocumentId,
+    ) -> Vec<(AnnotationId, AnnotationKind, Option<String>)> {
+        let annotations = documents.page_annotations(doc, 0).unwrap();
+        let about = |item: PageAnnotation| (item.id, item.kind, item.text);
+        annotations.into_iter().map(about).collect()
+    }
+
+    /// `encrypted-aes256.pdf` opened without remembering its password, and saved with a picture
+    /// stamp: the worker cannot open it again by itself before the next edit.
+    fn stamped_and_saved(name: &str) -> (Documents, DocumentId, StampImageId, PathBuf) {
+        let documents = Documents::new(worker());
+        let path = write_pdf(name, &corpus_bytes("benign/encrypted-aes256.pdf"));
+        let mut doc = unlocked(&documents, &path).1.doc;
+        let picked = documents.prepare_stamp_image(doc, &picture("stamp-exif.jpg"));
+        let image = picked.unwrap().image;
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        let (_, event) = documents.save(doc, None).unwrap();
+        (documents, opened_info(event).doc, image, path)
+    }
+
+    fn undo_typing(
+        documents: &Documents,
+        doc: DocumentId,
+        password: Option<&str>,
+    ) -> Result<DocumentInfo, ErrorCode> {
+        let password = password.map(|password| Password::new(password.to_owned()));
+        let undone = documents.undo(doc, password);
+        undone.map(opened_info).map_err(|error| error.code)
+    }
+
+    /// #1031: the picture is in the document the edits were made on, and not added once more; on
+    /// the file opened again it is, and the notes after it get other numbers.
+    #[test]
+    fn undo_never_changes_another_annotation_than_the_edit_did() {
+        for deleted in 0..3 {
+            let name = format!("undo-other-{deleted}");
+            let (documents, mut doc, image, path) = stamped_and_saved(&name);
+            edited_pages(&documents, &mut doc, picture_stamp(0, image));
+            for text in ["n1", "n2", "n3"] {
+                edited_pages(&documents, &mut doc, note(text));
+            }
+            let annotation = on_first_page(&documents, doc)[2 + deleted].0;
+            let delete = Edit::DeleteAnnotation {
+                page: 0,
+                annotation,
+            };
+            edited_pages(&documents, &mut doc, delete);
+            let pages = edited_pages(&documents, &mut doc, turn(0));
+            let before = on_first_page(&documents, doc);
+            assert_eq!(before.len(), 4);
+
+            // The password is asked for as ever, and nothing is changed.
+            let undo = |password| undo_typing(&documents, doc, password).unwrap_err();
+            assert_eq!(undo(None), ErrorCode::Encrypted);
+            assert_eq!(undo(Some("wrong")), ErrorCode::Encrypted);
+            for _ in 0..2 {
+                assert_eq!(undo(Some("user")), ErrorCode::CannotUndo);
+                assert_eq!(on_first_page(&documents, doc), before);
+                assert_eq!(documents.unsaved_tabs().len(), 1);
+            }
+            // The edits are still there to be saved, and the next one can be undone.
+            let (_, event) = documents.save(doc, None).unwrap();
+            let saved = opened_info(event);
+            assert_eq!(saved.pages, pages);
+            doc = saved.doc;
+            let texts = |doc| -> Vec<_> {
+                let found = on_first_page(&documents, doc).into_iter();
+                found.map(|(_, kind, text)| (kind, text)).collect()
+            };
+            let in_file = texts(doc);
+            assert_eq!(in_file.len(), 4);
+            edited_pages(&documents, &mut doc, turn(0));
+            let undone = undo_typing(&documents, doc, Some("user")).unwrap();
+            assert_eq!(undone.pages, pages);
+            assert_eq!(texts(undone.doc), in_file);
+            std::fs::remove_file(path).ok();
+        }
+    }
+
+    /// The same when the page those are on is gone again: what is left looks the same then.
+    #[test]
+    fn undo_looks_at_each_edit_and_not_only_at_what_is_left() {
+        let (documents, mut doc, image, path) = stamped_and_saved("undo-page-gone");
+        let insert = Edit::InsertBlankPage { at: 1, like: 0 };
+        edited_pages(&documents, &mut doc, insert);
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        for text in ["n1", "n2", "n3"] {
+            edited_pages(&documents, &mut doc, note(text));
+        }
+        let annotation = on_first_page(&documents, doc)[2].0;
+        let delete = Edit::DeleteAnnotation {
+            page: 0,
+            annotation,
+        };
+        edited_pages(&documents, &mut doc, delete);
+        let gone = Edit::DeletePages { pages: vec![0] };
+        let pages = edited_pages(&documents, &mut doc, gone);
+        assert_eq!(
+            undo_typing(&documents, doc, Some("user")),
+            Err(ErrorCode::CannotUndo)
+        );
+        assert_eq!(on_first_page(&documents, doc), []);
+        let (_, event) = documents.save(doc, None).unwrap();
+        assert_eq!(opened_info(event).pages, pages);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Edits that name nothing by its number are undone and redone whatever numbers they give:
+    /// the same picture, or a stamp with the same font, before and after saving.
+    #[test]
+    fn a_stamp_used_before_saving_is_undone_and_redone_after_it() {
+        let named = Edit::AddStamp {
+            page: 0,
+            rect: Rect {
+                x0: 300.0,
+                y0: 300.0,
+                x1: 420.0,
+                y1: 340.0,
+            },
+            stamp: ipc_contract::types::StampName::Approved,
+            author: None,
+        };
+        let (documents, mut doc, image, path) = stamped_and_saved("undo-stamps");
+        edited_pages(&documents, &mut doc, named.clone());
+        doc = opened_info(documents.save(doc, None).unwrap().1).doc;
+        let kinds = |doc| -> Vec<_> {
+            let found = on_first_page(&documents, doc).into_iter();
+            found.map(|(_, kind, _)| kind).collect()
+        };
+        let mut states = vec![kinds(doc)];
+        for stamp in [picture_stamp(0, image), named.clone(), named] {
+            edited_pages(&documents, &mut doc, stamp);
+            states.push(kinds(doc));
+        }
+        for left in (0..3).rev() {
+            let undone = undo_typing(&documents, doc, Some("user")).unwrap();
+            assert!(undone.can_redo);
+            doc = undone.doc;
+            assert_eq!(kinds(doc), states[left]);
+        }
+        for state in &states[1..] {
+            doc = opened_info(documents.redo(doc).unwrap()).doc;
+            assert_eq!(&kinds(doc), state);
+        }
+        std::fs::remove_file(path).ok();
+    }
+
+    /// What an edit names is at the same place with the same number, though what was added after
+    /// it has another one: undone and redone.
+    #[test]
+    fn only_what_an_edit_names_has_to_keep_its_number() {
+        let (documents, mut doc, image, path) = stamped_and_saved("undo-note-first");
+        edited_pages(&documents, &mut doc, note("first"));
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        let annotation = on_first_page(&documents, doc)[1].0;
+        let text = Edit::SetNoteText {
+            page: 0,
+            annotation,
+            text: "changed".to_owned(),
+        };
+        edited_pages(&documents, &mut doc, text);
+        edited_pages(&documents, &mut doc, turn(0));
+        let texts = |doc| -> Vec<_> {
+            let found = on_first_page(&documents, doc).into_iter();
+            found.map(|(_, kind, text)| (kind, text)).collect()
+        };
+        let changed = texts(doc);
+        for left in [3, 2] {
+            let undone = undo_typing(&documents, doc, Some("user")).unwrap();
+            assert!(undone.can_redo);
+            doc = undone.doc;
+            assert_eq!(texts(doc) == changed, left == 3);
+        }
+        assert_eq!(texts(doc)[1].1.as_deref(), Some("first"));
+        doc = opened_info(documents.redo(doc).unwrap()).doc;
+        assert_eq!(texts(doc), changed);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Only the edit that is undone names the stamp, which has another number on the file: it is
+    /// undone, and cannot be redone, as that would move something else.
+    #[test]
+    fn an_edit_that_would_change_something_else_when_redone_is_only_undone() {
+        let (documents, mut doc, image, path) = stamped_and_saved("undo-no-redo");
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        let rects = |doc| -> Vec<Rect> {
+            let found = documents.page_annotations(doc, 0).unwrap().into_iter();
+            found.map(|item| item.rect).collect()
+        };
+        let before = rects(doc);
+        let annotation = on_first_page(&documents, doc)[1].0;
+        let rect = Rect {
+            x0: 20.0,
+            y0: 20.0,
+            x1: 148.0,
+            y1: 84.0,
+        };
+        let moved = Edit::SetAnnotationRect {
+            page: 0,
+            annotation,
+            rect,
+        };
+        edited_pages(&documents, &mut doc, moved);
+        assert_ne!(rects(doc), before);
+        let undone = undo_typing(&documents, doc, Some("user")).unwrap();
+        assert!(undone.can_undo && !undone.can_redo);
+        assert_eq!(rects(undone.doc), before);
+        // Moved again, it is the stamp with its new number, and that can be undone and redone.
+        doc = undone.doc;
+        let annotation = on_first_page(&documents, doc)[1].0;
+        let moved = Edit::SetAnnotationRect {
+            page: 0,
+            annotation,
+            rect,
+        };
+        edited_pages(&documents, &mut doc, moved);
+        let after = rects(doc);
+        let undone = undo_typing(&documents, doc, Some("user")).unwrap();
+        assert!(undone.can_redo);
+        assert_eq!(rects(undone.doc), before);
+        let redone = opened_info(documents.redo(undone.doc).unwrap());
+        assert_eq!(rects(redone.doc), after);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// A new radio button names the group it joins by its number.
+    #[test]
+    fn a_radio_button_joins_no_other_group_when_it_is_made_again() {
+        use ipc_contract::types::{NewFieldKind, NewFieldProperties};
+        let radio = |x0: f32, value: &str, radio_group| Edit::AddField {
+            page: 0,
+            field_kind: NewFieldKind::Radio,
+            rect: Rect {
+                x0,
+                y0: 50.0,
+                x1: x0 + 20.0,
+                y1: 70.0,
+            },
+            properties: NewFieldProperties {
+                export_value: Some(value.to_owned()),
+                radio_group,
+                ..NewFieldProperties::default()
+            },
+        };
+        let (documents, mut doc, image, path) = stamped_and_saved("undo-radio-group");
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        edited_pages(&documents, &mut doc, radio(50.0, "one", None));
+        let fields = |doc| documents.page_fields(doc, 0).unwrap();
+        let group = fields(doc)[0].id;
+        edited_pages(&documents, &mut doc, radio(80.0, "two", Some(group)));
+        // Undone, and not redone: the group has another number on the file.
+        let undone = undo_typing(&documents, doc, Some("user")).unwrap();
+        assert!(undone.can_undo && !undone.can_redo);
+        doc = undone.doc;
+        let group = fields(doc)[0].id;
+        edited_pages(&documents, &mut doc, radio(80.0, "two", Some(group)));
+        assert_eq!(fields(doc).len(), 2);
+        std::fs::remove_file(path).ok();
+
+        // With an edit after it, it would have to be made again.
+        let (documents, mut doc, image, path) = stamped_and_saved("undo-radio-group-turned");
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        edited_pages(&documents, &mut doc, radio(50.0, "one", None));
+        let group = documents.page_fields(doc, 0).unwrap()[0].id;
+        edited_pages(&documents, &mut doc, radio(80.0, "two", Some(group)));
+        edited_pages(&documents, &mut doc, turn(0));
+        assert_eq!(
+            undo_typing(&documents, doc, Some("user")),
+            Err(ErrorCode::CannotUndo)
+        );
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Edits that give the same numbers on the file are undone one by one, with the password each
+    /// time, as before.
+    #[test]
+    fn edits_after_saving_without_the_password_are_undone_when_the_numbers_are_the_same() {
+        let (documents, mut doc, _, path) = stamped_and_saved("undo-same");
+        let mut states = vec![on_first_page(&documents, doc)];
+        for text in ["n1", "n2", "n3"] {
+            edited_pages(&documents, &mut doc, note(text));
+            states.push(on_first_page(&documents, doc));
+        }
+        let annotation = states[3][1].0;
+        let delete = Edit::DeleteAnnotation {
+            page: 0,
+            annotation,
+        };
+        edited_pages(&documents, &mut doc, delete);
+        let last = on_first_page(&documents, doc);
+        for state in states.iter().rev() {
+            assert_eq!(
+                undo_typing(&documents, doc, None),
+                Err(ErrorCode::Encrypted)
+            );
+            doc = undo_typing(&documents, doc, Some("user")).unwrap().doc;
+            assert_eq!(&on_first_page(&documents, doc), state);
+        }
+        // And made again, which needs no password.
+        for _ in 0..4 {
+            doc = opened_info(documents.redo(doc).unwrap()).doc;
+        }
+        assert_eq!(on_first_page(&documents, doc), last);
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

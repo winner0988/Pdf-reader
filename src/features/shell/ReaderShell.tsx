@@ -1245,14 +1245,20 @@ export function ReaderShell({
   // first try, without one, fails with `encrypted`, and the password is asked for.
   const undoable = pageEditing !== undefined && document_?.canUndo === true;
   const redoable = pageEditing !== undefined && document_?.canRedo === true;
-  const [undoPassword, setUndoPassword] = useState<{ wrong: boolean } | null>(null);
+  const [undoPassword, setUndoPassword] = useState<{ wrong: boolean; refused?: string } | null>(null);
   const undo = (password?: string) => {
-    if (!undoable) return;
+    // The reason it cannot be undone stays until it is closed (#1031).
+    if (!undoable || undoPassword?.refused !== undefined) return;
     editingApi!.undo(doc!, password).then(
       () => setUndoPassword(null),
       (error: unknown) => {
-        if (errorCodeOf(error) === "encrypted") {
+        const code = errorCodeOf(error);
+        if (code === "encrypted") {
           setUndoPassword({ wrong: password !== undefined });
+        } else if (code === "cannotUndo") {
+          // A signed document cannot be saved then either (#1031).
+          const refused = isSigned ? strings.pages.cannotUndoSigned : strings.error.messages.cannotUndo;
+          setUndoPassword({ wrong: false, refused });
         } else {
           setUndoPassword(null);
           showHint(editFailure(error, strings.pages.failed));
@@ -3728,6 +3734,7 @@ export function ReaderShell({
       <UndoPasswordDialog
         open={undoPassword !== null}
         wrong={undoPassword?.wrong ?? false}
+        refused={undoPassword?.refused}
         onUndo={undo}
         onCancel={() => setUndoPassword(null)}
       />

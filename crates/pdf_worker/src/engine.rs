@@ -5,7 +5,8 @@
 //! Nothing in this crate may call `PdfDocument::enable_js`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::io::{self, Write};
 
 use ipc_contract::limits::{
@@ -340,6 +341,51 @@ pub struct PageLinkEntry {
     pub target: OutlineTarget,
 }
 
+/// Where the objects an edit names by their numbers were among all those the app knows by
+/// number (`PdfDocument::known_numbers`), before the edit. Made again on the file opened anew, the
+/// edit means the same objects only if they are at the same places there.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Named {
+    /// Among so many: the places with their numbers.
+    At(usize, Vec<(usize, i32)>),
+    /// Some are not among them: all are to be the same then. Their hash.
+    All(u64),
+}
+
+impl Named {
+    fn of(known: &[i32], names: &BTreeSet<u32>) -> Self {
+        let names: BTreeSet<i32> = names
+            .iter()
+            .map(|name| i32::try_from(*name).unwrap_or(i32::MAX))
+            .collect();
+        let numbers = known.iter().copied().enumerate();
+        let places: Vec<_> = numbers.filter(|(_, item)| names.contains(item)).collect();
+        let found: BTreeSet<i32> = places.iter().map(|(_, item)| *item).collect();
+        if found == names {
+            Self::At(known.len(), places)
+        } else {
+            Self::All(hash_of(known))
+        }
+    }
+
+    /// Whether the same objects have these numbers in a document that knows `known`.
+    fn same_in(&self, known: &[i32]) -> bool {
+        match self {
+            Self::At(len, places) => {
+                let names = places.iter().map(|(_, item)| item.unsigned_abs()).collect();
+                *len == known.len() && *self == Self::of(known, &names)
+            }
+            Self::All(hash) => *hash == hash_of(known),
+        }
+    }
+}
+
+fn hash_of(known: &[i32]) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    known.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// An open PDF document.
 pub struct PdfDocument {
     /// The binding's `PdfObject`s do not borrow the document they come from: none may outlive
@@ -369,6 +415,10 @@ pub struct PdfDocument {
     asked: Cell<bool>,
     /// An edit was made since the document was opened, or since its file was replaced.
     edited: bool,
+    /// How many edits were made since then, and what those made while the document was `stale`
+    /// named by its number (#1031).
+    edits: usize,
+    named: Vec<(usize, Option<Named>)>,
     /// What is known of damage in the file (#958).
     damage: damage::Damage,
 }
@@ -387,6 +437,8 @@ impl PdfDocument {
             stale: Cell::new(false),
             asked: Cell::new(false),
             edited: false,
+            edits: 0,
+            named: Vec::new(),
         })
     }
 
@@ -426,6 +478,8 @@ impl PdfDocument {
             stale: Cell::new(false),
             asked: Cell::new(false),
             edited: false,
+            edits: 0,
+            named: Vec::new(),
         })
     }
 
@@ -1526,10 +1580,39 @@ impl PdfDocument {
         }
     }
 
+    /// The next edit names these objects by their numbers: where they are, kept with the edit
+    /// (`edit_made`) when the document could not be opened again before it. `Some(None)` when that
+    /// cannot be told.
+    pub(crate) fn about_to_name(&self, names: &BTreeSet<u32>) -> Option<Option<Named>> {
+        (self.stale.get() && !names.is_empty())
+            .then(|| self.known_numbers().ok())
+            .map(|known| known.map(|known| Named::of(&known, names)))
+    }
+
+    /// An edit was made, which named objects as `about_to_name` said before it.
+    pub(crate) fn edit_made(&mut self, named: Option<Option<Named>>) {
+        if let Some(named) = named {
+            self.named.push((self.edits, named));
+        }
+        self.edits += 1;
+    }
+
+    /// Whether the edit `index`, made on this document, names the same objects when it is made
+    /// next on `again`: this document opened anew, with the edits before that one (#1031).
+    pub fn names_the_same(&self, index: usize, again: &Self) -> Result<bool, EngineError> {
+        let Ok(at) = self.named.binary_search_by_key(&index, |(edit, _)| *edit) else {
+            return Ok(true);
+        };
+        let known = again.known_numbers()?;
+        Ok(matches!(&self.named[at].1, Some(named) if named.same_in(&known)))
+    }
+
     /// The file this was just written to is the one it is opened from now. If it could not be
     /// opened again before, that is worth another try.
     pub fn rebased(&mut self) {
         self.edited = false;
+        self.edits = 0;
+        self.named.clear();
         self.asked.set(false);
         self.forget_removed();
     }
@@ -1574,7 +1657,8 @@ impl PdfDocument {
                 return Ok(());
             };
             let len = array.len()?;
-            numbers.push(i32::try_from(len).unwrap_or(i32::MAX));
+            // Negative: not to be taken for the number of an object.
+            numbers.push(-i32::try_from(len).unwrap_or(i32::MAX) - 1);
             for index in 0..len {
                 let item = array.get_array(i32::try_from(index).unwrap_or(i32::MAX))?;
                 let number = item.and_then(|item| item.as_indirect().ok());

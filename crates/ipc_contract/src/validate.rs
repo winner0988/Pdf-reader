@@ -9011,6 +9011,7 @@ mod tests {
             request: RequestId(1),
             pages,
             page_labels: None,
+            redo_differs: false,
         };
         assert!(edited(vec![page(792.0, 612.0)]).validate().is_ok());
         assert!(edited(Vec::new()).validate().is_err());
@@ -9022,6 +9023,7 @@ mod tests {
                 request: RequestId(1),
                 pages,
                 page_labels: labels,
+                redo_differs: false,
             };
         assert!(
             edited_with_labels(

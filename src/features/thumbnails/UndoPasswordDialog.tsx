@@ -20,12 +20,14 @@ type UndoPasswordDialogProps = {
   open: boolean;
   /** The last password typed did not open the document. */
   wrong: boolean;
+  /** Why it was not undone, whatever the password (#1031): shown in place of the question. */
+  refused?: string;
   /** Undoes with `password`. */
   onUndo: (password: string) => void;
   onCancel: () => void;
 };
 
-export function UndoPasswordDialog({ open, wrong, onUndo, onCancel }: UndoPasswordDialogProps) {
+export function UndoPasswordDialog({ open, wrong, refused, onUndo, onCancel }: UndoPasswordDialogProps) {
   const [password, setPassword] = useState("");
   const fieldId = useId();
   const errorId = useId();
@@ -37,6 +39,24 @@ export function UndoPasswordDialog({ open, wrong, onUndo, onCancel }: UndoPasswo
     // As when opening (MVP-16): the field never keeps a password once it is sent.
     setPassword("");
   };
+
+  if (refused !== undefined) {
+    return (
+      <Dialog open={open} onOpenChange={(next) => !next && onCancel()}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{t.refused}</DialogTitle>
+            <DialogDescription>{refused}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" autoFocus onClick={onCancel}>
+              {t.close}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
+  }
 
   return (
     <Dialog
