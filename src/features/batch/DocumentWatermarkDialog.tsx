@@ -1,5 +1,6 @@
 // Dialog for drawing a watermark on the open document (B6-06, #591).
 
+import { editFailure } from "@/features/saving/messages";
 import {
   useCallback,
   useEffect,
@@ -265,7 +266,7 @@ export function DocumentWatermarkDialog({
           setErrorMessage(strings.pages.saveFirst);
         } else {
           setErrorMessage(
-            (err as Partial<IpcError> | null)?.message ?? t.failed,
+            editFailure(err, (err as Partial<IpcError> | null)?.message ?? t.failed),
           );
         }
       });

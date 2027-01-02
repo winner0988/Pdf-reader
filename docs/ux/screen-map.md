@@ -1398,6 +1398,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | error.messages.noPageToMark | 這個檔案沒有要加標記的頁，或指定的頁面超出檔案頁數。 |
 | error.messages.noRecognisedText | 沒有可以寫入的辨識文字（沒有掃描頁，或辨識未產出文字）。 |
 | error.messages.pictureNotCleaned | 有一張圖片的儲存方式無法安全清除它的 EXIF，所以沒有建立副本。 |
+| error.messages.damaged | 這個 PDF 檔案的內部已損壞，修復後會少掉頁面、欄位或你的修改，所以沒有做這個動作。原來的檔案沒有改變。 |
 | batch.reasons.notPdf／corrupted | 不是 PDF 檔案／檔案已損毀（其他原因用一般的錯誤訊息） |
 | batch.reasons.signed | 有數位簽章的檔案，這樣處理會讓簽章失效 |
 | batch.failed | 無法開始批次處理，請再試一次。 |

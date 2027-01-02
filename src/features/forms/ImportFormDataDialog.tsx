@@ -1,5 +1,6 @@
 // What importing form data will do, or why it cannot (B9-05, #905, ADR 0042). The page gets an
 // opaque number for the import, counts, and the two file names: never a path or a value.
+import { editFailure } from "@/features/saving/messages";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -115,7 +116,7 @@ export function ImportFormDataDialog({
           ? strings.pages.saveFirst
           : code === "unknownDocument" || code === "invalidArgument"
             ? t.staleDocument
-            : t.failed,
+            : editFailure(error, t.failed),
       );
       setApplying(false);
     }
