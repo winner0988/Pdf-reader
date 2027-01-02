@@ -5,7 +5,7 @@ use std::path::Path;
 
 use ipc_contract::types::{Point, Rect, StampName};
 use ipc_contract::worker::WorkerEdit;
-use pdf_worker::engine::{EngineError, OutlineTarget, PdfDocument, write_identifier};
+use pdf_worker::engine::{OutlineTarget, PdfDocument};
 use pdf_worker::serve::apply;
 
 fn open(bytes: &[u8]) -> PdfDocument {
@@ -239,12 +239,16 @@ fn a_page_that_is_missing_is_a_blank_one() {
         }
     }
 
-    // As large as the others, if the page tree says how large they are.
-    let sized = open(&cut_between_pages("/MediaBox [0 0 200 100]"));
-    assert_eq!(
-        sizes(&sized),
-        [small, small, (200.0, 100.0), (200.0, 100.0)]
-    );
+    // Whatever the tree says of its pages: it is not said of one that is not there.
+    let tree = "/MediaBox [0 0 200 100] /CropBox [0 0 90 50] /Rotate 90";
+    let mut document = open(&cut_between_pages(tree));
+    let (shown, before) = (sizes(&document), looks(&document));
+    assert_eq!(shown[2..], [letter, letter]);
+    apply(&mut document, &note(0)).expect("a note");
+    for document in [&document, &open(&saved(&document))] {
+        assert_eq!(sizes(document), shown);
+        assert!(looks(document)[1..] == before[1..]);
+    }
 }
 
 /// MuPDF finds the damage only when it reads the object that has a wrong place in the table.
@@ -317,9 +321,9 @@ fn page_of(target: OutlineTarget) -> Option<u32> {
 #[test]
 fn a_blank_page_is_not_taken_for_anything_else_that_is_missing() {
     let objects = six_pages_with_links();
-    for end in 10..objects.len() {
-        // The pages that are there, and the last of them lacks its link if the file ends before.
-        let there = (end - 10) / 3 + 1;
+    for end in 9..objects.len() {
+        // The pages that are there: the last may lack its content and its link.
+        let there = (end - 7) / 3;
         let mut bytes = b"%PDF-1.7\n".to_vec();
         for (index, object) in objects[..end].iter().enumerate() {
             bytes.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
@@ -350,6 +354,10 @@ fn a_blank_page_is_not_taken_for_anything_else_that_is_missing() {
         let document = open(&bytes);
         check(&document, "opened");
         check(&open(&saved(&document)), "saved");
+        let mut document = open(&bytes);
+        apply(&mut document, &note(5)).expect("a note");
+        check(&document, "edited");
+        check(&open(&saved(&document)), "edited and saved");
         for page in 0..6 {
             let mut document = open(&bytes);
             let delete = WorkerEdit::DeletePages { pages: vec![page] };
@@ -361,7 +369,7 @@ fn a_blank_page_is_not_taken_for_anything_else_that_is_missing() {
     }
 }
 
-/// A repair takes what was added with it: the blank pages are put in after it.
+/// A repair takes away what was added before it: the blank pages come after it.
 #[test]
 fn a_page_is_missing_in_a_file_that_is_repaired_late() {
     let mut bytes = whole_table(&[
@@ -386,32 +394,49 @@ fn a_page_is_missing_in_a_file_that_is_repaired_late() {
     }
 }
 
-/// Nothing but blank pages would look like a document without content, not like a damaged one.
+/// One that breaks the rules, with a node of the page tree written inside another.
 #[test]
-fn a_file_without_any_of_its_pages_gets_no_blank_ones() {
-    let objects = six_pages_with_links();
-    let document = open(&whole_table(&objects[..9]));
-    let written = saved(&document);
-    assert!(!String::from_utf8_lossy(&written).contains("/MediaBox"));
+fn a_page_is_missing_below_a_node_without_a_number() {
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>";
+    let bytes = whole_table(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Count 3 /Kids [3 0 R \
+         << /Type /Pages /Parent 2 0 R /Count 2 /Kids [50 0 R 4 0 R] >>] >>"
+            .to_owned(),
+        page.to_owned(),
+        page.to_owned(),
+    ]);
+    let before = looks(&open(&bytes));
+    assert_eq!(before.len(), 3);
+    for page in 0..3 {
+        let mut document = open(&bytes);
+        apply(&mut document, &stamp(page)).expect("a stamp");
+        for document in [&document, &open(&saved(&document))] {
+            for (index, after) in looks(document).iter().enumerate() {
+                assert_eq!(*after != before[index], index == page as usize);
+            }
+        }
+    }
 }
 
-/// The sensitive mark leaves the rest of the file as it is, and blank pages would be written too.
+/// Too many to replace: the pages that are there can still be edited.
 #[test]
-fn a_file_that_lacks_a_page_is_not_marked_before_it_was_saved() {
-    let objects = [
+fn a_page_tree_that_is_too_large_is_edited_as_it_is() {
+    let bytes = whole_table(&[
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-        "<< /Type /Pages /Kids [3 0 R 9 0 R] /Count 2 >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>".to_owned(),
-    ];
-    let bytes = whole_table(&objects);
-    let mut out = Vec::new();
-    let refused = write_identifier(&bytes, None, Some(&[7; 16]), &mut out);
-    assert!(
-        matches!(refused, Err(EngineError::NotAppendable)),
-        "{refused:?}"
-    );
-    assert!(out.is_empty());
-    let bytes = saved(&open(&bytes));
-    write_identifier(&bytes, None, Some(&[7; 16]), &mut out).expect("marked");
-    assert_eq!(open(&out).page_count().expect("pages"), 2);
+        format!(
+            "<< /Type /Pages /Count 2 /Kids [9 0 R 3 0 R {}] >>",
+            "9 0 R ".repeat(200_001)
+        ),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>".to_owned(),
+    ]);
+    let mut document = open(&bytes);
+    let turn = WorkerEdit::RotatePages {
+        pages: vec![1],
+        degrees: 90,
+    };
+    apply(&mut document, &turn).expect("turned");
+    assert_eq!(document.page_size(1).expect("a page"), (200.0, 300.0));
+    // The app asks for the size of every page after an edit, and refuses it without one.
+    assert_eq!(document.page_size(0).expect("a page"), (612.0, 792.0));
 }

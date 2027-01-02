@@ -67,8 +67,7 @@ pub fn hex(identifier: &[u8; 16]) -> String {
 /// - for an encrypted one, unless `password` is its permissions (owner) password (`NotAllowed`);
 ///   a wrong password, or none where one is needed, as when opening it;
 /// - for a file MuPDF had to repair to open it (`NotAppendable`): its own bytes cannot be kept
-///   as they are, so there is nothing to append to. The same goes for one that lacks pages: the
-///   blank ones in their place would be written too.
+///   as they are, so there is nothing to append to.
 pub fn write_identifier(
     bytes: &[u8],
     password: Option<&str>,
@@ -86,7 +85,7 @@ pub fn write_identifier(
     if document.is_signed() {
         return Err(EngineError::Signed);
     }
-    if !document.doc.can_be_saved_incrementally() || document.has_blank_pages() {
+    if !document.doc.can_be_saved_incrementally() {
         return Err(EngineError::NotAppendable);
     }
     set_identifier(&mut document.doc, identifier)?;

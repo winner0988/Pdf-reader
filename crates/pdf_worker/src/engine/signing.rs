@@ -114,12 +114,13 @@ pub fn prepare_signature(
     if !document.doc.can_be_saved_incrementally() {
         return Err(EngineError::NotAppendable);
     }
-    if !document.is_signed() {
-        // Or the signature's own objects would be taken for what the file lacks (#1026).
-        document.get_ready()?;
-        if !document.doc.can_be_saved_incrementally() {
-            return Err(EngineError::NotAppendable);
-        }
+    // What the file lacks is replaced first, or the signature would be taken for it (#1026). That
+    // reads every object: where it has the file repaired, and nothing could be appended any more,
+    // the file is signed as it is.
+    if !document.is_signed()
+        && (document.get_ready().is_err() || !document.doc.can_be_saved_incrementally())
+    {
+        document = PdfDocument::open(bytes, None)?;
     }
     document.place_signature(signature)?;
 
@@ -805,6 +806,19 @@ mod tests {
             let page = document.doc.find_page(1).unwrap();
             let annots = page.get_dict("Annots").unwrap().unwrap();
             assert!(annots.get_array(0).unwrap().is_none(), "{missing}");
+        }
+    }
+
+    /// Reading every object has these repaired, and nothing can be appended after that.
+    #[test]
+    fn a_file_with_hidden_damage_is_signed_as_it_is() {
+        for name in [
+            "malformed/late-repair.pdf",
+            "malformed/late-repair-loses-page.pdf",
+        ] {
+            let bytes = corpus(name);
+            let (signed, _) = prepare(&bytes, &invisible());
+            assert!(signed.starts_with(&bytes), "{name}");
         }
     }
 
