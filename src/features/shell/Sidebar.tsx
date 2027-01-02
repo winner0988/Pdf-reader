@@ -109,7 +109,8 @@ export function Sidebar({
         defaultValue="outline"
         className="flex min-h-0 flex-1 flex-col gap-0"
       >
-        <TabsList className="m-2 grid h-auto w-[calc(100%-1rem)] grid-cols-3 gap-0.5">
+        {/* Two rows of tabs: the list's own height, which a plain `h-auto` does not win over, is for one. */}
+        <TabsList className="m-2 grid w-[calc(100%-1rem)] grid-cols-3 gap-0.5 group-data-horizontal/tabs:h-auto">
           <TabsTrigger value="outline" className="px-1 text-xs sm:text-sm">{t.outlineTab}</TabsTrigger>
           <TabsTrigger value="thumbnails" className="px-1 text-xs sm:text-sm">{t.thumbnailsTab}</TabsTrigger>
           <TabsTrigger value="layers" className="px-1 text-xs sm:text-sm">{t.layersTab}</TabsTrigger>
