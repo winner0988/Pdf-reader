@@ -36,6 +36,7 @@ fn test_corpus_sweep_on_repo_corpus() {
         false,
         None,
         None,
+        &[],
     )
     .expect("run_sweep on tests/corpus must succeed");
 
@@ -132,6 +133,7 @@ fn each_file_runs_in_a_fresh_worker() {
         false,
         None,
         None,
+        &[],
     )
     .expect("run_sweep on the two pages must succeed");
 
@@ -162,5 +164,70 @@ fn each_file_runs_in_a_fresh_worker() {
         "the small page must have a worker of its own, so its peak is below the large page's: small={small}, large={large}"
     );
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_corpus_to_compare_that_is_not_there_stops_the_sweep() {
+    let dir = std::env::temp_dir().join(format!("corpus_sweep_missing_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let (corpora, output_dir) = (dir.join("corpora"), dir.join("out"));
+    fs::create_dir_all(corpora.join("here")).unwrap();
+    fs::create_dir_all(corpora.join("empty")).unwrap();
+    fs::write(corpora.join("here/page.pdf"), square_page(100)).unwrap();
+    let sweep = |compare_only: &[&str]| {
+        let compare_only: Vec<_> = compare_only.iter().map(|name| (*name).to_owned()).collect();
+        run_sweep(
+            &worker_path(),
+            &corpora,
+            &output_dir,
+            Duration::from_secs(30),
+            None,
+            None,
+            true,
+            None,
+            None,
+            &compare_only,
+        )
+    };
+    sweep(&["here"]).expect("the corpus is there");
+    for missing in ["empty", "elsewhere"] {
+        let error = sweep(&["here", missing]).unwrap_err();
+        assert!(error.contains(missing), "{error}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A pull request sweeps one corpus and compares it with a baseline that has more of them.
+#[test]
+fn only_the_corpora_that_are_named_are_compared_with_the_baseline() {
+    let dir = std::env::temp_dir().join(format!("corpus_sweep_named_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let (corpora, baseline) = (dir.join("corpora"), dir.join("baseline"));
+    for corpus in ["here", "elsewhere"] {
+        fs::create_dir_all(corpora.join(corpus)).unwrap();
+        fs::write(corpora.join(corpus).join("page.pdf"), square_page(100)).unwrap();
+    }
+    let sweep = |out: &Path, baseline: Option<&Path>, compare_only: &[String]| {
+        run_sweep(
+            &worker_path(),
+            &corpora,
+            out,
+            Duration::from_secs(30),
+            None,
+            None,
+            true,
+            baseline,
+            None,
+            compare_only,
+        )
+    };
+    sweep(&baseline, None, &[]).expect("the baseline");
+    fs::remove_dir_all(corpora.join("elsewhere")).unwrap();
+    let (out, only) = (dir.join("out"), ["here".to_owned()]);
+    sweep(&out, Some(&baseline), &[]).expect_err("a corpus is missing");
+    sweep(&out, Some(&baseline), &only).expect("the one that is named is the same");
+    fs::write(corpora.join("here/page.pdf"), square_page(50)).unwrap();
+    sweep(&out, Some(&baseline), &only).expect_err("it changed");
     let _ = fs::remove_dir_all(&dir);
 }
