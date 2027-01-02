@@ -88,13 +88,21 @@ impl TextBoxes {
         found
     }
 
-    /// Takes the models of a journal, under their own numbers.
+    /// Keeps the numbers of a journal's models free for them, until they are taken or discarded:
+    /// every open document starts to count again, and may get models before that (#938).
+    pub fn reserve(&mut self, models: &[(TextBoxModelId, TextBoxModel)]) {
+        for (id, _) in models {
+            self.next = self.next.max(id.0.saturating_add(1));
+        }
+    }
+
+    /// Takes the models of a journal, under their own numbers: what those numbers mean to the
+    /// journal's edits, whatever was kept under them.
     pub fn restore(&mut self, models: Vec<(TextBoxModelId, TextBoxModel)>) {
+        self.reserve(&models);
         for (id, model) in models {
-            if self.kept.iter().all(|(kept, _)| *kept != id) {
-                self.next = self.next.max(id.0.saturating_add(1));
-                self.kept.push((id, Arc::new(model)));
-            }
+            self.kept.retain(|(kept, _)| *kept != id);
+            self.kept.push((id, Arc::new(model)));
         }
     }
 }
@@ -224,6 +232,27 @@ mod tests {
         // A number from a journal is not given to other words.
         let id = later.add(model(30), [&put(TextBoxModelId(7))]).unwrap();
         assert!(id.0 > 7);
+    }
+
+    #[test]
+    fn words_prepared_before_a_recovery_have_a_number_the_journal_does_not() {
+        let len = |boxes: &TextBoxes, id| boxes.model(id).map(|model| model.subset.len());
+        let journal = vec![
+            (TextBoxModelId(0), model(20)),
+            (TextBoxModelId(3), model(30)),
+        ];
+        let mut boxes = TextBoxes::default();
+        boxes.reserve(&journal);
+        let prepared = boxes.add(model(40), []).unwrap();
+        boxes.restore(journal);
+        assert_eq!(len(&boxes, TextBoxModelId(0)), Some(20));
+        assert_eq!(len(&boxes, TextBoxModelId(3)), Some(30));
+        assert_eq!(len(&boxes, prepared), Some(40));
+
+        // Under a number that is in use after all, the journal's words are the ones.
+        boxes.restore(vec![(prepared, model(50))]);
+        assert_eq!(len(&boxes, prepared), Some(50));
+        assert_eq!(boxes.kept.len(), 3);
     }
 
     #[test]
