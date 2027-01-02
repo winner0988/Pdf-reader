@@ -4340,6 +4340,14 @@ fn lost_on(document: &mut OpenDocument, error: &HostError) -> IpcError {
     ) {
         document.lost = true;
     }
+    // The worker's document is not the one the user sees any more (#958): opened again from the
+    // file, with the edits. Not one that would need its password for that; the worker refuses to
+    // change or write it until it is opened again.
+    if matches!(error, HostError::Worker(error) if error.code == WorkerErrorCode::Damaged)
+        && !document.protected
+    {
+        document.lost = true;
+    }
     ipc_error(error)
 }
 
@@ -4923,7 +4931,20 @@ fn reopen(document: &mut OpenDocument) -> Result<DocumentId, IpcError> {
         .host
         .open(&document.path)
         .map_err(|error| ipc_error(&error))?;
-    let mut pages = document_info(doc, document.info.display_name.clone(), response)?
+    let applied = apply_history(document, doc, response);
+    if applied.is_err() {
+        let _ = document.host.notify(&WorkerRequest::Close { doc });
+    }
+    applied.map(|()| doc)
+}
+
+/// Applies the edits not yet saved to `doc`, just `opened` from the document's file.
+fn apply_history(
+    document: &mut OpenDocument,
+    doc: DocumentId,
+    opened: WorkerResponse,
+) -> Result<(), IpcError> {
+    let mut pages = document_info(doc, document.info.display_name.clone(), opened)?
         .0
         .pages;
     for edit in document.history.applied() {
@@ -4949,13 +4970,12 @@ fn reopen(document: &mut OpenDocument) -> Result<DocumentId, IpcError> {
         }
     }
     if pages != document.info.pages {
-        let _ = document.host.notify(&WorkerRequest::Close { doc });
         return Err(IpcError {
             code: ErrorCode::Corrupted,
             message: "the file changed on disk after it was opened".to_owned(),
         });
     }
-    Ok(doc)
+    Ok(())
 }
 
 fn unknown_document() -> IpcError {
@@ -7208,6 +7228,71 @@ mod with_worker {
         }
     }
 
+    /// `signed.pdf` with an object that nothing uses, whose place in the cross-reference table is
+    /// wrong. It is only read when the document is written whole, and then MuPDF repairs the
+    /// document: nothing can be appended to it any more, and the edits made before are gone (#958).
+    fn signed_with_a_wrong_place() -> Vec<u8> {
+        let original = corpus_bytes("benign/signed.pdf");
+        let text: String = original.iter().map(|&byte| char::from(byte)).collect();
+        let after = |what: &str| text.rfind(what).unwrap() + what.len();
+        let number = |from: usize| -> usize {
+            let digits = text[from..].split(|c: char| !c.is_ascii_digit()).next();
+            digits.unwrap().parse().unwrap()
+        };
+        let (size, previous) = (number(after("/Size ")), number(after("startxref\n")));
+        let root = number(after("/Root "));
+        let mut bytes = original;
+        bytes.extend_from_slice(format!("\n{size} 0 obj\n(not used)\nendobj\n").as_bytes());
+        let table = bytes.len();
+        bytes.extend_from_slice(
+            format!(
+                "xref\n{size} 1\n{:010} 00000 n \ntrailer\n<< /Size {} /Root {root} 0 R /Prev {previous} \
+                 >>\nstartxref\n{table}\n%%EOF\n",
+                30,
+                size + 1
+            )
+            .as_bytes(),
+        );
+        bytes
+    }
+
+    #[test]
+    fn a_damaged_signed_document_is_still_saved_after_a_copy_of_it_was_written() {
+        let original = signed_with_a_wrong_place();
+        let appended = |path: &Path, expected: &[PageSize], before: &[u8]| {
+            assert_eq!(open_in(&Documents::new(worker()), path).pages, expected);
+            let bytes = std::fs::read(path).unwrap();
+            assert!(bytes.len() > before.len() && bytes.starts_with(before));
+            bytes
+        };
+        let (documents, info, path) = open_bytes("signed-wrong-place", &original);
+        let copy = path.with_extension("copy.pdf");
+        // Nothing changed yet: the copy is written, and the document can be changed after it.
+        documents.save_pages(info.doc, &[0], &copy).unwrap();
+        let edited = turn_and_insert(&documents, info.doc);
+        let (result, event) = documents.save(edited.doc, None).unwrap();
+        assert!(result.incremental);
+        let bytes = appended(&path, &edited.pages, &original);
+
+        // With edits not saved, a copy would lack them: refused, and they are still there.
+        let edited = turn_and_insert(&documents, opened_info(event).doc);
+        std::fs::remove_file(&copy).unwrap();
+        let error = documents.save_pages(edited.doc, &[0], &copy).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Damaged);
+        assert!(!copy.exists());
+        let (result, event) = documents.save(edited.doc, None).unwrap();
+        assert!(result.incremental);
+        let bytes = appended(&path, &edited.pages, &bytes);
+
+        // And once more, with an edit after the copy that was refused.
+        let edited = turn_and_insert(&documents, opened_info(event).doc);
+        documents.save_pages(edited.doc, &[0], &copy).unwrap_err();
+        let edited = turn_and_insert(&documents, edited.doc);
+        documents.save(edited.doc, None).unwrap();
+        appended(&path, &edited.pages, &bytes);
+        std::fs::remove_file(path).ok();
+    }
+
     #[test]
     fn a_signed_document_is_saved_again_after_its_worker_stopped_or_pages_were_taken() {
         let (documents, info, path) = open_signed("signed-rich");
@@ -7372,6 +7457,131 @@ mod with_worker {
                 height_pt: 792.0
             }
         );
+        std::fs::remove_file(path).ok();
+    }
+
+    fn corpus_bytes(name: &str) -> Vec<u8> {
+        std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../tests/corpus")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_file_that_would_lose_a_page_is_left_alone_and_opened_again() {
+        let bytes = corpus_bytes("malformed/late-repair-loses-page.pdf");
+        let (documents, info, path) = open_bytes("late-repair-loses-page", &bytes);
+        assert_eq!(info.pages.len(), 2);
+        let error = documents
+            .apply_edit(&rotate(info.doc, vec![0]))
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Damaged);
+        // The document was opened again, so it can still be read. (Its second page cannot be:
+        // drawing it is what makes MuPDF repair the file.)
+        documents
+            .render(&args(info.doc, 0, 1.0, Rotation::None))
+            .unwrap();
+        // Nothing to save, and no copy that lacks a page.
+        let copy = path.with_extension("copy.pdf");
+        let error = documents.save(info.doc, Some(copy.clone())).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Damaged);
+        assert!(!copy.exists());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_document_opened_again_does_not_leave_the_old_one_in_the_worker() {
+        let bytes = corpus_bytes("malformed/late-repair-loses-page.pdf");
+        let (documents, info, path) = open_bytes("late-repair-closed", &bytes);
+        let of_worker = || {
+            documents
+                .with_document(info.doc, |document| Ok(document.worker_doc))
+                .unwrap()
+        };
+        for _ in 0..3 {
+            let old = of_worker();
+            let error = documents
+                .apply_edit(&rotate(info.doc, vec![0]))
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::Damaged);
+            documents
+                .render(&args(info.doc, 0, 1.0, Rotation::None))
+                .unwrap();
+            assert_ne!(of_worker(), old);
+            // The same worker, which no longer knows the one before.
+            let gone = documents.with_document(info.doc, |document| {
+                let request = |request| WorkerRequest::Render {
+                    request,
+                    doc: old,
+                    page_index: 0,
+                    scale: 1.0,
+                    rotation: Rotation::None,
+                };
+                Ok(document.host.request(request))
+            });
+            let gone = gone.unwrap();
+            assert!(
+                matches!(&gone, Err(HostError::Worker(error))
+                    if error.code == WorkerErrorCode::UnknownDocument),
+                "{gone:?}"
+            );
+        }
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_file_repaired_after_opening_is_saved_with_its_edits() {
+        let bytes = corpus_bytes("malformed/late-repair.pdf");
+        let (documents, info, path) = open_bytes("late-repair", &bytes);
+        let edited = opened_info(documents.apply_edit(&rotate(info.doc, vec![0])).unwrap());
+        // Showing a page is what makes MuPDF repair the file, when nothing did before.
+        for page in 0..2 {
+            let _ = documents.render(&args(edited.doc, page, 1.0, Rotation::None));
+        }
+        documents.save(edited.doc, None).unwrap();
+        let again = open_in(&Documents::new(worker()), &path);
+        assert_eq!(again.pages.len(), 2);
+        assert_eq!(again.pages[0], LANDSCAPE);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// `signed.pdf` with a wrong place in its cross-reference table for the content of its page.
+    #[test]
+    fn a_signed_file_that_could_not_be_saved_is_not_edited() {
+        let mut bytes = corpus_bytes("benign/signed.pdf");
+        let find = |from: usize, what: &str| {
+            let found = bytes[from..]
+                .windows(what.len())
+                .position(|window| window == what.as_bytes());
+            from + found.unwrap()
+        };
+        // The page's comes first; the signature has a /Contents of its own, which is a string.
+        let number = find(0, "/Contents ") + "/Contents ".len();
+        let end = find(number, " ");
+        let number: usize = std::str::from_utf8(&bytes[number..end])
+            .unwrap()
+            .parse()
+            .unwrap();
+        let entry = find(find(0, "\nxref\n0 "), "0000000000 65535 f") + number * 20;
+        let offset = std::str::from_utf8(&bytes[entry..entry + 10]).unwrap();
+        let wrong = format!("{:010}", offset.parse::<usize>().unwrap() + 7);
+        bytes[entry..entry + 10].copy_from_slice(wrong.as_bytes());
+
+        let (documents, info, path) = open_bytes("late-repair-signed", &bytes);
+        let _ = documents.render(&args(info.doc, 0, 1.0, Rotation::None));
+        for _ in 0..2 {
+            let error = documents
+                .apply_edit(&rotate(info.doc, vec![0]))
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::Damaged);
+            assert!(documents.unsaved_tabs().is_empty());
+        }
+        // It is still there to be read, and as it was.
+        let _ = documents.render(&args(info.doc, 0, 1.0, Rotation::None));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
         std::fs::remove_file(path).ok();
     }
 

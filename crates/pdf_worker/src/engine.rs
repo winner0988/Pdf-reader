@@ -81,6 +81,7 @@ mod attachments;
 mod blocks;
 mod create;
 mod crop;
+mod damage;
 mod deskew;
 mod docx;
 mod edit_text;
@@ -255,6 +256,10 @@ pub enum EngineError {
     /// (B3-05, ADR 0010).
     #[error("the file was repaired to be opened: nothing can be appended to it")]
     NotAppendable,
+    /// The file is damaged in a way MuPDF only found after opening it, and repairing it took pages,
+    /// fields or edits away (#958): nothing is written, and the document is opened again.
+    #[error("the file is damaged, and repairing it took something away")]
+    Damaged,
     #[error("the active-content check found remaining items after sanitization")]
     SanitizeCheckFailed,
     #[error("the page tree is corrupted: /Parent chain does not end")]
@@ -366,6 +371,8 @@ pub struct PdfDocument {
     asked: Cell<bool>,
     /// An edit was made since the document was opened, or since its file was replaced.
     edited: bool,
+    /// What is known of damage in the file (#958).
+    damage: damage::Damage,
 }
 
 impl PdfDocument {
@@ -373,6 +380,7 @@ impl PdfDocument {
     pub fn new_blank() -> Result<Self, EngineError> {
         Ok(Self {
             doc: MuPdfDocument::new(),
+            damage: damage::Damage::none(),
             owner: false,
             ocr: ocr::OcrPages::new(),
             removed: redaction::Removed::default(),
@@ -408,8 +416,10 @@ impl PdfDocument {
             }
             owner = owner_password::is_owner_password(bytes, password);
         }
+        let doc = MuPdfDocument::try_from(doc)?;
         Ok(Self {
-            doc: MuPdfDocument::try_from(doc)?,
+            damage: damage::Damage::of(&doc),
+            doc,
             owner,
             ocr: ocr::OcrPages::new(),
             removed: redaction::Removed::default(),
@@ -1632,13 +1642,12 @@ impl PdfDocument {
     /// saved, the bytes are read again before they go to `out`: whether any text is left in a
     /// redacted area, or any removed words in the document's text (B2-20, ADR 0016).
     pub fn save_checked(&self, out: &mut impl Write) -> Result<Written, EngineError> {
-        let signed = self.is_signed();
         // Asked first: MuPDF may have repaired it while writing it, and then it would be
-        // rewritten whole, without its signatures.
-        if signed && self.stale.get() {
+        // rewritten whole, without its signatures, or refused as damaged.
+        if self.stale.get() && self.is_signed() {
             return Err(EngineError::AlreadyWritten);
         }
-        let incremental = signed && self.doc.can_be_saved_incrementally();
+        let incremental = self.before_save()?;
         let mut options = PdfWriteOptions::default();
         if incremental {
             options.set_incremental(true);
@@ -1718,6 +1727,7 @@ impl PdfDocument {
         let mut options = PdfWriteOptions::default();
         options.set_garbage(true);
         let mut bytes = Vec::new();
+        self.before_rewrite()?;
         self.write_open(&mut bytes, options)?;
         let copy = Document::from_bytes(&bytes, "application/pdf").map_err(open_error)?;
         drop(bytes);
@@ -1744,6 +1754,7 @@ impl PdfDocument {
         if self.is_signed() {
             return Err(EngineError::Signed);
         }
+        self.before_rewrite()?;
         self.stale.set(true);
         let mut copy = collected_copy(&self.doc)?;
         let mut report = sanitize::remove_structures(&mut copy, id, options)?;
@@ -1815,6 +1826,7 @@ impl PdfDocument {
         let mut plain = PdfWriteOptions::default();
         plain.set_garbage(true);
         let mut bytes = Vec::new();
+        self.before_rewrite()?;
         self.write_open(&mut bytes, plain)?;
         let copy = Document::from_bytes(&bytes, "application/pdf").map_err(open_error)?;
         drop(bytes);
@@ -1859,6 +1871,7 @@ impl PdfDocument {
         keep.set_garbage(true);
         keep.set_encryption(Encryption::Keep);
         let mut bytes = Vec::new();
+        self.before_rewrite()?;
         self.write_open(&mut bytes, keep)?;
 
         let mut copy = Document::from_bytes(&bytes, "application/pdf").map_err(open_error)?;
@@ -1943,6 +1956,7 @@ impl PdfDocument {
             options
         };
         let mut bytes = Vec::new();
+        self.before_rewrite()?;
         let before = self.write_open(&mut bytes, plain())?;
         let copy = Document::from_bytes(&bytes, "application/pdf").map_err(open_error)?;
         drop(bytes);
@@ -1985,6 +1999,7 @@ impl PdfDocument {
             options
         };
         let mut bytes = Vec::new();
+        self.before_rewrite()?;
         self.write_open(&mut bytes, plain())?;
         let copy = Document::from_bytes(&bytes, "application/pdf").map_err(open_error)?;
         drop(bytes);
@@ -2060,6 +2075,7 @@ impl PdfDocument {
         let mut options = PdfWriteOptions::default();
         options.set_garbage(true);
         let mut bytes = Vec::new();
+        self.before_rewrite()?;
         self.write_open(&mut bytes, options)?;
         let mut copy = PdfDocument::from_bytes(&bytes)?;
         drop(bytes);
@@ -2130,6 +2146,10 @@ impl PdfDocument {
         read_outline: bool,
     ) -> Result<PreparedMergeSource, EngineError> {
         let source = PdfDocument::open(bytes, password)?;
+        // Read whole first, for what is counted below to be what is written (#958).
+        source
+            .before_rewrite()
+            .map_err(|_| EngineError::InvalidSource("damaged"))?;
         let pages = source.page_count()?;
         if pages == 0 {
             return Err(EngineError::InvalidEdit("the file has no pages"));
