@@ -949,6 +949,8 @@ pub enum WorkerEdit {
     },
     /// As [`Edit::FlattenForm`].
     FlattenForm,
+    /// As [`Edit::FlattenAnnotations`].
+    FlattenAnnotations,
     /// As [`Edit::ResetForm`].
     ResetForm,
     /// As [`Edit::AddRedaction`].
@@ -1290,6 +1292,7 @@ impl WorkerEdit {
                 value: value.clone(),
             },
             Edit::FlattenForm => WorkerEdit::FlattenForm,
+            Edit::FlattenAnnotations => WorkerEdit::FlattenAnnotations,
             Edit::ResetForm => WorkerEdit::ResetForm,
             Edit::AddRedaction { page, rect } => WorkerEdit::AddRedaction {
                 page: *page,

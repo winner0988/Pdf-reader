@@ -168,7 +168,7 @@ fuzz_target!(|data: &[u8]| {
     let mut applied_edits = Vec::new();
 
     for _ in 0..num_edits {
-        let kind = u.int_in_range(0..=50).unwrap_or(0);
+        let kind = u.int_in_range(0..=51).unwrap_or(0);
         let p = (u.int_in_range(0..=255).unwrap_or(0) as u32) % page_count;
 
         let edit = match kind {
@@ -889,6 +889,7 @@ fuzz_target!(|data: &[u8]| {
             48 => Edit::ImportFormData {
                 import: FormDataImportId(1),
             },
+            51 => Edit::FlattenAnnotations,
             50 => {
                 // What the page suggests, as the app sends it back; else two made-up fields.
                 let detected = match document.detect_form_fields(p) {

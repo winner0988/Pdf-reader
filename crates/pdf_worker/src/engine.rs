@@ -83,6 +83,7 @@ mod damage;
 mod deskew;
 mod docx;
 mod edit_text;
+mod flatten_annotations;
 mod form_data;
 mod form_detection;
 mod form_edits;

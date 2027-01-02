@@ -1,4 +1,5 @@
-// Turning the form into page content (B2-09): asked first, because the fields go for good.
+// Turning the form (B2-09) or the annotations (B12-01) into page content: asked first, because
+// they go for good.
 
 import { Button } from "@/components/ui/button";
 import {
@@ -11,16 +12,17 @@ import {
 } from "@/components/ui/dialog";
 import { strings } from "@/i18n";
 
-const t = strings.forms.flattenDialog;
-
 type FlattenDialogProps = {
+  /** What is flattened. */
+  what: "form" | "annotations";
   /** Flattens, and then asks where to save the result. */
   onConfirm: () => void;
   onCancel: () => void;
 };
 
 /** Shown while it is mounted: the shell mounts it when asked, and unmounts it when done. */
-export function FlattenDialog({ onConfirm, onCancel }: FlattenDialogProps) {
+export function FlattenDialog({ what, onConfirm, onCancel }: FlattenDialogProps) {
+  const t = what === "form" ? strings.forms.flattenDialog : strings.annotations.flattenDialog;
   return (
     <Dialog open onOpenChange={(open) => !open && onCancel()}>
       <DialogContent className="sm:max-w-md">

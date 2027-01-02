@@ -581,6 +581,18 @@ export const strings = {
   },
   /** Highlighter marks and notes (B2-07). */
   annotations: {
+    flatten: "平面化註解…",
+    flattenNothing: "這份文件沒有可以平面化的註解。",
+    flattenFailed: "無法平面化註解，文件沒有改變。",
+    flattenSignedDocument: "有數位簽章的文件不能平面化註解：簽章會失效。",
+    flattenSigned: "已簽署",
+    flattenDialog: {
+      title: "平面化註解",
+      description:
+        "頁面上看得到的註解會成為頁面的一部分，之後不能再移動、修改或刪除。附註只留下圖示，它的文字與回覆會移除。連結、表單欄位、遮蔽標記、附加檔案、影音與隱藏的註解不變。只有圖片的掃描頁加上文字方塊或印章的字之後，就不再使用辨識出來的文字；需要的話，請先另存為可搜尋的 PDF，再打開那份副本來平面化。可以用「復原」（Ctrl+Z）取消；也可以另存新檔，保留原來的檔案。",
+      confirm: "平面化並另存新檔…",
+      cancel: "取消",
+    },
     highlight: "螢光筆",
     underline: "底線",
     strikeOut: "刪除線",
@@ -2671,6 +2683,7 @@ export const strings = {
         "fix ocr",
       ],
       flatten: ["扁平化表單", "壓平表單", "flatten form"],
+      flattenAnnotations: ["平面化註解", "扁平化註解", "壓平註解", "固定註解", "flatten annotations"],
       editFormFields: ["編輯表單欄位", "建立表單", "準備表單", "新增欄位", "表單編輯", "Tab 順序", "edit form fields", "prepare form"],
       resetForm: ["清除表單", "重設表單", "清空表單", "clear form", "reset form"],
       importFormData: ["匯入表單資料", "匯入表單", "FDF", "XFDF", "XML", "CSV", "import form data"],

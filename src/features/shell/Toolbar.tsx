@@ -258,6 +258,10 @@ export type ToolbarProps = {
    * says so.
    */
   flatten?: { onClick?: () => void };
+  /** Turns the annotations of the open document into page content (B12-01). */
+  onFlattenAnnotations?: () => void;
+  /** Why the annotations cannot be flattened: a signed document, or an author who forbids it. */
+  flattenAnnotationsBlocked?: string;
   /** Resets every fillable form field back to its default value (B8-02, Issue #832). */
   onResetForm?: () => void;
   /** Why resetting the form cannot be used: no form, or the author forbids filling forms. */
@@ -912,6 +916,7 @@ function MoreMenu(props: ToolbarProps) {
         {renderItem("editPageText")}
         {renderItem("editFormFields")}
         {props.flatten && renderItem("flatten")}
+        {renderItem("flattenAnnotations")}
         {renderItem("resetForm")}
         {renderItem("exportFormData")}
         {renderItem("importFormData")}

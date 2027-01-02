@@ -4291,14 +4291,16 @@ pub struct PreparedLineFont {
     pub advance: f32,
 }
 
-/// Whether `edit` may take long: it takes the pages of a file, and carries the file, or fills in
-/// a whole form at once (B9-05).
+/// Whether `edit` may take long: it takes the pages of a file, and carries the file, fills in a
+/// whole form at once (B9-05), or reads and draws on many pages.
 fn takes_long(edit: &WorkerEdit) -> bool {
     matches!(
         edit,
         WorkerEdit::InsertPages { .. }
             | WorkerEdit::ReplacePages { .. }
             | WorkerEdit::ImportFormData { .. }
+            | WorkerEdit::FlattenAnnotations
+            | WorkerEdit::AddWatermark { .. }
     )
 }
 
@@ -4470,6 +4472,13 @@ fn pages_after(
         check_page_index(*page, page_count).map_err(invalid_argument)?;
         return Ok(page_count);
     }
+    // Takes annotations out and changes what the pages say (B12-01).
+    if let Edit::FlattenAnnotations = edit {
+        if !(permissions.modify && permissions.annotate) {
+            return Err(not_allowed());
+        }
+        return Ok(page_count);
+    }
     // The pages an import fills in are checked against what was read (`imports_applicable`).
     if let Edit::FlattenForm | Edit::ResetForm | Edit::ImportFormData { .. } = edit {
         if !permissions.fill_forms {
@@ -4608,6 +4617,7 @@ fn pages_after(
         | Edit::SetShapeCloudy { .. }
         | Edit::SetFieldValue { .. }
         | Edit::FlattenForm
+        | Edit::FlattenAnnotations
         | Edit::ResetForm
         | Edit::ImportFormData { .. }
         | Edit::AddRedaction { .. }
@@ -13599,6 +13609,136 @@ mod with_worker {
         assert!(!opened_info(documents.snapshot().remove(0)).has_form);
         assert!(!open_in(&Documents::new(worker()), &path).has_form);
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn flattened_annotations_are_gone_from_the_file_and_undo_brings_them_back() {
+        let (documents, info, path) = open("flatten-annotations", 1);
+        let mut doc = info.doc;
+        let apply = |doc| {
+            documents.apply_edit(&EditArgs {
+                doc,
+                edit: Edit::FlattenAnnotations,
+            })
+        };
+        // With nothing to flatten nothing changes.
+        assert_eq!(apply(doc).unwrap_err().code, ErrorCode::InvalidArgument);
+        assert!(!opened_info(documents.snapshot().remove(0)).unsaved);
+
+        let note = |text: &str| Edit::AddNote {
+            page: 0,
+            at: Point { x: 100.0, y: 100.0 },
+            text: text.to_owned(),
+            author: None,
+        };
+        edited_pages(&documents, &mut doc, note("first"));
+        edited_pages(&documents, &mut doc, note("second"));
+        let marks = documents.page_annotations(doc, 0).unwrap();
+        assert_eq!(marks.len(), 2);
+        let draw = |documents: &Documents, doc| {
+            documents
+                .render(&args(doc, 0, 1.0, Rotation::None))
+                .unwrap()
+        };
+        let drawn = draw(&documents, doc);
+
+        doc = opened_info(apply(doc).unwrap()).doc;
+        assert!(documents.page_annotations(doc, 0).unwrap().is_empty());
+        doc = opened_info(documents.undo(doc, None).unwrap()).doc;
+        assert_eq!(documents.page_annotations(doc, 0).unwrap(), marks);
+        doc = opened_info(documents.redo(doc).unwrap()).doc;
+        documents.save(doc, None).unwrap();
+        check_qpdf(&path);
+        let other = Documents::new(worker());
+        let again = open_in(&other, &path).doc;
+        assert!(other.page_annotations(again, 0).unwrap().is_empty());
+        assert_eq!(draw(&other, again), drawn);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn annotations_of_a_page_that_draws_nothing_more_stay_and_so_do_those_before_it() {
+        // MuPDF gives up the content of a page after a hundred errors.
+        let content = "xx ".repeat(120);
+        let page = |more: &str| {
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> {more} >>"
+            )
+        };
+        let bytes = pdf_objects(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned(),
+            page(""),
+            page("/Contents 5 0 R"),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+        ]);
+        let (documents, info, path) = open_bytes("flatten-damaged", &bytes);
+        let mut doc = info.doc;
+        for page in 0..2 {
+            let note = Edit::AddNote {
+                page,
+                at: Point { x: 100.0, y: 100.0 },
+                text: "note".to_owned(),
+                author: None,
+            };
+            edited_pages(&documents, &mut doc, note);
+        }
+        let marks = [0, 1].map(|page| documents.page_annotations(doc, page).unwrap());
+        let error = documents
+            .apply_edit(&EditArgs {
+                doc,
+                edit: Edit::FlattenAnnotations,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Internal);
+        for (page, marks) in marks.iter().enumerate() {
+            assert_eq!(marks.len(), 1);
+            assert_eq!(
+                &documents.page_annotations(doc, page as u32).unwrap(),
+                marks
+            );
+        }
+        documents.save(doc, None).unwrap();
+        check_qpdf(&path);
+        let other = Documents::new(worker());
+        let again = open_in(&other, &path).doc;
+        for page in 0..2 {
+            assert_eq!(other.page_annotations(again, page).unwrap().len(), 1);
+        }
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn flattening_annotations_needs_both_permissions_and_no_signature() {
+        for (modify, annotate) in [(true, true), (true, false), (false, true)] {
+            let permissions = DocumentPermissions {
+                modify,
+                annotate,
+                ..DocumentPermissions::ALL
+            };
+            let pages = pages_after(&Edit::FlattenAnnotations, 3, permissions, &|_| None);
+            match pages {
+                Ok(pages) => assert!(modify && annotate && pages == 3),
+                Err(error) => {
+                    assert!(!(modify && annotate));
+                    assert_eq!(error.code, ErrorCode::InvalidArgument);
+                }
+            }
+        }
+        let signed =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/corpus/benign/signed.pdf");
+        let documents = Documents::new(worker());
+        let doc = open_in(&documents, &signed).doc;
+        let error = documents
+            .apply_edit(&EditArgs {
+                doc,
+                edit: Edit::FlattenAnnotations,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Signed);
     }
 
     #[test]

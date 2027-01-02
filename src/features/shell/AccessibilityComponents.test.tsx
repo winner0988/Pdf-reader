@@ -156,8 +156,8 @@ describe("dialogs", () => {
     });
   });
 
-  it("flattening the form", async () => {
-    render(<FlattenDialog onConfirm={vi.fn()} onCancel={vi.fn()} />);
+  it.each(["form", "annotations"] as const)("flattening the %s", async (what) => {
+    render(<FlattenDialog what={what} onConfirm={vi.fn()} onCancel={vi.fn()} />);
     await screen.findByRole("dialog");
     await expectAccessible(everything());
   });

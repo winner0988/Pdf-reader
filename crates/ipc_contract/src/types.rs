@@ -1064,6 +1064,10 @@ pub enum Edit {
     /// Turns the form into the page content it draws: no field can be filled in afterwards
     /// (B2-09).
     FlattenForm,
+    /// Makes the annotations that are marks shown on the pages part of the page content: they can
+    /// not be moved, changed or deleted afterwards (B12-01). Replies and pop-up windows go with
+    /// them. Links, form fields, redaction marks, attachments, media and hidden annotations stay.
+    FlattenAnnotations,
     /// Resets every fillable form field in the document back to its default value (`/DV`), or
     /// clears it when there is no valid default (B8-02, Issue #832).
     ResetForm,

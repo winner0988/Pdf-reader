@@ -69,6 +69,7 @@ function makeOptions(opts: Partial<CommandOptions> = {}): CommandOptions {
     ocr: { running: false, onStart: vi.fn() },
     onSearchableCopy: vi.fn(),
     flatten: { onClick: vi.fn() },
+    onFlattenAnnotations: vi.fn(),
     onResetForm: vi.fn(),
     onExportFormData: vi.fn(),
     onImportFormData: vi.fn(),
@@ -104,10 +105,10 @@ describe("CommandPalette", () => {
   });
 
   describe("completeness of menu commands", () => {
-    it("contains all 50 commands from the More menu", () => {
+    it("contains all 51 commands from the More menu", () => {
       const { commands } = setup();
       const menuCommands = commands.filter((c) => c.fromMenu);
-      expect(menuCommands).toHaveLength(50);
+      expect(menuCommands).toHaveLength(51);
 
       // Verify key More menu items are present
       const names = menuCommands.map((c) => c.name);

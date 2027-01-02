@@ -3213,7 +3213,7 @@ impl Validate for Edit {
                 check_annotated_page(*page)?;
                 check_field_value(value)
             }
-            Edit::FlattenForm | Edit::ResetForm => Ok(()),
+            Edit::FlattenForm | Edit::ResetForm | Edit::FlattenAnnotations => Ok(()),
             Edit::AddInk {
                 page,
                 strokes,
@@ -8669,6 +8669,7 @@ mod tests {
             .is_err()
         );
         assert!(Edit::FlattenForm.validate().is_ok());
+        assert!(Edit::FlattenAnnotations.validate().is_ok());
         assert!(Edit::ResetForm.validate().is_ok());
 
         // The frontend's form.
