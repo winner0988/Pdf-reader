@@ -1195,6 +1195,14 @@ mod tests {
         }
         assert!(!mgr.list_devices().devices[0].busy);
         assert_eq!(mgr.kept_page_count(), 0, "late page discarded");
+        // The forwarder thread drops the late page, which may be a little after the hardware
+        // thread has marked the device as idle.
+        for _ in 0..100 {
+            if mgr.raw_buffer_used() == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(mgr.raw_buffer_used(), 0, "late page buffer freed");
     }
 
