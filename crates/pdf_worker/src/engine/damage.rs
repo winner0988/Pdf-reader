@@ -87,8 +87,8 @@ impl PdfDocument {
     /// something else has provoked it, the edit is refused, as [`Self::before_save`] would refuse
     /// to save it.
     ///
-    /// For the same reason the references to missing objects stay in a signed document, unless it
-    /// is written whole anyway: cutting them would change what was signed.
+    /// For the same reason the references to missing objects stay in a signed document that can be
+    /// appended to, and in its copies: cutting them would change what was signed.
     pub fn before_edit(&self) -> Result<(), EngineError> {
         self.get_ready()?;
         self.damage.edited.set(true);
