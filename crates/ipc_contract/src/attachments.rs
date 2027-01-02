@@ -4,35 +4,11 @@
 //! bidirectional overrides (U+202E can make "exe.txt" read as "txt.exe"), characters Windows does
 //! not allow, or a device name. The worker and the main process both clean it with these rules.
 
+use crate::file_names::file_name_text;
 use crate::limits::MAX_ATTACHMENT_NAME_BYTES;
-use crate::text::is_invisible_format;
 
 /// Longest extension kept when a long name is cut, dot included.
 const MAX_KEPT_EXTENSION_BYTES: usize = 16;
-
-/// Characters Windows does not allow in a file name.
-fn is_windows_prohibited(c: char) -> bool {
-    matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
-}
-
-/// Whether `stem` (the name before its first dot) is a Windows device name: `CON`, `PRN`, `AUX`,
-/// `NUL`, `CONIN$`, `CONOUT$`, and `COM`/`LPT` with a digit from 0 to 9 or a superscript 1 to 3.
-/// Windows ignores spaces after the device name, so they are too.
-pub fn is_reserved_device_name(stem: &str) -> bool {
-    let upper = stem.trim_end_matches(' ').to_ascii_uppercase();
-    if matches!(
-        upper.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) {
-        return true;
-    }
-    let (Some(prefix), Some(number)) = (upper.get(..3), upper.get(3..)) else {
-        return false;
-    };
-    matches!(prefix, "COM" | "LPT")
-        && (matches!(number, "¹" | "²" | "³")
-            || (number.len() == 1 && number.as_bytes()[0].is_ascii_digit()))
-}
 
 /// Cuts `name` to at most `max` bytes at a character boundary, keeping a short extension, so that
 /// a long name keeps its type.
@@ -65,17 +41,9 @@ pub fn clean_attachment_name(raw: &str, index: usize) -> String {
         .rsplit(['/', '\\'])
         .find(|part| !part.is_empty())
         .unwrap_or("");
-    let kept: String = last
-        .chars()
-        .filter(|&c| !(c.is_control() || is_invisible_format(c) || is_windows_prohibited(c)))
-        .collect();
-    let mut name = kept.trim_end_matches(['.', ' ']).to_owned();
+    let name = file_name_text(last);
     if name.is_empty() {
         return format!("附件 {index}");
-    }
-    let stem = name.split('.').next().unwrap_or("");
-    if is_reserved_device_name(stem) {
-        name.insert(0, '_');
     }
     shorten(&name, MAX_ATTACHMENT_NAME_BYTES as usize)
 }
