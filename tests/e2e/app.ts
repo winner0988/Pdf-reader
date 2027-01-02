@@ -607,11 +607,16 @@ export function appRunning(page: Page): boolean {
  * Returns once the dialog has closed.
  */
 export async function answerFileDialog(page: Page, answer: { path: string } | "cancel"): Promise<string> {
+  return answerFileDialogOf(appProcessId(page), answer);
+}
+
+/** Answers the file dialog the process `processId` is showing, as `answerFileDialog` does. */
+export async function answerFileDialogOf(processId: number, answer: { path: string } | "cancel"): Promise<string> {
   const script = path.join(import.meta.dirname, "file-dialog.ps1");
   const args = answer === "cancel" ? ["-Cancel"] : ["-Path", answer.path];
   const { stdout } = await promisify(execFile)(
     "powershell",
-    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-ProcessId", String(appProcessId(page)), ...args],
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-ProcessId", String(processId), ...args],
     { timeout: 60_000 },
   );
   return stdout;

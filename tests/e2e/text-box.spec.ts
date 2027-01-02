@@ -209,8 +209,12 @@ function inside(inner: Box, outer: Box, slack = 3): boolean {
 /** Saves the document as a copy at `copy` (the system's dialog), once it says it is saved. */
 async function saveCopy(page: Page, copy: string) {
   await page.keyboard.press("Control+Shift+S");
-  await answerFileDialog(page, { path: copy });
-  await expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved);
+  // Looked for from before the dialog closes: the app says it for four seconds only, and the helper
+  // that answers the dialog can take longer than that to end on a busy computer.
+  await Promise.all([
+    answerFileDialog(page, { path: copy }),
+    expect(page.getByRole("contentinfo")).toContainText(strings.saving.saved, { timeout: 60_000 }),
+  ]);
 }
 
 const folderFor = (name: string) => mkdtempSync(path.join(tmpdir(), `pdf-reader-e2e-${name}-`));
