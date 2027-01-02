@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Once;
+use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 
 use mupdf::pdf::{
     AnnotationFlags, FieldFlags, PdfAnnotationType, PdfDocument as MuPdf, PdfObject,
@@ -22,6 +22,16 @@ use pdf_worker::engine::PdfDocument;
 #[allow(dead_code)]
 mod common;
 use common::check_qpdf_bytes;
+
+/// Held by each test here, so that they run one at a time (#823). MuPDF keeps one copy of its
+/// built-in fonts for all threads, and does not lock the table of glyph sizes (`get_gid_bbox` in
+/// `font.c`) when it makes it: two threads laying out the text of a signature for the first time
+/// crashed now and then. The worker uses MuPDF on one thread only.
+fn alone() -> MutexGuard<'static, ()> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    // A test that failed says nothing about the next one.
+    ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Returns the AcroForm `/Fields` array, creating `/AcroForm` if needed.
 fn get_or_create_acroform_fields(doc: &mut MuPdf) -> PdfObject {
@@ -170,6 +180,7 @@ fn create_signature_border_appearance(
 // ============================================================================
 #[test]
 fn test_item1_field_creation_and_appearance_keys() {
+    let _alone = alone();
     let mut doc = MuPdf::new();
     let mut page = doc.new_page(Size::A4).expect("new page");
     let mut fields = get_or_create_acroform_fields(&mut doc);
@@ -560,6 +571,7 @@ fn test_item1_field_creation_and_appearance_keys() {
 // ============================================================================
 #[test]
 fn test_item2_button_state_names_and_ordering() {
+    let _alone = alone();
     let mut doc = MuPdf::new();
     let mut page = doc.new_page(Size::A4).expect("new page");
     let mut fields = get_or_create_acroform_fields(&mut doc);
@@ -841,6 +853,7 @@ fn test_item2_button_state_names_and_ordering() {
 // ============================================================================
 #[test]
 fn test_item3_chinese_character_support() {
+    let _alone = alone();
     let mut doc = MuPdf::new();
     let mut page = doc.new_page(Size::A4).expect("new page");
     let mut fields = get_or_create_acroform_fields(&mut doc);
@@ -1549,6 +1562,7 @@ fn ensure_all_samples(out_dir: &std::path::Path) {
 
 #[test]
 fn test_item4_sample_generation() {
+    let _alone = alone();
     let out_dir = get_poc_output_dir();
     ensure_all_samples(&out_dir);
     println!(
@@ -1562,6 +1576,7 @@ fn test_item4_sample_generation() {
 // ============================================================================
 #[test]
 fn test_item5_security_and_integrity_audit() {
+    let _alone = alone();
     let out_dir = get_poc_output_dir();
     ensure_all_samples(&out_dir);
     let samples = [
