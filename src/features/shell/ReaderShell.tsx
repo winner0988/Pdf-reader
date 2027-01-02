@@ -1,3 +1,4 @@
+import { editFailure } from "@/features/saving/messages";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { cn } from "@/lib/utils";
@@ -1001,7 +1002,14 @@ export function ReaderShell({
           if (outcome.truncated) {
             text += strings.forms.exportTruncated;
           }
-          showDoneHint(text);
+          if (outcome.severalChoices > 0) {
+            // Something the user filled in is not in the file: a warning, not a success.
+            showHint(text + strings.forms.exportSeveralChoices(outcome.severalChoices));
+          } else {
+            showDoneHint(text);
+          }
+        } else if (outcome.kind === "empty" && outcome.severalChoices > 0) {
+          showHint(strings.forms.exportOnlySeveralChoices);
         } else if (outcome.kind === "empty") {
           setNoExportableFieldsDoc(currentDoc);
           showHint(strings.forms.exportEmpty);
@@ -1056,6 +1064,9 @@ export function ReaderShell({
   // Saving (B2-02) needs the main process, which has the file: not for demo data.
   const doc = document_?.doc;
   const savable = doc !== undefined && savingApi !== undefined;
+  const isCertified =
+    signatures?.status === "ready" &&
+    (signatures.report.hasDocMdp || signatures.report.signatures.some(({ certification }) => certification !== null));
   const saved = (result: SaveResult | null) => {
     if (!result) return;
     // After redacting (B2-20, ADR 0016, ADR 0038): only a file read again without what was removed
@@ -1078,7 +1089,9 @@ export function ReaderShell({
       }
     } else if (result.incremental) {
       // The removed text is still in the file: a warning, not a success.
-      showHint(strings.saving.savedIncremental);
+      // A certified document may be changed only as far as its author allowed: appending the
+      // changes does not keep that signature by itself.
+      showHint(isCertified ? strings.saving.savedIncrementalCertified : strings.saving.savedIncremental);
     } else {
       showDoneHint(strings.saving.saved);
     }
@@ -1242,23 +1255,24 @@ export function ReaderShell({
           setUndoPassword({ wrong: password !== undefined });
         } else {
           setUndoPassword(null);
-          showHint(strings.pages.failed);
+          showHint(editFailure(error, strings.pages.failed));
         }
       },
     );
   };
   const redo = () => {
-    if (redoable) editingApi!.redo(doc!).catch(() => showHint(strings.pages.failed));
+    if (redoable) editingApi!.redo(doc!).catch((error: unknown) => showHint(editFailure(error, strings.pages.failed)));
   };
   // Filling in the form (B2-09); the author's permission to fill in forms covers it, and flattening (MVP-19).
   const fillForms = permissions.fillForms && doc !== undefined && editingApi !== undefined;
   // One value after another: each edit gives the document a new id, which the next one must use.
-  const editField = (edit: Edit): Promise<void> => {
+  const editField = (edit: Edit, started?: (doc: DocumentId) => void): Promise<void> => {
     if (!fillForms) return Promise.reject(new Error("the fields cannot be changed"));
     return edits
       .run(async () => {
         const before = latestDocument();
         if (!before) throw new Error("no document");
+        started?.(before.doc);
         await editingApi!.applyEdit(before.doc, edit);
         // The document the edit made is announced on the open-events channel, which a big
         // document's announcement reaches a moment after the answer: the next edit and saving
@@ -1266,7 +1280,7 @@ export function ReaderShell({
         if (latest) await until(() => latest()?.doc !== before.doc);
       })
       .catch((error: unknown) => {
-        showHint(errorCodeOf(error) === "limitExceeded" ? strings.pages.saveFirst : strings.forms.failed);
+        showHint(editFailure(error, strings.forms.failed));
         throw error;
       });
   };
@@ -1853,7 +1867,7 @@ export function ReaderShell({
     (restore ? editingApi.recover(doc) : editingApi.discardRecovered(doc))
       .catch((error: unknown) =>
         // Restoring is refused while the document has edits of its own.
-        showHint(restore && errorCodeOf(error) === "invalidArgument" ? strings.recovery.ownChanges : strings.recovery.failed),
+        showHint(restore && errorCodeOf(error) === "invalidArgument" ? strings.recovery.ownChanges : editFailure(error, strings.recovery.failed)),
       )
       .finally(() => setRecoveryBusy(false));
   };
@@ -2415,11 +2429,7 @@ export function ReaderShell({
         properties: defaultNewFieldProperties(kind),
       }).catch((error: unknown) => {
         pendingSelectNewFieldRef.current = null;
-        showHint(
-          errorCodeOf(error) === "limitExceeded"
-            ? strings.pages.saveFirst
-            : strings.forms.editMode.errors.addFailed,
-        );
+        showHint(editFailure(error, strings.forms.editMode.errors.addFailed));
       });
     },
     [editFormStructure, formPageFields],
@@ -2443,11 +2453,7 @@ export function ReaderShell({
     const edit = detection.review ? addFieldsEdit(detection.review) : null;
     if (!edit) return;
     void editFormStructure(edit).then(detection.close, (error: unknown) => {
-      showHint(
-        errorCodeOf(error) === "limitExceeded"
-          ? strings.pages.saveFirst
-          : strings.forms.editMode.detect.addFailed,
-      );
+      showHint(editFailure(error, strings.forms.editMode.detect.addFailed));
     });
   };
 
@@ -2466,11 +2472,7 @@ export function ReaderShell({
   const handleMoveFormField = useCallback(
     (field: FieldId, rect: Rect): Promise<void> =>
       editFormStructure({ kind: "moveField", field, rect }).catch((error: unknown) => {
-        showHint(
-          errorCodeOf(error) === "limitExceeded"
-            ? strings.pages.saveFirst
-            : strings.forms.editMode.errors.moveFailed,
-        );
+        showHint(editFailure(error, strings.forms.editMode.errors.moveFailed));
         throw error;
       }),
     [editFormStructure],
@@ -2479,9 +2481,8 @@ export function ReaderShell({
   const handleUpdateFormField = useCallback(
     (field: FieldId, properties: FieldPropertiesPatch): Promise<void> =>
       editFormStructure({ kind: "updateField", field, properties }).catch((error: unknown) => {
-        if (errorCodeOf(error) === "limitExceeded") {
-          showHint(strings.pages.saveFirst);
-        }
+        const reason = editFailure(error, "");
+        if (reason) showHint(reason);
         throw error;
       }),
     [editFormStructure],
@@ -2494,11 +2495,7 @@ export function ReaderShell({
           setSelectedFormField((curr) => (curr?.id === field ? null : curr));
         })
         .catch((error: unknown) => {
-          showHint(
-            errorCodeOf(error) === "limitExceeded"
-              ? strings.pages.saveFirst
-              : strings.forms.editMode.errors.deleteFailed,
-          );
+          showHint(editFailure(error, strings.forms.editMode.errors.deleteFailed));
           throw error;
         }),
     [editFormStructure],
@@ -2524,11 +2521,7 @@ export function ReaderShell({
         properties: defaultNewFieldProperties("radio", { radioGroup: field.group }),
       }).catch((error: unknown) => {
         pendingSelectNewFieldRef.current = null;
-        showHint(
-          errorCodeOf(error) === "limitExceeded"
-            ? strings.pages.saveFirst
-            : strings.forms.editMode.errors.addFailed,
-        );
+        showHint(editFailure(error, strings.forms.editMode.errors.addFailed));
         throw error;
       });
     },
@@ -2540,9 +2533,8 @@ export function ReaderShell({
       const pageIndex = Math.max(0, currentPage - 1);
       return editFormStructure({ kind: "setTabOrder", page: pageIndex, fields: orderedIds }).catch(
         (error: unknown) => {
-          if (errorCodeOf(error) === "limitExceeded") {
-            showHint(strings.pages.saveFirst);
-          }
+          const reason = editFailure(error, "");
+        if (reason) showHint(reason);
           throw error;
         },
       );
@@ -3418,6 +3410,8 @@ export function ReaderShell({
                       onToolDone={() => setTool(null)}
                       formEdit={formEditSession}
                       forms={formSource}
+                      session={document_.session}
+                      latest={latest}
                       onFieldEdit={fillForms ? editField : undefined}
                       onFieldScript={() => showHint(strings.forms.scriptNotRun)}
                       passwordFieldValues={passwordFieldValues}

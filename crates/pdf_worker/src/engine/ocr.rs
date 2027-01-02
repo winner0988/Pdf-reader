@@ -468,6 +468,12 @@ impl PdfDocument {
         self.ocr.forget(keys);
     }
 
+    /// Takes over what is known about the pages of `before`, which are the same objects here,
+    /// and what is being read for them.
+    pub(super) fn take_recognised(&mut self, before: &mut Self) {
+        self.ocr = std::mem::replace(&mut before.ocr, OcrPages::new());
+    }
+
     /// Page `index` was just made: nothing is known about it.
     pub(super) fn ocr_forget_page(&mut self, index: u32) {
         if let Ok(key) = self.ocr_key(index) {
@@ -725,5 +731,32 @@ mod tests {
         // A page that is made new knows nothing.
         doc.insert_blank_page(1, 0).unwrap();
         assert_eq!(doc.ocr_known(1).unwrap(), OcrKnown::Unknown);
+    }
+
+    #[test]
+    fn a_document_opened_again_keeps_what_was_recognised_and_what_is_being_read() {
+        let bytes = {
+            let scan = page_with_pictures(LETTER, &[rect(0.0, 0.0, 612.0, 792.0)]);
+            let mut bytes = Vec::new();
+            scan.doc.write_to(&mut bytes).expect("write");
+            bytes
+        };
+        let open = || {
+            let mut doc = PdfDocument::from_bytes(&bytes).expect("open");
+            doc.insert_blank_page(1, 0).expect("insert");
+            doc
+        };
+        let mut before = open();
+        let (scan, blank) = (before.ocr_key(0).unwrap(), before.ocr_key(1).unwrap());
+        let epoch = before.ocr_epoch();
+        before.ocr_finish(scan, epoch, Some(text("read")));
+        before.ocr_waiting(blank);
+        let mut again = open();
+        assert!(again.take_view(&mut before).expect("take"));
+        assert_eq!(again.ocr_known(0).unwrap(), OcrKnown::Recognised);
+        assert_eq!(again.ocr_known(1).unwrap(), OcrKnown::Waiting);
+        // What was asked for before is still about the page.
+        assert_eq!(again.ocr_finish(blank, epoch, Some(text("late"))), Some(1));
+        assert_eq!(again.ocr_known(1).unwrap(), OcrKnown::Recognised);
     }
 }

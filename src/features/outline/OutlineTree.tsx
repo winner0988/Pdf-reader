@@ -1,3 +1,4 @@
+import { editFailure } from "@/features/saving/messages";
 import { Ban, ChevronDown, ChevronRight, ExternalLink, Plus } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
@@ -29,7 +30,6 @@ import {
   visibleItems,
   type MoveDirection,
 } from "@/features/outline/tree";
-import { errorCodeOf } from "@/features/viewer/renderer";
 import { strings } from "@/i18n";
 import type { Edit, LinkTarget, OutlineItem } from "@/ipc/generated/contract";
 
@@ -160,7 +160,7 @@ export function OutlineTree({ items, currentPage, onJumpToPage, onOpenLink, edit
     editing.apply(change).catch((error: unknown) => {
       setAfterEdit(null);
       // Too many unsaved changes to keep (B2-13): saving makes room.
-      setMessage(errorCodeOf(error) === "limitExceeded" ? strings.pages.saveFirst : t.bookmarkFailed);
+      setMessage(editFailure(error, t.bookmarkFailed));
     });
   };
 
@@ -437,7 +437,7 @@ export function AddFirstBookmark({ currentPage, editing }: { currentPage: number
         () => setBusy(false),
         (error: unknown) => {
           setBusy(false);
-          setMessage(errorCodeOf(error) === "limitExceeded" ? strings.pages.saveFirst : t.bookmarkFailed);
+          setMessage(editFailure(error, t.bookmarkFailed));
         },
       );
   };

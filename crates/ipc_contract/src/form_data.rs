@@ -613,6 +613,7 @@ mod tests {
                 },
             ],
             truncated: false,
+            several_choices: 0,
         }
     }
 
@@ -750,6 +751,7 @@ mod tests {
                     value: value.clone(),
                 }],
                 truncated: false,
+                several_choices: 0,
             };
             let bytes = to_csv(&data);
             let rows = parse_rfc4180_csv(&bytes).expect("valid RFC 4180 CSV");
@@ -781,6 +783,7 @@ mod tests {
                     value: s.to_owned(),
                 }],
                 truncated: false,
+                several_choices: 0,
             };
             let rows = parse_rfc4180_csv(&to_csv(&as_val)).expect("valid CSV");
             assert_eq!(rows, vec![vec!["f"], vec![s]]);
@@ -792,6 +795,7 @@ mod tests {
                     value: "v".to_owned(),
                 }],
                 truncated: false,
+                several_choices: 0,
             };
             let rows = parse_rfc4180_csv(&to_csv(&as_name)).expect("valid CSV");
             assert_eq!(rows, vec![vec![s], vec!["v"]]);
@@ -809,6 +813,7 @@ mod tests {
                     value: input.to_owned(),
                 }],
                 truncated: false,
+                several_choices: 0,
             };
             let rows = parse_rfc4180_csv(&to_csv(&data)).expect("valid CSV");
             assert_eq!(rows, vec![vec![expected], vec![expected]]);
@@ -849,6 +854,7 @@ mod tests {
                         value: buf.clone(),
                     }],
                     truncated: false,
+                    several_choices: 0,
                 };
                 let rows = parse_rfc4180_csv(&to_csv(&as_value)).expect("valid CSV as value");
                 assert_eq!(rows.len(), 2);
@@ -863,6 +869,7 @@ mod tests {
                         value: "v".to_owned(),
                     }],
                     truncated: false,
+                    several_choices: 0,
                 };
                 let rows = parse_rfc4180_csv(&to_csv(&as_name)).expect("valid CSV as name");
                 assert_eq!(rows.len(), 2);
