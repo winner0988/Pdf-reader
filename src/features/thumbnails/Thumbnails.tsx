@@ -1,3 +1,4 @@
+import { editFailure } from "@/features/saving/messages";
 import {
   useCallback,
   useEffect,
@@ -270,10 +271,9 @@ export function Thumbnails({
       (error: unknown) => {
         setBusy(false);
         // Too many unsaved changes to keep (B2-05, B2-13): saving makes room.
-        const code = errorCodeOf(error);
-        const unreadable = code === "corrupted" && edit.kind === "setPageLabels";
+        const unreadable = errorCodeOf(error) === "corrupted" && edit.kind === "setPageLabels";
         if (unreadable) setUnreadableLabels(doc);
-        setMessage(code === "limitExceeded" ? t.saveFirst : unreadable ? t.labels.damaged : t.failed);
+        setMessage(unreadable ? t.labels.damaged : editFailure(error, t.failed));
       },
     );
   };

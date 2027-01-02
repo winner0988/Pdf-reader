@@ -130,4 +130,66 @@ test.describe("saving", () => {
     await expect(firstPage(reopened)).toHaveAttribute("data-state", "ready");
     expect(await landscape(reopened)).toBe(true);
   });
+
+  // Saving adds to a signed file, and the app goes on from there: each save has to keep what the
+  // one before wrote (#1017).
+  test("a signed document saved again and again keeps every change", async ({ launch }) => {
+    const file = path.join(folder, "signed.pdf");
+    copyFileSync(corpus("benign/signed.pdf"), file);
+    const page = await launch(file);
+    await expect(firstPage(page)).toHaveAttribute("data-state", "ready");
+    const edit = async (edit: Record<string, unknown>) => {
+      const doc = Number(await firstPage(page).getAttribute("data-doc"));
+      await page.evaluate(
+        (args) => (window as unknown as TauriWindow).__TAURI_INTERNALS__.invoke("apply_edit", { args }),
+        { doc, edit },
+      );
+      await expect(firstPage(page)).not.toHaveAttribute("data-doc", String(doc));
+    };
+    const stamp = (x: number) => ({
+      kind: "addStamp",
+      page: 0,
+      rect: { x0: x, y0: 300, x1: x + 150, y1: 350 },
+      stamp: "approved",
+    });
+    const pages = (count: number) =>
+      expect(page.getByText(strings.toolbar.pageCount(count), { exact: true })).toBeVisible();
+
+    let before = readFileSync(file);
+    const changes = [stamp(50), { kind: "insertBlankPage", at: 1, like: 0 }, stamp(250), stamp(400)];
+    for (const [index, change] of changes.entries()) {
+      await edit(change);
+      await page.keyboard.press("Control+S");
+      await expect(page.getByRole("tab", { name: "signed.pdf", exact: true })).toBeVisible();
+      await expect(page.getByRole("contentinfo")).toContainText(strings.saving.savedIncremental);
+      const now = readFileSync(file);
+      expect(now.length, `save ${index + 1} adds to the file`).toBeGreaterThan(before.length);
+      expect(now.subarray(0, before.length).equals(before), `save ${index + 1} keeps the file`).toBe(true);
+      before = now;
+      await pages(index === 0 ? 1 : 2);
+    }
+
+    // What is done after that can be undone, one by one.
+    await edit(stamp(100));
+    await edit({ kind: "rotatePages", pages: [0], by: "cw90" });
+    await expect.poll(() => landscape(page)).toBe(true);
+    await page.keyboard.press("Control+Z");
+    await expect.poll(() => landscape(page)).toBe(false);
+    await page.keyboard.press("Control+Z");
+    await expect(page.getByRole("tab", { name: "signed.pdf", exact: true })).toBeVisible();
+
+    await quit(page);
+    const reopened = await launch(file);
+    await expect(firstPage(reopened)).toHaveAttribute("data-state", "ready");
+    await expect(reopened.getByText(strings.toolbar.pageCount(2), { exact: true })).toBeVisible();
+    const stamps = await reopened.evaluate(async (doc) => {
+      const { invoke } = (window as unknown as TauriWindow).__TAURI_INTERNALS__;
+      return (await invoke("get_page_annotations", { doc, pageIndex: 0 })) as { kind: string }[];
+    }, Number(await firstPage(reopened).getAttribute("data-doc")));
+    expect(stamps.filter(({ kind }) => kind === "stamp")).toHaveLength(3);
+    await expect(reopened.getByRole("region", { name: strings.signatures.label })).toHaveAttribute(
+      "data-signatures",
+      "changed",
+    );
+  });
 });
