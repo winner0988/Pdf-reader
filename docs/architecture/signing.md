@@ -73,8 +73,8 @@ sequenceDiagram
   - 要求建立認證簽章（`certify: Some(..)`），但文件已經有任何已簽的簽章欄位（有 `/V`），或欄位超過 10,000 個、深度超過 64 而沒有全部看過，或 Catalog 已經有 `/Perms /DocMDP`（`NotAllowed`，什麼都不寫）；
   - MuPDF 修復過才開得起來的檔案（`NotAppendable`，回 `Corrupted`）：原本的位元組不能原樣保留，沒有東西可以接在後面。
 - 加上一個簽章欄位，或簽進既有的空白簽章欄位（B9-02、#902）：
-  - **列出空白欄位**（`ListEmptySignatureFields`、`engine/signatures.rs`）：從 `/AcroForm /Fields` 走訪尚未簽署（沒有 `/V`）且為 `/FT /Sig`、Widget 位於某頁 `/Annots` 上的欄位，最多 100 個，依頁碼與頁面顯示座標由上而下排序。回傳欄位字典物件編號、清理過控制字元的完整名稱（最多 256 bytes）、頁碼、是否可見（非隱藏／不可見／不顯示且 `/Rect` 有面積），以及不能用的原因（`/Lock`、`/SV`、多個 Widget）。
-  - **簽進既有欄位**：worker 準備時**只認物件編號並再檢查一次**該欄位確實仍是可用的空白簽章欄位，否則拒絕且什麼都不寫。只修改該欄位的 `/V` 與 Widget 的 `/AP`（可見時依 Widget 的 `/Rect` 等比例縮放簽章框並依頁面旋轉擺正；隱藏或沒有面積時不寫 `/AP`，簽成看不見的簽章），把 AcroForm 的 `/SigFlags` 設為 3（認證時另加下面 Catalog 的 `/Perms`）；欄位名稱、`/F` 與其他欄位都不動，不新增 `SignatureN`。
+  - **列出空白欄位**（`ListEmptySignatureFields`、`engine/signatures.rs`）：從 `/AcroForm /Fields` 走訪尚未簽署（沒有 `/V`）且為 `/FT /Sig`、Widget 位於某頁 `/Annots` 上的欄位，最多 100 個，依頁碼與頁面顯示座標由上而下排序。回傳欄位字典物件編號、清理過控制字元的完整名稱（最多 256 bytes）、頁碼、是否可見（非隱藏／不可見／不顯示，且 `/Rect` 的兩邊都至少 8 pt；更小的放不下看得清楚的字），以及不能用的原因（`/Lock`、`/SV`、多個 Widget）。
+  - **簽進既有欄位**：worker 準備時**只認物件編號並再檢查一次**該欄位確實仍是可用的空白簽章欄位，否則拒絕且什麼都不寫。只修改該欄位的 `/V` 與 Widget 的 `/AP`（可見時簽章框與欄位一樣大並依頁面旋轉擺正；三行字可以併成兩列或一列，取最小的字最大的排法，所以扁平的欄位也看得清楚；隱藏或太小時不寫 `/AP`，簽成看不見的簽章），把 AcroForm 的 `/SigFlags` 設為 3（認證時另加下面 Catalog 的 `/Perms`）；欄位名稱、`/F` 與其他欄位都不動，不新增 `SignatureN`。
   - **簽章字典**：`/Type /Sig`、`/Filter /Adobe.PPKLite`、`/SubFilter /adbe.pkcs7.detached`、`/Name`（簽署者，UTF-16）、`/M`（簽署時間，帶時區）、`/Reason`（有填才有）、`/ByteRange`，以及 `/Contents`：32 KiB 的十六進位 0（`SIGNATURE_RESERVE_BYTES`）。認證簽章（ISO 32000-2 §12.8.2.2）另加 `/Reference [<< /Type /SigRef /TransformMethod /DocMDP /TransformParams << /Type /TransformParams /P n /V /1.2 >> >>]`（`n` 為 1、2 或 3）。
   - **Catalog 的 `/Perms`**（僅認證簽章）：在 Catalog 加上 `/Perms << /DocMDP <簽章字典的間接參照> >>` 並隨增量更新寫出新版 Catalog（或已存在的間接 `/Perms`）；原本已有 `/Perms`（例如 `/UR3`）時保留其他項目只補上 `/DocMDP`，已有 `/DocMDP` 時拒絕。
   - **新簽章的 Widget**：`/FT /Sig`；名稱是 `SignatureN`，N 是還沒用過的最小數字；`/F 132`（列印、鎖定）。放進頁面的 `/Annots` 與 AcroForm 的 `/Fields`，`/SigFlags` 設為 3。

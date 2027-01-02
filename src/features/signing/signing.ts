@@ -144,10 +144,10 @@ export function argsOf(
 }
 
 /**
- * What the user is told when signing failed: never the password, and nothing was written. Nothing
- * when the user closed the window that asked for the PIN.
+ * What the user is told when signing at `target` failed: never the password, and nothing was
+ * written. Nothing when the user closed the window that asked for the PIN.
  */
-export function failure(code: ErrorCode): string | null {
+export function failure(code: ErrorCode, target: SignTarget = { kind: "new" }): string | null {
   switch (code) {
     case "cancelled":
       return null;
@@ -167,7 +167,8 @@ export function failure(code: ErrorCode): string | null {
     case "corrupted":
       return t.repaired;
     case "invalidArgument":
-      return t.chooseAgain;
+      // The worker refuses a field that changed since the dialog listed it (#941).
+      return target.kind === "field" ? t.chooseFieldAgain : t.chooseAgain;
     default:
       return t.failed;
   }
