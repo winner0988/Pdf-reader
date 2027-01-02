@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { chromium, test as base, type Browser, type CDPSession, type Locator, type Page, type Request } from "@playwright/test";
+import { chromium, errors, test as base, type Browser, type CDPSession, type Locator, type Page, type Request } from "@playwright/test";
 
 import { strings } from "../../src/i18n/zh-TW";
 import { removeTemporaryFolder } from "./cleanup";
@@ -379,10 +379,11 @@ const PAGE_TIMEOUT_MS = 30_000;
 const SLOW_PAGE_MS = 5_000;
 
 /**
- * Waits until the app's page has rendered (React has put something in `#root`), so that a test's
- * own timeouts measure the app, not WebView2 starting up. When the page is slow to appear, notes
- * whether the app's window answers (`IsHungAppWindow`: is the app's main thread stuck?), how much
- * processor time the app and its WebView2 processes have used, and what the computer is busy with.
+ * Waits until the app's page has rendered (React has put something in `#root`) and been painted,
+ * so that a test's own timeouts measure the app, not WebView2 starting up. When the page is slow
+ * to appear, notes whether the app's window answers (`IsHungAppWindow`: is the app's main thread
+ * stuck?), how much processor time the app and its WebView2 processes have used, and what the
+ * computer is busy with.
  */
 async function waitForApp(page: Page, running: Running) {
   const pid = running.child.pid;
@@ -393,7 +394,21 @@ async function waitForApp(page: Page, running: Running) {
           running.slowStart = startSnapshot(pid);
         }, SLOW_PAGE_MS);
   try {
+    // One limit for both waits: launch adds it to the test's own time limit once.
+    const deadline = Date.now() + PAGE_TIMEOUT_MS;
     await page.locator("#root > *").first().waitFor({ state: "attached", timeout: PAGE_TIMEOUT_MS });
+    // For a moment after the start, keys may not reach the page (#1003): 10 of 40 pressed as soon
+    // as the start screen was in the page were lost. Every time measured, that was over before
+    // the first paint, which can be checked; after it, none of 40 was lost.
+    await page
+      .waitForFunction(() => performance.getEntriesByType("paint").length > 0, undefined, {
+        timeout: Math.max(1, deadline - Date.now()),
+      })
+      .catch((error: unknown) => {
+        // Anything else, such as the app ending meanwhile, is reported as it is.
+        if (!(error instanceof errors.TimeoutError)) throw error;
+        throw new Error("the app's page was never painted (is its window minimised?)", { cause: error });
+      });
   } finally {
     clearTimeout(timer);
   }
