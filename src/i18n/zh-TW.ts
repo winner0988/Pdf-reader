@@ -90,6 +90,8 @@ export const strings = {
       pictureNotCleaned: "有一張圖片的儲存方式無法安全清除它的 EXIF，所以沒有建立副本。",
       damaged:
         "這個 PDF 檔案的內部已損壞，修復後會少掉頁面、欄位或你的修改，所以沒有做這個動作。原來的檔案沒有改變。",
+      cannotUndo:
+        "無法復原：這份文件儲存或匯出之後又有修改，復原可能改到別的註解，所以什麼都沒有改。你的修改都還在，請手動改回來，或先儲存再繼續編輯。",
       batesOverflow: "Bates 編號超出位數上限。",
       noPageToMark: "這份文件沒有要加標記的頁面，或頁面範圍超出它的頁數。",
       certificateUnreadable: "密碼不對，或檔案不是憑證。",

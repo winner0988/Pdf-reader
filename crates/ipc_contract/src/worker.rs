@@ -1862,7 +1862,8 @@ pub enum WorkerRequest {
     },
     /// As `Revert`, with the very edits the document has: it stays as it is, with the text
     /// recognised on its pages and the layers that are shown, but opened from its file as that is
-    /// now. Asked for when `Edit` or `Save` was refused with `ReopenFirst`. Answered by `Edited`; if
+    /// now. Asked for when `Edit` or `Save` was refused with `ReopenFirst`, and before `Revert` when
+    /// edits were made without it. Answered by `Edited`; if
     /// its pages, annotations, fields or bookmarks would not have the same numbers, by `Internal`,
     /// and the document is not replaced.
     Reopen {

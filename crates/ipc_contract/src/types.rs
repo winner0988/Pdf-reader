@@ -4559,6 +4559,9 @@ pub enum ErrorCode {
     /// The file is damaged in a way only found after it was opened, and repairing it took pages,
     /// fields or edits away (#958): nothing was written, and the file is as it was.
     Damaged,
+    /// Undo opens the file again and makes the edits before the last one again; here that would
+    /// not give what the user has (#1031). Nothing was changed.
+    CannotUndo,
     /// A batch copy with page marks: the Bates numbering overflows the configured digits for this file (B3-19).
     BatesOverflow,
     /// A batch copy with page marks: the file has no pages to mark or custom pages are out of range (B3-19).

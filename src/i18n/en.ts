@@ -91,6 +91,8 @@ export const strings: Strings = {
       pictureNotCleaned: "An image storage format prevented safely removing its EXIF data, so no copy was created.",
       damaged:
         "This PDF file is damaged inside, and repairing it would lose pages, fields or your changes, so nothing was done. The original file has not changed.",
+      cannotUndo:
+        "This cannot be undone: the document was edited after it was saved or exported, and undoing could change another annotation, so nothing was changed. Your changes are all still here. Change it back by hand, or save before you go on.",
       batesOverflow: "Bates number exceeds the maximum number of digits.",
       noPageToMark: "This document has no pages to mark, or the page range exceeds its page count.",
       certificateUnreadable: "Incorrect password, or file is not a certificate.",

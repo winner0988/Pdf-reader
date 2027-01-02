@@ -81,6 +81,20 @@ describe("undo and redo (B2-05)", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: t.title })).toBeNull());
   });
 
+  it("says why an edit cannot be undone, and that nothing was changed (#1031)", async () => {
+    const { api, user } = renderShell({ unsaved: true, canUndo: true });
+    const t = strings.pages.undoPassword;
+    api.undo.mockImplementation((_doc, password) =>
+      Promise.reject({ code: password === "user" ? "cannotUndo" : "encrypted", message: "" }),
+    );
+    await user.keyboard("{Control>}z{/Control}");
+    const dialog = await screen.findByRole("dialog", { name: t.title });
+    await user.type(within(dialog).getByLabelText(t.label), "user{Enter}");
+    expect(await screen.findByText(strings.error.messages.cannotUndo)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: t.title })).toBeNull();
+    expect(api.undo).toHaveBeenCalledTimes(2);
+  });
+
   it("does nothing when the password is not given", async () => {
     const { api, user } = renderShell({ unsaved: true, canUndo: true });
     api.undo.mockRejectedValue({ code: "encrypted", message: "" });
