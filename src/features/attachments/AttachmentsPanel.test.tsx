@@ -359,7 +359,7 @@ describe("attaching and deleting (B14-01)", () => {
     ["corrupted", "附件清單已損壞，或這個檔案在文件裡另有用途"],
     ["unreadable", "無法讀取這個檔案"],
     ["notAllowed", "作者不允許"],
-    ["damaged", "這個 PDF 檔案內部已損壞"],
+    ["damaged", "這個 PDF 檔案的內部已損壞"],
     ["workerCrashed", "文件沒有改變。請再試一次。"],
   ])("says why an edit was refused: %s", async (fail, text) => {
     setup([named(1, "a.txt")], { fail });
