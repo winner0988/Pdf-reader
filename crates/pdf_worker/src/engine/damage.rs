@@ -10,6 +10,11 @@
 //! So every object is read before the first edit, when there is nothing to lose yet, and before a
 //! copy is written. A document that has the same pages and fields after the repair goes on as
 //! usual; one that has not is refused with [`EngineError::Damaged`], and its file is left alone.
+//!
+//! A file that was cut short also has references to objects that are not there any more, and what
+//! an edit adds would be taken for them (#1026). They are cut before the first edit and before the
+//! document is written whole. In the page tree a blank page takes their place, which is how MuPDF
+//! shows them. A document that is only looked at stays as it is.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -19,6 +24,7 @@ use std::hash::{Hash as _, Hasher as _};
 use mupdf::pdf::{PdfDocument as MuPdfDocument, PdfObject};
 
 use super::{EngineError, PdfDocument};
+use crate::unlink::unlink_missing;
 
 /// The most nodes of the page tree and of the field tree that are looked at, each.
 const MAX_TREE_NODES: usize = 200_000;
@@ -37,6 +43,8 @@ pub(super) struct Damage {
     /// MuPDF had repaired the document by the time it was open.
     repaired_at_open: bool,
     edited: Cell<bool>,
+    /// Nothing refers to missing objects any more.
+    replaced: Cell<bool>,
     /// A repair took something away: stays so until the document is opened again.
     lost: Cell<bool>,
 }
@@ -49,6 +57,7 @@ impl Damage {
             settled: Cell::new(true),
             repaired_at_open: false,
             edited: Cell::new(false),
+            replaced: Cell::new(false),
             lost: Cell::new(false),
         }
     }
@@ -66,6 +75,7 @@ impl Damage {
             settled: Cell::new(repaired),
             repaired_at_open: repaired,
             edited: Cell::new(false),
+            replaced: Cell::new(false),
             lost: Cell::new(false),
         }
     }
@@ -76,13 +86,102 @@ impl PdfDocument {
     /// object, and appending is not possible once it was repaired: it is not provoked there. When
     /// something else has provoked it, the edit is refused, as [`Self::before_save`] would refuse
     /// to save it.
+    ///
+    /// For the same reason the references to missing objects stay in a signed document that can be
+    /// appended to, and in its copies: cutting them would change what was signed.
     pub fn before_edit(&self) -> Result<(), EngineError> {
+        self.get_ready()?;
+        self.damage.edited.set(true);
+        Ok(())
+    }
+
+    /// What is done to a document before its first edit. Once is enough.
+    pub fn get_ready(&self) -> Result<(), EngineError> {
         let signed = self.is_signed();
         self.refuse_lost(!signed)?;
         if signed && self.repaired_since_open() {
             return Err(EngineError::Damaged);
         }
-        self.damage.edited.set(true);
+        self.replace_missing()
+    }
+
+    /// Cuts the references to objects that are not there, and puts a blank page where the page
+    /// tree has one: always the same, so that an edit made again finds the same numbers.
+    fn replace_missing(&self) -> Result<(), EngineError> {
+        let damage = &self.damage;
+        if damage.replaced.get() || (self.is_signed() && !damage.repaired_at_open) {
+            return Ok(());
+        }
+        damage.replaced.set(true);
+        // Where the page tree cannot be read, all of them stay: a page without even a reference
+        // to it would keep the others from being edited.
+        let Ok(missing) = self.missing_pages() else {
+            return Ok(());
+        };
+        // The pages come last, or they would have the numbers of what else is missing.
+        let replaced = unlink_missing(&self.doc).and_then(|()| self.put_blank_pages(missing));
+        damage.lost.set(replaced.is_err());
+        replaced
+    }
+
+    /// The nodes of the page tree that point to pages that are not there, and where in `/Kids`.
+    fn missing_pages(&self) -> Result<Vec<(PdfObject, Vec<i32>)>, EngineError> {
+        let mut nodes: Vec<PdfObject> =
+            self.doc.catalog()?.get_dict("Pages")?.into_iter().collect();
+        let (mut seen, mut looked_at, mut found) = (HashSet::new(), 0usize, Vec::new());
+        while let Some(node) = nodes.pop() {
+            let number = node.as_indirect().unwrap_or(0);
+            if number != 0 && !seen.insert(number) {
+                continue;
+            }
+            let Some(kids) = node.get_dict("Kids")? else {
+                continue;
+            };
+            let mut missing = Vec::new();
+            for index in 0..kids.len()? {
+                looked_at += 1;
+                if looked_at > MAX_TREE_NODES {
+                    return Err(EngineError::TooComplex);
+                }
+                let index = i32::try_from(index).unwrap_or(i32::MAX);
+                let Some(kid) = kids.get_array(index)? else {
+                    continue;
+                };
+                // Not there at all, or only as `null`.
+                let there = kid
+                    .resolve()?
+                    .is_some_and(|kid| !kid.is_null().unwrap_or(false));
+                if there || !kid.is_indirect()? {
+                    nodes.push(kid);
+                } else {
+                    missing.push(index);
+                }
+            }
+            if !missing.is_empty() {
+                found.push((node, missing));
+            }
+        }
+        Ok(found)
+    }
+
+    fn put_blank_pages(&self, missing: Vec<(PdfObject, Vec<i32>)>) -> Result<(), EngineError> {
+        for (node, places) in missing {
+            let (Some(mut kids), Some(mut doc)) = (node.get_dict("Kids")?, node.document()) else {
+                continue;
+            };
+            for index in places {
+                // As MuPDF shows a page that is not there, whatever the tree says of its pages.
+                let mut page = doc.new_object_from_str(
+                    "<< /Type /Page /MediaBox [0 0 612 792] /CropBox [0 0 612 792] /Rotate 0 \
+                     /Resources << >> >>",
+                )?;
+                // A node written inside another has no number to point to.
+                if node.is_indirect()? {
+                    page.dict_put("Parent", node.try_clone()?)?;
+                }
+                kids.array_put(index, doc.add_object(&page)?)?;
+            }
+        }
         Ok(())
     }
 
@@ -93,7 +192,8 @@ impl PdfDocument {
 
     /// Before the document is written whole, which reads every object.
     pub(super) fn before_rewrite(&self) -> Result<(), EngineError> {
-        self.refuse_lost(true)
+        self.refuse_lost(true)?;
+        self.replace_missing()
     }
 
     /// Before the document is saved; `Ok(true)` when the changes are to be appended. A signed

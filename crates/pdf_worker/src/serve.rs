@@ -1211,6 +1211,14 @@ fn revert(
             return engine_error(request, &engine, WorkerErrorCode::Internal);
         }
     }
+    if same && let Some(before) = documents.get(&doc) {
+        // Both, for the comparison: an edit may have been tried on the one, and none be left to
+        // make on the other.
+        let _ = before.get_ready();
+        if let Err(engine) = document.get_ready() {
+            return engine_error(request, &engine, WorkerErrorCode::Internal);
+        }
+    }
     match page_sizes(&document) {
         Ok(pages) => {
             if same && let Some(before) = documents.get_mut(&doc) {

@@ -226,16 +226,50 @@ fn a_document_that_was_written_asks_to_be_opened_again_before_an_edit() {
     assert_eq!(pages_of(turn(&mut host, doc, 0)), once);
 }
 
+/// The references to objects that are not there are cut before the first edit (#1026). One that was
+/// tried, or a copy written before it, leaves a document without edits that had that done.
+#[test]
+fn a_document_with_missing_objects_is_the_same_when_opened_again_without_edits() {
+    let path = std::env::temp_dir().join(format!("pdf-worker-{}-missing.pdf", std::process::id()));
+    std::fs::write(
+        &path,
+        "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R \
+         /AcroForm << /Fields [21 0 R] >> >>\nendobj\n\
+         2 0 obj\n<< /Type /Pages /Kids [3 0 R 22 0 R] /Count 2 >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] \
+         /Annots [20 0 R] >>\nendobj\n",
+    )
+    .expect("write");
+    for copy_first in [false, true] {
+        let mut host = host();
+        let (doc, pages) = opened(&mut host, &path);
+        assert_eq!(pages.len(), 2);
+        if copy_first {
+            let (copy, file) = new_file("missing-copy");
+            host.save(doc, &file).expect("a copy");
+            drop(file);
+            std::fs::remove_file(copy).ok();
+            assert!(asks_to_be_reopened(&turn(&mut host, doc, 0)));
+        } else {
+            assert!(turn(&mut host, doc, 7).is_err());
+        }
+        assert_eq!(pages_of(reopen(&mut host, doc, Vec::new())), pages);
+        let turned = pages_of(turn(&mut host, doc, 1));
+        assert_eq!(turned[1].width_pt, pages[1].height_pt);
+    }
+    std::fs::remove_file(path).ok();
+}
+
 #[test]
 fn an_edit_that_failed_has_the_document_opened_again_only_if_it_used_up_numbers() {
-    // The second page cannot be loaded: marks on both pages fail after the first one was made.
+    // The second page is not one: marks on both pages fail after the first one was made.
     let path = std::env::temp_dir().join(format!("pdf-worker-{}-half.pdf", std::process::id()));
     std::fs::write(
         &path,
         "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
          2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n\
          3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>\nendobj\n\
-         4 0 obj\nnull\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n",
+         4 0 obj\n42\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n",
     )
     .expect("write");
     let mut host = host();
