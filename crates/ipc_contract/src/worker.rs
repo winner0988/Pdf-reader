@@ -2326,6 +2326,10 @@ pub enum WorkerResponse {
         /// `Revert` only: the edit that was undone names something by a number that it does not
         /// have any more, so it cannot be made again (#1031).
         redo_differs: bool,
+        /// `Edit` only: the edit was made on a document that was written and not opened again,
+        /// and named an annotation, a form field or a bookmark by its object number (#1035).
+        /// Making it again from the file may change something else.
+        old_number: bool,
     },
     /// `Rebase` is done.
     Rebased {

@@ -4042,10 +4042,11 @@ pub enum Recovery {
     None,
     /// They can be made again (`recover_edits`): the file is as it was when they were made.
     Available,
-    /// Some can be made again: the others put the pages of another file into the document, or
-    /// came after that, and the journal cannot keep another file (B2-06).
+    /// Some can be made again: the others either put the pages of another file into the document
+    /// (B2-06, which the journal cannot keep), or named an annotation, a form field or a bookmark
+    /// on a written document that was not opened again (#1035), or came after that.
     Partial,
-    /// None can be made again, for the same reason.
+    /// None can be made again, for the same reasons.
     Lost,
     /// Another program changed the file since: they cannot be made on it any more.
     Stale,

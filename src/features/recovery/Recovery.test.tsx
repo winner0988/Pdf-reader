@@ -62,18 +62,24 @@ describe("changes an earlier run left (B2-13)", () => {
     expect(api.discardRecovered).toHaveBeenCalledWith(5);
   });
 
-  it("are offered as far as they go when some took the pages of another file (B2-06)", async () => {
+  it("are offered as far as they go when some cannot be replayed (B2-06, #1035)", async () => {
     const { api, user } = renderShell({ recovery: "partial" });
     const region = banner()!;
-    expect(region).toHaveTextContent(t.partial);
+    const text = region.querySelector("p")!;
+    expect(text).toHaveTextContent(t.partial);
+    expect(text.textContent).toContain("有密碼的文件在儲存或匯出之後");
+    expect(text).not.toHaveClass("truncate");
     await user.click(within(region).getByRole("button", { name: t.restore }));
     expect(api.recover).toHaveBeenCalledWith(5);
   });
 
-  it("can only be told of when none of them can be made again (B2-06)", async () => {
+  it("can only be told of when none of them can be made again (B2-06, #1035)", async () => {
     const { api, user } = renderShell({ recovery: "lost" });
     const region = banner()!;
-    expect(region).toHaveTextContent(t.lost);
+    const text = region.querySelector("p")!;
+    expect(text).toHaveTextContent(t.lost);
+    expect(text.textContent).toContain("有密碼的文件在儲存或匯出之後");
+    expect(text).not.toHaveClass("truncate");
     expect(within(region).queryByRole("button", { name: t.restore })).toBeNull();
     await user.click(within(region).getByRole("button", { name: t.discard }));
     expect(api.discardRecovered).toHaveBeenCalledWith(5);

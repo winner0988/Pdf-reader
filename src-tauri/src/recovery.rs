@@ -72,8 +72,10 @@ struct Stored {
     /// The form data imports those edits name (B9-05, #905, ADR 0042).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     form_imports: Vec<StoredFormImport>,
-    /// How many more were made, which are not here: the first that put the pages of another file
-    /// into the document, and all after it (B2-06; the journal cannot keep the other file).
+    /// How many more were made, which are not here: starting at the earlier of the first edit
+    /// that put the pages of another file into the document (B2-06; the journal cannot keep the
+    /// other file) or the first edit on a written document that named an annotation, a form field
+    /// or a bookmark by its object number (#1035), and all edits after it.
     #[serde(default, skip_serializing_if = "is_zero")]
     lost: u32,
 }
@@ -188,7 +190,8 @@ pub struct Found {
     pub imports: ReadImports,
     /// The form data imports the edits name, under the numbers they have in them (B9-05).
     pub form_imports: ReadFormImports,
-    /// How many edits of the run are not in `edits` (see `Stored::lost`).
+    /// How many edits of the run are not in `edits` (because of another file's pages or an
+    /// old-number edit on a written document; see `Stored::lost`).
     pub lost: u32,
     /// The file is as it was when the edits were made: they can be made on it again.
     pub same_file: bool,

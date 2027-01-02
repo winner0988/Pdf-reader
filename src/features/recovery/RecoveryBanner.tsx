@@ -11,9 +11,10 @@ const t = strings.recovery;
 
 type RecoveryBannerProps = {
   /**
-   * `available`: the edits can be made again; `partial`: some can, and the others took the pages of
-   * another file (B2-06), which a journal cannot keep; `lost`: none can, for that reason; `stale`:
-   * the file changed since, so they cannot.
+   * `available`: the edits can be made again; `partial`: some can, and the others either took the
+   * pages of another file (B2-06, which a journal cannot keep) or modified/deleted annotations,
+   * form fields or bookmarks on a written document that was not opened again (#1035); `lost`: none
+   * can, for those reasons; `stale`: the file changed since, so they cannot.
    */
   recovery: Exclude<Recovery, "none">;
   /** While an answer is on its way, the buttons wait. */

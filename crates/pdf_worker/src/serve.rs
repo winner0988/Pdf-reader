@@ -539,7 +539,7 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     WorkerErrorCode::Internal,
                 ),
                 Some(document) => match apply(document, &edit) {
-                    Ok(()) => match page_sizes(document) {
+                    Ok(old_number) => match page_sizes(document) {
                         Ok(pages) => {
                             let page_labels = document.page_labels().unwrap_or(None);
                             WorkerResponse::Edited {
@@ -547,6 +547,7 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                                 pages,
                                 page_labels,
                                 redo_differs: false,
+                                old_number,
                             }
                         }
                         Err(err) => err.into_response(request, WorkerErrorCode::Internal),
@@ -1265,6 +1266,7 @@ fn revert(
                 pages,
                 page_labels,
                 redo_differs,
+                old_number: false,
             }
         }
         Err(err) => err.into_response(request, WorkerErrorCode::Internal),
@@ -1272,11 +1274,14 @@ fn revert(
 }
 
 /// Applies an edit to the document in memory (ADR 0013).
-pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), EngineError> {
+/// Returns whether the edit was made on a written (`stale`) document and named an annotation, a
+/// form field or a bookmark by its object number (`about_to_name` returned `Some`, #1035).
+pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<bool, EngineError> {
     document.before_edit()?;
     // Asked after that: it may have repaired the document.
     let (objects, stale) = (document.object_count(), document.is_stale());
     let named = document.about_to_name(&names(edit));
+    let old_number = named.is_some();
     let made = make(document, edit);
     document.edit_tried(objects, stale, made.is_ok());
     // A repair on the way took the edits before this one away too, whatever became of this one.
@@ -1284,7 +1289,7 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
     if made.is_ok() {
         document.edit_made(named);
     }
-    made
+    made.map(|()| old_number)
 }
 
 /// The object numbers `edit` names annotations, form fields and bookmarks by. A link is named by
@@ -3126,5 +3131,239 @@ mod tests {
             render_error_code(&too_large),
             WorkerErrorCode::LimitExceeded
         );
+    }
+
+    #[test]
+    fn old_number_is_reported_only_when_naming_an_object_on_a_written_document() {
+        use ipc_contract::types::Point;
+
+        let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/benign/single-page.pdf");
+        let bytes = std::fs::read(&corpus).expect("read sample");
+        let mut doc = PdfDocument::from_bytes(&bytes).expect("open");
+
+        let add_note = |text: &str| WorkerEdit::AddNote {
+            page: 0,
+            at: Point { x: 50.0, y: 50.0 },
+            text: text.to_owned(),
+            author: None,
+        };
+
+        // Not stale: adding and deleting an annotation both report `old_number = false`.
+        assert!(!apply(&mut doc, &add_note("before")).expect("add note"));
+        let first = doc.page_annotations(0).expect("annots")[0].id;
+        assert!(
+            !apply(
+                &mut doc,
+                &WorkerEdit::DeleteAnnotation {
+                    page: 0,
+                    annotation: first,
+                }
+            )
+            .expect("delete")
+        );
+
+        // Add a note and write the document out so it becomes `stale`.
+        assert!(!apply(&mut doc, &add_note("saved")).expect("add note"));
+        let mut saved = Vec::new();
+        doc.save(&mut saved).expect("save");
+        assert!(doc.is_stale());
+
+        // On a stale document: adding a note (names nothing) reports `false`; renaming/deleting
+        // by object number reports `true`.
+        assert!(!apply(&mut doc, &add_note("after")).expect("add note on stale"));
+        let id = doc.page_annotations(0).expect("annots")[0].id;
+        assert!(
+            apply(
+                &mut doc,
+                &WorkerEdit::SetNoteText {
+                    page: 0,
+                    annotation: id,
+                    text: "changed".to_owned(),
+                }
+            )
+            .expect("edit note on stale")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn serve_reports_old_number_on_stale_edit_and_false_on_revert_and_reopen() {
+        use std::os::windows::io::IntoRawHandle;
+
+        use ipc_contract::types::Point;
+
+        let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/benign/single-page.pdf");
+        let open_file = File::open(&corpus).expect("open sample");
+        let save_temp = TempFile::new("serve-old-number-save.pdf");
+        let save_file = File::create(&save_temp.0).expect("create temp");
+        let doc = DocumentId(1);
+        let add_note = |text: &str| WorkerEdit::AddNote {
+            page: 0,
+            at: Point { x: 50.0, y: 50.0 },
+            text: text.to_owned(),
+            author: None,
+        };
+
+        // First session: open, add note, save (marks stale), ask annotations to get id.
+        let mut requests = Vec::new();
+        let mut push = |req: &WorkerRequest| frame::send(&mut requests, req).unwrap();
+        push(&WorkerRequest::Open {
+            request: RequestId(1),
+            doc,
+            file: FileHandle(open_file.into_raw_handle() as u64),
+            password: None,
+        });
+        push(&WorkerRequest::Edit {
+            request: RequestId(2),
+            doc,
+            edit: add_note("one"),
+        });
+        push(&WorkerRequest::Save {
+            request: RequestId(3),
+            doc,
+            file: FileHandle(save_file.into_raw_handle() as u64),
+        });
+        push(&WorkerRequest::GetPageAnnotations {
+            request: RequestId(4),
+            doc,
+            page_index: 0,
+        });
+        push(&WorkerRequest::Shutdown);
+
+        let mut output = Vec::new();
+        serve(Cursor::new(requests), &mut output).unwrap();
+        let mut out = Cursor::new(output);
+        let mut note_id = None;
+        while let Some(resp) = frame::receive::<_, WorkerResponse>(&mut out).unwrap() {
+            match resp {
+                WorkerResponse::Edited {
+                    request: RequestId(2),
+                    old_number,
+                    redo_differs,
+                    ..
+                } => {
+                    assert!(!old_number);
+                    assert!(!redo_differs);
+                }
+                WorkerResponse::PageAnnotations { annotations, .. } => {
+                    note_id = Some(annotations[0].id);
+                }
+                _ => {}
+            }
+        }
+        let note_id = note_id.expect("note id");
+
+        // Second session: open, add note, save (stale), hit ReopenFirst, then edit on stale doc
+        // (add -> false, delete -> true), then Reopen -> false, then Revert -> false.
+        let open_file2 = File::open(&corpus).expect("open sample");
+        let save_temp2 = TempFile::new("serve-old-number-save2.pdf");
+        let save_file2 = File::create(&save_temp2.0).expect("create temp");
+        let delete = WorkerEdit::DeleteAnnotation {
+            page: 0,
+            annotation: note_id,
+        };
+        let mut requests = Vec::new();
+        let mut push = |req: &WorkerRequest| frame::send(&mut requests, req).unwrap();
+        push(&WorkerRequest::Open {
+            request: RequestId(1),
+            doc,
+            file: FileHandle(open_file2.into_raw_handle() as u64),
+            password: None,
+        });
+        push(&WorkerRequest::Edit {
+            request: RequestId(2),
+            doc,
+            edit: add_note("one"),
+        });
+        push(&WorkerRequest::Save {
+            request: RequestId(3),
+            doc,
+            file: FileHandle(save_file2.into_raw_handle() as u64),
+        });
+        // First edit after save asks ReopenFirst.
+        push(&WorkerRequest::Edit {
+            request: RequestId(4),
+            doc,
+            edit: add_note("two"),
+        });
+        // Retried without Reopen: runs on stale document; adding names nothing -> false.
+        push(&WorkerRequest::Edit {
+            request: RequestId(5),
+            doc,
+            edit: add_note("two"),
+        });
+        // Deleting names an annotation on the stale document -> old_number = true.
+        push(&WorkerRequest::Edit {
+            request: RequestId(6),
+            doc,
+            edit: delete.clone(),
+        });
+        // Reopen with all edits -> old_number = false.
+        push(&WorkerRequest::Reopen {
+            request: RequestId(7),
+            doc,
+            edits: vec![add_note("one"), add_note("two"), delete],
+            password: None,
+        });
+        // Revert to the first edit -> old_number = false.
+        push(&WorkerRequest::Revert {
+            request: RequestId(8),
+            doc,
+            edits: vec![add_note("one")],
+            password: None,
+        });
+        push(&WorkerRequest::Shutdown);
+
+        let mut output = Vec::new();
+        serve(Cursor::new(requests), &mut output).unwrap();
+        let mut out = Cursor::new(output);
+        let mut seen = Vec::new();
+        while let Some(resp) = frame::receive::<_, WorkerResponse>(&mut out).unwrap() {
+            match resp {
+                WorkerResponse::Error {
+                    request: Some(RequestId(4)),
+                    error,
+                } => {
+                    assert_eq!(error.code, WorkerErrorCode::ReopenFirst);
+                    seen.push(4);
+                }
+                WorkerResponse::Edited {
+                    request: RequestId(5),
+                    old_number,
+                    ..
+                } => {
+                    assert!(!old_number);
+                    seen.push(5);
+                }
+                WorkerResponse::Edited {
+                    request: RequestId(6),
+                    old_number,
+                    ..
+                } => {
+                    assert!(old_number);
+                    seen.push(6);
+                }
+                WorkerResponse::Edited {
+                    request: RequestId(7),
+                    old_number,
+                    ..
+                } => {
+                    assert!(!old_number);
+                    seen.push(7);
+                }
+                WorkerResponse::Edited {
+                    request: RequestId(8),
+                    old_number,
+                    ..
+                } => {
+                    assert!(!old_number);
+                    seen.push(8);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(seen, [4, 5, 6, 7, 8]);
     }
 }

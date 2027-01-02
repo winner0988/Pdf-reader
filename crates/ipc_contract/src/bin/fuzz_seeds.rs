@@ -823,6 +823,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ],
             page_labels: None,
             redo_differs: false,
+            old_number: false,
         },
         WorkerResponse::Rebased { request },
         WorkerResponse::OcrLoaded { request },
