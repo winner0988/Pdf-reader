@@ -5,7 +5,7 @@ use std::path::Path;
 
 use ipc_contract::types::{Point, Rect, StampName};
 use ipc_contract::worker::WorkerEdit;
-use pdf_worker::engine::PdfDocument;
+use pdf_worker::engine::{EngineError, OutlineTarget, PdfDocument, write_identifier};
 use pdf_worker::serve::apply;
 
 fn open(bytes: &[u8]) -> PdfDocument {
@@ -20,28 +20,33 @@ fn cut_short() -> Vec<u8> {
     std::fs::read(path).expect("sample")
 }
 
-/// Two pages; the content of the second is object `missing`, which the file does not have.
-fn one_reference(missing: u32) -> Vec<u8> {
-    let objects = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>".to_owned(),
-        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents {missing} 0 R >>"),
-    ];
+/// A file with `objects`, numbered from 1, and a table of where they are.
+fn whole_table(objects: &[String]) -> Vec<u8> {
     let mut bytes = b"%PDF-1.7\n".to_vec();
     let mut table = "0000000000 65535 f \n".to_owned();
     for (index, object) in objects.iter().enumerate() {
         table += &format!("{:010} 00000 n \n", bytes.len());
         bytes.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
     }
-    let start = bytes.len();
+    let (start, size) = (bytes.len(), objects.len() + 1);
     bytes.extend(
         format!(
-            "xref\n0 5\n{table}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
+            "xref\n0 {size}\n{table}trailer\n<< /Size {size} /Root 1 0 R >>\n\
+             startxref\n{start}\n%%EOF\n"
         )
         .bytes(),
     );
     bytes
+}
+
+/// Two pages; the content of the second is object `missing`, which the file does not have.
+fn one_reference(missing: u32) -> Vec<u8> {
+    whole_table(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents {missing} 0 R >>"),
+    ])
 }
 
 /// Four pages of which the last two are not there themselves: each page comes with its content,
@@ -262,4 +267,151 @@ fn a_file_that_is_repaired_late_has_its_references_cut_too() {
             assert!(after[1] == before[1], "{missing}");
         }
     }
+}
+
+/// The objects of six pages as a word processor writes them: each page, then its content, then a
+/// link to the page after it. The bookmarks, one for each page, come before them.
+fn six_pages_with_links() -> Vec<String> {
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R >>".to_owned(),
+        "<< /Type /Pages /Count 6 /Kids [10 0 R 13 0 R 16 0 R 19 0 R 22 0 R 25 0 R] >>".to_owned(),
+        "<< /Type /Outlines /First 4 0 R /Last 9 0 R /Count 6 >>".to_owned(),
+    ];
+    for page in 0..6 {
+        let next = if page < 5 {
+            format!("/Next {} 0 R", 5 + page)
+        } else {
+            String::new()
+        };
+        objects.push(format!(
+            "<< /Title (Page {page}) /Parent 3 0 R {next} /Dest [{} 0 R /Fit] >>",
+            10 + 3 * page
+        ));
+    }
+    for page in 0..6 {
+        let number = 10 + 3 * page;
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 {}] /Contents {} 0 R \
+             /Annots [{} 0 R] >>",
+            300 + page,
+            number + 1,
+            number + 2
+        ));
+        objects.push("<< /Length 26 >>\nstream\n0 0 1 rg 10 10 50 50 re f\n\nendstream".to_owned());
+        objects.push(format!(
+            "<< /Type /Annot /Subtype /Link /Rect [10 10 60 60] /Dest [{} 0 R /Fit] >>",
+            10 + 3 * ((page + 1) % 6)
+        ));
+    }
+    objects
+}
+
+fn page_of(target: OutlineTarget) -> Option<u32> {
+    match target {
+        OutlineTarget::Page(page) => Some(page),
+        _ => None,
+    }
+}
+
+/// The blank pages have the numbers of what the file lacks: they must not be taken for that.
+#[test]
+fn a_blank_page_is_not_taken_for_anything_else_that_is_missing() {
+    let objects = six_pages_with_links();
+    for end in 10..objects.len() {
+        // The pages that are there, and the last of them lacks its link if the file ends before.
+        let there = (end - 10) / 3 + 1;
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        for (index, object) in objects[..end].iter().enumerate() {
+            bytes.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+        }
+        let check = |document: &PdfDocument, what: &str| {
+            for page in 0..6 {
+                let (_, height) = document.page_size(page).expect("a page");
+                let blank = page as usize >= there;
+                let expected = if blank { 792.0 } else { 300.0 + page as f32 };
+                assert_eq!(height, expected, "{what}: {end}, page {page}");
+                for link in document.page_links(page, 10).expect("links") {
+                    let target = page_of(link.target);
+                    let next = (page + 1) % 6;
+                    assert_eq!(
+                        target,
+                        ((next as usize) < there).then_some(next),
+                        "{what}: {end}"
+                    );
+                }
+            }
+            let bookmarks = document.outline(100, 10).expect("bookmarks").entries;
+            assert_eq!(bookmarks.len(), 6);
+            for (page, bookmark) in bookmarks.into_iter().enumerate() {
+                let expected = (page < there).then_some(page as u32);
+                assert_eq!(page_of(bookmark.target), expected, "{what}: {end}, {page}");
+            }
+        };
+        let document = open(&bytes);
+        check(&document, "opened");
+        check(&open(&saved(&document)), "saved");
+        for page in 0..6 {
+            let mut document = open(&bytes);
+            let delete = WorkerEdit::DeletePages { pages: vec![page] };
+            apply(&mut document, &delete).unwrap_or_else(|error| {
+                panic!("page {page} of a file with {end} objects: {error:?}")
+            });
+            assert_eq!(open(&saved(&document)).page_count().expect("pages"), 5);
+        }
+    }
+}
+
+/// A repair takes what was added with it: the blank pages are put in after it.
+#[test]
+fn a_page_is_missing_in_a_file_that_is_repaired_late() {
+    let mut bytes = whole_table(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R 9 0 R] /Count 2 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_owned(),
+        "<< /Length 26 >>\nstream\n0 0 1 rg 10 10 50 50 re f\n\nendstream".to_owned(),
+    ]);
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let entry = text.find("0000000000 65535 f").expect("a table") + 4 * 20;
+    let place: usize = text[entry..entry + 10].parse().expect("a place");
+    bytes[entry..entry + 10].copy_from_slice(format!("{:010}", place + 7).as_bytes());
+    let untouched = open(&bytes);
+    let before = looks(&untouched);
+    assert!(looks(&open(&saved(&untouched))) == before);
+    let mut document = open(&bytes);
+    apply(&mut document, &stamp(0)).expect("a stamp");
+    for document in [&document, &open(&saved(&document))] {
+        let after = looks(document);
+        assert_ne!(after[0], before[0]);
+        assert!(after[1] == before[1]);
+    }
+}
+
+/// Nothing but blank pages would look like a document without content, not like a damaged one.
+#[test]
+fn a_file_without_any_of_its_pages_gets_no_blank_ones() {
+    let objects = six_pages_with_links();
+    let document = open(&whole_table(&objects[..9]));
+    let written = saved(&document);
+    assert!(!String::from_utf8_lossy(&written).contains("/MediaBox"));
+}
+
+/// The sensitive mark leaves the rest of the file as it is, and blank pages would be written too.
+#[test]
+fn a_file_that_lacks_a_page_is_not_marked_before_it_was_saved() {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R 9 0 R] /Count 2 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>".to_owned(),
+    ];
+    let bytes = whole_table(&objects);
+    let mut out = Vec::new();
+    let refused = write_identifier(&bytes, None, Some(&[7; 16]), &mut out);
+    assert!(
+        matches!(refused, Err(EngineError::NotAppendable)),
+        "{refused:?}"
+    );
+    assert!(out.is_empty());
+    let bytes = saved(&open(&bytes));
+    write_identifier(&bytes, None, Some(&[7; 16]), &mut out).expect("marked");
+    assert_eq!(open(&out).page_count().expect("pages"), 2);
 }

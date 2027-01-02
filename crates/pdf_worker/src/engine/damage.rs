@@ -45,8 +45,19 @@ pub(super) struct Damage {
     edited: Cell<bool>,
     /// The references to objects that are not there have been cut.
     unlinked: Cell<bool>,
+    /// Pages that were missing are blank ones now.
+    blank_pages: bool,
     /// A repair took something away: stays so until the document is opened again.
     lost: Cell<bool>,
+}
+
+/// A place in the page tree that points to a page that is not there.
+struct MissingPage {
+    parent: PdfObject,
+    /// In the parent's `/Kids`.
+    index: i32,
+    /// The parent, or one above it, says how large its pages are.
+    has_size: bool,
 }
 
 impl Damage {
@@ -58,6 +69,7 @@ impl Damage {
             repaired_at_open: false,
             edited: Cell::new(false),
             unlinked: Cell::new(false),
+            blank_pages: false,
             lost: Cell::new(false),
         }
     }
@@ -76,6 +88,7 @@ impl Damage {
             repaired_at_open: repaired,
             edited: Cell::new(false),
             unlinked: Cell::new(false),
+            blank_pages: false,
             lost: Cell::new(false),
         }
     }
@@ -111,61 +124,96 @@ impl PdfDocument {
 
     /// Puts a blank page wherever the page tree points to one that is not there, as the document
     /// is opened: always the same, so that an edit finds the same numbers when it is made again.
-    /// Signed documents are left as they are, unless they are written whole anyway.
+    /// Signed documents are left as they are, unless they are written whole anyway, and so are
+    /// those without any page that is there: they are not blank, but lost.
     pub(super) fn replace_missing_pages(&mut self) {
         if self.is_signed() && !self.damage.repaired_at_open {
             return;
         }
-        // One that cannot be replaced is shown as before, and cannot be edited.
-        if self.put_blank_pages().unwrap_or(true) {
-            self.damage.at_open = pages_and_fields(&self.doc);
+        // Where the tree cannot be read, the document is shown and refused as without this.
+        if self.missing_pages().is_ok_and(|missing| !missing.is_empty())
+            // A repair later on would take the pages away again.
+            && self.refuse_lost(true).is_ok()
+            && let Ok(missing) = self.missing_pages()
+        {
+            self.damage.blank_pages = self.put_blank_pages(missing).is_ok();
         }
     }
 
-    fn put_blank_pages(&mut self) -> Result<bool, EngineError> {
+    /// Whether the document lacked pages that are blank ones now.
+    pub(super) fn has_blank_pages(&self) -> bool {
+        self.damage.blank_pages
+    }
+
+    /// The places in the page tree of pages that are not there.
+    fn missing_pages(&self) -> Result<Vec<MissingPage>, EngineError> {
         let mut nodes: Vec<PdfObject> =
             self.doc.catalog()?.get_dict("Pages")?.into_iter().collect();
-        let (mut seen, mut looked_at, mut put) = (HashSet::new(), 0usize, false);
+        let (mut seen, mut looked_at, mut pages) = (HashSet::new(), 0usize, 0usize);
+        let mut missing = Vec::new();
         while let Some(node) = nodes.pop() {
             let number = node.as_indirect().unwrap_or(0);
             if number != 0 && !seen.insert(number) {
                 continue;
             }
-            let Some(mut kids) = node.get_dict("Kids")? else {
+            let Some(kids) = node.get_dict("Kids")? else {
+                pages += 1;
                 continue;
             };
             for index in 0..kids.len()? {
                 looked_at += 1;
                 if looked_at > MAX_TREE_NODES {
-                    return Ok(put);
+                    return Err(EngineError::TooComplex);
                 }
                 let index = i32::try_from(index).unwrap_or(i32::MAX);
                 let Some(kid) = kids.get_array(index)? else {
                     continue;
                 };
-                if !kid.is_indirect()?
-                    || kid
-                        .resolve()?
-                        .is_some_and(|kid| !kid.is_null().unwrap_or(false))
-                {
+                let there = kid.resolve()?;
+                if !kid.is_indirect()? || there.is_some_and(|kid| !kid.is_null().unwrap_or(false)) {
                     nodes.push(kid);
                     continue;
                 }
-                // Its size is that of the other pages, if the tree says so, or the one that MuPDF
-                // gives a page without any.
-                let size = match node.get_dict_inheritable("MediaBox")? {
-                    Some(_) => "",
-                    None => "/MediaBox [0 0 612 792] ",
-                };
-                let mut page = self
-                    .doc
-                    .new_object_from_str(&format!("<< /Type /Page {size}/Resources << >> >>"))?;
-                page.dict_put("Parent", node.try_clone()?)?;
-                kids.array_put(index, self.doc.add_object(&page)?)?;
-                put = true;
+                missing.push(MissingPage {
+                    parent: node.try_clone()?,
+                    index,
+                    has_size: node.get_dict_inheritable("MediaBox")?.is_some(),
+                });
             }
         }
-        Ok(put)
+        if pages == 0 {
+            missing.clear();
+        }
+        Ok(missing)
+    }
+
+    fn put_blank_pages(&mut self, missing: Vec<MissingPage>) -> Result<(), EngineError> {
+        // First of all: what else is missing may have the numbers that the pages get.
+        unlink_missing(&self.doc)?;
+        self.damage.unlinked.set(true);
+        for MissingPage {
+            parent,
+            index,
+            has_size,
+        } in missing
+        {
+            // Its size is that of the other pages, if the tree says so, or the one that MuPDF
+            // gives a page without any.
+            let size = if has_size {
+                ""
+            } else {
+                "/MediaBox [0 0 612 792] "
+            };
+            let mut page = self
+                .doc
+                .new_object_from_str(&format!("<< /Type /Page {size}/Resources << >> >>"))?;
+            page.dict_put("Parent", parent.try_clone()?)?;
+            let page = self.doc.add_object(&page)?;
+            if let Some(mut kids) = parent.get_dict("Kids")? {
+                kids.array_put(index, page)?;
+            }
+        }
+        Ok(())
     }
 
     /// After an edit, which may have been the first to read a damaged object.

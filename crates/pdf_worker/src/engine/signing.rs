@@ -114,6 +114,13 @@ pub fn prepare_signature(
     if !document.doc.can_be_saved_incrementally() {
         return Err(EngineError::NotAppendable);
     }
+    if !document.is_signed() {
+        // Or the signature's own objects would be taken for what the file lacks (#1026).
+        document.get_ready()?;
+        if !document.doc.can_be_saved_incrementally() {
+            return Err(EngineError::NotAppendable);
+        }
+    }
     document.place_signature(signature)?;
 
     let mut options = PdfWriteOptions::default();
@@ -763,6 +770,42 @@ mod tests {
         let prepared = prepare_signature(bytes, signature, &mut out).expect("prepared");
         assert_eq!(prepared.bytes, out.len() as u64);
         (out, prepared)
+    }
+
+    /// The second page's annotation is missing, and has the number that the next object gets.
+    #[test]
+    fn a_signature_is_not_shown_where_the_file_lacks_an_object() {
+        for missing in 5..12 {
+            let objects = [
+                "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>".to_owned(),
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] \
+                     /Annots [{missing} 0 R] >>"
+                ),
+            ];
+            let mut bytes = b"%PDF-1.7\n".to_vec();
+            let mut table = "0000000000 65535 f \n".to_owned();
+            for (index, object) in objects.iter().enumerate() {
+                table += &format!("{:010} 00000 n \n", bytes.len());
+                bytes.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+            }
+            let start = bytes.len();
+            let trailer = "trailer\n<< /Size 5 /Root 1 0 R >>";
+            bytes.extend(
+                format!("xref\n0 5\n{table}{trailer}\nstartxref\n{start}\n%%EOF\n").bytes(),
+            );
+            let (signed, _) = prepare(&bytes, &visible(0, PageCorner::TopLeft));
+            assert!(signed.starts_with(&bytes));
+            let document = PdfDocument::from_bytes(&signed).unwrap();
+            let drawn = |page| document.render(page, 0.5, 0).unwrap().rgba;
+            assert!(drawn(0).iter().any(|&value| value != 255));
+            assert!(drawn(1).iter().all(|&value| value == 255), "{missing}");
+            let page = document.doc.find_page(1).unwrap();
+            let annots = page.get_dict("Annots").unwrap().unwrap();
+            assert!(annots.get_array(0).unwrap().is_none(), "{missing}");
+        }
     }
 
     /// The four numbers of the copy's last `/ByteRange`, read back from its bytes.
