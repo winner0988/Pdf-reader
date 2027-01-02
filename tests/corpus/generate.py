@@ -77,7 +77,10 @@ class Pdf:
         return self.add(self.stream(dictionary, data))
 
     def build(self, root: int, *, doc_id: bytes, encrypt: int | None = None,
-              xref_shift: int = 0, info: int | None = None) -> bytes:
+              xref_shift: int = 0, info: int | None = None, misplaced: int | None = None,
+              leftover: tuple[int, str] | None = None) -> bytes:
+        """`misplaced`: the object the xref gives a wrong place for. `leftover`: an older version of
+        an object, later in the file than the one the xref points at."""
         out = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
         offsets = []
         for num, body in enumerate(self.objects, start=1):
@@ -85,6 +88,10 @@ class Pdf:
                 raise ValueError(f"object {num} was reserved but never set")
             offsets.append(len(out))
             out += f"{num} 0 obj\n".encode("latin-1") + body + b"\nendobj\n"
+        if misplaced is not None:
+            offsets[misplaced - 1] += 7
+        if leftover is not None:
+            out += f"{leftover[0]} 0 obj\n{leftover[1]}\nendobj\n".encode("latin-1")
         xref_at = len(out)
         out += f"xref\n0 {len(offsets) + 1}\n".encode("latin-1")
         out += b"0000000000 65535 f \n"
@@ -2775,6 +2782,42 @@ def malformed_broken_xref() -> bytes:
     return doc.build(xref_shift=7)
 
 
+def late_repair_document(name: str) -> Document:
+    """Two pages and a text field; the object after the field is only read once the document is
+    drawn or written."""
+    doc = Document(name)
+    first, second = doc.reserve_pages(2)
+    field = doc.pdf.add(
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /Rect [72 600 272 620] /F 4"
+        f" /P {first} 0 R /DA (/Helv 12 Tf 0 g) >>"
+    )
+    doc.set_page(0, Page(lines=[(72, 720, 24, "First page")], annots=[field]))
+    doc.set_page(1, Page(lines=[(72, 720, 24, "Second page")]))
+    doc.catalog_extra = (
+        f" /AcroForm << /Fields [{field} 0 R] /DR << /Font << /Helv {doc.font} 0 R >> >> >>"
+    )
+    return doc
+
+
+def malformed_late_repair() -> bytes:
+    doc = late_repair_document("late-repair")
+    # The last object: the content of the second page.
+    return doc.build(misplaced=len(doc.pdf.objects))
+
+
+def malformed_late_repair_loses_page() -> bytes:
+    doc = late_repair_document("late-repair-loses-page")
+    first = doc.page_nums[0]
+    older = f"<< /Type /Pages /Kids [{first} 0 R] /Count 1 >>"
+    return doc.build(misplaced=len(doc.pdf.objects), leftover=(doc.pages_root, older))
+
+
+def malformed_late_repair_loses_field() -> bytes:
+    doc = late_repair_document("late-repair-loses-field")
+    older = f"<< /Type /Catalog /Pages {doc.pages_root} 0 R >>"
+    return doc.build(misplaced=len(doc.pdf.objects), leftover=(doc.catalog, older))
+
+
 def malformed_page_tree_cycle() -> bytes:
     pdf = Pdf()
     catalog, pages = pdf.reserve(), pdf.reserve()
@@ -2991,6 +3034,36 @@ def malformed_form_fields_not_array() -> bytes:
     doc.set_page(0, Page(lines=[(72, 740, 14, "AcroForm /Fields is not an array")], annots=[widget]))
     acro = doc.pdf.add("<< /Fields 42 /DA (/Helv 12 Tf 0 g) >>")
     doc.catalog_extra = f" /AcroForm {acro} 0 R"
+    return doc.build()
+
+
+def malformed_structure_elements_without_parent() -> bytes:
+    """A tagged page whose parent tree lists elements that have no /P (#963)."""
+    doc = Document("structure-elements-without-parent")
+    doc.reserve_pages(1)
+    tree_root = doc.pdf.reserve()
+    page = doc.page_nums[0]
+    linked = doc.pdf.add(f"<< /Type /StructElem /S /P /P {tree_root} 0 R /Pg {page} 0 R /K 0 >>")
+    orphans = [
+        doc.pdf.add(f"<< /Type /StructElem /S /P /Pg {page} 0 R /K {mcid} >>") for mcid in (1, 2)
+    ]
+    parent_tree = doc.pdf.add(
+        f"<< /Nums [0 [{linked} 0 R {orphans[0]} 0 R {orphans[1]} 0 R]] >>"
+    )
+    doc.pdf.set(
+        tree_root,
+        f"<< /Type /StructTreeRoot /K [{linked} 0 R] /ParentTree {parent_tree} 0 R"
+        " /ParentTreeNextKey 1 >>",
+    )
+    lines = ["Linked paragraph", "First paragraph without a parent", "Second paragraph without a parent"]
+    doc.set_page(0, Page(
+        extra_content="".join(
+            f"/P <</MCID {mcid}>> BDC\nBT /F1 14 Tf 72 {720 - 40 * mcid} Td {pdf_string(line)} Tj ET\nEMC\n"
+            for mcid, line in enumerate(lines)
+        ).encode("latin-1"),
+        extra=" /StructParents 0",
+    ))
+    doc.catalog_extra = f" /StructTreeRoot {tree_root} 0 R /MarkInfo << /Marked true >>"
     return doc.build()
 
 
@@ -5416,6 +5489,15 @@ SAMPLES = [
            "Opens with repair or reports corrupted; never crashes."),
     Sample("malformed/broken-xref.pdf", malformed_broken_xref, "Every xref offset is off by 7 bytes.",
            "Opens after repair (1 page) or reports corrupted; never crashes."),
+    Sample("malformed/late-repair.pdf", malformed_late_repair,
+           "The xref gives a wrong place only for the content of page 2, which is not read when opening (#958).",
+           "Opens (2 pages); edits and saving keep every page, field and edit.", 2),
+    Sample("malformed/late-repair-loses-page.pdf", malformed_late_repair_loses_page,
+           "As late-repair.pdf, with an older page tree of one page left in the file (#958).",
+           "Opens (2 pages); editing and saving are refused (damaged) and the file stays as it is.", 2),
+    Sample("malformed/late-repair-loses-field.pdf", malformed_late_repair_loses_field,
+           "As late-repair.pdf, with an older catalog without the form left in the file (#958).",
+           "Opens (2 pages, 1 field); editing and saving are refused (damaged) and the file stays as it is.", 2),
     Sample("malformed/page-tree-cycle.pdf", malformed_page_tree_cycle, "The page tree lists itself as a kid.",
            "Reports corrupted; never hangs or crashes."),
     Sample("malformed/page-tree-parent-cycle.pdf", malformed_page_tree_parent_cycle,
@@ -5469,6 +5551,11 @@ SAMPLES = [
     Sample("malformed/form-dotted-and-duplicate-names.pdf", malformed_form_dotted_and_duplicate_names,
            "AcroForm with dotted (/T containing '.') and duplicate field names (B7-05, #687, ADR 0030).",
            "Opens (1 page); adding duplicate names is rejected and existing fields do not panic.", 1),
+    Sample("malformed/structure-elements-without-parent.pdf", malformed_structure_elements_without_parent,
+           "A tagged page whose parent tree lists two structure elements without /P (#963).",
+           "Opens; 1 page. MuPDF links the elements to the root of the structure tree without leaking memory; "
+           "the fuzz job runs this file under LeakSanitizer.", 1,
+           text=["Linked paragraph", "First paragraph without a parent"]),
     Sample("malformed/not-a-pdf.pdf", lambda: b"This is a plain text file with a .pdf extension.\n",
            "Text file named .pdf.", "Reports not a PDF."),
     Sample("malformed/empty.pdf", lambda: b"", "Zero bytes.", "Reports not a PDF or corrupted."),

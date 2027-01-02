@@ -54,17 +54,33 @@ fn has(bytes: &[u8], needle: &str) -> bool {
 }
 
 fn write_temp_pdf(name: &str, content: &str) -> PathBuf {
-    let objects = [
+    write_temp_pdf_pages(name, &[content])
+}
+
+fn write_temp_pdf_pages(name: &str, pages: &[&str]) -> PathBuf {
+    let kids: Vec<String> = (0..pages.len())
+        .map(|page| format!("{} 0 R", 5 + 2 * page))
+        .collect();
+    let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-        "<< /Type /Pages /Kids [5 0 R] /Count 1 >>".to_owned(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            pages.len()
+        ),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>".to_owned(),
-        format!(
+    ];
+    for (page, content) in pages.iter().enumerate() {
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {} 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>",
+            6 + 2 * page
+        ));
+        objects.push(format!(
             "<< /Length {} >>\nstream\n{content}\nendstream",
             content.len()
-        ),
-    ];
+        ));
+    }
     let mut pdf = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (number, object) in objects.iter().enumerate() {
@@ -202,6 +218,7 @@ fn the_worker_writes_the_pages_as_a_word_document_through_its_handle_and_leaves_
         "[Content_Types].xml",
         "word/document.xml",
         "word/styles.xml",
+        "word/settings.xml",
     ] {
         assert!(has(&written, part), "{part}");
     }
@@ -595,6 +612,145 @@ fn the_worker_keeps_columns_headers_footers_and_mixed_orientations_when_keep_lay
     let _ = std::fs::remove_file(zh_path);
 }
 
+/// The border of a table right below a repeating header (or above a footer) is not the divider of
+/// the header: the table keeps all its rows. A divider of its own still goes with the header.
+#[test]
+fn a_table_right_next_to_a_header_or_footer_keeps_its_border() {
+    let text = |x: u32, y: u32, words: &str| format!("BT /F1 10 Tf {x} {y} Td ({words}) Tj ET\n");
+    // Horizontal lines at `ys`, and three vertical ones over all of them.
+    let drawn = |ys: &[u32]| {
+        let (top, bottom) = (ys[0], ys[ys.len() - 1]);
+        let mut out = String::from("0.75 w\n");
+        for y in ys {
+            out += &format!("72 {y} m 540 {y} l S\n");
+        }
+        for x in [72, 280, 540] {
+            out += &format!("{x} {top} m {x} {bottom} l S\n");
+        }
+        out
+    };
+    // The same table as a frame and thin filled bars, as Word writes its borders.
+    let bars = "0.75 w 72 620 468 80 re S\n0 0 0 rg 72 649.5 468 1 re f 279.5 620 1 80 re f\n";
+    let header = |table: &str, extra: &str, page: usize| {
+        text(72, 717, "Repeating Header")
+            + table
+            + extra
+            + &text(80, 670, "Col A")
+            + &text(288, 670, "Col B")
+            + &text(80, 630, &format!("Row of page {page}"))
+            + &text(288, 630, "Val")
+    };
+    let footer = |page: usize| {
+        text(72, 720, &format!("Body of page {page}"))
+            + &drawn(&[150, 100, 58])
+            + &text(80, 120, "Col A")
+            + &text(288, 120, "Col B")
+            + &text(80, 80, &format!("Row of page {page}"))
+            + &text(288, 80, "Val")
+            + &text(72, 42, "Repeating Footer")
+    };
+    // The heading of the table is where a header would be, and the same on every page.
+    let heading = |page: usize| {
+        text(72, 750, "Repeating Header")
+            + &drawn(&[735, 710, 660])
+            + &text(80, 718, "Col A")
+            + &text(288, 718, "Col B")
+            + &text(80, 670, &format!("Row of page {page}"))
+            + &text(288, 670, "Val")
+    };
+    let divider = "0.75 w 72 712 m 540 712 l S\n";
+    let near = "0.75 w 72 703 m 540 703 l S\n";
+    // A small table at the right, at the height of the divider of the header at the left.
+    let beside = |page: usize| {
+        let mut lines = String::from("0.75 w\n72 735 m 350 735 l S\n");
+        for y in [740, 710, 680] {
+            lines += &format!("400 {y} m 540 {y} l S\n");
+        }
+        for x in [400, 470, 540] {
+            lines += &format!("{x} 740 m {x} 680 l S\n");
+        }
+        text(72, 750, "Repeating Header")
+            + &lines
+            + &text(405, 720, "Col A")
+            + &text(475, 720, "Col B")
+            + &text(405, 690, &format!("Row of page {page}"))
+            + &text(490, 690, "Val")
+    };
+    // The left border goes up beside the header, and ends in a short line.
+    let tick = |page: usize| {
+        text(120, 740, "Repeating Header")
+            + &drawn(&[500, 450, 400])
+            + "72 500 m 72 760 l S 72 760 m 90 760 l S\n"
+            + &text(80, 470, "Col A")
+            + &text(288, 470, "Col B")
+            + &text(80, 420, &format!("Row of page {page}"))
+            + &text(288, 420, "Val")
+    };
+    let cases = [
+        (
+            "hdr-near",
+            [1, 2].map(|page| header(&drawn(&[700, 650, 620]), near, page)),
+            "header1",
+            true,
+        ),
+        ("hdr-beside", [1, 2].map(beside), "header1", true),
+        ("hdr-tick", [1, 2].map(tick), "header1", false),
+        (
+            "hdr-lines",
+            [1, 2].map(|page| header(&drawn(&[700, 650, 620]), "", page)),
+            "header1",
+            false,
+        ),
+        (
+            "hdr-bars",
+            [1, 2].map(|page| header(bars, "", page)),
+            "header1",
+            false,
+        ),
+        (
+            "hdr-divider",
+            [1, 2].map(|page| header(&drawn(&[700, 650, 620]), divider, page)),
+            "header1",
+            true,
+        ),
+        ("hdr-heading", [1, 2].map(heading), "header1", false),
+        ("ftr-lines", [1, 2].map(footer), "footer1", false),
+    ];
+    let mut host = host();
+    for (name, pages, part, has_divider) in cases {
+        let pdf = write_temp_pdf_pages(name, &[&pages[0], &pages[1]]);
+        let doc = open(&mut host, &pdf);
+        let (path, file) = new_file(name);
+        host.export_docx(doc, &[0, 1], true, &file)
+            .expect("exported");
+        drop(file);
+        let entries = read_and_check_docx_zip(&std::fs::read(&path).expect("read"));
+        let xml = document_xml(&entries);
+        let (_, part) = entries
+            .iter()
+            .find(|(entry, _)| entry.contains(part))
+            .unwrap_or_else(|| panic!("{name}: no {part}"));
+        assert!(has(part, "Repeating"), "{name}");
+        assert_eq!(has(part, "<w:pBdr>"), has_divider, "{name}");
+        assert_eq!(xml.matches("<w:tbl>").count(), 2, "{name}");
+        assert_eq!(
+            xml.matches("<w:tr>").count() + xml.matches("<w:tr ").count(),
+            4,
+            "{name}"
+        );
+        let table = &xml[xml.find("<w:tbl>").unwrap()..xml.find("</w:tbl>").unwrap()];
+        for cell in ["Col A", "Col B", "Row of page 1", "Val"] {
+            assert!(
+                table.contains(cell),
+                "{name}: {cell} is not in the table: {}",
+                xml
+            );
+        }
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(pdf);
+    }
+}
+
 #[test]
 fn the_worker_writes_lists_floating_pictures_and_vertical_text_when_keep_layout_is_true() {
     let mut host = host();
@@ -698,52 +854,54 @@ fn what_is_not_a_request_for_pages_is_refused_and_the_worker_goes_on() {
 }
 
 #[test]
-fn text_only_is_byte_for_byte_what_it_was_before_877() {
-    // Baseline byte counts and SHA-256 digests captured from main before #877 (commit 0068e1f9).
+fn text_only_is_what_it_was_before_877_but_for_its_settings() {
+    // Baseline byte counts and SHA-256 digests captured from main before #877 (commit 0068e1f9), and
+    // again for #947, which adds `word/settings.xml` and the two mentions of it to every package
+    // (657 bytes) and changes nothing else: without those three, the files are those from before.
     // If the text-only ("keep_layout = false") Word export output is intentionally changed in the
     // future, update these expected values in the same PR and explain the reason for the change.
     let cases: &[(&str, &[u32], usize, &str)] = &[
         (
             "benign/single-page.pdf",
             &[0],
-            3200,
-            "5dd8a8fc2fdbf6e84e39fb34effa20af0e8646237e53747e21609b0a4524093a",
+            3857,
+            "a82a2865e09c684ffa49b0d5a317b57fa0765fd6c405e87adce85e1273da4498",
         ),
         (
             "benign/mixed-text-zh-en.pdf",
             &[0],
-            3398,
-            "4d3295c48e560120f6952881cbb6701db3ae03d34631871307e7f2bf96b44eb9",
+            4055,
+            "4cadc9ab0cf6ad87c88282e5ebff739ce0b7da29b921ee6b39728e51e1dad7e9",
         ),
         (
             "benign/image-only.pdf",
             &[0],
-            11789,
-            "798368bf0bdf51f789bb74e6bdfd0ce63036695884f93b0b02573b1663bbe84a",
+            12446,
+            "992b1556acbf66ecc88565a08624d299c0f1edd6208531850b2d8a7312ed8ae7",
         ),
         (
             "benign/docx-paragraphs.pdf",
             &[0],
-            5002,
-            "214a33cde43077f86daebe6d54ea1f378d95ea7885b6b204525bc61df77e224e",
+            5659,
+            "d052bdd3a40cd7ab6f6eed738cdad97ebac34151a3f35d8c665b0d8bd55a1449",
         ),
         (
             "benign/docx-bordered-table.pdf",
             &[0, 1],
-            6520,
-            "4356d4376168276fb84ea8dc83d421a1d95e7d166f4308979d7a373914beab96",
+            7177,
+            "7d3162c1975a3e814927d19f4d38476ffe733850217194f4b412517c9a859221",
         ),
         (
             "benign/docx-bordered-table.pdf",
             &[1, 0],
-            6520,
-            "979d80f097956cc42b38e8f724cf09e755b2d0097ee752168951471925c0fb78",
+            7177,
+            "16a2524bf2e4d1b1024ebc85cd34a53e413a9f6150705db3ed65ff1f0bc1352f",
         ),
         (
             "benign/docx-borderless-table.pdf",
             &[0],
-            4647,
-            "ce4d85d2d8a7097ae0ec860259eaab30ed677178c629ab051f59235f21fa452c",
+            5304,
+            "70817074ca56e4f77c21060037cd99a5412143e69361ee02866c72f70867f18c",
         ),
     ];
 

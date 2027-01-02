@@ -3,10 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import type { SavingApi } from "@/features/saving/api";
+import { editFailure } from "@/features/saving/messages";
 import { demoDocument } from "@/features/shell/demo";
+import type { SignatureView } from "@/features/signatures/useSignatures";
 import type { ShellState } from "@/features/shell/model";
 import { ReaderShell } from "@/features/shell/ReaderShell";
 import { strings } from "@/i18n";
+import { strings as en } from "@/i18n/en";
+import { strings as zhTw } from "@/i18n/zh-TW";
 import type { SaveResult } from "@/ipc/generated/contract";
 
 const t = strings.saving;
@@ -25,10 +29,10 @@ function fakeSavingApi(overrides: Partial<SavingApi> = {}) {
   } satisfies SavingApi;
 }
 
-function renderShell(api: SavingApi, unsaved: boolean) {
+function renderShell(api: SavingApi, unsaved: boolean, signatures?: SignatureView) {
   const state: ShellState = { kind: "open", document: { ...demoDocument, doc: 5, unsaved } };
   const user = userEvent.setup();
-  render(<ReaderShell state={state} onOpen={vi.fn()} loadingDelayMs={0} savingApi={api} />);
+  render(<ReaderShell state={state} onOpen={vi.fn()} loadingDelayMs={0} savingApi={api} signatures={signatures} />);
   return { user };
 }
 
@@ -69,6 +73,41 @@ describe("saving (B2-02)", () => {
 
     await user.keyboard("{Control>}s{/Control}");
     await waitFor(() => expect(statusText()).toContain(t.savedIncremental));
+    expect(screen.getByRole("status").querySelector("svg")).toBeNull();
+  });
+
+  it("warns in both languages that deleted content stays in a file saved by appending", () => {
+    for (const text of [zhTw.saving.savedIncremental, zhTw.saving.savedIncrementalCertified]) {
+      expect(text).toContain("刪除的內容仍會留在檔案中");
+    }
+    for (const text of [en.saving.savedIncremental, en.saving.savedIncrementalCertified]) {
+      expect(text).toContain("deleted content remains in the file");
+    }
+  });
+
+  it("does not promise that the signature of a certified document is kept", async () => {
+    const api = fakeSavingApi({ save: vi.fn(() => Promise.resolve({ incremental: true, redaction: null })) });
+    const { user } = renderShell(api, true, {
+      status: "ready",
+      report: {
+        signatures: [
+          {
+            status: "valid",
+            signerTrusted: false,
+            reason: null,
+            fieldName: "Signature1",
+            signer: "Test signer",
+            claimedTime: null,
+            certification: "fillForms",
+          },
+        ],
+        truncated: false,
+        hasDocMdp: true,
+      },
+    });
+
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => expect(statusText()).toContain(t.savedIncrementalCertified));
     expect(screen.getByRole("status").querySelector("svg")).toBeNull();
   });
 
@@ -177,6 +216,37 @@ describe("saving (B2-02)", () => {
     await user.click(within(dialog).getByRole("button", { name: t.saveAs }));
     expect(api.saveAs).toHaveBeenCalledWith(5);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: t.failedTitle })).not.toBeInTheDocument());
+  });
+
+  it("says how to save again a signed document whose password the app does not have", async () => {
+    const api = fakeSavingApi({
+      save: vi.fn(() => Promise.reject({ code: "encrypted", message: "" })),
+    });
+    const { user } = renderShell(api, true);
+
+    await user.keyboard("{Control>}s{/Control}");
+    const dialog = await screen.findByRole("dialog", { name: t.failedTitle });
+    expect(dialog).toHaveTextContent(t.passwordAgain);
+    expect(dialog).toHaveTextContent(t.keptChanges);
+    expect(within(dialog).queryByRole("button", { name: t.saveAs })).not.toBeInTheDocument();
+  });
+
+  it("says that a damaged file was left as it is, and not that the changes are kept", async () => {
+    const api = fakeSavingApi({ save: vi.fn(() => Promise.reject({ code: "damaged", message: "" })) });
+    const { user } = renderShell(api, true);
+
+    await user.keyboard("{Control>}s{/Control}");
+    const dialog = await screen.findByRole("dialog", { name: t.failedTitle });
+    expect(dialog).toHaveTextContent(strings.error.messages.damaged);
+    expect(dialog).not.toHaveTextContent(t.keptChanges);
+    expect(within(dialog).queryByRole("button", { name: t.saveAs })).not.toBeInTheDocument();
+  });
+
+  it("gives the reason an edit was not made when there is one to act on", () => {
+    expect(editFailure({ code: "damaged" }, "other")).toBe(strings.error.messages.damaged);
+    expect(editFailure({ code: "limitExceeded" }, "other")).toBe(strings.pages.saveFirst);
+    expect(editFailure({ code: "internal" }, "other")).toBe("other");
+    expect(editFailure(new Error("no code"), "other")).toBe("other");
   });
 
   it("never lets Ctrl+S save the page itself, even with no document", () => {

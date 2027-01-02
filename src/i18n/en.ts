@@ -89,6 +89,8 @@ export const strings: Strings = {
       textNotSupported: "Text contains characters that cannot currently be typeset (e.g. Arabic, Hebrew, Indic scripts). Please remove these characters.",
       credentialsUnavailable: "Windows Credential Manager is unavailable. Please try again later.",
       pictureNotCleaned: "An image storage format prevented safely removing its EXIF data, so no copy was created.",
+      damaged:
+        "This PDF file is damaged inside, and repairing it would lose pages, fields or your changes, so nothing was done. The original file has not changed.",
       batesOverflow: "Bates number exceeds the maximum number of digits.",
       noPageToMark: "This document has no pages to mark, or the page range exceeds its page count.",
       certificateUnreadable: "Incorrect password, or file is not a certificate.",
@@ -327,6 +329,8 @@ export const strings: Strings = {
   saving: {
     saved: "Saved.",
     savedIncremental: "Saved. To preserve digital signatures, changes were appended to the file: deleted content remains in the file.",
+    savedIncrementalCertified:
+      "Saved, with the changes appended: deleted content remains in the file. A change the author does not allow breaks the certification: see the signature panel.",
     redactionVerified: "Saved, redacted and verified: the written file contains no text and no removed characters in redacted areas.",
     redactionFailed: (places: number) =>
       `Saved, but redaction failed verification (${places === 1 ? "1 place" : `${places} places`}): the file may still contain redacted content. Please do not share this file yet; use "Save As" and verify again.`,
@@ -354,6 +358,8 @@ export const strings: Strings = {
     failedTitle: "Could not save",
     keptChanges: "Changes remain here and have not been lost.",
     trySaveAs: "You can use \"Save As\" to save to a different file instead.",
+    passwordAgain:
+      "This document has a digital signature and a password. To save it again it must be reopened, which needs the password: choose Undo and type it, then Redo, then save.",
     saveAs: "Save As…",
     ok: "OK",
     askTitle: "Save changes?",
@@ -397,6 +403,12 @@ export const strings: Strings = {
     exportDone: (count: number) =>
       count === 1 ? "Exported 1 form field." : `Exported ${count} form fields.`,
     exportTruncated: " (too many fields or values too long; remaining omitted)",
+    exportSeveralChoices: (count: number) =>
+      count === 1
+        ? " 1 list with more than one choice was not exported."
+        : ` ${count} lists with more than one choice were not exported.`,
+    exportOnlySeveralChoices:
+      "Nothing was exported: every list of this document has more than one choice, and a field has only one value in the exported file.",
     exportEmpty: "This document has no exportable form fields.",
     exportNoFields: "No exportable fields",
     exportFailed: "Could not export form data. Please try again.",
