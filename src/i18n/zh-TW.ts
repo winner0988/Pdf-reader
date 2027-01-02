@@ -88,6 +88,8 @@ export const strings = {
       textNotSupported: "文字含有目前無法排版的文字（例如阿拉伯文、希伯來文、印度系文字），請移除這些字。",
       credentialsUnavailable: "無法使用 Windows 認證管理員，請稍後再試。",
       pictureNotCleaned: "有一張圖片的儲存方式無法安全清除它的 EXIF，所以沒有建立副本。",
+      damaged:
+        "這個 PDF 檔案的內部已損壞，修復後會少掉頁面、欄位或你的修改，所以沒有做這個動作。原來的檔案沒有改變。",
       batesOverflow: "Bates 編號超出位數上限。",
       noPageToMark: "這份文件沒有要加標記的頁面，或頁面範圍超出它的頁數。",
       certificateUnreadable: "密碼不對，或檔案不是憑證。",
@@ -355,6 +357,9 @@ export const strings = {
     /** After the reason: what the user still has, and what to try. */
     keptChanges: "變更仍保留在這裡，沒有遺失。",
     trySaveAs: "可以改用「另存新檔」存成另一個檔案。",
+    /** A signed document opened with a password, saved for the second time. */
+    passwordAgain:
+      "這份文件有數位簽章和密碼，再次儲存要重新開啟文件，所以需要密碼。請按「復原」並輸入密碼，再按「重做」，然後儲存。",
     saveAs: "另存新檔…",
     ok: "確定",
     askTitle: "要儲存變更嗎？",
