@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { demoDocument } from "@/features/shell/demo";
 import type { ShellDocument, ShellState } from "@/features/shell/model";
 import { ReaderShell } from "@/features/shell/ReaderShell";
+import type { SignatureView } from "@/features/signatures/useSignatures";
 import type { EditingApi } from "@/features/thumbnails/api";
 import { strings } from "@/i18n";
 
@@ -18,10 +19,29 @@ function fakeEditingApi() {
   } satisfies EditingApi;
 }
 
-function renderShell(document: Partial<ShellDocument>) {
+const SIGNED: SignatureView = {
+  status: "ready",
+  report: {
+    signatures: [
+      {
+        status: "valid",
+        signerTrusted: true,
+        reason: null,
+        fieldName: "Sig1",
+        signer: "Signer",
+        claimedTime: null,
+        certification: null,
+      },
+    ],
+    truncated: false,
+    hasDocMdp: false,
+  },
+};
+
+function renderShell(document: Partial<ShellDocument>, signatures?: SignatureView) {
   const api = fakeEditingApi();
   const state: ShellState = { kind: "open", document: { ...demoDocument, doc: 5, ...document } };
-  render(<ReaderShell state={state} onOpen={vi.fn()} loadingDelayMs={0} editingApi={api} />);
+  render(<ReaderShell state={state} onOpen={vi.fn()} loadingDelayMs={0} editingApi={api} signatures={signatures} />);
   return { api, user: userEvent.setup() };
 }
 
@@ -81,8 +101,11 @@ describe("undo and redo (B2-05)", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: t.title })).toBeNull());
   });
 
-  it("says why an edit cannot be undone, and that nothing was changed (#1031)", async () => {
-    const { api, user } = renderShell({ unsaved: true, canUndo: true });
+  it.each([
+    { signatures: undefined, why: strings.error.messages.cannotUndo },
+    { signatures: SIGNED, why: strings.pages.cannotUndoSigned },
+  ])("says why an edit cannot be undone, and that nothing was changed (#1031)", async ({ signatures, why }) => {
+    const { api, user } = renderShell({ unsaved: true, canUndo: true }, signatures);
     const t = strings.pages.undoPassword;
     api.undo.mockImplementation((_doc, password) =>
       Promise.reject({ code: password === "user" ? "cannotUndo" : "encrypted", message: "" }),
@@ -90,8 +113,11 @@ describe("undo and redo (B2-05)", () => {
     await user.keyboard("{Control>}z{/Control}");
     const dialog = await screen.findByRole("dialog", { name: t.title });
     await user.type(within(dialog).getByLabelText(t.label), "user{Enter}");
-    expect(await screen.findByText(strings.error.messages.cannotUndo)).toBeInTheDocument();
+    const refusal = await screen.findByRole("dialog", { name: t.refused });
+    expect(refusal).toHaveAccessibleDescription(why);
     expect(screen.queryByRole("dialog", { name: t.title })).toBeNull();
+    await user.click(within(refusal).getByRole("button", { name: t.close }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(api.undo).toHaveBeenCalledTimes(2);
   });
 

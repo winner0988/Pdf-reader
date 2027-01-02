@@ -37,9 +37,6 @@ export function editFailure(error: unknown, otherwise: string): string {
     // Repairing the file would take pages or fields away (#958).
     case "damaged":
       return strings.error.messages.damaged;
-    // Undoing could change another annotation (#1031).
-    case "cannotUndo":
-      return strings.error.messages.cannotUndo;
     default:
       return otherwise;
   }

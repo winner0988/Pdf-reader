@@ -3,7 +3,7 @@
 //! Generic over the input and output streams so it can be tested in-process; `main` wires it to
 //! stdin and stdout, which are the only channels the sandbox leaves the worker.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::time::Duration;
@@ -19,9 +19,9 @@ use ipc_contract::limits::{
 use ipc_contract::ocr::{check_language_data, is_language_name};
 use ipc_contract::text::clean_display_text;
 use ipc_contract::types::{
-    AttachmentId, DocumentId, ImageQuality, LinkId, MergeSourceId, OutlineItem, OutlineResult,
-    PageLink, PageSize, Password, Rect, RequestId, Restrictions, Rotation, SanitizeOptions,
-    TextBoxInfo, Watermark,
+    AttachmentId, DocumentId, FieldId, ImageQuality, LinkId, MergeSourceId, OutlineItem,
+    OutlineResult, PageLink, PageSize, Password, Rect, RequestId, Restrictions, Rotation,
+    SanitizeOptions, TextBoxInfo, Watermark,
 };
 use ipc_contract::validate::{Validate, check_prepare_text_boxes_request, stamp_png_size};
 use ipc_contract::worker::{
@@ -546,6 +546,7 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                                 request,
                                 pages,
                                 page_labels,
+                                redo_differs: false,
                             }
                         }
                         Err(err) => err.into_response(request, WorkerErrorCode::Internal),
@@ -1176,6 +1177,10 @@ fn page_sizes(document: &PdfDocument) -> Result<Vec<PageSize>, PageSizesError> {
 ///
 /// With `same`, the edits are the ones it has (`WorkerRequest::Reopen`): it must be the same
 /// again, and what is not in the file goes over to it.
+///
+/// An edit made on a document that was written, and could not be opened again before it, may name
+/// an annotation, a field or a bookmark by a number that another one has now (#1031). Checked
+/// right before each such edit, as a later one may take the page away that shows it.
 fn revert(
     documents: &mut HashMap<DocumentId, PdfDocument>,
     originals: &HashMap<DocumentId, Vec<u8>>,
@@ -1206,11 +1211,31 @@ fn revert(
         Ok(document) => document,
         Err(engine) => return engine_error(request, &engine, WorkerErrorCode::Corrupted),
     };
-    for edit in edits {
+    let names_the_same = |index, document: &PdfDocument| match documents.get(&doc) {
+        Some(before) => before.names_the_same(index, document),
+        None => Ok(true),
+    };
+    for (index, edit) in edits.iter().enumerate() {
+        match names_the_same(index, &document) {
+            Ok(true) => {}
+            Ok(false) => {
+                return error(
+                    request,
+                    if same {
+                        WorkerErrorCode::Internal
+                    } else {
+                        WorkerErrorCode::Renumbered
+                    },
+                    "an edit would change something else when made again",
+                );
+            }
+            Err(engine) => return engine_error(request, &engine, WorkerErrorCode::Internal),
+        }
         if let Err(engine) = apply(&mut document, edit) {
             return engine_error(request, &engine, WorkerErrorCode::Internal);
         }
     }
+    let redo_differs = !same && !names_the_same(edits.len(), &document).unwrap_or(false);
     match page_sizes(&document) {
         Ok(pages) => {
             if same && let Some(before) = documents.get_mut(&doc) {
@@ -1239,6 +1264,7 @@ fn revert(
                 request,
                 pages,
                 page_labels,
+                redo_differs,
             }
         }
         Err(err) => err.into_response(request, WorkerErrorCode::Internal),
@@ -1250,11 +1276,83 @@ pub fn apply(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), Engine
     document.before_edit()?;
     // Asked after that: it may have repaired the document.
     let (objects, stale) = (document.object_count(), document.is_stale());
+    let named = document.about_to_name(&names(edit));
     let made = make(document, edit);
     document.edit_tried(objects, stale, made.is_ok());
     // A repair on the way took the edits before this one away too, whatever became of this one.
     document.after_edit()?;
+    if made.is_ok() {
+        document.edit_made(named);
+    }
     made
+}
+
+/// The object numbers `edit` names annotations, form fields and bookmarks by. A link is named by
+/// its place on the page, and text by its place and its words.
+fn names(edit: &WorkerEdit) -> BTreeSet<u32> {
+    let fields = |fields: &[FieldId]| fields.iter().map(|field| field.0).collect();
+    match edit {
+        WorkerEdit::AddReply {
+            in_reply_to: annotation,
+            ..
+        }
+        | WorkerEdit::DeleteAnnotation { annotation, .. }
+        | WorkerEdit::SetHighlightColor { annotation, .. }
+        | WorkerEdit::SetNoteText { annotation, .. }
+        | WorkerEdit::SetAnnotationRect { annotation, .. }
+        | WorkerEdit::SetPictureAngle { annotation, .. }
+        | WorkerEdit::SetTextBox { annotation, .. }
+        | WorkerEdit::SetTextBoxCallout { annotation, .. }
+        | WorkerEdit::SetLineEnds { annotation, .. }
+        | WorkerEdit::SetShapeStyle { annotation, .. }
+        | WorkerEdit::SetShapeVertices { annotation, .. }
+        | WorkerEdit::SetShapeCloudy { annotation, .. } => BTreeSet::from([annotation.0]),
+        WorkerEdit::SetFieldValue { field, .. }
+        | WorkerEdit::UpdateField { field, .. }
+        | WorkerEdit::MoveField { field, .. }
+        | WorkerEdit::DeleteField { field } => BTreeSet::from([field.0]),
+        WorkerEdit::SetTabOrder { fields: order, .. } => fields(order),
+        WorkerEdit::ImportFormData { fields } => fields
+            .iter()
+            .flat_map(|value| value.widgets.iter().map(|widget| widget.field.0))
+            .collect(),
+        WorkerEdit::AddBookmark { parent, .. } => parent.iter().map(|id| id.0).collect(),
+        WorkerEdit::RenameBookmark { id, .. } | WorkerEdit::DeleteBookmark { id } => {
+            BTreeSet::from([id.0])
+        }
+        WorkerEdit::MoveBookmark { id, parent, .. } => {
+            parent.iter().chain([id]).map(|id| id.0).collect()
+        }
+        WorkerEdit::RotatePages { .. }
+        | WorkerEdit::DeletePages { .. }
+        | WorkerEdit::MovePages { .. }
+        | WorkerEdit::InsertBlankPage { .. }
+        | WorkerEdit::InsertPages { .. }
+        | WorkerEdit::ReplacePages { .. }
+        | WorkerEdit::CropPages { .. }
+        | WorkerEdit::AddHighlight { .. }
+        | WorkerEdit::AddNote { .. }
+        | WorkerEdit::AddInk { .. }
+        | WorkerEdit::AddStamp { .. }
+        | WorkerEdit::AddSymbol { .. }
+        | WorkerEdit::AddImageStamp { .. }
+        | WorkerEdit::PlaceTextBox { .. }
+        | WorkerEdit::AddShape { .. }
+        | WorkerEdit::AddWatermark { .. }
+        | WorkerEdit::ImportAnnotations { .. }
+        | WorkerEdit::AddRedaction { .. }
+        | WorkerEdit::AddRedactionGroup { .. }
+        | WorkerEdit::ApplyRedactions
+        | WorkerEdit::AddLink { .. }
+        | WorkerEdit::SetLinkTarget { .. }
+        | WorkerEdit::DeleteLink { .. }
+        | WorkerEdit::CorrectRecognisedText { .. }
+        | WorkerEdit::EditTextLine { .. }
+        | WorkerEdit::AddField { .. }
+        | WorkerEdit::AddFields { .. }
+        | WorkerEdit::FlattenForm
+        | WorkerEdit::ResetForm => BTreeSet::new(),
+    }
 }
 
 fn make(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), EngineError> {

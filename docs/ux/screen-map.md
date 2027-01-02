@@ -420,7 +420,7 @@
 - **之後**：旋轉與移動的頁面仍保持選取，插入的空白頁被選取；刪除後不選取任何頁面。分頁標示未儲存（「•」）。
 - **作者的權限**（MVP-19）：不允許組合文件與修改時，功能表的項目停用並標示 pages.notAllowed，`Delete` 與拖曳都不作用。
 - 失敗時在縮圖上方顯示 pages.failed；未儲存的變更太多（最多 1,000 個編輯，崩潰復原日誌最大 4 MiB）時顯示 pages.saveFirst。
-- **復原／重做**：`Ctrl+Z`／`Ctrl+Y`（或 `Ctrl+Shift+Z`），「⋯」→ menu.undo／menu.redo（不能用時停用）。回到存檔時的狀態後，分頁不再標示未儲存；存檔後不能復原到存檔之前。以密碼開啟的文件復原時，對話框 pages.undoPassword.title 再要一次密碼（pages.undoPassword.description）；密碼錯誤時顯示 pages.undoPassword.wrong，取消則不復原；重做不需要密碼。焦點在文字欄位時，這些鍵留給欄位。做法見 [page-management.md](../architecture/page-management.md)。復原可能改到別的註解時不復原，狀態列顯示 error.messages.cannotUndo（#1031）。
+- **復原／重做**：`Ctrl+Z`／`Ctrl+Y`（或 `Ctrl+Shift+Z`），「⋯」→ menu.undo／menu.redo（不能用時停用）。回到存檔時的狀態後，分頁不再標示未儲存；存檔後不能復原到存檔之前。以密碼開啟的文件復原時，對話框 pages.undoPassword.title 再要一次密碼（pages.undoPassword.description）；密碼錯誤時顯示 pages.undoPassword.wrong，取消則不復原；重做不需要密碼。焦點在文字欄位時，這些鍵留給欄位。做法見 [page-management.md](../architecture/page-management.md)。復原可能改到別的註解時不復原，同一個對話框改成標題 pages.undoPassword.refused、說明 error.messages.cannotUndo（已簽章的文件是 pages.cannotUndoSigned）與按鈕 pages.undoPassword.close，直到使用者關閉（#1031）。
 
 ### 書籤編輯（B3-17）
 
@@ -1195,10 +1195,13 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | pages.keepOne | 至少要留下一頁，無法刪除全部頁面 |
 | pages.failed | 無法變更頁面，請再試一次。 |
 | pages.saveFirst | 未儲存的變更太多，請先存檔再繼續編輯。 |
+| pages.cannotUndoSigned | 這份文件儲存或匯出之後又有修改，復原可能改到別的註解，所以什麼都沒有改。這份文件有數位簽章，這時也不能儲存。請手動改回來；要儲存的話，請先關閉文件（不儲存），重新開啟時記住密碼，再修改一次。 |
 | pages.undoPassword.title | 輸入密碼以復原 |
 | pages.undoPassword.description | 這份文件以密碼開啟。復原要重新開啟文件，所以需要再輸入一次密碼；密碼用完即清除，不會保留。 |
 | pages.undoPassword.label／confirm／cancel | 密碼／復原／取消 |
 | pages.undoPassword.wrong | 密碼不正確，請再試一次。 |
+| pages.undoPassword.refused | 無法復原 |
+| pages.undoPassword.close | 確定 |
 | menu.undo／menu.redo | 復原／重做 |
 | pages.move.title | 移動頁面 |
 | pages.move.description | 將選取的 <N> 頁移到： |
@@ -1399,7 +1402,7 @@ WebView 預設的右鍵功能表（重新整理、另存新檔、列印網頁等
 | error.messages.noRecognisedText | 沒有可以寫入的辨識文字（沒有掃描頁，或辨識未產出文字）。 |
 | error.messages.pictureNotCleaned | 有一張圖片的儲存方式無法安全清除它的 EXIF，所以沒有建立副本。 |
 | error.messages.damaged | 這個 PDF 檔案的內部已損壞，修復後會少掉頁面、欄位或你的修改，所以沒有做這個動作。原來的檔案沒有改變。 |
-| error.messages.cannotUndo | 無法復原：這份文件儲存或匯出之後又有修改，復原可能改到別的註解，所以什麼都沒有改。你的修改都還在，請手動改回來，或先儲存再繼續編輯。 |
+| error.messages.cannotUndo | 這份文件儲存或匯出之後又有修改，復原可能改到別的註解，所以什麼都沒有改。你的修改都還在，請手動改回來，或先儲存再繼續編輯。 |
 | batch.reasons.notPdf／corrupted | 不是 PDF 檔案／檔案已損毀（其他原因用一般的錯誤訊息） |
 | batch.reasons.signed | 有數位簽章的檔案，這樣處理會讓簽章失效 |
 | batch.failed | 無法開始批次處理，請再試一次。 |

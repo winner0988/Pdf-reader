@@ -50,7 +50,7 @@ impl History {
 
     /// `edit` was applied. What was undone can no longer be made again.
     pub fn push(&mut self, edit: Edit) {
-        self.edits.truncate(self.applied);
+        self.forget_undone();
         self.edits.push(edit);
         self.applied += 1;
     }
@@ -63,6 +63,11 @@ impl History {
     /// The last edit was undone.
     pub fn undone(&mut self) {
         self.applied = self.applied.saturating_sub(1);
+    }
+
+    /// What was undone can no longer be made again.
+    pub fn forget_undone(&mut self) {
+        self.edits.truncate(self.applied);
     }
 
     /// The edit to make again; `None` with nothing undone.
@@ -117,6 +122,17 @@ mod tests {
         history.push(delete(3));
         assert_eq!(history.applied(), [delete(1), delete(3)]);
         assert!(!history.can_redo());
+    }
+
+    #[test]
+    fn what_was_undone_can_be_forgotten_and_the_rest_stays() {
+        let mut history = History::default();
+        history.push(delete(1));
+        history.push(delete(2));
+        history.undone();
+        history.forget_undone();
+        assert_eq!(history.applied(), [delete(1)]);
+        assert!(history.can_undo() && !history.can_redo());
     }
 
     #[test]

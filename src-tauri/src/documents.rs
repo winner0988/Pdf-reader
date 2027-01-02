@@ -168,10 +168,6 @@ struct OpenDocument {
     /// Edits since the file was read or last written, applied and undone (B2-05).
     /// `info.unsaved` while some are applied.
     history: History,
-    /// Some of them may have been made on the document as it was written, which could not be
-    /// opened again first (`edit_in_worker`): made again on the file, they may give objects other
-    /// numbers, and one that names an annotation by its number would change another (#1031).
-    numbers_may_differ: bool,
     /// How many edits or OCR recognitions have changed this document's content since opening.
     edit_count: u64,
     /// How many pages the worker reported finished recognising (recognised or given up on) since
@@ -444,7 +440,6 @@ impl Documents {
                 lost: false,
                 identity,
                 history: History::default(),
-                numbers_may_differ: false,
                 edit_count: 0,
                 ocr_pages_finished: 0,
                 form_in_file: info_has_form,
@@ -862,10 +857,11 @@ impl Documents {
     ///
     /// A document opened with a password needs it again (#94): the password is not kept
     /// (MVP-16). Without one this answers `encrypted`, and the page asks the user for it; it
-    /// goes to the worker and is wiped.
+    /// goes to the worker in that one request and is wiped.
     ///
-    /// Answers `cannotUndo`, and changes nothing, when the edits made again would not be the ones
-    /// the user has.
+    /// Answers `cannotUndo`, and changes nothing, when an edit before the last one would change
+    /// something else when it is made again (#1031). If only the last one would, it is undone and
+    /// cannot be redone.
     pub fn undo(&self, doc: DocumentId, password: Option<Password>) -> Result<OpenEvent, IpcError> {
         let ((), event) = self.change_document(doc, |document| {
             let password = if document.protected {
@@ -897,19 +893,18 @@ impl Documents {
                     )
                 })
                 .collect::<Result<_, _>>()?;
-            if document.numbers_may_differ {
-                check_numbers(document, password.clone())?;
-            }
-            let (pages, page_labels) =
-                revert_in_worker(document, edits, password).inspect_err(|error| {
-                    if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
-                        document.lost = true;
-                    }
-                })?;
+            let reverted = revert_in_worker(document, edits, password).inspect_err(|error| {
+                if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
+                    document.lost = true;
+                }
+            })?;
             document.history.undone();
+            if reverted.redo_differs {
+                document.history.forget_undone();
+            }
             document.edit_count += 1;
-            document.info.pages = pages;
-            document.info.page_labels = page_labels;
+            document.info.pages = reverted.pages;
+            document.info.page_labels = reverted.page_labels;
             show_history(document);
             self.keep_journal(document);
             document.info.doc = DocumentId(self.next_id());
@@ -1151,7 +1146,6 @@ impl Documents {
             document.form_in_file = document.info.has_form;
             document.outline_in_file = document.info.has_outline;
             document.history.saved();
-            document.numbers_may_differ = false;
             document.sources.clear();
             show_history(document);
             self.keep_journal(document);
@@ -1199,7 +1193,7 @@ impl Documents {
     ///
     /// The worker asks to open a document again before the first edit after it was written, saved
     /// or as a copy. If it cannot be (the app does not have its password), the edit is made on
-    /// the document as it is, and undo has to look first whether it can be made again.
+    /// the document as it is.
     fn edit_in_worker(
         &self,
         document: &mut OpenDocument,
@@ -1226,9 +1220,7 @@ impl Documents {
                 Err(HostError::Worker(error))
                     if error.code == WorkerErrorCode::ReopenFirst && !asked =>
                 {
-                    if self.open_again(document).is_err() {
-                        document.numbers_may_differ = true;
-                    }
+                    let _ = self.open_again(document);
                     asked = true;
                 }
                 Err(error) => return Err(lost_on(document, &error)),
@@ -1251,8 +1243,32 @@ impl Documents {
         } else {
             None
         };
-        match reopen_in_worker(document, password)? {
-            Ok(()) => Ok(()),
+        let edits = document
+            .history
+            .applied()
+            .iter()
+            .map(|edit| {
+                worker_edit(
+                    &document.sources,
+                    &document.pictures,
+                    &document.text_boxes,
+                    &document.imports,
+                    &document.form_imports,
+                    edit,
+                )
+            })
+            .collect::<Result<_, _>>()?;
+        let doc = live_worker(document)?;
+        // As long as saving may take: this is a part of it.
+        let response = document.host.request_long(|request| WorkerRequest::Reopen {
+            request,
+            doc,
+            edits,
+            password,
+        });
+        match response {
+            Ok(WorkerResponse::Edited { pages, .. }) if pages == document.info.pages => Ok(()),
+            Ok(_) => Err(unexpected_on(document, "Reopen")),
             // The files the edits carry do not go in one message: one at a time they do, as after
             // a worker that stopped.
             Err(HostError::RequestTooLarge)
@@ -4306,7 +4322,6 @@ fn live_worker(document: &mut OpenDocument) -> Result<DocumentId, IpcError> {
         }
         document.worker_doc = reopen(document)?;
         document.lost = false;
-        document.numbers_may_differ = false;
     }
     Ok(document.worker_doc)
 }
@@ -4716,76 +4731,21 @@ fn worker_edit(
     })
 }
 
-/// Has the worker open `document` again from the bytes it keeps, with the edits it has: it stays
-/// as it is, or the worker says why it would not.
-fn reopen_in_worker(
-    document: &mut OpenDocument,
-    password: Option<Password>,
-) -> Result<Result<(), HostError>, IpcError> {
-    let edits = document
-        .history
-        .applied()
-        .iter()
-        .map(|edit| {
-            worker_edit(
-                &document.sources,
-                &document.pictures,
-                &document.text_boxes,
-                &document.imports,
-                &document.form_imports,
-                edit,
-            )
-        })
-        .collect::<Result<_, _>>()?;
-    let doc = live_worker(document)?;
-    // As long as saving may take: this is a part of it.
-    let response = document.host.request_long(|request| WorkerRequest::Reopen {
-        request,
-        doc,
-        edits,
-        password,
-    });
-    match response {
-        Ok(WorkerResponse::Edited { pages, .. }) if pages == document.info.pages => {
-            document.numbers_may_differ = false;
-            Ok(Ok(()))
-        }
-        Ok(_) => Err(unexpected_on(document, "Reopen")),
-        Err(error) => Ok(Err(error)),
-    }
-}
-
-/// Before undo: whether the edits made again on the file give what the user has, with the same
-/// numbers (#1031). If not, an edit that names an annotation could change another one.
-fn check_numbers(document: &mut OpenDocument, password: Option<Password>) -> Result<(), IpcError> {
-    let Err(error) = reopen_in_worker(document, password)? else {
-        return Ok(());
-    };
-    let differ = match &error {
-        HostError::Worker(error) => !matches!(
-            error.code,
-            WorkerErrorCode::Encrypted | WorkerErrorCode::WrongPassword | WorkerErrorCode::Damaged
-        ),
-        HostError::RequestTooLarge => true,
-        _ => false,
-    };
-    if differ {
-        return Err(IpcError {
-            code: ErrorCode::CannotUndo,
-            message: "made again on the file, the edits would give something else".to_owned(),
-        });
-    }
-    Err(lost_on(document, &error))
+/// A document after `revert_in_worker`.
+struct Reverted {
+    pages: Vec<PageSize>,
+    page_labels: Option<Vec<String>>,
+    /// The edit that came next would change something else if it were made again (#1031).
+    redo_differs: bool,
 }
 
 /// Opens the document again in its worker from the bytes the worker keeps and applies `edits`
-/// (undo, ADR 0013); returns the document's pages and page labels after them. `password`: the user's, for a
-/// document opened with one.
+/// (undo, ADR 0013). `password`: the user's, for a document opened with one.
 fn revert_in_worker(
     document: &mut OpenDocument,
     edits: Vec<WorkerEdit>,
     password: Option<Password>,
-) -> Result<(Vec<PageSize>, Option<Vec<String>>), IpcError> {
+) -> Result<Reverted, IpcError> {
     let send = if edits.iter().any(takes_long) {
         request_long
     } else {
@@ -4798,8 +4758,15 @@ fn revert_in_worker(
         password,
     })? {
         WorkerResponse::Edited {
-            pages, page_labels, ..
-        } => Ok((pages, page_labels)),
+            pages,
+            page_labels,
+            redo_differs,
+            ..
+        } => Ok(Reverted {
+            pages,
+            page_labels,
+            redo_differs,
+        }),
         _ => Err(unexpected_on(document, "Revert")),
     }
 }
@@ -11130,6 +11097,152 @@ mod with_worker {
             assert_eq!(texts(undone.doc), in_file);
             std::fs::remove_file(path).ok();
         }
+    }
+
+    /// The same when the page those are on is gone again: what is left looks the same then.
+    #[test]
+    fn undo_looks_at_each_edit_and_not_only_at_what_is_left() {
+        let (documents, mut doc, image, path) = stamped_and_saved("undo-page-gone");
+        let insert = Edit::InsertBlankPage { at: 1, like: 0 };
+        edited_pages(&documents, &mut doc, insert);
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        for text in ["n1", "n2", "n3"] {
+            edited_pages(&documents, &mut doc, note(text));
+        }
+        let annotation = on_first_page(&documents, doc)[2].0;
+        let delete = Edit::DeleteAnnotation {
+            page: 0,
+            annotation,
+        };
+        edited_pages(&documents, &mut doc, delete);
+        let gone = Edit::DeletePages { pages: vec![0] };
+        let pages = edited_pages(&documents, &mut doc, gone);
+        assert_eq!(
+            undo_typing(&documents, doc, Some("user")),
+            Err(ErrorCode::CannotUndo)
+        );
+        assert_eq!(on_first_page(&documents, doc), []);
+        let (_, event) = documents.save(doc, None).unwrap();
+        assert_eq!(opened_info(event).pages, pages);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Edits that name nothing by its number are undone and redone whatever numbers they give:
+    /// the same picture, or a stamp with the same font, before and after saving.
+    #[test]
+    fn a_stamp_used_before_saving_is_undone_and_redone_after_it() {
+        let named = Edit::AddStamp {
+            page: 0,
+            rect: Rect {
+                x0: 300.0,
+                y0: 300.0,
+                x1: 420.0,
+                y1: 340.0,
+            },
+            stamp: ipc_contract::types::StampName::Approved,
+            author: None,
+        };
+        let (documents, mut doc, image, path) = stamped_and_saved("undo-stamps");
+        edited_pages(&documents, &mut doc, named.clone());
+        doc = opened_info(documents.save(doc, None).unwrap().1).doc;
+        let kinds = |doc| -> Vec<_> {
+            let found = on_first_page(&documents, doc).into_iter();
+            found.map(|(_, kind, _)| kind).collect()
+        };
+        let mut states = vec![kinds(doc)];
+        for stamp in [picture_stamp(0, image), named.clone(), named] {
+            edited_pages(&documents, &mut doc, stamp);
+            states.push(kinds(doc));
+        }
+        for left in (0..3).rev() {
+            let undone = undo_typing(&documents, doc, Some("user")).unwrap();
+            assert!(undone.can_redo);
+            doc = undone.doc;
+            assert_eq!(kinds(doc), states[left]);
+        }
+        for state in &states[1..] {
+            doc = opened_info(documents.redo(doc).unwrap()).doc;
+            assert_eq!(&kinds(doc), state);
+        }
+        std::fs::remove_file(path).ok();
+    }
+
+    /// What an edit names is at the same place with the same number, though what was added after
+    /// it has another one: undone and redone.
+    #[test]
+    fn only_what_an_edit_names_has_to_keep_its_number() {
+        let (documents, mut doc, image, path) = stamped_and_saved("undo-note-first");
+        edited_pages(&documents, &mut doc, note("first"));
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        let annotation = on_first_page(&documents, doc)[1].0;
+        let text = Edit::SetNoteText {
+            page: 0,
+            annotation,
+            text: "changed".to_owned(),
+        };
+        edited_pages(&documents, &mut doc, text);
+        edited_pages(&documents, &mut doc, turn(0));
+        let texts = |doc| -> Vec<_> {
+            let found = on_first_page(&documents, doc).into_iter();
+            found.map(|(_, kind, text)| (kind, text)).collect()
+        };
+        let changed = texts(doc);
+        for left in [3, 2] {
+            let undone = undo_typing(&documents, doc, Some("user")).unwrap();
+            assert!(undone.can_redo);
+            doc = undone.doc;
+            assert_eq!(texts(doc) == changed, left == 3);
+        }
+        assert_eq!(texts(doc)[1].1.as_deref(), Some("first"));
+        doc = opened_info(documents.redo(doc).unwrap()).doc;
+        assert_eq!(texts(doc), changed);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Only the edit that is undone names the stamp, which has another number on the file: it is
+    /// undone, and cannot be redone, as that would move something else.
+    #[test]
+    fn an_edit_that_would_change_something_else_when_redone_is_only_undone() {
+        let (documents, mut doc, image, path) = stamped_and_saved("undo-no-redo");
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        let rects = |doc| -> Vec<Rect> {
+            let found = documents.page_annotations(doc, 0).unwrap().into_iter();
+            found.map(|item| item.rect).collect()
+        };
+        let before = rects(doc);
+        let annotation = on_first_page(&documents, doc)[1].0;
+        let rect = Rect {
+            x0: 20.0,
+            y0: 20.0,
+            x1: 148.0,
+            y1: 84.0,
+        };
+        let moved = Edit::SetAnnotationRect {
+            page: 0,
+            annotation,
+            rect,
+        };
+        edited_pages(&documents, &mut doc, moved);
+        assert_ne!(rects(doc), before);
+        let undone = undo_typing(&documents, doc, Some("user")).unwrap();
+        assert!(undone.can_undo && !undone.can_redo);
+        assert_eq!(rects(undone.doc), before);
+        // Moved again, it is the stamp with its new number, and that can be undone and redone.
+        doc = undone.doc;
+        let annotation = on_first_page(&documents, doc)[1].0;
+        let moved = Edit::SetAnnotationRect {
+            page: 0,
+            annotation,
+            rect,
+        };
+        edited_pages(&documents, &mut doc, moved);
+        let after = rects(doc);
+        let undone = undo_typing(&documents, doc, Some("user")).unwrap();
+        assert!(undone.can_redo);
+        assert_eq!(rects(undone.doc), before);
+        let redone = opened_info(documents.redo(undone.doc).unwrap());
+        assert_eq!(rects(redone.doc), after);
+        std::fs::remove_file(path).ok();
     }
 
     /// Edits that give the same numbers on the file are undone one by one, with the password each

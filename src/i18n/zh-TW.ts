@@ -91,7 +91,7 @@ export const strings = {
       damaged:
         "這個 PDF 檔案的內部已損壞，修復後會少掉頁面、欄位或你的修改，所以沒有做這個動作。原來的檔案沒有改變。",
       cannotUndo:
-        "無法復原：這份文件儲存或匯出之後又有修改，復原可能改到別的註解，所以什麼都沒有改。你的修改都還在，請手動改回來，或先儲存再繼續編輯。",
+        "這份文件儲存或匯出之後又有修改，復原可能改到別的註解，所以什麼都沒有改。你的修改都還在，請手動改回來，或先儲存再繼續編輯。",
       batesOverflow: "Bates 編號超出位數上限。",
       noPageToMark: "這份文件沒有要加標記的頁面，或頁面範圍超出它的頁數。",
       certificateUnreadable: "密碼不對，或檔案不是憑證。",
@@ -271,6 +271,9 @@ export const strings = {
     keepOne: "至少要留下一頁，無法刪除全部頁面",
     failed: "無法變更頁面，請再試一次。",
     saveFirst: "未儲存的變更太多，請先存檔再繼續編輯。",
+    /** `cannotUndo` in a signed document: it cannot be saved either. */
+    cannotUndoSigned:
+      "這份文件儲存或匯出之後又有修改，復原可能改到別的註解，所以什麼都沒有改。這份文件有數位簽章，這時也不能儲存。請手動改回來；要儲存的話，請先關閉文件（不儲存），重新開啟時記住密碼，再修改一次。",
     /** Undo of a document opened with a password (#94): the password is asked for again. */
     undoPassword: {
       title: "輸入密碼以復原",
@@ -279,6 +282,9 @@ export const strings = {
       confirm: "復原",
       cancel: "取消",
       wrong: "密碼不正確，請再試一次。",
+      /** In place of the question, with `cannotUndo` or `cannotUndoSigned` (#1031). */
+      refused: "無法復原",
+      close: "確定",
     },
     move: {
       title: "移動頁面",
@@ -361,7 +367,7 @@ export const strings = {
     trySaveAs: "可以改用「另存新檔」存成另一個檔案。",
     /** A signed document opened with a password, saved for the second time. */
     passwordAgain:
-      "這份文件有數位簽章和密碼，再次儲存要重新開啟文件，所以需要密碼。請按「復原」並輸入密碼，再按「重做」，然後儲存。",
+      "這份文件有數位簽章和密碼，再次儲存要重新開啟文件，所以需要密碼。請按「復原」並輸入密碼，再按「重做」（不能重做時請再修改一次），然後儲存。",
     saveAs: "另存新檔…",
     ok: "確定",
     askTitle: "要儲存變更嗎？",
