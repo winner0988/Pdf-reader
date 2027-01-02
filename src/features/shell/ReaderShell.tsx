@@ -1247,7 +1247,8 @@ export function ReaderShell({
   const redoable = pageEditing !== undefined && document_?.canRedo === true;
   const [undoPassword, setUndoPassword] = useState<{ wrong: boolean; refused?: string } | null>(null);
   const undo = (password?: string) => {
-    if (!undoable) return;
+    // The reason it cannot be undone stays until it is closed (#1031).
+    if (!undoable || undoPassword?.refused !== undefined) return;
     editingApi!.undo(doc!, password).then(
       () => setUndoPassword(null),
       (error: unknown) => {

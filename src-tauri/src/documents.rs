@@ -11245,6 +11245,54 @@ mod with_worker {
         std::fs::remove_file(path).ok();
     }
 
+    /// A new radio button names the group it joins by its number.
+    #[test]
+    fn a_radio_button_joins_no_other_group_when_it_is_made_again() {
+        use ipc_contract::types::{NewFieldKind, NewFieldProperties};
+        let radio = |x0: f32, value: &str, radio_group| Edit::AddField {
+            page: 0,
+            field_kind: NewFieldKind::Radio,
+            rect: Rect {
+                x0,
+                y0: 50.0,
+                x1: x0 + 20.0,
+                y1: 70.0,
+            },
+            properties: NewFieldProperties {
+                export_value: Some(value.to_owned()),
+                radio_group,
+                ..NewFieldProperties::default()
+            },
+        };
+        let (documents, mut doc, image, path) = stamped_and_saved("undo-radio-group");
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        edited_pages(&documents, &mut doc, radio(50.0, "one", None));
+        let fields = |doc| documents.page_fields(doc, 0).unwrap();
+        let group = fields(doc)[0].id;
+        edited_pages(&documents, &mut doc, radio(80.0, "two", Some(group)));
+        // Undone, and not redone: the group has another number on the file.
+        let undone = undo_typing(&documents, doc, Some("user")).unwrap();
+        assert!(undone.can_undo && !undone.can_redo);
+        doc = undone.doc;
+        let group = fields(doc)[0].id;
+        edited_pages(&documents, &mut doc, radio(80.0, "two", Some(group)));
+        assert_eq!(fields(doc).len(), 2);
+        std::fs::remove_file(path).ok();
+
+        // With an edit after it, it would have to be made again.
+        let (documents, mut doc, image, path) = stamped_and_saved("undo-radio-group-turned");
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        edited_pages(&documents, &mut doc, radio(50.0, "one", None));
+        let group = documents.page_fields(doc, 0).unwrap()[0].id;
+        edited_pages(&documents, &mut doc, radio(80.0, "two", Some(group)));
+        edited_pages(&documents, &mut doc, turn(0));
+        assert_eq!(
+            undo_typing(&documents, doc, Some("user")),
+            Err(ErrorCode::CannotUndo)
+        );
+        std::fs::remove_file(path).ok();
+    }
+
     /// Edits that give the same numbers on the file are undone one by one, with the password each
     /// time, as before.
     #[test]

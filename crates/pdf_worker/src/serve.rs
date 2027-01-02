@@ -1312,6 +1312,13 @@ fn names(edit: &WorkerEdit) -> BTreeSet<u32> {
         | WorkerEdit::MoveField { field, .. }
         | WorkerEdit::DeleteField { field } => BTreeSet::from([field.0]),
         WorkerEdit::SetTabOrder { fields: order, .. } => fields(order),
+        // A radio button may join a group that is there.
+        WorkerEdit::AddField { properties, .. } => fields(properties.radio_group.as_slice()),
+        WorkerEdit::AddFields { fields: new, .. } => new
+            .iter()
+            .filter_map(|field| field.properties.radio_group)
+            .map(|group| group.0)
+            .collect(),
         WorkerEdit::ImportFormData { fields } => fields
             .iter()
             .flat_map(|value| value.widgets.iter().map(|widget| widget.field.0))
@@ -1348,8 +1355,6 @@ fn names(edit: &WorkerEdit) -> BTreeSet<u32> {
         | WorkerEdit::DeleteLink { .. }
         | WorkerEdit::CorrectRecognisedText { .. }
         | WorkerEdit::EditTextLine { .. }
-        | WorkerEdit::AddField { .. }
-        | WorkerEdit::AddFields { .. }
         | WorkerEdit::FlattenForm
         | WorkerEdit::ResetForm => BTreeSet::new(),
     }

@@ -115,6 +115,7 @@ describe("undo and redo (B2-05)", () => {
     await user.type(within(dialog).getByLabelText(t.label), "user{Enter}");
     const refusal = await screen.findByRole("dialog", { name: t.refused });
     expect(refusal).toHaveAccessibleDescription(why);
+    await user.keyboard("{Control>}z{/Control}");
     expect(screen.queryByRole("dialog", { name: t.title })).toBeNull();
     await user.click(within(refusal).getByRole("button", { name: t.close }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
