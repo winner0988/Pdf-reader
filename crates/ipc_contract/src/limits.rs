@@ -391,6 +391,25 @@ pub const MAX_FORM_DATA_FIELDS: u32 = 10_000;
 /// Matches `MAX_XFDF_BYTES` (16 MiB) and stays well below `MAX_FRAME_BYTES` (80 MiB).
 pub const MAX_FORM_DATA_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 
+/// Most bytes of script a form may have together for its scripts to be run (B3-07, #238, ADR 0021),
+/// counted decompressed: the fields' keystroke, format, validate and calculate scripts and the
+/// document's own. Over it they are never run.
+pub const MAX_FORM_SCRIPT_BYTES: u32 = 1024 * 1024;
+
+/// Most fields with scripts reported for one document (#238); a form with more has its scripts
+/// treated as over the limits.
+pub const MAX_SCRIPT_FIELDS: u32 = 10_000;
+
+/// Most fields one form event may change (#238), the user's own included.
+pub const MAX_CHANGED_FIELDS: u32 = 1_000;
+
+/// Most text (values and what is shown for them, UTF-8 bytes) one form event may change (#238).
+/// The recovery journal keeps it, and it is far below `MAX_FRAME_BYTES`.
+pub const MAX_CHANGED_FIELDS_BYTES: u32 = 1024 * 1024;
+
+/// How long the scripts of one form event may run before the worker is stopped (#238, ADR 0021).
+pub const FORM_SCRIPT_TIMEOUT_MILLIS: u32 = 2_000;
+
 /// Most signature fields one document has verified (B2-14, ADR 0014); the rest are not looked at,
 /// and the report says so.
 pub const MAX_SIGNATURES: u32 = 100;

@@ -197,7 +197,7 @@ export function mupdfLibraries(dir) {
   const third = (name) => path.join(dir, "thirdparty", name);
   const files = (name, ...names) => names.map((file) => read(path.join(third(name), file)));
   // The libraries MuPDF's Windows build compiles in (not the tools: curl, freeglut, zint, zxing,
-  // the OpenSSL signing and the JavaScript engine, which is left out).
+  // and the OpenSSL signing). MuJS runs the scripts of form fields (#238).
   return [
     { name: "Brotli", license: "MIT", url: "https://github.com/google/brotli", texts: files("brotli", "LICENSE") },
     { name: "extract", license: "see the text", url: "https://ghostscript.com/", texts: files("extract", "COPYING") },
@@ -218,6 +218,7 @@ export function mupdfLibraries(dir) {
       url: "https://www.ijg.org/",
       texts: ["This software is based in part on the work of the Independent JPEG Group."],
     },
+    { name: "MuJS", license: "ISC", url: "https://mujs.com/", texts: files("mujs", "COPYING") },
     { name: "OpenJPEG", license: "BSD-2-Clause", url: "https://www.openjpeg.org/", texts: files("openjpeg", "LICENSE") },
     {
       name: "Tesseract OCR",

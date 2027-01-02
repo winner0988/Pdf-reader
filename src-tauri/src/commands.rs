@@ -8,6 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use ipc_contract::form_scripts::{
+    EnableFormScriptsArgs, FieldEventArgs, FormScriptOutcome, FormScripts,
+};
 use ipc_contract::limits::{MAX_BATCH_FILES, MAX_CREATE_SOURCES};
 use ipc_contract::types::{
     AccessibilityReport, AddSignatureImageArgs, AnnotationId, AnnotationSummary,
@@ -1073,6 +1076,54 @@ pub async fn get_page_field_properties(
             .page_field_properties(doc, page_index)
     })
     .await
+}
+
+/// Which form scripts an open document has, and whether they are on (B3-07, #238, ADR 0021).
+/// Runs nothing.
+#[tauri::command]
+pub async fn get_form_scripts(app: AppHandle, doc: DocumentId) -> Result<FormScripts, IpcError> {
+    blocking(move || app.state::<Documents>().form_scripts(doc)).await
+}
+
+/// Enables the form scripts of an open document, for its tab only, after the user agreed (#238,
+/// ADR 0021): the document's own scripts run now, in the worker's copy. If they give fields other
+/// values, the tab's new state arrives on the open-events channel, as after `apply_edit`.
+#[tauri::command]
+pub async fn enable_form_scripts(
+    app: AppHandle,
+    args: EnableFormScriptsArgs,
+) -> Result<FormScriptOutcome, IpcError> {
+    blocking(move || {
+        let answer = app.state::<Documents>().enable_form_scripts(args)?;
+        Ok(form_script_outcome(&app, answer))
+    })
+    .await
+}
+
+/// Runs the scripts of a form field for a keystroke or a finished value (#238, ADR 0021), and
+/// puts the values that come of it into the document. Only once the scripts are enabled.
+#[tauri::command]
+pub async fn run_field_event(
+    app: AppHandle,
+    args: FieldEventArgs,
+) -> Result<FormScriptOutcome, IpcError> {
+    blocking(move || {
+        let answer = app.state::<Documents>().run_field_event(args)?;
+        Ok(form_script_outcome(&app, answer))
+    })
+    .await
+}
+
+/// Tells the page of the document's new state, if there is one, and gives it the outcome.
+fn form_script_outcome(
+    app: &AppHandle,
+    (outcome, event): (FormScriptOutcome, Option<OpenEvent>),
+) -> FormScriptOutcome {
+    if let Some(event) = event {
+        app.state::<OpenEvents>().send(event);
+        after_tabs_changed(app);
+    }
+    outcome
 }
 
 /// Suggests form fields for one page from its lines, boxes and words (B9-09, #929), or says why

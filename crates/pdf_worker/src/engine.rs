@@ -86,6 +86,7 @@ mod edit_text;
 mod form_data;
 mod form_detection;
 mod form_edits;
+mod form_scripts;
 mod forms;
 mod identifier;
 mod layers;
@@ -105,6 +106,7 @@ mod searchable_copy;
 
 pub use blocks::PageBlocks;
 pub use create::{Created, PdfBuilder};
+pub use form_scripts::{FormScriptSession, MAX_SCRIPT_COPY_BYTES};
 pub use identifier::write_identifier;
 pub use ocr::OcrKnown;
 pub use outline::{MergedOutlineEntry, SourceOutlineInput, build_merged_outline};
@@ -357,6 +359,9 @@ pub struct PdfDocument {
     /// Which redaction marks belong to the same personal data item (Issue #330): kept only in
     /// memory, never written into the PDF.
     redaction_groups: redaction::RedactionGroups,
+    /// What fields show in place of their value, by the object number of the field: the value it
+    /// is for, and the words a format script made of it (#238). Kept only in memory.
+    shown: HashMap<i32, (String, String)>,
     /// The document is to be opened again before it changes once more: it was written since it
     /// was opened, as itself or as a copy, or an edit failed after it added objects.
     ///
@@ -384,6 +389,7 @@ impl PdfDocument {
             removed: redaction::Removed::default(),
             text_cache: RefCell::new(crate::text_cache::TextCache::new()),
             redaction_groups: redaction::RedactionGroups::default(),
+            shown: HashMap::new(),
             stale: Cell::new(false),
             asked: Cell::new(false),
             edited: false,
@@ -423,6 +429,7 @@ impl PdfDocument {
             removed: redaction::Removed::default(),
             text_cache: RefCell::new(crate::text_cache::TextCache::new()),
             redaction_groups: redaction::RedactionGroups::default(),
+            shown: HashMap::new(),
             stale: Cell::new(false),
             asked: Cell::new(false),
             edited: false,
@@ -1540,19 +1547,29 @@ impl PdfDocument {
         !self.edited && self.stale.get() && self.is_signed()
     }
 
-    /// As `write_open`, for an unencrypted copy (`write_unencrypted_copy`).
+    /// As `write_open`, for an unencrypted copy (`write_unencrypted_at_most`).
     fn write_open_unencrypted(
         &self,
         out: &mut impl Write,
         options: PdfWriteOptions,
     ) -> Result<u64, EngineError> {
+        self.write_open_unencrypted_at_most(out, options, MAX_DOCUMENT_BYTES)
+    }
+
+    /// As `write_open_unencrypted`, with `limit` bytes the most.
+    fn write_open_unencrypted_at_most(
+        &self,
+        out: &mut impl Write,
+        options: PdfWriteOptions,
+        limit: u64,
+    ) -> Result<u64, EngineError> {
         self.stale.set(true);
-        write_unencrypted_copy(&self.doc, out, options)
+        write_unencrypted_at_most(&self.doc, out, options, limit)
     }
 
     /// Takes over from `before`, the same document with the same edits opened earlier, what its
-    /// file does not have: the text recognised on its pages (B2-10) and the layers that are shown
-    /// (B5-05). Gives false, and takes nothing, when what the app knows by its number (pages,
+    /// file does not have: the text recognised on its pages (B2-10), the layers that are shown
+    /// (B5-05) and the words form scripts made of values (#238). Gives false, and takes nothing, when what the app knows by its number (pages,
     /// annotations, fields, bookmarks) does not have the same one.
     pub fn take_view(&mut self, before: &mut Self) -> Result<bool, EngineError> {
         if self.known_numbers()? != before.known_numbers()? {
@@ -1561,6 +1578,9 @@ impl PdfDocument {
         self.show_layers_of(before)?;
         self.take_recognised(before);
         self.redaction_groups = std::mem::take(&mut before.redaction_groups);
+        for (field, words) in before.shown.drain() {
+            self.shown.entry(field).or_insert(words);
+        }
         Ok(true)
     }
 
@@ -2282,15 +2302,18 @@ fn write_limited(
 /// `do_encrypt == PDF_ENCRYPT_NONE` while keeping `doc->crypt`; without restoring `/Encrypt`,
 /// a later `Encryption::Keep` save would encrypt streams using `doc->crypt` without writing
 /// `/Encrypt` in the trailer.
-fn write_unencrypted_copy(
+///
+/// Stops with `Write(FileTooLarge)` beyond `limit` bytes.
+fn write_unencrypted_at_most(
     doc: &MuPdfDocument,
     out: &mut impl Write,
     mut options: PdfWriteOptions,
+    limit: u64,
 ) -> Result<u64, EngineError> {
     options.set_encryption(Encryption::None);
     let mut trailer = doc.trailer()?;
     let saved_encrypt = trailer.get_dict("Encrypt")?;
-    let result = write_limited(doc, out, options);
+    let result = write_at_most(doc, out, options, limit);
     if let Some(encrypt) = saved_encrypt {
         let restore = trailer.dict_put("Encrypt", encrypt);
         let written = result?;
@@ -3438,18 +3461,38 @@ mod tests {
         }
     }
 
-    /// The JavaScript engine is compiled out: even an explicit request cannot enable it.
-    /// (Test-only call; production code must never call `enable_js`.)
+    /// The JavaScript engine is there for form scripts (#238, ADR 0021), but nothing done with an
+    /// open document turns it on: opening it, reading, drawing, changing and saving it.
+    /// (`tests/form_scripts.rs` checks what may turn it on, and what runs then.)
     #[test]
-    fn javascript_is_compiled_out() {
+    fn opening_reading_and_saving_never_enable_javascript() {
         let pdf = build_pdf(&[
-            "<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /JavaScript /JS (app.alert\\(1\\)) >> >>",
+            "<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /JavaScript /JS (app.alert\\(1\\)) >> \
+             /AcroForm << /Fields [4 0 R] /CO [4 0 R] >> >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /Rect [72 600 272 624] /F 4 /P 3 0 R /FT /Tx /T (a) \
+             /AA << /C << /S /JavaScript /JS (event.value = 'ran';) >> \
+             /F << /S /JavaScript /JS (event.value = 'ran';) >> >> >>",
         ]);
-        let mut doc = mupdf::pdf::PdfDocument::from_bytes(&pdf).unwrap();
-        doc.enable_js().unwrap();
-        assert!(!doc.is_js_supported().unwrap());
+        let mut doc = PdfDocument::from_bytes(&pdf).unwrap();
+        let off = |doc: &PdfDocument| assert!(!doc.doc.is_js_supported().unwrap());
+        off(&doc);
+        doc.render(0, 1.0, 0).unwrap();
+        assert_eq!(doc.page_fields(0).unwrap()[0].value, "");
+        assert!(doc.form_scripts().unwrap().calculates);
+        off(&doc);
+        doc.set_field_value(0, FieldId(4), "typed").unwrap();
+        doc.render(0, 1.0, 0).unwrap();
+        doc.save(&mut Vec::new()).unwrap();
+        assert_eq!(doc.page_fields(0).unwrap()[0].value, "typed");
+        off(&doc);
+        // Neither does preparing for scripts, nor enabling them: that is in the copy.
+        let mut session = doc.prepare_form_scripts().unwrap();
+        off(&doc);
+        session.enable(&doc).unwrap();
+        off(&doc);
+        assert_eq!(doc.page_fields(0).unwrap()[0].value, "typed");
     }
 
     /// MuPDF 1.28 adds a Markdown reader that also guesses Markdown from a file's contents.

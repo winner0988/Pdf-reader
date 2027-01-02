@@ -1061,6 +1061,13 @@ pub enum Edit {
         field: FieldId,
         value: String,
     },
+    /// What one form event changed (B3-07, #238, ADR 0021): the value the user gave a field and
+    /// those the form's scripts gave others, made and undone together. Making it again (redo,
+    /// undo, recovery) runs no script. Only the main process makes one, from `run_field_event`:
+    /// `apply_edit` refuses it.
+    SetFieldValues {
+        changes: Vec<crate::form_scripts::ChangedField>,
+    },
     /// Turns the form into the page content it draws: no field can be filled in afterwards
     /// (B2-09).
     FlattenForm,
@@ -2097,8 +2104,14 @@ pub struct FormField {
     pub multi_select: bool,
     /// Most characters of a text field.
     pub max_len: Option<u32>,
-    /// The field has scripts (to calculate, format, check or react to keys), which are never run.
+    /// The field has scripts (to calculate, format, check or react to keys, or a button's). They
+    /// only run once the user agreed (`get_form_scripts`, ADR 0021), a button's never.
     pub has_script: bool,
+    /// What the field shows for `value` when a format script said something else since the
+    /// document was opened (`40.00` for `40`; #238).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub shown: Option<String>,
 }
 
 /// Border or background color read from an existing widget's `/MK` (B7-05, #687, ADR 0030).

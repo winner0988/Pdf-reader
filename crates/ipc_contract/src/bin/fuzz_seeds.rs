@@ -7,6 +7,10 @@ use std::path::PathBuf;
 
 use ipc_contract::form_data::FormDataFormat;
 use ipc_contract::form_detection::{DetectedField, FieldDetection, NewField};
+use ipc_contract::form_scripts::{
+    BlockedScriptAction, ChangedField, FormScriptResult, FoundFormScripts, KeystrokeResult,
+    WorkerFieldEvent,
+};
 use ipc_contract::frame::encode;
 use ipc_contract::types::{
     AccessibilityCheckId, AccessibilityCheckItem, AccessibilityReport, AccessibilityStatus,
@@ -170,6 +174,57 @@ fn write_xfdf_import_seeds(dir: &std::path::Path) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+/// Scripts for the form of the `field_events` target, after its 16 bytes that choose what happens
+/// (B3-07, #238). The first byte is odd: the rest is a script.
+fn write_field_events_seeds(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let seeds: &[(&str, &str)] = &[
+        (
+            "sum",
+            "AFSimple_Calculate('SUM', new Array('a', 'b')); AFNumber_Format(2, 0, 0, 0, '', false);",
+        ),
+        ("number", "AFNumber_Keystroke(2, 0, 0, 0, '', false);"),
+        ("range", "AFRange_Validate(true, 0, true, 100);"),
+        (
+            "date",
+            "AFDate_FormatEx('yyyy-mm-dd'); AFTime_Format(0); AFPercent_Format(2, 0);",
+        ),
+        ("special", "AFSpecial_Keystroke(2); AFSpecial_Format(1);"),
+        (
+            "other-field",
+            "var f = this.getField('b'); f.value = event.value + f.value; event.rc = event.willCommit;",
+        ),
+        (
+            "refused",
+            "event.change = event.change.toUpperCase(); if (event.value > 10) event.rc = false;",
+        ),
+        (
+            "asks",
+            "app.alert('x'); this.print(); app.launchURL('https:'); this.mailDoc(); app.execMenuItem('Quit');",
+        ),
+        (
+            "everything",
+            "this.resetForm(); this.calculateNow(); util.printf('%d', 1); util.printd('yyyy', new Date());",
+        ),
+    ];
+    for (index, (name, script)) in seeds.iter().enumerate() {
+        let mut seed = [0u8; 16];
+        seed[0] = 1;
+        // Three events, each a field and a value; an odd value is typed, an even one is final.
+        for (at, byte) in seed[1..7].iter_mut().enumerate() {
+            *byte = u8::try_from(index + at * 3)?;
+        }
+        let mut seed = seed.to_vec();
+        seed.extend_from_slice(script.as_bytes());
+        std::fs::write(dir.join(name), seed)?;
+    }
+    println!(
+        "wrote {} field_events seeds to {}",
+        seeds.len(),
+        dir.display()
+    );
+    Ok(())
+}
+
 /// The values of a form data import (B9-05, #905): one field with a widget on each of two pages.
 fn prepared_form_data() -> Vec<PreparedFieldValue> {
     vec![PreparedFieldValue {
@@ -204,6 +259,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if target == "xfdf_import" {
         return write_xfdf_import_seeds(&dir);
+    }
+    if target == "field_events" {
+        return write_field_events_seeds(&dir);
     }
     let (request, doc) = (RequestId(7), DocumentId(1));
     let page = PageSize {
@@ -466,6 +524,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 has_doc_mdp: true,
             },
         },
+        WorkerResponse::FormScripts {
+            request,
+            found: FoundFormScripts {
+                fields: vec![FieldId(6), FieldId(8)],
+                calculates: true,
+                too_large: false,
+            },
+        },
+        WorkerResponse::FormScriptsPrepared { request },
+        WorkerResponse::FormScriptsRan {
+            request,
+            result: FormScriptResult {
+                accepted: true,
+                keystroke: None,
+                changed_fields: vec![ChangedField {
+                    page: 0,
+                    field: FieldId(8),
+                    value: "42.5".to_owned(),
+                    shown: Some("42.50".to_owned()),
+                }],
+                blocked_actions: vec![BlockedScriptAction::Alert, BlockedScriptAction::Print],
+                too_many_changes: false,
+            },
+        },
+        WorkerResponse::FormScriptsRan {
+            request,
+            result: FormScriptResult {
+                accepted: true,
+                keystroke: Some(KeystrokeResult {
+                    value: "12".to_owned(),
+                    change: "5".to_owned(),
+                    sel_start: 2,
+                    sel_end: 2,
+                }),
+                ..FormScriptResult::default()
+            },
+        },
         WorkerResponse::EmptySignatureFields {
             request,
             fields: vec![
@@ -511,6 +606,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     multi_select: false,
                     max_len: Some(40),
                     has_script: true,
+                    shown: None,
                 },
                 FormField {
                     id: FieldId(22),
@@ -543,6 +639,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     multi_select: false,
                     max_len: None,
                     has_script: false,
+                    shown: None,
                 },
             ],
         },
@@ -1489,6 +1586,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             request,
             doc,
             page_index: 1,
+        },
+        WorkerRequest::GetFormScripts { request, doc },
+        WorkerRequest::PrepareFormScripts { request, doc },
+        WorkerRequest::EnableFormScripts { request, doc },
+        WorkerRequest::RunFieldEvent {
+            request,
+            doc,
+            page: 0,
+            field: FieldId(6),
+            event: WorkerFieldEvent::Keystroke {
+                value: "12".to_owned(),
+                change: "5".to_owned(),
+                sel_start: 2,
+                sel_end: 2,
+            },
+        },
+        WorkerRequest::RunFieldEvent {
+            request,
+            doc,
+            page: 0,
+            field: FieldId(6),
+            event: WorkerFieldEvent::Commit {
+                value: "12.5".to_owned(),
+            },
+        },
+        WorkerRequest::Edit {
+            request,
+            doc,
+            edit: WorkerEdit::SetFieldValues {
+                changes: vec![ChangedField {
+                    page: 0,
+                    field: FieldId(6),
+                    value: "12.5".to_owned(),
+                    shown: Some("12.50".to_owned()),
+                }],
+            },
         },
         WorkerRequest::GetPageFields {
             request,
