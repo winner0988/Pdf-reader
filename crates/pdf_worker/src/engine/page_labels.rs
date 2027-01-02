@@ -16,26 +16,33 @@ use std::collections::HashSet;
 use ipc_contract::limits::{
     MAX_PAGE_LABEL_BYTES, MAX_PAGE_LABEL_DEPTH, MAX_PAGE_LABEL_ITEMS, MAX_PAGE_LABEL_NODES,
 };
-use ipc_contract::text::clean_page_label;
-use mupdf::pdf::PdfObject;
+use ipc_contract::text::{clean_page_label, page_label};
+use ipc_contract::types::PageLabelStyle;
+use mupdf::pdf::{PdfDocument, PdfObject};
 
 use super::EngineError;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NumberingStyle {
-    Decimal,
-    UpperRoman,
-    LowerRoman,
-    UpperAlpha,
-    LowerAlpha,
-    None,
-}
-
 #[derive(Debug, Clone)]
 struct LabelRule {
-    style: NumberingStyle,
+    style: PageLabelStyle,
     prefix: String,
     st: u64,
+}
+
+/// A label dictionary of the tree: the page it starts at, what it says, and itself.
+type Entry = (u32, LabelRule, PdfObject);
+
+/// The label dictionaries of a tree in the order of their pages.
+#[derive(Default)]
+struct Entries {
+    list: Vec<Entry>,
+    /// There are some that no page has: the first of two that start at the same page, and those
+    /// that start past the last page. MuPDF leaves them behind when their pages are deleted or
+    /// moved away.
+    unused: bool,
+    /// Something in the tree breaks the rules and was passed over: other readers may show other
+    /// labels than these.
+    passed_over: bool,
 }
 
 /// Safely walks `/PageLabels` and returns formatted labels for all `page_count` pages.
@@ -49,11 +56,57 @@ pub(crate) fn read_page_labels(
     if !root.is_dict()? || page_count == 0 {
         return Ok(None);
     }
+    let Some(Entries { list: entries, .. }) = read_entries(root, page_count)? else {
+        return Ok(None);
+    };
 
+    if entries.is_empty() {
+        return Ok(None);
+    }
+
+    // Format label for every page in 0..page_count
+    let mut labels = Vec::with_capacity(page_count);
+    let mut rule_idx = 0usize;
+
+    for p in 0..page_count {
+        let p_u32 = p as u32;
+        // Advance rule if the next rule starts at or before page p
+        while rule_idx + 1 < entries.len() && entries[rule_idx + 1].0 <= p_u32 {
+            rule_idx += 1;
+        }
+
+        let label = if entries[rule_idx].0 <= p_u32 {
+            let (start_page, ref rule, _) = entries[rule_idx];
+            let offset = (p_u32 - start_page) as u64;
+            format_page_label(rule, offset)
+        } else {
+            // If the first rule starts after page p, fallback to default decimal 1-based page number
+            (p + 1).to_string()
+        };
+
+        labels.push(label);
+    }
+
+    // If every label equals its physical 1-based page number, report no custom labels
+    let all_equal_physical = labels
+        .iter()
+        .enumerate()
+        .all(|(i, l)| l == &(i + 1).to_string());
+    if all_equal_physical {
+        return Ok(None);
+    }
+
+    Ok(Some(labels))
+}
+
+/// The label dictionaries of the tree at `root`, without those that break the rules; `None` if
+/// the tree exceeds the bounds of this module.
+fn read_entries(root: &PdfObject, page_count: usize) -> Result<Option<Entries>, EngineError> {
     let mut visited_indirect = HashSet::new();
     let mut total_nodes = 0usize;
     let mut total_items = 0usize;
-    let mut entries: Vec<(u32, LabelRule)> = Vec::new();
+    let mut entries = Entries::default();
+    let mut last_key = 0u32;
     let mut stack = vec![(root.clone(), 0usize)];
 
     while let Some((node, depth)) = stack.pop() {
@@ -70,8 +123,22 @@ pub(crate) fn read_page_labels(
         }
 
         if !node.is_dict()? {
+            entries.passed_over = true;
             continue;
         }
+
+        let mut lists = 0;
+        for key in ["Kids", "Nums"] {
+            if let Ok(Some(value)) = node.get_dict(key)
+                && !value.is_null()?
+            {
+                let list = value.is_array()?;
+                entries.passed_over |= !list;
+                lists += usize::from(list && value.len()? > 0);
+            }
+        }
+        // A node has one of them: which comes first is anyone's guess.
+        entries.passed_over |= lists > 1;
 
         // Check for intermediate node (/Kids)
         if let Ok(Some(kids)) = node.get_dict("Kids")
@@ -122,95 +189,254 @@ pub(crate) fn read_page_labels(
                 total_items += len;
 
                 let pair_count = len / 2;
+                entries.passed_over |= !len.is_multiple_of(2);
                 for i in 0..pair_count {
                     let key_idx = i32::try_from(2 * i).unwrap_or(i32::MAX);
                     let val_idx = i32::try_from(2 * i + 1).unwrap_or(i32::MAX);
 
-                    let Some(key_obj) = nums.get_array(key_idx)? else {
-                        continue;
-                    };
-                    let Some(val_obj) = nums.get_array(val_idx)? else {
+                    let pair = (nums.get_array(key_idx)?, nums.get_array(val_idx)?);
+                    let (Some(key_obj), Some(val_obj)) = pair else {
+                        entries.passed_over = true;
                         continue;
                     };
 
-                    // Key must be an integer, >= 0 and within document page count
-                    let Ok(true) = key_obj.is_int() else {
+                    // Key must be an integer and not negative, the value a dictionary
+                    let key = match (key_obj.is_int(), key_obj.as_int(), val_obj.is_dict()) {
+                        (Ok(true), Ok(key), Ok(true)) => u32::try_from(key).ok(),
+                        _ => None,
+                    };
+                    let Some(key) = key else {
+                        entries.passed_over = true;
                         continue;
                     };
-                    let Ok(k) = key_obj.as_int() else {
-                        continue;
-                    };
-                    if k < 0 || (k as usize) >= page_count {
-                        continue;
-                    }
-                    let key = k as u32;
-
-                    // Number tree keys must be strictly ascending
-                    if let Some(&(last_k, _)) = entries.last()
-                        && key <= last_k
-                    {
+                    // Keys must be ascending, those past the last page as well
+                    entries.passed_over |= key < last_key;
+                    last_key = key;
+                    // About no page of the document (any more)
+                    if key as usize >= page_count {
+                        entries.unused = true;
                         continue;
                     }
 
-                    // Value must be a dictionary
-                    let Ok(true) = val_obj.is_dict() else {
-                        continue;
-                    };
-
+                    // Of two that are equal the last counts, as in MuPDF
+                    match entries.list.last() {
+                        Some(&(last, ..)) if key < last => continue,
+                        Some(&(last, ..)) if key == last => {
+                            entries.unused = true;
+                            entries.list.pop();
+                        }
+                        _ => {}
+                    }
                     let rule = parse_label_dict(&val_obj);
-                    entries.push((key, rule));
+                    entries.list.push((key, rule, val_obj));
                 }
             }
         }
     }
 
-    if entries.is_empty() {
-        return Ok(None);
+    Ok(Some(entries))
+}
+
+/// Gives the `count` pages from `first` on labels of their own in the catalog's `/PageLabels`
+/// (#1007); the other pages keep theirs. The tree is written anew as one array, with the label
+/// dictionaries it had. The caller has checked the tree (`PdfDocument::check_page_labels`) and
+/// that the pages are in the document.
+pub(crate) fn set_page_labels(
+    doc: &PdfDocument,
+    page_count: u32,
+    first: u32,
+    count: u32,
+    (style, prefix, start): (PageLabelStyle, &str, u32),
+) -> Result<(), EngineError> {
+    let root = match doc.catalog()?.get_dict("PageLabels")? {
+        Some(root) if !root.is_null()? => Some(root),
+        _ => None,
+    };
+    let entries = match &root {
+        // A tree this module does not read to its end, or had to guess at: labels would be lost.
+        Some(root) => sound_entries(root, page_count)?.ok_or(EngineError::CorruptedPageLabels)?,
+        None => Entries::default(),
     }
-
-    // Format label for every page in 0..page_count
-    let mut labels = Vec::with_capacity(page_count);
-    let mut rule_idx = 0usize;
-
-    for p in 0..page_count {
-        let p_u32 = p as u32;
-        // Advance rule if the next rule starts at or before page p
-        while rule_idx + 1 < entries.len() && entries[rule_idx + 1].0 <= p_u32 {
-            rule_idx += 1;
-        }
-
-        let label = if entries[rule_idx].0 <= p_u32 {
-            let (start_page, ref rule) = entries[rule_idx];
-            let offset = (p_u32 - start_page) as u64;
-            format_page_label(rule, offset)
-        } else {
-            // If the first rule starts after page p, fallback to default decimal 1-based page number
-            (p + 1).to_string()
+    .list;
+    let next = first + count;
+    let mut labels: Vec<(u32, PdfObject)> = Vec::with_capacity(entries.len() + 3);
+    // Pages before the first dictionary are plain numbers, which a tree has to say itself.
+    if entries.first().is_none_or(|entry| entry.0 > 0) && first > 0 {
+        labels.push((0, label_dict(doc, PageLabelStyle::Decimal, None, 1)?));
+    }
+    labels.extend(
+        entries
+            .iter()
+            .filter(|entry| entry.0 < first)
+            .map(|entry| (entry.0, entry.2.clone())),
+    );
+    let prefix = (!prefix.is_empty())
+        .then(|| doc.new_string(prefix))
+        .transpose()?;
+    labels.push((first, label_dict(doc, style, prefix, u64::from(start))?));
+    // The pages after them go on as before, with a dictionary that starts at the first of them.
+    if next < page_count && !entries.iter().any(|entry| entry.0 == next) {
+        let goes_on = match entries.iter().rfind(|entry| entry.0 < next) {
+            Some((from, rule, object)) => label_dict(
+                doc,
+                rule.style,
+                object.get_dict("P")?,
+                rule.st.saturating_add(u64::from(next - from)),
+            )?,
+            None => label_dict(doc, PageLabelStyle::Decimal, None, u64::from(next) + 1)?,
         };
+        labels.push((next, goes_on));
+    }
+    labels.extend(
+        entries
+            .iter()
+            .filter(|entry| entry.0 >= next)
+            .map(|entry| (entry.0, entry.2.clone())),
+    );
 
-        labels.push(label);
+    write_tree(doc, labels)
+}
+
+/// The labels while pages are put in, taken out or moved (#1007). MuPDF shifts the sections, but
+/// - makes labels up in a document without any when a page is put first;
+/// - keeps the section of pages that are gone where the next one starts, or past the last page,
+///   where another reader may take it for a page's, and a page put there later gets it;
+/// - does not shift the first section for a page in front of it.
+///
+/// A tree with anything wrong is left to MuPDF as it is.
+pub(crate) enum Adjusted {
+    /// The document has no labels, and gets none.
+    Without,
+    /// It has some.
+    With,
+    /// It has some from a later page on. Those before have a section for now, this object: the
+    /// numbers they have without one.
+    From(i32),
+}
+
+impl Adjusted {
+    /// Gets the labels ready. The document has `page_count` pages.
+    pub(crate) fn before(doc: &mut PdfDocument, page_count: u32) -> Result<Self, EngineError> {
+        let Some(root) = doc.catalog()?.get_dict("PageLabels")? else {
+            return Ok(Self::Without);
+        };
+        if root.is_null()? {
+            return Ok(Self::Without);
+        }
+        let Some(entries) = sound_entries(&root, page_count)? else {
+            return Ok(Self::With);
+        };
+        let Some(&(first, ..)) = entries.list.first() else {
+            doc.catalog()?.dict_delete("PageLabels")?;
+            return Ok(Self::Without);
+        };
+        if first > 0 {
+            let numbers = label_dict(doc, PageLabelStyle::Decimal, None, 1)?;
+            let numbers = doc.add_object(&numbers)?;
+            let object = numbers.as_indirect()?;
+            let mut labels = without_rules(entries.list);
+            labels.insert(0, (0, numbers));
+            write_tree(doc, labels)?;
+            return Ok(Self::From(object));
+        }
+        if entries.unused {
+            write_tree(doc, without_rules(entries.list))?;
+        }
+        Ok(Self::With)
     }
 
-    // If every label equals its physical 1-based page number, report no custom labels
-    let all_equal_physical = labels
-        .iter()
-        .enumerate()
-        .all(|(i, l)| l == &(i + 1).to_string());
-    if all_equal_physical {
-        return Ok(None);
+    /// Puts right what MuPDF made of them. The document has `page_count` pages now.
+    pub(crate) fn after(self, doc: &PdfDocument, page_count: u32) -> Result<(), EngineError> {
+        let Some(root) = doc.catalog()?.get_dict("PageLabels")? else {
+            return Ok(());
+        };
+        if let Self::Without = self {
+            doc.catalog()?.dict_delete("PageLabels")?;
+            return Ok(());
+        }
+        let Some(mut entries) = sound_entries(&root, page_count)? else {
+            return Ok(());
+        };
+        if let Self::From(object) = self {
+            // With what MuPDF put before it for a new first page.
+            let ours = |entry: &Entry| entry.2.as_indirect().is_ok_and(|number| number == object);
+            if let Some(at) = entries.list.iter().position(ours) {
+                entries.list.drain(..=at);
+                entries.unused = true;
+            }
+        }
+        if entries.list.is_empty() {
+            doc.catalog()?.dict_delete("PageLabels")?;
+        } else if entries.unused {
+            write_tree(doc, without_rules(entries.list))?;
+        }
+        Ok(())
     }
+}
 
-    Ok(Some(labels))
+/// The sections of the tree `root`; None when it has anything wrong, or is not read to its end.
+fn sound_entries(root: &PdfObject, page_count: u32) -> Result<Option<Entries>, EngineError> {
+    Ok(read_entries(root, page_count as usize)?.filter(|entries| !entries.passed_over))
+}
+
+fn without_rules(list: Vec<Entry>) -> Vec<(u32, PdfObject)> {
+    let parts = list.into_iter();
+    parts.map(|(page, _, dict)| (page, dict)).collect()
+}
+
+/// Makes `labels` (first page, label dictionary) the document's page labels, as one array.
+fn write_tree(doc: &PdfDocument, labels: Vec<(u32, PdfObject)>) -> Result<(), EngineError> {
+    let mut nums = doc.new_array()?;
+    for (page, dict) in labels {
+        nums.array_push(PdfObject::new_int(
+            i32::try_from(page).map_err(|_| EngineError::CorruptedPageLabels)?,
+        )?)?;
+        nums.array_push(dict)?;
+    }
+    let mut tree = doc.new_dict()?;
+    tree.dict_put("Nums", nums)?;
+    doc.catalog()?.dict_put("PageLabels", tree)?;
+    Ok(())
+}
+
+/// A page label dictionary (PDF 1.7, table 159) counting from `start`.
+fn label_dict(
+    doc: &PdfDocument,
+    style: PageLabelStyle,
+    prefix: Option<PdfObject>,
+    start: u64,
+) -> Result<PdfObject, EngineError> {
+    let mut dict = doc.new_dict()?;
+    let name = match style {
+        PageLabelStyle::Decimal => Some("D"),
+        PageLabelStyle::UpperRoman => Some("R"),
+        PageLabelStyle::LowerRoman => Some("r"),
+        PageLabelStyle::UpperAlpha => Some("A"),
+        PageLabelStyle::LowerAlpha => Some("a"),
+        PageLabelStyle::None => None,
+    };
+    if let Some(name) = name {
+        dict.dict_put("S", PdfObject::new_name(name)?)?;
+    }
+    if let Some(prefix) = prefix {
+        dict.dict_put("P", prefix)?;
+    }
+    if start != 1 {
+        // A number past what a PDF reader keeps: no page of such a file has a label to preserve.
+        let start = i32::try_from(start).map_err(|_| EngineError::CorruptedPageLabels)?;
+        dict.dict_put("St", PdfObject::new_int(start)?)?;
+    }
+    Ok(dict)
 }
 
 fn parse_label_dict(dict: &PdfObject) -> LabelRule {
     let style = match name_of(dict, "S").as_deref() {
-        Some(b"D") => NumberingStyle::Decimal,
-        Some(b"R") => NumberingStyle::UpperRoman,
-        Some(b"r") => NumberingStyle::LowerRoman,
-        Some(b"A") => NumberingStyle::UpperAlpha,
-        Some(b"a") => NumberingStyle::LowerAlpha,
-        _ => NumberingStyle::None,
+        Some(b"D") => PageLabelStyle::Decimal,
+        Some(b"R") => PageLabelStyle::UpperRoman,
+        Some(b"r") => PageLabelStyle::LowerRoman,
+        Some(b"A") => PageLabelStyle::UpperAlpha,
+        Some(b"a") => PageLabelStyle::LowerAlpha,
+        _ => PageLabelStyle::None,
     };
 
     let raw_prefix = text_of(dict, "P").unwrap_or_default();
@@ -228,65 +454,8 @@ fn parse_label_dict(dict: &PdfObject) -> LabelRule {
 }
 
 fn format_page_label(rule: &LabelRule, offset: u64) -> String {
-    let num = rule.st.saturating_add(offset);
-    let num_str = match rule.style {
-        NumberingStyle::Decimal => num.to_string(),
-        NumberingStyle::UpperRoman => format_roman(num, true),
-        NumberingStyle::LowerRoman => format_roman(num, false),
-        NumberingStyle::UpperAlpha => format_alpha(num, true, MAX_PAGE_LABEL_BYTES),
-        NumberingStyle::LowerAlpha => format_alpha(num, false, MAX_PAGE_LABEL_BYTES),
-        NumberingStyle::None => String::new(),
-    };
-
-    let combined = format!("{}{num_str}", rule.prefix);
-    clean_page_label(&combined, MAX_PAGE_LABEL_BYTES)
-}
-
-/// Formats `n` as a Roman numeral for numbers 1..=3999.
-/// For 0 or numbers > 3999, falls back to decimal representation.
-fn format_roman(mut n: u64, uppercase: bool) -> String {
-    if n == 0 || n > 3999 {
-        return n.to_string();
-    }
-    const ROMAN_TABLE: &[(u64, &str, &str)] = &[
-        (1000, "M", "m"),
-        (900, "CM", "cm"),
-        (500, "D", "d"),
-        (400, "CD", "cd"),
-        (100, "C", "c"),
-        (90, "XC", "xc"),
-        (50, "L", "l"),
-        (40, "XL", "xl"),
-        (10, "X", "x"),
-        (9, "IX", "ix"),
-        (5, "V", "v"),
-        (4, "IV", "iv"),
-        (1, "I", "i"),
-    ];
-
-    let mut out = String::new();
-    for &(val, upper, lower) in ROMAN_TABLE {
-        while n >= val {
-            out.push_str(if uppercase { upper } else { lower });
-            n -= val;
-        }
-    }
-    out
-}
-
-/// Formats `n` using alphabetic numbering (1..26 => A..Z, 27..52 => AA..ZZ, etc.).
-/// Execution time and allocation are bounded by `max_bytes` even if `n` is large.
-fn format_alpha(n: u64, uppercase: bool, max_bytes: usize) -> String {
-    if n == 0 {
-        return "0".to_string();
-    }
-    let zero_based = n - 1;
-    let letter_idx = (zero_based % 26) as u8;
-    let base_char = if uppercase { b'A' } else { b'a' };
-    let ch = (base_char + letter_idx) as char;
-    let count = (zero_based / 26) + 1;
-    let repeat = (count.min(max_bytes as u64)) as usize;
-    std::iter::repeat_n(ch, repeat).collect()
+    let label = page_label(rule.style, &rule.prefix, rule.st.saturating_add(offset));
+    clean_page_label(&label, MAX_PAGE_LABEL_BYTES)
 }
 
 fn text_of(object: &PdfObject, key: &str) -> Option<String> {
@@ -649,13 +818,13 @@ mod tests {
     #[test]
     fn nums_keys_non_integer_or_out_of_order() {
         // Keys: 0 (valid), /Bad (non-int), -5 (negative), 100 (exceeds page count 2),
-        // 0 (out of order, <= previous 0), 1 (valid)
+        // 0 (again: the last one counts, as in MuPDF), 1 (valid), 0 (out of order)
         let pdf = make_pdf(
             2,
-            "<< /Nums [ 0 << /S /r >> /Bad << /S /D >> -5 << /S /D >> 100 << /S /D >> 0 << /S /D >> 1 << /P (Z-) /S /D >> ] >>",
+            "<< /Nums [ 0 << /S /r >> /Bad << /S /D >> -5 << /S /D >> 100 << /S /D >> 0 << /S /A >> 1 << /P (Z-) /S /D >> 0 << /S /D >> ] >>",
         );
         let labels = open_and_read_labels(&pdf).expect("has labels");
-        assert_eq!(labels, vec!["i", "Z-1"]);
+        assert_eq!(labels, vec!["A", "Z-1"]);
     }
 
     #[test]
@@ -761,5 +930,423 @@ mod tests {
         println!("sixteen_nodes_sharing_huge_nums elapsed: {:?}", elapsed);
         assert_eq!(labels, None);
         assert!(elapsed < Duration::from_secs(1));
+    }
+
+    /// The labels after `edits` (first page, page count, style, prefix, start), read back from
+    /// the file that is saved.
+    fn relabelled(
+        pdf: &[u8],
+        edits: &[(u32, u32, PageLabelStyle, &str, u32)],
+    ) -> Option<Vec<String>> {
+        let mut doc = crate::engine::PdfDocument::from_bytes(pdf).expect("open document");
+        for &(first, count, style, prefix, start) in edits {
+            doc.set_page_labels(first, count, style, prefix, start)
+                .expect("set labels");
+        }
+        let now = doc.page_labels().expect("read page labels");
+        let mut saved = Vec::new();
+        doc.doc.write_to(&mut saved).expect("save");
+        assert_eq!(open_and_read_labels(&saved), now, "after saving");
+        now
+    }
+
+    #[test]
+    fn a_document_without_labels_gets_them_for_the_pages_chosen() {
+        use PageLabelStyle::{Decimal, LowerRoman, None as NoNumber};
+        let pdf = make_pdf(6, "null");
+        // The pages after the front matter keep their own numbers until they get others.
+        assert_eq!(
+            relabelled(&pdf, &[(0, 3, LowerRoman, "", 1)]).unwrap(),
+            ["i", "ii", "iii", "4", "5", "6"]
+        );
+        assert_eq!(
+            relabelled(&pdf, &[(0, 3, LowerRoman, "", 1), (3, 3, Decimal, "", 1)]).unwrap(),
+            ["i", "ii", "iii", "1", "2", "3"]
+        );
+        assert_eq!(
+            relabelled(&pdf, &[(2, 2, Decimal, "附錄-", 7)]).unwrap(),
+            ["1", "2", "附錄-7", "附錄-8", "5", "6"]
+        );
+        assert_eq!(
+            relabelled(&pdf, &[(5, 1, NoNumber, "Back", 1)]).unwrap(),
+            ["1", "2", "3", "4", "5", "Back"]
+        );
+    }
+
+    #[test]
+    fn the_labels_of_the_other_pages_stay_as_they_were() {
+        use PageLabelStyle::{Decimal, UpperAlpha};
+        // A prefix in UTF-16, a tree of two levels, and nothing said about the first page.
+        let pdf = make_pdf(
+            9,
+            "<< /Kids [ << /Limits [1 1] /Nums [ 1 << /S /r /St 3 >> ] >> \
+             << /Limits [5 5] /Nums [ 5 << /S /A /P <FEFF9644002D> >> ] >> ] >>",
+        );
+        let before = open_and_read_labels(&pdf).unwrap();
+        assert_eq!(
+            before,
+            ["1", "iii", "iv", "v", "vi", "附-A", "附-B", "附-C", "附-D"]
+        );
+        for first in 0..9u32 {
+            for count in 1..=(9 - first) {
+                let after = relabelled(&pdf, &[(first, count, Decimal, "n", 20)]).unwrap();
+                for (page, label) in after.iter().enumerate() {
+                    let page = page as u32;
+                    let expected = if (first..first + count).contains(&page) {
+                        format!("n{}", 20 + page - first)
+                    } else {
+                        before[page as usize].clone()
+                    };
+                    assert_eq!(label, &expected, "page {page} of {first}+{count}");
+                }
+            }
+        }
+        // Labels over labels.
+        assert_eq!(
+            relabelled(&pdf, &[(1, 6, Decimal, "", 1), (2, 2, UpperAlpha, "", 1)]).unwrap(),
+            ["1", "1", "A", "B", "4", "5", "6", "附-C", "附-D"]
+        );
+    }
+
+    #[test]
+    fn labels_that_say_nothing_new_and_removed_ones_leave_the_document() {
+        let pdf = make_pdf(4, "<< /Nums [ 0 << /S /r >> ] >>");
+        let mut doc = crate::engine::PdfDocument::from_bytes(&pdf).unwrap();
+        assert!(has_labels(&doc));
+        doc.set_page_labels(0, 4, PageLabelStyle::Decimal, "", 1)
+            .unwrap();
+        assert!(!has_labels(&doc));
+
+        let mut doc = crate::engine::PdfDocument::from_bytes(&pdf).unwrap();
+        doc.remove_page_labels().unwrap();
+        assert!(!has_labels(&doc));
+        doc.remove_page_labels().unwrap(); // None to remove.
+        assert_eq!(doc.page_labels().unwrap(), None);
+    }
+
+    #[test]
+    fn a_damaged_tree_is_refused_and_can_be_removed() {
+        for tree in ["7", "<< /Kids [ 1 0 R 1 0 R ] >>"] {
+            let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(3, tree)).unwrap();
+            assert!(
+                matches!(
+                    doc.set_page_labels(0, 1, PageLabelStyle::Decimal, "", 5),
+                    Err(EngineError::CorruptedPageLabels)
+                ),
+                "{tree}"
+            );
+            doc.remove_page_labels().unwrap();
+            doc.set_page_labels(0, 1, PageLabelStyle::Decimal, "", 5)
+                .unwrap();
+            assert_eq!(doc.page_labels().unwrap().unwrap(), ["5", "2", "3"]);
+        }
+        // What this module passes over when it reads, other readers may not: nothing is rewritten.
+        for tree in [
+            "<< /Nums [ 2 << /S /r >> 0 << /S /D /P (A-) >> ] >>", // Out of order.
+            "<< /Nums [ 0 << /S /r >> 1.0 << /S /D >> ] >>",
+            "<< /Nums [ 0 << /S /r >> 1 (A) ] >>",
+            "<< /Nums [ 0 << /S /r >> 1 ] >>",
+            "<< /Kids [ << /Nums [ 0 << /S /r >> ] >> 5 ] >>",
+            "<< /Kids [ << /Nums [ 0 << /S /r >> ] >> << /Nums 5 >> ] >>",
+            "<< /Nums [ 0 << /S /r >> 7 << /S /D >> 1 << /S /A >> ] >>", // Out of order, past the end.
+            "<< /Nums [ 0 << /S /r >> ] /Kids [ << /Nums [ 1 << /S /A >> ] >> ] >>",
+        ] {
+            let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(3, tree)).unwrap();
+            let before = doc.page_labels().unwrap();
+            assert!(
+                matches!(
+                    doc.set_page_labels(2, 1, PageLabelStyle::Decimal, "", 5),
+                    Err(EngineError::CorruptedPageLabels)
+                ),
+                "{tree}"
+            );
+            assert_eq!(doc.page_labels().unwrap(), before, "{tree}");
+            doc.remove_page_labels().unwrap();
+            assert_eq!(doc.page_labels().unwrap(), None);
+        }
+        // More levels than are read: the labels further down would be lost.
+        let mut deep = "<< /Nums [ 0 << /S /r >> ] >>".to_owned();
+        for _ in 0..20 {
+            deep = format!("<< /Kids [ {deep} ] >>");
+        }
+        let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(3, &deep)).unwrap();
+        assert!(matches!(
+            doc.set_page_labels(0, 1, PageLabelStyle::Decimal, "", 5),
+            Err(EngineError::CorruptedPageLabels)
+        ));
+    }
+
+    fn has_labels(doc: &crate::engine::PdfDocument) -> bool {
+        let root = doc.doc.catalog().unwrap().get_dict("PageLabels").unwrap();
+        root.is_some_and(|root| !root.is_null().unwrap())
+    }
+
+    /// Whether there are labels of no page, or two for one, which readers could take either way.
+    fn has_unused(doc: &crate::engine::PdfDocument) -> bool {
+        let count = doc.page_count().unwrap() as usize;
+        let root = doc.doc.catalog().unwrap().get_dict("PageLabels").unwrap();
+        root.is_some_and(|root| read_entries(&root, count).unwrap().unwrap().unused)
+    }
+
+    /// The labels the document has now, which MuPDF reads in the same way, and in the saved file.
+    fn labels_everywhere(doc: &crate::engine::PdfDocument) -> Vec<String> {
+        let count = doc.page_count().unwrap() as usize;
+        let now = doc.page_labels().unwrap();
+        let now = now.unwrap_or_else(|| (1..=count).map(|page| page.to_string()).collect());
+        let mupdf: Vec<String> = (0..count)
+            .map(|page| doc.doc.page_label(page).unwrap())
+            .collect();
+        assert_eq!(now, mupdf);
+        assert!(!has_unused(doc));
+        let mut saved = Vec::new();
+        doc.doc.write_to(&mut saved).expect("save");
+        assert_eq!(open_and_read_labels(&saved), doc.page_labels().unwrap());
+        now
+    }
+
+    #[test]
+    fn pages_deleted_or_moved_take_their_section_with_them() {
+        use PageLabelStyle::{Decimal, LowerRoman, None as NoNumber};
+        // A cover without a number, and the rest from 1.
+        let labelled = || {
+            let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(5, "null")).unwrap();
+            doc.set_page_labels(0, 1, NoNumber, "Cover", 1).unwrap();
+            doc.set_page_labels(1, 4, Decimal, "", 1).unwrap();
+            assert_eq!(labels_everywhere(&doc), ["Cover", "1", "2", "3", "4"]);
+            doc
+        };
+        let mut doc = labelled();
+        doc.delete_pages(&[0]).unwrap();
+        assert_eq!(doc.page_labels().unwrap(), None); // 1 to 4, as the pages are numbered.
+        labels_everywhere(&doc);
+        // Labelling another page afterwards does not bring the cover back.
+        doc.set_page_labels(3, 1, NoNumber, "Back", 1).unwrap();
+        assert_eq!(labels_everywhere(&doc), ["1", "2", "3", "Back"]);
+
+        let mut doc = labelled();
+        doc.move_pages(&[0], 5).unwrap();
+        assert_eq!(labels_everywhere(&doc), ["1", "2", "3", "4", "5"]);
+
+        // Three sections, the middle one of one page.
+        let mut doc = labelled();
+        doc.set_page_labels(0, 5, LowerRoman, "", 1).unwrap();
+        doc.set_page_labels(2, 1, NoNumber, "Plate", 1).unwrap();
+        assert_eq!(labels_everywhere(&doc), ["i", "ii", "Plate", "iv", "v"]);
+        doc.delete_pages(&[2]).unwrap();
+        assert_eq!(labels_everywhere(&doc), ["i", "ii", "iv", "v"]);
+        doc.insert_blank_page(0, 0).unwrap();
+        assert_eq!(labels_everywhere(&doc).len(), 5);
+    }
+
+    /// The page each label dictionary of the document starts at.
+    fn starts(doc: &crate::engine::PdfDocument) -> Vec<i32> {
+        let Some(root) = doc.doc.catalog().unwrap().get_dict("PageLabels").unwrap() else {
+            return Vec::new();
+        };
+        let nums = root.get_dict("Nums").unwrap().unwrap();
+        (0..nums.len().unwrap() as i32)
+            .step_by(2)
+            .map(|at| nums.get_array(at).unwrap().unwrap().as_int().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_section_at_the_end_goes_with_its_pages() {
+        // The prefix of pages that are gone must not stay in the file.
+        let back = "<< /Nums [ 0 << /S /r >> 4 << /P (Confidential) >> ] >>";
+        let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(5, back)).unwrap();
+        doc.delete_pages(&[4]).unwrap();
+        assert_eq!(starts(&doc), [0]);
+        assert_eq!(labels_everywhere(&doc), ["i", "ii", "iii", "iv"]);
+        // The only section there is: the document has no labels any more.
+        let only = "<< /Nums [ 4 << /P (Confidential) >> ] >>";
+        let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(5, only)).unwrap();
+        doc.delete_pages(&[4]).unwrap();
+        assert!(!has_labels(&doc));
+    }
+
+    /// Every choice of pages deleted, moved to every place, and a page put in everywhere.
+    #[test]
+    fn pages_that_stay_keep_their_labels_and_the_others_take_those_of_where_they_land() {
+        const PAGES: u32 = 6;
+        // Each page from `first` on has a section of its own; those before have plain numbers.
+        for first in [0, 1, 3, PAGES - 1] {
+            let sections: String = (first..PAGES)
+                .map(|page| format!("{page} << /P (page {page}) >> "))
+                .collect();
+            let bytes = make_pdf(PAGES as usize, &format!("<< /Nums [ {sections}] >>"));
+            let open = || crate::engine::PdfDocument::from_bytes(&bytes).unwrap();
+            // The labels of pages in `order`: the number of one that stayed, or None.
+            let labels = |order: &[Option<u32>]| {
+                let mut labels: Vec<String> = Vec::new();
+                for (page, number) in order.iter().zip(1..) {
+                    labels.push(match (page, labels.last()) {
+                        (Some(page), _) if *page >= first => format!("page {page}"),
+                        (_, Some(label)) if label.starts_with("page") => label.clone(),
+                        _ => format!("{number}"),
+                    });
+                }
+                labels
+            };
+            for at in 0..=PAGES {
+                let mut order: Vec<_> = (0..PAGES).map(Some).collect();
+                order.insert(at as usize, None);
+                let mut doc = open();
+                doc.insert_blank_page(at, 0).unwrap();
+                assert_eq!(
+                    labels_everywhere(&doc),
+                    labels(&order),
+                    "{first}: put at {at}"
+                );
+            }
+            for choice in 1..1u32 << PAGES {
+                let (chosen, others): (Vec<u32>, Vec<u32>) =
+                    (0..PAGES).partition(|page| choice & 1 << page != 0);
+                if !others.is_empty() {
+                    let order: Vec<_> = others.iter().copied().map(Some).collect();
+                    let mut doc = open();
+                    doc.delete_pages(&chosen).unwrap();
+                    assert_eq!(
+                        labels_everywhere(&doc),
+                        labels(&order),
+                        "{first}: {chosen:?} out"
+                    );
+                }
+                for before in 0..=PAGES {
+                    let others_before = |page| others.iter().filter(|&&other| other < page).count();
+                    let start = others_before(before);
+                    let mut order: Vec<_> = others.iter().copied().map(Some).collect();
+                    // One with the same pages before it as it had stays where it was.
+                    let moved = chosen
+                        .iter()
+                        .map(|&page| (others_before(page) == start).then_some(page));
+                    order.splice(start..start, moved);
+                    let mut doc = open();
+                    doc.move_pages(&chosen, before).unwrap();
+                    assert_eq!(
+                        labels_everywhere(&doc),
+                        labels(&order),
+                        "{first}: {chosen:?} before {before}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn labels_of_no_page_at_all_are_as_good_as_none() {
+        for tree in [
+            "<< /Nums [ 5 << /P (Confidential) >> ] >>",
+            "<< /Nums [] >>",
+        ] {
+            let opened = || crate::engine::PdfDocument::from_bytes(&make_pdf(3, tree)).unwrap();
+            let mut doc = opened();
+            doc.insert_blank_page(0, 0).unwrap();
+            assert!(!has_labels(&doc));
+            let mut doc = opened();
+            doc.move_pages(&[2], 0).unwrap();
+            assert!(!has_labels(&doc));
+            let mut doc = opened();
+            doc.insert_pages(0, &make_pdf(2, "null"), &[]).unwrap();
+            assert!(!has_labels(&doc));
+        }
+    }
+
+    #[test]
+    fn an_empty_list_next_to_the_labels_is_no_damage() {
+        let tree = "<< /Kids [] /Nums [ 0 << /S /r >> ] >>";
+        let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(3, tree)).unwrap();
+        doc.set_page_labels(2, 1, PageLabelStyle::None, "Back", 1)
+            .unwrap();
+        assert_eq!(labels_everywhere(&doc), ["i", "ii", "Back"]);
+    }
+
+    #[test]
+    fn a_section_without_pages_in_the_file_does_not_come_back() {
+        // As this app saved it before: the cover was deleted, its label was not.
+        let gone = "<< /Nums [ 0 << /P (Cover) >> 0 << /S /r >> ] >>";
+        let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(3, gone)).unwrap();
+        assert_eq!(doc.page_labels().unwrap().unwrap(), ["i", "ii", "iii"]);
+        doc.insert_blank_page(0, 0).unwrap();
+        assert!(!labels_everywhere(&doc).contains(&"Cover".to_owned()));
+        assert_eq!(starts(&doc).iter().filter(|&&page| page == 0).count(), 1);
+    }
+
+    /// Labels and pages changed in any order: what is shown stays what MuPDF reads in the file.
+    #[test]
+    fn after_any_edits_the_labels_are_those_mupdf_reads() {
+        const STYLES: [PageLabelStyle; 4] = [
+            PageLabelStyle::Decimal,
+            PageLabelStyle::LowerRoman,
+            PageLabelStyle::UpperAlpha,
+            PageLabelStyle::None,
+        ];
+        let mut seed = 1007u32;
+        // A number below `end`, the same ones on every run.
+        let mut below = |end: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) % end
+        };
+        for _ in 0..40 {
+            let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(6, "null")).unwrap();
+            let mut steps = Vec::new();
+            for _ in 0..8 {
+                let count = doc.page_count().unwrap();
+                let (page, style) = (below(count), STYLES[below(4) as usize]);
+                let step = match below(5) {
+                    0 if count > 1 => {
+                        doc.delete_pages(&[page]).unwrap();
+                        format!("delete {page}")
+                    }
+                    1 => {
+                        let before = below(count + 1);
+                        let mut pages = vec![page, below(count)];
+                        pages.dedup();
+                        doc.move_pages(&pages, before).unwrap();
+                        format!("move {pages:?} before {before}")
+                    }
+                    2 => {
+                        doc.insert_blank_page(page, 0).unwrap();
+                        format!("insert at {page}")
+                    }
+                    _ => {
+                        let pages = 1 + below(count - page);
+                        let start = 1 + below(5);
+                        doc.set_page_labels(page, pages, style, "p", start).unwrap();
+                        format!("label {page}+{pages} {style:?} from {start}")
+                    }
+                };
+                steps.push(step);
+                assert!(!has_unused(&doc), "{steps:?}");
+                let count = doc.page_count().unwrap();
+                let shown = doc.page_labels().unwrap();
+                for page in 0..count as usize {
+                    let shown = match &shown {
+                        Some(labels) => labels[page].clone(),
+                        None => (page + 1).to_string(),
+                    };
+                    assert_eq!(
+                        shown,
+                        doc.doc.page_label(page).unwrap(),
+                        "{page}: {steps:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pages_the_document_does_not_have_are_refused() {
+        let mut doc = crate::engine::PdfDocument::from_bytes(&make_pdf(3, "null")).unwrap();
+        for (first, count) in [(0, 4), (3, 1), (0, 0), (u32::MAX, 2)] {
+            assert!(
+                matches!(
+                    doc.set_page_labels(first, count, PageLabelStyle::Decimal, "", 1),
+                    Err(EngineError::PageOutOfRange(_))
+                ),
+                "{first}+{count}"
+            );
+        }
+        assert_eq!(doc.page_labels().unwrap(), None);
     }
 }

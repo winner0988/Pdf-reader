@@ -46,6 +46,7 @@ Fixed English terminology for PDF Reader interface translations, aligned with `C
 | 視覺比較 | Visual Compare | Side-by-side rendering comparison |
 | 比較文字 | Compare Text | Text diff comparison between two open tabs |
 | 裁切頁面 | Crop Pages | Visual page crop dialog |
+| 頁碼標籤 | Page Labels | The document's own page numbers, not printed on the pages |
 | 取代頁面 | Replace Pages | Replacing pages with pages from another file |
 | 旋轉頁面 | Rotate Pages | Rotating selected pages |
 | 刪除頁面 | Delete Pages | Deleting selected pages |

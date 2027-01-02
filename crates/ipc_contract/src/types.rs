@@ -1108,6 +1108,17 @@ pub enum Edit {
         pages: Vec<u32>,
         margins: CropMargins,
     },
+    /// Labels the `count` pages from index `first` on `prefix` and a number in `style`, counting
+    /// from `start` (#1007). The labels of the other pages stay as they are.
+    SetPageLabels {
+        first: u32,
+        count: u32,
+        style: PageLabelStyle,
+        prefix: String,
+        start: u32,
+    },
+    /// Takes the document's own page labels out: its pages are 1, 2, 3 again (#1007).
+    RemovePageLabels,
     /// Draws `watermark` on `pages` (no repeats) as page content, as a batch draws it on a copy
     /// (B6-06); `image` is the picture of a picture watermark (what `pick_stamp_image` made of it),
     /// none for words; `watermark.pages` must be `All`, as the edit lists its own pages.
@@ -2274,6 +2285,24 @@ mod page_field_properties_serde {
 pub struct HighlightMark {
     pub page: u32,
     pub quads: Vec<Quad>,
+}
+
+/// How the number in a page's label is written (`/S` of a page label dictionary, #1007).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum PageLabelStyle {
+    /// 1, 2, 3.
+    Decimal,
+    /// i, ii, iii.
+    LowerRoman,
+    /// I, II, III.
+    UpperRoman,
+    /// a to z, then aa to zz.
+    LowerAlpha,
+    /// A to Z, then AA to ZZ.
+    UpperAlpha,
+    /// No number: the prefix alone.
+    None,
 }
 
 /// The kind of text markup annotation (B2-07, B4-04).

@@ -264,6 +264,7 @@ export const strings = {
     },
     moveTo: "移到…",
     cropPage: "裁切頁面…",
+    pageLabels: "頁碼標籤…",
     saveSelected: "將選取的頁面另存為新檔…",
     notAllowed: "文件作者不允許變更頁面",
     keepOne: "至少要留下一頁，無法刪除全部頁面",
@@ -310,6 +311,39 @@ export const strings = {
       cropsNothing: "沒有要裁切的地方",
       confirm: "裁切",
       cancel: "取消",
+    },
+    /** The document's own page numbers (#1007): shown by readers, not printed on the pages. */
+    labels: {
+      title: "頁碼標籤",
+      description: "設定閱讀器顯示的頁碼，例如前言用 i、ii，正文從 1 開始。不會印在頁面上，其他頁面的標籤不變。",
+      pages: (count: number) => `頁面範圍（共 ${count} 頁）`,
+      first: "從第幾頁",
+      to: "到",
+      last: "到第幾頁",
+      style: "編號方式",
+      styles: {
+        decimal: "1、2、3",
+        lowerRoman: "i、ii、iii",
+        upperRoman: "I、II、III",
+        lowerAlpha: "a、b、c",
+        upperAlpha: "A、B、C",
+        none: "不編號，只用前綴",
+      },
+      prefix: "前綴（可不填）",
+      start: "起始數字",
+      preview: (first: number, firstLabel: string, last: number, lastLabel: string) =>
+        first === last
+          ? `第 ${first} 頁會顯示為「${firstLabel}」`
+          : `第 ${first} 頁會顯示為「${firstLabel}」，第 ${last} 頁會顯示為「${lastLabel}」`,
+      badRange: (count: number) => `頁碼需介於 1 與 ${count} 之間，而且起始頁不能在結束頁之後`,
+      badStart: (max: number) => `起始數字需介於 1 與 ${max} 之間`,
+      noPrefix: "不編號時，需要填前綴",
+      tooLong: "標籤太長，請縮短前綴或改用較小的起始數字",
+      pastLetters: (last: number) => `字母最多只能編到第 ${last} 個，請縮小頁面範圍、改用較小的起始數字，或換一種編號方式`,
+      remove: "移除全部標籤",
+      confirm: "套用",
+      cancel: "取消",
+      damaged: "這份文件原本的頁碼標籤無法完整讀取，不能修改。要重新設定，請先在「頁碼標籤…」按「移除全部標籤」。",
     },
   },
   canvas: {

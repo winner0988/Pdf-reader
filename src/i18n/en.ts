@@ -260,6 +260,7 @@ export const strings: Strings = {
     },
     moveTo: "Move to…",
     cropPage: "Crop page…",
+    pageLabels: "Page labels…",
     saveSelected: "Save selected pages as new file…",
     notAllowed: "Document author does not permit changing pages",
     keepOne: "Must keep at least one page; cannot delete all pages",
@@ -305,6 +306,41 @@ export const strings: Strings = {
       cropsNothing: "Nothing to crop",
       confirm: "Crop",
       cancel: "Cancel",
+    },
+    labels: {
+      title: "Page Labels",
+      description:
+        "Set the page numbers that readers show, such as i, ii for the front matter and 1 for the first page of the text. They are not printed on the pages, and other pages keep their labels.",
+      pages: (count: number) => `Pages (${count === 1 ? "1 page" : `${count} pages`} total)`,
+      first: "From page",
+      to: "to",
+      last: "To page",
+      style: "Numbering",
+      styles: {
+        decimal: "1, 2, 3",
+        lowerRoman: "i, ii, iii",
+        upperRoman: "I, II, III",
+        lowerAlpha: "a, b, c",
+        upperAlpha: "A, B, C",
+        none: "No number, prefix only",
+      },
+      prefix: "Prefix (optional)",
+      start: "Start at",
+      preview: (first: number, firstLabel: string, last: number, lastLabel: string) =>
+        first === last
+          ? `Page ${first} will show as "${firstLabel}"`
+          : `Page ${first} will show as "${firstLabel}", page ${last} as "${lastLabel}"`,
+      badRange: (count: number) => `Pages must be between 1 and ${count}, and the first cannot come after the last`,
+      badStart: (max: number) => `The first number must be between 1 and ${max}`,
+      noPrefix: "Without a number, a prefix is needed",
+      tooLong: "The labels are too long. Use a shorter prefix or a smaller first number",
+      pastLetters: (last: number) =>
+        `Letters go up to number ${last} only. Choose fewer pages, a smaller first number or another numbering`,
+      remove: "Remove All Labels",
+      confirm: "Apply",
+      cancel: "Cancel",
+      damaged:
+        "The document's own page labels cannot be read completely, so they cannot be changed. To set new ones, first choose Remove All Labels in Page labels…",
     },
   },
   canvas: {

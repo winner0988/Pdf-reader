@@ -65,6 +65,8 @@ pub const MAX_PAGE_LABEL_DEPTH: usize = 16;
 pub const MAX_PAGE_LABEL_ITEMS: usize = 2 * MAX_PAGE_COUNT as usize;
 /// Maximum length of a single page label (UTF-8 bytes, B5-07).
 pub const MAX_PAGE_LABEL_BYTES: usize = 64;
+/// The highest number the labels of a range of pages may start at (#1007).
+pub const MAX_PAGE_LABEL_START: u32 = 999_999;
 
 /// Maximum links reported for one page.
 pub const MAX_LINKS_PER_PAGE: u32 = 2_000;

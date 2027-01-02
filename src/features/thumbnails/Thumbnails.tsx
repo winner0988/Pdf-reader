@@ -35,6 +35,7 @@ import {
 import { insertFailureMessage } from "@/features/thumbnails/insertFailure";
 import { CropPagesDialog } from "@/features/thumbnails/CropPagesDialog";
 import { MovePagesDialog } from "@/features/thumbnails/MovePagesDialog";
+import { PageLabelsDialog } from "@/features/thumbnails/PageLabelsDialog";
 import {
   extendTo,
   movesNothing,
@@ -66,7 +67,7 @@ export type SavePages = {
 export type PageEditing = {
   /** The document's author allows assembling or changing it (MVP-19). */
   allowed: boolean;
-  /** The document's author allows modifying the document (needed for crop, B6-04). */
+  /** The document's author allows modifying the document (for crop, B6-04, and labels, #1007). */
   cropAllowed?: boolean;
   /** Applies `edit` to the document shown; resolves once the document has it. */
   apply: (edit: Edit) => Promise<void>;
@@ -171,6 +172,9 @@ export function Thumbnails({
   const [message, setMessage] = useState<string | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
   const [cropOpen, setCropOpen] = useState(false);
+  const [labelsOpen, setLabelsOpen] = useState(false);
+  /** The document whose own labels turned out to be unreadable: shown as none, yet to be removed. */
+  const [unreadableLabels, setUnreadableLabels] = useState<DocumentId | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   /** The click that ends a drag selects nothing. */
   const dragged = useRef(false);
@@ -267,7 +271,9 @@ export function Thumbnails({
       (error: unknown) => {
         setBusy(false);
         // Too many unsaved changes to keep (B2-05, B2-13): saving makes room.
-        setMessage(editFailure(error, t.failed));
+        const unreadable = errorCodeOf(error) === "corrupted" && edit.kind === "setPageLabels";
+        if (unreadable) setUnreadableLabels(doc);
+        setMessage(unreadable ? t.labels.damaged : editFailure(error, t.failed));
       },
     );
   };
@@ -548,6 +554,17 @@ export function Thumbnails({
                     )}
                   </ContextMenuItem>
                 )}
+                {editing.cropAllowed !== undefined && (
+                  <ContextMenuItem
+                    disabled={!canEdit || !editing.cropAllowed || selected.length === 0}
+                    onClick={() => setLabelsOpen(true)}
+                  >
+                    {t.pageLabels}
+                    {!editing.cropAllowed && (
+                      <ContextMenuShortcut>{strings.permissions.notAllowed}</ContextMenuShortcut>
+                    )}
+                  </ContextMenuItem>
+                )}
                 <ContextMenuItem disabled={!canEdit || selected.length === 0 || allSelected} onClick={() => deletePages()}>
                   {t.delete}
                   <ContextMenuShortcut>Delete</ContextMenuShortcut>
@@ -645,6 +662,15 @@ export function Thumbnails({
             onCrop={(pagesToCrop, margins) => {
               apply({ kind: "cropPages", pages: pagesToCrop, margins });
             }}
+          />
+          <PageLabelsDialog
+            open={labelsOpen}
+            onOpenChange={setLabelsOpen}
+            pageCount={count}
+            selectedPages={selected}
+            hasLabels={pageLabels !== undefined || unreadableLabels === doc}
+            onLabel={(labels) => apply({ kind: "setPageLabels", ...labels })}
+            onRemove={() => apply({ kind: "removePageLabels" })}
           />
         </>
       )}

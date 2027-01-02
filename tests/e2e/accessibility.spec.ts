@@ -333,6 +333,20 @@ test("the toolbar of a document with page labels (B5-07)", async ({ launch }) =>
   await inBothThemes(page, (theme) => noProblems(page, theme));
 });
 
+test("the page labels dialog, and what it says is wrong (#1007)", async ({ launch }) => {
+  const page = await launch(corpus("benign/multi-page-10.pdf"));
+  await expect(page.getByRole("img", { name: strings.canvas.page(1) })).toHaveAttribute("data-state", "ready");
+  await page.getByRole("tab", { name: strings.sidebar.thumbnailsTab }).click();
+  await page.getByRole("option", { name: strings.canvas.page(2) }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: strings.pages.pageLabels }).click();
+  const dialog = page.getByRole("dialog", { name: strings.pages.labels.title });
+  await expect(dialog.getByRole("status")).toBeVisible();
+  await inBothThemes(page, (theme) => noProblems(page, theme));
+  await dialog.getByLabel(strings.pages.labels.last).fill("99");
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await inBothThemes(page, (theme) => noProblems(page, theme));
+});
+
 test("the watermark dialog (B6-06, #591)", async ({ launch }) => {
   const page = await launch(corpus("benign/multi-page-10.pdf"));
   await expect(page.getByRole("img", { name: strings.canvas.page(1) })).toHaveAttribute("data-state", "ready");

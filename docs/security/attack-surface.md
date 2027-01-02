@@ -366,7 +366,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 | `Cancel` | 主行程目前不送；worker 收到也不處理 | `serve.rs` | — | `worker_messages` |
 | `Shutdown` | 主行程目前不送（直接結束 worker）；worker 收到就結束 | `serve.rs` | `crates/ipc_contract/src/frame.rs` | `worker_messages` |
 
-### 2.5 編輯（`WorkerEdit`，51 種）
+### 2.5 編輯（`WorkerEdit`，53 種）
 
 前端送的是 `Edit`，主行程檢查後轉成 `WorkerEdit`。插入的頁面來源與文字方塊的字型子集是主行程留著的，前端不能直接給位元組；註解作者（`author`）僅由主行程依設定填入，前端不得提供。結構不正確的頁碼標籤樹在改動頁面之前由 worker 拒絕（有上限）。
 
@@ -374,6 +374,7 @@ B4-11（#419）。這份清單給負責人在 1.0 之前做安全審查時對照
 |---|---|
 | `RotatePages`、`DeletePages`、`MovePages` | 頁面清單（`check_page_list`）；位置 ≤ `MAX_PAGE_COUNT` |
 | `CropPages` | 頁面清單（`check_page_list`）；邊距（`CropMargins::validate`，四邊介於 0 與 `MAX_PAGE_SIDE_PT`、不可全為 0） |
+| `SetPageLabels`、`RemovePageLabels` | 頁面範圍 ≤ `MAX_PAGE_COUNT`；起始數字 1 到 `MAX_PAGE_LABEL_START`；前綴沒有控制、隱形或雙向字元；每個標籤 ≤ `MAX_PAGE_LABEL_BYTES`；主行程檢查範圍在文件內與修改權限 |
 | `InsertBlankPage`、`InsertPages` | 位置 ≤ `MAX_PAGE_COUNT`；`InsertPages` 的來源是 `PrepareSource` 做好的副本 |
 | `ReplacePages` | 位置與數量 ≤ `MAX_PAGE_COUNT`，`from` ≤ `to`；來源是 `PrepareSource` 做好的副本；主行程檢查頁數上限 |
 | `AddHighlight`、`SetHighlightColor` | 頁碼（`check_annotated_page`）；頁數 ≤ `MAX_HIGHLIGHT_PAGES`；四邊形不得為空、總數 ≤ `MAX_ANNOTATION_QUADS`；顏色是固定的選項 |

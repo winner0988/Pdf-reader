@@ -14,9 +14,9 @@ use ipc_contract::limits::{
 };
 use ipc_contract::raster::check_region;
 use ipc_contract::types::{
-    BlockedAction, BookmarkId, DocumentPermissions, ImageQuality, PageSize, PageText as TextLayer,
-    Point, Quad, RasterRegion, Restrictions, Rotation, SanitizeOptions, SanitizeReport,
-    SecurityReport,
+    BlockedAction, BookmarkId, DocumentPermissions, ImageQuality, PageLabelStyle, PageSize,
+    PageText as TextLayer, Point, Quad, RasterRegion, Restrictions, Rotation, SanitizeOptions,
+    SanitizeReport, SecurityReport,
 };
 use ipc_contract::worker::{InsertedTextBox, SourceTextBox};
 use mupdf::pdf::{
@@ -1085,7 +1085,6 @@ impl PdfDocument {
         let count = self.checked_pages(pages)?;
         self.check_page_tree_parents()?;
         self.check_page_labels()?;
-        let had_page_labels = self.has_page_labels()?;
         if pages.len() >= count as usize {
             return Err(EngineError::NoPageLeft);
         }
@@ -1103,12 +1102,13 @@ impl PdfDocument {
         removed.retain(|number| *number != 0 && !kept.contains(number));
         let mut gone = crate::leftovers::take_out(&self.doc, &removed)?;
         let selection: Vec<usize> = pages.iter().map(|&page| page as usize).collect();
-        self.doc.delete_pages(PageSelection::Pages(selection))?;
+        self.adjusting_page_labels(|this| {
+            Ok(this.doc.delete_pages(PageSelection::Pages(selection))?)
+        })?;
         self.ocr_forget(removed.iter().copied());
         self.clear_text_cache();
         gone.extend(&removed);
         crate::unlink::unlink(&self.doc, &gone)?;
-        self.strip_unwanted_page_labels(had_page_labels)?;
         Ok(())
     }
 
@@ -1122,32 +1122,42 @@ impl PdfDocument {
         }
         self.check_page_tree_parents()?;
         self.check_page_labels()?;
-        let had_page_labels = self.has_page_labels()?;
         let mut moved = pages.to_vec();
         moved.sort_unstable();
         let len = moved.len() as u32;
         // Where they start once in place: after the pages that stay and come before `before`.
         let start = before - moved.iter().filter(|&&page| page < before).count() as u32;
+        // Those that are there already stay, and keep their labels (#1007).
+        let away: Vec<(u32, u32)> = (0..len)
+            .map(|index| (moved[index as usize], index))
+            .filter(|(page, index)| page - index != start)
+            .collect();
+        let len = away.len() as u32;
         // Each page first goes to the end, in order: the ones already there were before it, so
-        // it is `index` places nearer the start than it was. Then the block goes to its place.
-        let steps = moved
-            .iter()
-            .enumerate()
-            .map(|(index, &page)| (page - index as u32, count - 1))
-            .chain((0..len).map(|index| (count - len + index, start + index)))
+        // it is that many places nearer the start than it was. Then each goes to its place.
+        let steps = (0..)
+            .zip(&away)
+            .map(|(gone, &(page, _))| (page - gone, count - 1))
+            .chain(
+                (0..)
+                    .zip(&away)
+                    .map(|(placed, &(_, index))| (count - len + placed, start + index)),
+            )
             .filter(|(from, to)| from != to);
-        let mut done = Vec::new();
-        for (from, to) in steps {
-            if let Err(error) = self.doc.move_page(from as usize, to as usize) {
-                for &(from, to) in done.iter().rev() {
-                    let _ = self.doc.move_page(to as usize, from as usize);
+        self.adjusting_page_labels(|this| {
+            let mut done = Vec::new();
+            for (from, to) in steps {
+                if let Err(error) = this.doc.move_page(from as usize, to as usize) {
+                    for &(from, to) in done.iter().rev() {
+                        let _ = this.doc.move_page(to as usize, from as usize);
+                    }
+                    return Err(error.into());
                 }
-                return Err(error.into());
+                done.push((from, to));
             }
-            done.push((from, to));
-        }
+            Ok(())
+        })?;
         self.clear_text_cache();
-        self.strip_unwanted_page_labels(had_page_labels)?;
         Ok(())
     }
 
@@ -1163,12 +1173,13 @@ impl PdfDocument {
         }
         self.check_page_tree_parents()?;
         self.check_page_labels()?;
-        let had_page_labels = self.has_page_labels()?;
         let size = self.page_size(like)?;
-        self.doc.new_page_at(at as i32, size)?;
+        self.adjusting_page_labels(|this| {
+            this.doc.new_page_at(at as i32, size)?;
+            Ok(())
+        })?;
         self.ocr_forget_page(at);
         self.clear_text_cache();
-        self.strip_unwanted_page_labels(had_page_labels)?;
         Ok(())
     }
 
@@ -1418,24 +1429,51 @@ impl PdfDocument {
         Ok(())
     }
 
-    /// Whether the document's catalog defines page labels (/PageLabels).
-    fn has_page_labels(&self) -> Result<bool, EngineError> {
-        let catalog = self.doc.catalog()?;
-        match catalog.get_dict("PageLabels")? {
-            Some(obj) => Ok(!obj.is_null()?),
-            None => Ok(false),
+    /// Labels the `count` pages from `first` on `prefix` and a number in `style`, counting from
+    /// `start`; the other pages keep their labels (#1007). Labels that say no more than the
+    /// pages' own numbers are left out of the document.
+    pub fn set_page_labels(
+        &mut self,
+        first: u32,
+        count: u32,
+        style: PageLabelStyle,
+        prefix: &str,
+        start: u32,
+    ) -> Result<(), EngineError> {
+        let page_count = self.page_count()?;
+        let end = first
+            .checked_add(count)
+            .filter(|&end| count > 0 && end <= page_count);
+        if end.is_none() {
+            return Err(EngineError::PageOutOfRange(first.saturating_add(count)));
         }
-    }
-
-    /// When inserting or moving pages (especially before the first page), MuPDF creates a
-    /// `/PageLabels` entry in documents that had none. If the document originally had no page
-    /// labels, strip any newly added `/PageLabels` to preserve that state.
-    fn strip_unwanted_page_labels(&mut self, had_page_labels: bool) -> Result<(), EngineError> {
-        if !had_page_labels && self.has_page_labels()? {
-            let mut catalog = self.doc.catalog()?;
-            catalog.dict_delete("PageLabels")?;
+        self.check_page_labels()?;
+        page_labels::set_page_labels(&self.doc, page_count, first, count, (style, prefix, start))?;
+        if self.page_labels()?.is_none() {
+            self.remove_page_labels()?;
         }
         Ok(())
+    }
+
+    /// Takes the document's own page labels out (#1007), a damaged tree of them too.
+    pub fn remove_page_labels(&mut self) -> Result<(), EngineError> {
+        self.doc.catalog()?.dict_delete("PageLabels")?;
+        Ok(())
+    }
+
+    /// Makes `change`, which puts pages in, takes some out or moves them, and keeps the page
+    /// labels right, which MuPDF does not always (#1007, `page_labels::Adjusted`).
+    fn adjusting_page_labels(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let count = self.page_count()?;
+        let labels = page_labels::Adjusted::before(&mut self.doc, count)?;
+        let changed = change(self);
+        let count = self.page_count();
+        let adjusted = count.and_then(|count| labels.after(&self.doc, count));
+        changed?;
+        adjusted
     }
 
     /// Whether the document is signed: its form says signatures exist (`/SigFlags` bit 1), or a
@@ -2187,7 +2225,6 @@ impl PdfDocument {
         }
         self.check_page_tree_parents()?;
         self.check_page_labels()?;
-        let had_page_labels = self.has_page_labels()?;
         let source_doc = PdfDocument::from_bytes(source)?;
         let inserted = source_doc.page_count()?;
         if inserted == 0 {
@@ -2205,18 +2242,18 @@ impl PdfDocument {
         };
         // Whatever the graft makes is numbered from here on.
         let first_new = self.doc.count_objects()?;
-        self.doc.insert_pdf(
-            &source_doc.doc,
-            InsertPdfOptions {
+        self.adjusting_page_labels(|this| {
+            let options = InsertPdfOptions {
                 source_pages: PageSelection::All,
                 target,
                 ..InsertPdfOptions::default()
-            },
-        )?;
+            };
+            this.doc.insert_pdf(&source_doc.doc, options)?;
+            Ok(())
+        })?;
         self.clear_text_cache();
         crate::scrub::scrub_pages(&self.doc, at, inserted, first_new)?;
         merge_annotations::recreate_annotations(self, at, &annotations, text_boxes)?;
-        self.strip_unwanted_page_labels(had_page_labels)?;
         Ok(())
     }
 
@@ -5716,6 +5753,9 @@ endstream",
             (vec![5, 1], 8, vec![1, 3, 4, 5, 7, 8, 2, 6, 9, 10]),
             (vec![0, 2], 10, vec![2, 4, 5, 6, 7, 8, 9, 10, 1, 3]),
             (vec![9, 8], 1, vec![1, 9, 10, 2, 3, 4, 5, 6, 7, 8]),
+            // From before the place, already there, and from behind it.
+            (vec![0, 3, 5], 3, vec![2, 3, 1, 4, 6, 5, 7, 8, 9, 10]),
+            (vec![1, 4, 5, 8], 5, vec![1, 3, 4, 2, 5, 6, 9, 7, 8, 10]),
             // Before one of themselves, or all of them: already in place.
             (vec![3, 4], 4, (1..=10).collect()),
             ((0..10).collect(), 10, (1..=10).collect()),

@@ -19,14 +19,14 @@ use crate::types::{
     FormDataRefusalReason, FormDataSkipCounts, FormField, HeaderFooterMarks, HighlightColor,
     HighlightMark, ImageQuality, InkColor, InkWidth, LayersResult, LinkId, MergeSourceId,
     NewFieldKind, NewFieldProperties, NewLinkTarget, OutlineResult, PageAnnotation, PageCorner,
-    PageFieldProperties, PageLink, PageMarkPages, PageMarkPosition, PageMarks, PageMarksError,
-    PageNumberFormat, PageNumberMark, PageSize, PageText, Password, PdfDate, PersonalDataMatches,
-    Point, Quad, RasterRegion, Rect, RedactionCheck, RedactionSummary, RequestId, Restrictions,
-    Rgb, Rotation, SanitizeOptions, SanitizeReport, SearchHit, SearchableSkippedPage,
-    SecurityReport, Shape, SignatureReport, SourceId, StampImageId, StampName, SymbolKind,
-    TextBoxInfo, TextBoxModelId, TextBoxStyle, TextLine, TextMarkKind, Watermark, WatermarkContent,
-    WatermarkPages, WatermarkPlace, XfdfRefusalReason, XfdfSkipCounts, format_bates_value,
-    resolve_marked_pages,
+    PageFieldProperties, PageLabelStyle, PageLink, PageMarkPages, PageMarkPosition, PageMarks,
+    PageMarksError, PageNumberFormat, PageNumberMark, PageSize, PageText, Password, PdfDate,
+    PersonalDataMatches, Point, Quad, RasterRegion, Rect, RedactionCheck, RedactionSummary,
+    RequestId, Restrictions, Rgb, Rotation, SanitizeOptions, SanitizeReport, SearchHit,
+    SearchableSkippedPage, SecurityReport, Shape, SignatureReport, SourceId, StampImageId,
+    StampName, SymbolKind, TextBoxInfo, TextBoxModelId, TextBoxStyle, TextLine, TextMarkKind,
+    Watermark, WatermarkContent, WatermarkPages, WatermarkPlace, XfdfRefusalReason, XfdfSkipCounts,
+    format_bates_value, resolve_marked_pages,
 };
 
 /// A block of a page, in the order MuPDF reads them, as the Markdown export takes it (ADR 0040,
@@ -1085,6 +1085,16 @@ pub enum WorkerEdit {
         pages: Vec<u32>,
         margins: CropMargins,
     },
+    /// As [`Edit::SetPageLabels`].
+    SetPageLabels {
+        first: u32,
+        count: u32,
+        style: PageLabelStyle,
+        prefix: String,
+        start: u32,
+    },
+    /// As [`Edit::RemovePageLabels`].
+    RemovePageLabels,
     /// As [`Edit::AddWatermark`] (B6-06).
     AddWatermark {
         pages: Vec<u32>,
@@ -1483,6 +1493,20 @@ impl WorkerEdit {
                 pages: pages.clone(),
                 margins: *margins,
             },
+            Edit::SetPageLabels {
+                first,
+                count,
+                style,
+                prefix,
+                start,
+            } => WorkerEdit::SetPageLabels {
+                first: *first,
+                count: *count,
+                style: *style,
+                prefix: prefix.clone(),
+                start: *start,
+            },
+            Edit::RemovePageLabels => WorkerEdit::RemovePageLabels,
             Edit::AddWatermark {
                 pages,
                 watermark,
