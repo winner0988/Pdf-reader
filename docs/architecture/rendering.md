@@ -496,4 +496,4 @@ PDF 的選用內容群組（Optional Content Groups，圖層）透過 `mupdf` fo
 | **安全遮蔽 — 套用遮蔽**（`apply_redactions`） | **會清除**（即使圖層維持 OFF，遮蔽範圍內隱藏圖層與不在 `/Order` 裡的圖層之文字與圖形都會從內容串流移除） | 套用後就算重開並切 ON 也不復存在 | 套用前記錄被移除文字與存檔後驗證也讀所有圖層（由拿掉 `/OCProperties`、重寫重開的記憶體副本讀取），可偵測隱藏圖層的殘留與跨圖層複本（#825） |
 | **OCR 渲染與掃描判斷**（`ocr_picture`、`ocr_is_scan`） | **不畫出**隱藏圖層內容（依目前圖層狀態） | **會改變**（切 ON 後 `ocr_picture` 輸出像素不同） | 自動 OCR 於開檔時依檔案預設執行，切換圖層不會自動重跑已完成的 OCR |
 | **列印**（`renderForPrint` → `render_page`） | **跟著目前切換的狀態** | **會改變**（印出目前畫面上切換後的顯示狀態） | 不採用 PDF 的 `Print` 用途圖層設定（#442 範圍外） |
-| **匯出圖片**（`RenderPng`、`RenderJpeg`） | **跟著目前切換的狀態** | **會改變**（實測 `render_png` 與 `render_jpeg` 輸出皆不同） | 與目前檢視狀態一致 |
+| **匯出圖片**（`RenderPng`、`RenderJpeg`、`RenderTiff`） | **跟著目前切換的狀態** | **會改變**（實測 `render_png`、`render_jpeg` 與 `render_tiff` 輸出皆不同） | 與目前檢視狀態一致 |

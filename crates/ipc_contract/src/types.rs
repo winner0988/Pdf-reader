@@ -663,6 +663,8 @@ pub enum ExportFormat {
     Png { dpi: u32 },
     /// One JPEG file per page at `dpi` dots per inch, as for PNG (#111).
     Jpg { dpi: u32 },
+    /// One TIFF file per page at `dpi` dots per inch, as for PNG, without loss (#930).
+    Tiff { dpi: u32 },
     /// One PDF file of the pages (in the order they have in the document): a document of their
     /// own (B2-06).
     Pdf,

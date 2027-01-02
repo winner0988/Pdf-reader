@@ -480,6 +480,22 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                     Err(engine) => render_engine_error(request, &engine),
                 },
             }),
+            WorkerRequest::RenderTiff {
+                request,
+                doc,
+                page_index,
+                scale,
+            } => Some(match documents.get(&doc) {
+                None => error(
+                    request,
+                    WorkerErrorCode::UnknownDocument,
+                    "unknown document",
+                ),
+                Some(document) => match document.render_tiff(page_index, scale) {
+                    Ok(tiff) => WorkerResponse::Tiff { request, tiff },
+                    Err(engine) => render_engine_error(request, &engine),
+                },
+            }),
             WorkerRequest::GetPageText {
                 request,
                 doc,
