@@ -23,13 +23,14 @@ use std::fmt::Write as _;
 
 use mupdf::drawing::{DrawingItem, DrawingType};
 use mupdf::text_page::TextBlockType;
-use mupdf::{Page, TextPageFlags, WriteMode};
+use mupdf::{Page, WriteMode};
 
 use super::layout::{
     HSeg, MAX_LAYOUT_DRAWING_ITEMS, MAX_LAYOUT_DRAWING_SEGMENTS, MAX_LAYOUT_TEXT_SEGMENTS,
     SegAccum, StyledSpan, TextSeg, VSeg, finite_quad_bounds, grid_boxes, meets_verticals,
     push_axis_segment, rgb_from_floats,
 };
+use super::page_text;
 use super::{
     EngineError, NAMESPACES, PdfDocument, Style, XML_HEADER, escape, is_kept, margin,
     space_between, twips, write_run_rpr, write_run_xml,
@@ -584,8 +585,8 @@ fn extract_zone_summary(
         (0.0, 0.0)
     };
 
-    let flags = TextPageFlags::PRESERVE_IMAGES | TextPageFlags::COLLECT_STYLES;
-    let tp = page.to_text_page(flags)?;
+    let (tp, looks) = page_text::read(page)?;
+    let mut looks = looks.into_iter();
 
     let mut top_segs = Vec::new();
     let mut bot_segs = Vec::new();
@@ -608,7 +609,8 @@ fn extract_zone_summary(
                     let mut prev_char: Option<(char, f32)> = None;
 
                     for ch in line.chars() {
-                        let Some(c) = ch.char().filter(|c| is_kept(*c)) else {
+                        let look = looks.next().flatten();
+                        let Some((c, flags)) = ch.char().filter(|c| is_kept(*c)).zip(look) else {
                             continue;
                         };
                         let Some((gx0, gy0, gx1, gy1)) = finite_quad_bounds(&ch.quad(), ox, oy)
@@ -616,7 +618,7 @@ fn extract_zone_summary(
                             eligible = false;
                             break 'blocks;
                         };
-                        let style = Style::of(&ch, c);
+                        let style = Style::with_flags(&ch, c, flags);
                         let raw_size = ch.size();
                         let char_size = if raw_size.is_finite() {
                             raw_size.clamp(4.0, 200.0)
