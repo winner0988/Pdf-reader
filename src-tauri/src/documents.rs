@@ -807,7 +807,10 @@ impl Documents {
             // The crash recovery journal must be able to keep it too (B2-13).
             let mut edits = document.history.applied().to_vec();
             edits.push(recorded_edit.clone());
-            let (kept, lost) = journalled(&edits);
+            // Check the journal limit without cutting at `first_old_number`: undoing a later
+            // edit or reopening clears it and brings these edits back into the journal, which
+            // `redo` does not re-check (#1035).
+            let (kept, lost) = journalled(&edits, None);
             let pictures = document.pictures.used_by(kept);
             let text_boxes = document.text_boxes.used_by(kept);
             let imports = document.imports.used_by(kept);
@@ -828,21 +831,20 @@ impl Documents {
                 code: ErrorCode::LimitExceeded,
                 message: "too many unsaved changes to keep safe: save first".to_owned(),
             })?;
-            let (pages, page_labels) =
-                self.edit_in_worker(document, &edit).inspect_err(|error| {
-                    // The worker failed partway through: its copy may be half edited. Opened again
-                    // from the file with the edits made so far, it is as it was.
-                    if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
-                        document.lost = true;
-                    }
-                })?;
-            if pages.len() != expected_pages as usize {
+            let edited = self.edit_in_worker(document, &edit).inspect_err(|error| {
+                // The worker failed partway through: its copy may be half edited. Opened again
+                // from the file with the edits made so far, it is as it was.
+                if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
+                    document.lost = true;
+                }
+            })?;
+            if edited.pages.len() != expected_pages as usize {
                 return Err(unexpected_on(document, "Edit"));
             }
-            document.history.push(recorded_edit);
+            document.history.push(recorded_edit, edited.old_number);
             document.edit_count += 1;
-            document.info.pages = pages;
-            document.info.page_labels = page_labels;
+            document.info.pages = edited.pages;
+            document.info.page_labels = edited.page_labels;
             show_history(document);
             self.keep_journal(document);
             document.info.doc = DocumentId(self.next_id());
@@ -931,16 +933,15 @@ impl Documents {
                         edit,
                     )
                 })?;
-            let (pages, page_labels) =
-                self.edit_in_worker(document, &edit).inspect_err(|error| {
-                    if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
-                        document.lost = true;
-                    }
-                })?;
-            document.history.redone();
+            let edited = self.edit_in_worker(document, &edit).inspect_err(|error| {
+                if matches!(error.code, ErrorCode::Internal | ErrorCode::LimitExceeded) {
+                    document.lost = true;
+                }
+            })?;
+            document.history.redone(edited.old_number);
             document.edit_count += 1;
-            document.info.pages = pages;
-            document.info.page_labels = page_labels;
+            document.info.pages = edited.pages;
+            document.info.page_labels = edited.page_labels;
             show_history(document);
             self.keep_journal(document);
             document.info.doc = DocumentId(self.next_id());
@@ -1060,12 +1061,12 @@ impl Documents {
                 &document.form_imports,
                 edit,
             )?;
-            let (pages, page_labels) = self.edit_in_worker(document, &made).inspect_err(|_| {
+            let edited = self.edit_in_worker(document, &made).inspect_err(|_| {
                 document.lost = true;
             })?;
-            document.history.push(edit.clone());
-            document.info.pages = pages;
-            document.info.page_labels = page_labels;
+            document.history.push(edit.clone(), edited.old_number);
+            document.info.pages = edited.pages;
+            document.info.page_labels = edited.page_labels;
         }
         if document.info.pages.len() != expected_pages {
             return Err(unexpected_on(document, "Edit"));
@@ -1188,8 +1189,8 @@ impl Documents {
         }
     }
 
-    /// Applies `edit` in the document's worker and returns the document's pages and page labels
-    /// after it.
+    /// Applies `edit` in the document's worker and returns the document's pages, page labels,
+    /// and whether the edit named an object on a written (`stale`) document (#1035).
     ///
     /// The worker asks to open a document again before the first edit after it was written, saved
     /// or as a copy. If it cannot be (the app does not have its password), the edit is made on
@@ -1198,7 +1199,7 @@ impl Documents {
         &self,
         document: &mut OpenDocument,
         edit: &WorkerEdit,
-    ) -> Result<(Vec<PageSize>, Option<Vec<String>>), IpcError> {
+    ) -> Result<AppliedEdit, IpcError> {
         let mut asked = false;
         loop {
             let doc = live_worker(document)?;
@@ -1214,8 +1215,17 @@ impl Documents {
             };
             match response {
                 Ok(WorkerResponse::Edited {
-                    pages, page_labels, ..
-                }) => return Ok((pages, page_labels)),
+                    pages,
+                    page_labels,
+                    old_number,
+                    ..
+                }) => {
+                    return Ok(AppliedEdit {
+                        pages,
+                        page_labels,
+                        old_number,
+                    });
+                }
                 Ok(_) => return Err(unexpected_on(document, "Edit")),
                 Err(HostError::Worker(error))
                     if error.code == WorkerErrorCode::ReopenFirst && !asked =>
@@ -1267,7 +1277,13 @@ impl Documents {
             password,
         });
         match response {
-            Ok(WorkerResponse::Edited { pages, .. }) if pages == document.info.pages => Ok(()),
+            Ok(WorkerResponse::Edited { pages, .. }) if pages == document.info.pages => {
+                // `Reopen` verified every applied edit's object numbers and replaced the worker's
+                // document with a fresh one opened from its file (#1035).
+                document.history.reopened();
+                self.keep_journal(document);
+                Ok(())
+            }
             Ok(_) => Err(unexpected_on(document, "Reopen")),
             // The files the edits carry do not go in one message: one at a time they do, as after
             // a worker that stopped.
@@ -4170,7 +4186,10 @@ impl Documents {
         if let Some(id) = &document.journal {
             // Checked before each edit (`Journals::check`); undo only makes it smaller, and redo
             // brings back what it had.
-            let (kept, lost) = journalled(document.history.applied());
+            let (kept, lost) = journalled(
+                document.history.applied(),
+                document.history.first_old_number(),
+            );
             let pictures = document.pictures.used_by(kept);
             let text_boxes = document.text_boxes.used_by(kept);
             let imports = document.imports.used_by(kept);
@@ -4214,8 +4233,9 @@ impl Documents {
         let applicable = found.same_file
             && pages_after_all(&found.edits, page_count, document.info.permissions).is_ok()
             && imports_applicable(&found, page_count, document.info.permissions);
-        // Edits that were left out (B2-06) are not made again unasked: the document would be
-        // without what they did, and the user is told.
+        // Edits that were left out (B2-06: pages of another file; #1035: naming an object on a
+        // written document) are not made again unasked: the document would be without what they
+        // did, and the user is told.
         if own && applicable && found.lost == 0 {
             document.pictures.restore(found.pictures.clone());
             document.text_boxes.restore(found.text_boxes.clone());
@@ -4640,14 +4660,25 @@ fn pages_after(
     }
 }
 
-/// What the crash recovery journal keeps of the edits a document has (B2-06): those before the
-/// first that takes the pages of another file, which it cannot keep, and how many edits are left
-/// out (that one, and those after it, which are made on the pages it put in).
-fn journalled(applied: &[Edit]) -> (&[Edit], u32) {
-    let kept = applied
+/// What the crash recovery journal keeps of the edits a document has (B2-06, #1035): those
+/// before the earlier of:
+/// - the first edit that takes the pages of another file, which the journal cannot keep;
+/// - `first_old_number`: the first edit made on a written document (`stale`) that named an
+///   annotation, a form field or a bookmark by its object number, which may name something else
+///   when made again from the file.
+///
+/// Returns the kept prefix and how many edits are left out (that one and all after it).
+fn journalled(applied: &[Edit], first_old_number: Option<usize>) -> (&[Edit], u32) {
+    let other_file = applied
         .iter()
-        .position(|edit| matches!(edit, Edit::InsertPages { .. } | Edit::ReplacePages { .. }))
-        .unwrap_or(applied.len());
+        .position(|edit| matches!(edit, Edit::InsertPages { .. } | Edit::ReplacePages { .. }));
+    let kept = match (other_file, first_old_number) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => applied.len(),
+    }
+    .min(applied.len());
     (
         &applied[..kept],
         u32::try_from(applied.len() - kept).unwrap_or(u32::MAX),
@@ -4729,6 +4760,15 @@ fn worker_edit(
         UnknownFile::Import => invalid_argument("no such prepared annotation import"),
         UnknownFile::FormData => invalid_argument("no such prepared form data import"),
     })
+}
+
+/// A document after `edit_in_worker`.
+struct AppliedEdit {
+    pages: Vec<PageSize>,
+    page_labels: Option<Vec<String>>,
+    /// The edit named an annotation, a form field or a bookmark on a written (`stale`) document
+    /// (#1035).
+    old_number: bool,
 }
 
 /// A document after `revert_in_worker`.
@@ -11326,6 +11366,665 @@ mod with_worker {
         std::fs::remove_file(path).ok();
     }
 
+    /// `encrypted-aes256.pdf` opened without remembering its password in `data`, saved with a
+    /// picture stamp so the worker cannot reopen it by itself before the next edit (#1035).
+    fn stamped_and_saved_in(
+        data: &DataFolder,
+        name: &str,
+    ) -> (Documents, TabId, DocumentId, StampImageId, PathBuf) {
+        let documents = data.documents();
+        let path = write_pdf(name, &corpus_bytes("benign/encrypted-aes256.pdf"));
+        let (tab, opened) = unlocked(&documents, &path);
+        let mut doc = opened.doc;
+        let image = documents
+            .prepare_stamp_image(doc, &picture("stamp-exif.jpg"))
+            .unwrap()
+            .image;
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        let (_, event) = documents.save(doc, None).unwrap();
+        (documents, tab, opened_info(event).doc, image, path)
+    }
+
+    fn kinds_and_texts(
+        documents: &Documents,
+        doc: DocumentId,
+    ) -> Vec<(AnnotationKind, Option<String>)> {
+        on_first_page(documents, doc)
+            .into_iter()
+            .map(|(_, kind, text)| (kind, text))
+            .collect()
+    }
+
+    fn kill_worker(documents: &Documents, doc: DocumentId) {
+        let pid = documents.worker_id(doc).expect("worker running");
+        std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .output()
+            .unwrap();
+        documents
+            .render(&args(doc, 0, 0.5, Rotation::None))
+            .unwrap_err();
+    }
+
+    fn unlock_tab(documents: &Documents, tab: TabId) -> DocumentInfo {
+        let reopened = std::cell::RefCell::new(None);
+        documents
+            .unlock(tab, Password::new("user".to_owned()), false, &|event| {
+                *reopened.borrow_mut() = Some(event);
+            })
+            .unwrap();
+        opened_info(reopened.into_inner().unwrap())
+    }
+
+    /// #1035: after a worker crash on an encrypted document without a remembered password,
+    /// recovery never replays edits starting at one that named an annotation on a stale document.
+    #[test]
+    fn recovery_after_worker_crash_stops_before_an_edit_that_names_an_old_number() {
+        let expected_recovered = vec![
+            (AnnotationKind::Stamp, None),
+            (AnnotationKind::Stamp, None),
+            (AnnotationKind::Note, Some("n1".to_owned())),
+            (AnnotationKind::Note, Some("n2".to_owned())),
+            (AnnotationKind::Note, Some("n3".to_owned())),
+        ];
+        for deleted in 0..3 {
+            let name = format!("1035-worker-crash-{deleted}");
+            let data = DataFolder::new(&name);
+            let (documents, tab, mut doc, image, path) = stamped_and_saved_in(&data, &name);
+            edited_pages(&documents, &mut doc, picture_stamp(0, image));
+            for text in ["n1", "n2", "n3"] {
+                edited_pages(&documents, &mut doc, note(text));
+            }
+            let annotation = on_first_page(&documents, doc)[2 + deleted].0;
+            edited_pages(
+                &documents,
+                &mut doc,
+                Edit::DeleteAnnotation {
+                    page: 0,
+                    annotation,
+                },
+            );
+
+            kill_worker(&documents, doc);
+            assert!(matches!(
+                documents.snapshot()[..],
+                [OpenEvent::PasswordNeeded { .. }]
+            ));
+
+            let reopened = unlock_tab(&documents, tab);
+            assert_eq!(reopened.recovery, Recovery::Partial);
+            assert!(!reopened.unsaved);
+            assert_eq!(
+                kinds_and_texts(&documents, reopened.doc),
+                [(AnnotationKind::Stamp, None)]
+            );
+
+            let recovered = opened_info(documents.recover(reopened.doc).unwrap());
+            assert_eq!(recovered.recovery, Recovery::None);
+            assert!(recovered.unsaved && recovered.can_undo);
+            assert_eq!(
+                kinds_and_texts(&documents, recovered.doc),
+                expected_recovered
+            );
+
+            // Every recovered edit can be undone one by one.
+            let mut cur = recovered.doc;
+            for left in (1..=4).rev() {
+                let undone = undo_typing(&documents, cur, Some("user")).unwrap();
+                cur = undone.doc;
+                assert_eq!(kinds_and_texts(&documents, cur), expected_recovered[..left]);
+                assert_eq!(undone.unsaved, left > 1);
+            }
+
+            // Editing, saving, and reopening afterwards works cleanly.
+            edited_pages(&documents, &mut cur, note("after"));
+            let pages = edited_pages(&documents, &mut cur, turn(0));
+            let (_, event) = documents.save(cur, None).unwrap();
+            assert_eq!(opened_info(event).pages, pages);
+            assert_eq!(data.journals(), 0);
+            drop(documents);
+
+            let later = data.documents();
+            let (_, check) = unlocked(&later, &path);
+            assert_eq!(check.recovery, Recovery::None);
+            assert_eq!(check.pages, pages);
+            assert_eq!(
+                kinds_and_texts(&later, check.doc),
+                [
+                    (AnnotationKind::Stamp, None),
+                    (AnnotationKind::Note, Some("after".to_owned())),
+                ]
+            );
+            std::fs::remove_file(path).ok();
+        }
+    }
+
+    /// #1035: whole-app reopen (same DataFolder) offers the same partial recovery.
+    #[test]
+    fn recovery_after_app_reopen_stops_before_an_edit_that_names_an_old_number() {
+        let expected_recovered = vec![
+            (AnnotationKind::Stamp, None),
+            (AnnotationKind::Stamp, None),
+            (AnnotationKind::Note, Some("n1".to_owned())),
+            (AnnotationKind::Note, Some("n2".to_owned())),
+            (AnnotationKind::Note, Some("n3".to_owned())),
+        ];
+        for deleted in 0..3 {
+            let name = format!("1035-app-reopen-{deleted}");
+            let data = DataFolder::new(&name);
+            let (earlier, _, mut doc, image, path) = stamped_and_saved_in(&data, &name);
+            edited_pages(&earlier, &mut doc, picture_stamp(0, image));
+            for text in ["n1", "n2", "n3"] {
+                edited_pages(&earlier, &mut doc, note(text));
+            }
+            let annotation = on_first_page(&earlier, doc)[2 + deleted].0;
+            edited_pages(
+                &earlier,
+                &mut doc,
+                Edit::DeleteAnnotation {
+                    page: 0,
+                    annotation,
+                },
+            );
+            drop(earlier);
+
+            let later = data.documents();
+            let (_, reopened) = unlocked(&later, &path);
+            assert_eq!(reopened.recovery, Recovery::Partial);
+            assert!(!reopened.unsaved);
+            assert_eq!(
+                kinds_and_texts(&later, reopened.doc),
+                [(AnnotationKind::Stamp, None)]
+            );
+
+            let recovered = opened_info(later.recover(reopened.doc).unwrap());
+            assert_eq!(recovered.recovery, Recovery::None);
+            assert_eq!(kinds_and_texts(&later, recovered.doc), expected_recovered);
+            std::fs::remove_file(path).ok();
+        }
+    }
+
+    /// #1035: when the very first edit after saving names an annotation on a stale document,
+    /// recovery is `Lost`, `recover` returns `InvalidArgument`, and discarding deletes the journal.
+    #[test]
+    fn recovery_is_lost_when_the_first_edit_after_saving_names_an_old_number() {
+        let data = DataFolder::new("1035-lost");
+        let (documents, tab, mut doc, _, path) = stamped_and_saved_in(&data, "1035-lost");
+        let stamp = on_first_page(&documents, doc)[0].0;
+        edited_pages(
+            &documents,
+            &mut doc,
+            Edit::DeleteAnnotation {
+                page: 0,
+                annotation: stamp,
+            },
+        );
+        assert_eq!(data.journals(), 1);
+
+        kill_worker(&documents, doc);
+        let reopened = unlock_tab(&documents, tab);
+        assert_eq!(reopened.recovery, Recovery::Lost);
+        assert!(!reopened.unsaved);
+        assert_eq!(
+            documents.recover(reopened.doc).unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
+        let discarded = opened_info(documents.discard_recovered(reopened.doc).unwrap());
+        assert_eq!(discarded.recovery, Recovery::None);
+        assert_eq!(data.journals(), 0);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// #1035: edits after saving that only add items or rotate pages still auto-recover.
+    #[test]
+    fn recovery_after_saving_still_auto_replays_edits_that_name_nothing() {
+        let data = DataFolder::new("1035-add-only");
+        let (documents, tab, mut doc, image, path) = stamped_and_saved_in(&data, "1035-add-only");
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        edited_pages(&documents, &mut doc, note("n1"));
+        let pages = edited_pages(&documents, &mut doc, turn(0));
+
+        kill_worker(&documents, doc);
+        let reopened = unlock_tab(&documents, tab);
+        assert_eq!(reopened.recovery, Recovery::None);
+        assert!(reopened.unsaved && reopened.can_undo);
+        assert_eq!(reopened.pages, pages);
+        assert_eq!(
+            kinds_and_texts(&documents, reopened.doc),
+            [
+                (AnnotationKind::Stamp, None),
+                (AnnotationKind::Stamp, None),
+                (AnnotationKind::Note, Some("n1".to_owned())),
+            ]
+        );
+        std::fs::remove_file(path).ok();
+    }
+
+    /// #1035: undoing the old-number edit reopens the document from its file and clears the flag,
+    /// so later edits have a complete journal and auto-recover after a crash.
+    #[test]
+    fn recovery_is_complete_again_after_undoing_the_old_number_edit() {
+        let data = DataFolder::new("1035-undo-clears");
+        let (documents, tab, mut doc, image, path) =
+            stamped_and_saved_in(&data, "1035-undo-clears");
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        for text in ["n1", "n2", "n3"] {
+            edited_pages(&documents, &mut doc, note(text));
+        }
+        let n1 = on_first_page(&documents, doc)[2].0;
+        edited_pages(
+            &documents,
+            &mut doc,
+            Edit::DeleteAnnotation {
+                page: 0,
+                annotation: n1,
+            },
+        );
+        doc = undo_typing(&documents, doc, Some("user")).unwrap().doc;
+        edited_pages(&documents, &mut doc, note("n4"));
+
+        kill_worker(&documents, doc);
+        let reopened = unlock_tab(&documents, tab);
+        assert_eq!(reopened.recovery, Recovery::None);
+        assert!(reopened.unsaved && reopened.can_undo);
+        assert_eq!(
+            kinds_and_texts(&documents, reopened.doc),
+            [
+                (AnnotationKind::Stamp, None),
+                (AnnotationKind::Stamp, None),
+                (AnnotationKind::Note, Some("n1".to_owned())),
+                (AnnotationKind::Note, Some("n2".to_owned())),
+                (AnnotationKind::Note, Some("n3".to_owned())),
+                (AnnotationKind::Note, Some("n4".to_owned())),
+            ]
+        );
+        std::fs::remove_file(path).ok();
+    }
+
+    /// #1035: exporting a copy (`decrypted_copy`) marks the worker document written, so deleting
+    /// an annotation after it stops the journal there while edits before it still recover.
+    #[test]
+    fn recovery_after_exporting_a_copy_stops_before_deleting_an_annotation() {
+        let data = DataFolder::new("1035-export-copy");
+        let documents = data.documents();
+        let path = write_pdf(
+            "1035-export-copy",
+            &corpus_bytes("benign/encrypted-aes256.pdf"),
+        );
+        let (tab, opened) = unlocked(&documents, &path);
+        let original_pages = opened.pages.clone();
+        let mut doc = opened.doc;
+        let image = documents
+            .prepare_stamp_image(doc, &picture("stamp-exif.jpg"))
+            .unwrap()
+            .image;
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        for text in ["n1", "n2", "n3"] {
+            edited_pages(&documents, &mut doc, note(text));
+        }
+
+        let copy = path.with_file_name("1035-export-copy-plain.pdf");
+        std::fs::remove_file(&copy).ok();
+        documents
+            .decrypted_copy(doc, &copy, Password::new("owner".to_owned()))
+            .unwrap();
+        std::fs::remove_file(&copy).ok();
+
+        let n1 = on_first_page(&documents, doc)[1].0;
+        edited_pages(
+            &documents,
+            &mut doc,
+            Edit::DeleteAnnotation {
+                page: 0,
+                annotation: n1,
+            },
+        );
+        edited_pages(&documents, &mut doc, turn(0));
+
+        kill_worker(&documents, doc);
+        let reopened = unlock_tab(&documents, tab);
+        assert_eq!(reopened.recovery, Recovery::Partial);
+        assert!(kinds_and_texts(&documents, reopened.doc).is_empty());
+
+        let recovered = opened_info(documents.recover(reopened.doc).unwrap());
+        assert_eq!(recovered.recovery, Recovery::None);
+        assert_eq!(recovered.pages, original_pages);
+        assert_eq!(
+            kinds_and_texts(&documents, recovered.doc),
+            [
+                (AnnotationKind::Stamp, None),
+                (AnnotationKind::Note, Some("n1".to_owned())),
+                (AnnotationKind::Note, Some("n2".to_owned())),
+                (AnnotationKind::Note, Some("n3".to_owned())),
+            ]
+        );
+        std::fs::remove_file(path).ok();
+    }
+
+    /// #1035: unencrypted documents and encrypted documents with a remembered password reopen
+    /// cleanly after saving, so deleting an annotation after saving still recovers everything.
+    #[test]
+    fn recovery_keeps_all_edits_without_a_password_or_with_a_remembered_password() {
+        let expected = vec![
+            (AnnotationKind::Stamp, None),
+            (AnnotationKind::Stamp, None),
+            (AnnotationKind::Note, Some("n2".to_owned())),
+            (AnnotationKind::Note, Some("n3".to_owned())),
+        ];
+
+        // 1. Unencrypted document.
+        let data = DataFolder::new("1035-no-password");
+        let path = write_pdf("1035-no-password", &letter_pdf(1));
+        let earlier = data.documents();
+        let mut doc = open_in(&earlier, &path).doc;
+        let image = earlier
+            .prepare_stamp_image(doc, &picture("stamp-exif.jpg"))
+            .unwrap()
+            .image;
+        edited_pages(&earlier, &mut doc, picture_stamp(0, image));
+        doc = opened_info(earlier.save(doc, None).unwrap().1).doc;
+        edited_pages(&earlier, &mut doc, picture_stamp(0, image));
+        for text in ["n1", "n2", "n3"] {
+            edited_pages(&earlier, &mut doc, note(text));
+        }
+        let n1 = on_first_page(&earlier, doc)[2].0;
+        edited_pages(
+            &earlier,
+            &mut doc,
+            Edit::DeleteAnnotation {
+                page: 0,
+                annotation: n1,
+            },
+        );
+        kill_worker(&earlier, doc);
+        assert_eq!(kinds_and_texts(&earlier, doc), expected);
+        drop(earlier);
+
+        let later = data.documents();
+        let reopened = open_in(&later, &path);
+        assert_eq!(reopened.recovery, Recovery::Available);
+        let recovered = opened_info(later.recover(reopened.doc).unwrap());
+        assert_eq!(kinds_and_texts(&later, recovered.doc), expected);
+        std::fs::remove_file(path).ok();
+
+        // 2. Encrypted document with a remembered password.
+        let data = DataFolder::new("1035-remembered");
+        let store = Store::new("1035-remembered");
+        let path = write_pdf(
+            "1035-remembered",
+            &corpus_bytes("benign/encrypted-aes256.pdf"),
+        );
+        let documents = data.documents();
+        documents.set_credentials(store.credentials(8));
+        let (tab, _) = load_tab(&documents, &path);
+        let (_, event) = type_password(&documents, tab, "user", true);
+        let mut doc = opened_info(event).doc;
+        let image = documents
+            .prepare_stamp_image(doc, &picture("stamp-exif.jpg"))
+            .unwrap()
+            .image;
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        doc = opened_info(documents.save(doc, None).unwrap().1).doc;
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        for text in ["n1", "n2", "n3"] {
+            edited_pages(&documents, &mut doc, note(text));
+        }
+        let n1 = on_first_page(&documents, doc)[2].0;
+        edited_pages(
+            &documents,
+            &mut doc,
+            Edit::DeleteAnnotation {
+                page: 0,
+                annotation: n1,
+            },
+        );
+
+        kill_worker(&documents, doc);
+        let reopened = opened_info(documents.snapshot().pop().unwrap());
+        assert_eq!(reopened.recovery, Recovery::None);
+        assert!(reopened.unsaved);
+        assert_eq!(kinds_and_texts(&documents, reopened.doc), expected);
+        drop(documents);
+
+        let later = data.documents();
+        later.set_credentials(store.credentials(8));
+        let (_, events) = load_tab(&later, &path);
+        let reopened = opened_info(events.last().cloned().unwrap());
+        assert_eq!(reopened.recovery, Recovery::Available);
+        let recovered = opened_info(later.recover(reopened.doc).unwrap());
+        assert_eq!(kinds_and_texts(&later, recovered.doc), expected);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// #1035: renaming a bookmark or changing a form field value on a written document stops the
+    /// recovery journal at that edit.
+    #[test]
+    fn recovery_stops_before_renaming_a_bookmark_or_changing_a_field_on_a_written_document() {
+        // 1. Bookmark rename.
+        let data = DataFolder::new("1035-bookmark");
+        let documents = data.documents();
+        let path = write_pdf(
+            "1035-bookmark",
+            &corpus_bytes("benign/encrypted-aes256.pdf"),
+        );
+        let (tab, opened) = unlocked(&documents, &path);
+        let original_pages = opened.pages.clone();
+        let mut doc = opened.doc;
+        let image = documents
+            .prepare_stamp_image(doc, &picture("stamp-exif.jpg"))
+            .unwrap()
+            .image;
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        edited_pages(
+            &documents,
+            &mut doc,
+            Edit::AddBookmark {
+                parent: None,
+                index: 0,
+                title: "ch1".to_owned(),
+                page: 0,
+            },
+        );
+        doc = opened_info(documents.save(doc, None).unwrap().1).doc;
+
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        let bookmark_id = documents.outline(doc).unwrap().items[0].id;
+        edited_pages(
+            &documents,
+            &mut doc,
+            Edit::RenameBookmark {
+                id: bookmark_id,
+                title: "ch1-renamed".to_owned(),
+            },
+        );
+        edited_pages(&documents, &mut doc, turn(0));
+
+        let journal_file = std::fs::read_dir(data.recovery())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let kept: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(journal_file).unwrap()).unwrap();
+        assert_eq!(kept["edits"].as_array().unwrap().len(), 1);
+        assert_eq!(kept["lost"], 2);
+
+        kill_worker(&documents, doc);
+        let reopened = unlock_tab(&documents, tab);
+        assert_eq!(reopened.recovery, Recovery::Partial);
+        let recovered = opened_info(documents.recover(reopened.doc).unwrap());
+        assert_eq!(recovered.pages, original_pages);
+        assert_eq!(
+            documents.outline(recovered.doc).unwrap().items[0].title,
+            "ch1"
+        );
+        assert_eq!(
+            kinds_and_texts(&documents, recovered.doc),
+            [(AnnotationKind::Stamp, None), (AnnotationKind::Stamp, None)]
+        );
+        std::fs::remove_file(path).ok();
+
+        // 2. Form field value change.
+        use ipc_contract::types::{NewFieldKind, NewFieldProperties};
+        let data = DataFolder::new("1035-field");
+        let documents = data.documents();
+        let path = write_pdf("1035-field", &corpus_bytes("benign/encrypted-aes256.pdf"));
+        let (tab, opened) = unlocked(&documents, &path);
+        let original_pages = opened.pages.clone();
+        let mut doc = opened.doc;
+        let image = documents
+            .prepare_stamp_image(doc, &picture("stamp-exif.jpg"))
+            .unwrap()
+            .image;
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        edited_pages(
+            &documents,
+            &mut doc,
+            Edit::AddField {
+                page: 0,
+                field_kind: NewFieldKind::Text,
+                rect: Rect {
+                    x0: 50.0,
+                    y0: 50.0,
+                    x1: 200.0,
+                    y1: 75.0,
+                },
+                properties: NewFieldProperties {
+                    name: Some("note_field".to_owned()),
+                    ..NewFieldProperties::default()
+                },
+            },
+        );
+        doc = opened_info(documents.save(doc, None).unwrap().1).doc;
+
+        edited_pages(&documents, &mut doc, picture_stamp(0, image));
+        let field_id = documents.page_fields(doc, 0).unwrap()[0].id;
+        edited_pages(
+            &documents,
+            &mut doc,
+            Edit::SetFieldValue {
+                page: 0,
+                field: field_id,
+                value: "filled".to_owned(),
+            },
+        );
+        edited_pages(&documents, &mut doc, turn(0));
+
+        let journal_file = std::fs::read_dir(data.recovery())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let kept: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(journal_file).unwrap()).unwrap();
+        assert_eq!(kept["edits"].as_array().unwrap().len(), 1);
+        assert_eq!(kept["lost"], 2);
+
+        kill_worker(&documents, doc);
+        let reopened = unlock_tab(&documents, tab);
+        assert_eq!(reopened.recovery, Recovery::Partial);
+        let recovered = opened_info(documents.recover(reopened.doc).unwrap());
+        assert_eq!(recovered.pages, original_pages);
+        assert_eq!(
+            documents.page_fields(recovered.doc, 0).unwrap()[0].value,
+            ""
+        );
+        assert_eq!(
+            kinds_and_texts(&documents, recovered.doc),
+            [(AnnotationKind::Stamp, None), (AnnotationKind::Stamp, None)]
+        );
+        std::fs::remove_file(path).ok();
+    }
+
+    /// #1035 follow-up: `apply_edit` checks the recovery journal limit without cutting at
+    /// `first_old_number`, because undoing a later edit or reopening clears `first_old_number`
+    /// and puts those edits back into the journal (which `redo` does not re-check).
+    #[test]
+    fn journal_limit_is_still_checked_after_an_old_number_edit() {
+        let data = DataFolder::new("1035-journal-limit");
+        let documents = data.documents();
+        let path = write_pdf(
+            "1035-journal-limit",
+            &corpus_bytes("benign/encrypted-aes256.pdf"),
+        );
+        let (_, opened) = unlocked(&documents, &path);
+        let mut doc = opened.doc;
+        edited_pages(&documents, &mut doc, note("saved"));
+        doc = opened_info(documents.save(doc, None).unwrap().1).doc;
+        let saved_note = on_first_page(&documents, doc)[0].0;
+
+        let stroke = |n: usize| -> Vec<Point> {
+            (0..n)
+                .map(|i| Point {
+                    x: 100.123 + (i % 400) as f32 * 0.25,
+                    y: 400.456 + (i / 400) as f32 * 0.25,
+                })
+                .collect()
+        };
+        let journal_len = || -> u64 {
+            std::fs::read_dir(data.recovery())
+                .ok()
+                .and_then(|mut it| it.next())
+                .and_then(Result::ok)
+                .and_then(|e| e.metadata().ok())
+                .map(|m| m.len())
+                .unwrap_or(0)
+        };
+        let add_ink = |doc: DocumentId| {
+            documents.apply_edit(&EditArgs {
+                doc,
+                edit: Edit::AddInk {
+                    page: 0,
+                    strokes: vec![stroke(16_000)],
+                    color: InkColor::Black,
+                    width: InkWidth::Thin,
+                    author: None,
+                },
+            })
+        };
+
+        // Fill ~2.5 MiB before the old-number edit (well under MAX_JOURNAL_BYTES = 4 MiB).
+        let mut added = 0usize;
+        while journal_len() < (crate::recovery::MAX_JOURNAL_BYTES as u64) / 2 {
+            doc = opened_info(add_ink(doc).expect("add ink before old-number")).doc;
+            added += 1;
+        }
+        assert!(added > 0);
+
+        // Make an old-number edit on the written (`stale`) document.
+        edited_pages(
+            &documents,
+            &mut doc,
+            Edit::SetNoteText {
+                page: 0,
+                annotation: saved_note,
+                text: "changed".to_owned(),
+            },
+        );
+
+        // Adding the same amount again would push the full history past MAX_JOURNAL_BYTES;
+        // `apply_edit` must refuse it with `LimitExceeded` instead of ignoring the bytes after
+        // `first_old_number`.
+        let mut refused = false;
+        for _ in 0..=added + 2 {
+            match add_ink(doc) {
+                Ok(event) => doc = opened_info(event).doc,
+                Err(error) => {
+                    assert_eq!(error.code, ErrorCode::LimitExceeded);
+                    refused = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            refused,
+            "apply_edit let edits after first_old_number exceed MAX_JOURNAL_BYTES"
+        );
+        std::fs::remove_file(path).ok();
+    }
+
     #[test]
     fn edits_are_checked_before_they_reach_the_worker() {
         let (documents, info, path) = open("bad-edit", 1);
@@ -15809,8 +16508,15 @@ mod with_worker {
         let edit2 = replace_pages_edit(1, 1, ipc_contract::types::SourceId(1), 0, 0);
         let edit3 = turn(1);
         let edits = [edit1.clone(), edit2, edit3];
-        let (kept, lost) = journalled(&edits);
-        assert_eq!(kept, &[edit1]);
+        let (kept, lost) = journalled(&edits, None);
+        assert_eq!(kept, std::slice::from_ref(&edit1));
+        assert_eq!(lost, 2);
+        // Stops at the earlier of another file's pages and `first_old_number` (#1035).
+        let (kept, lost) = journalled(&edits, Some(0));
+        assert!(kept.is_empty());
+        assert_eq!(lost, 3);
+        let (kept, lost) = journalled(&edits, Some(2));
+        assert_eq!(kept, std::slice::from_ref(&edit1));
         assert_eq!(lost, 2);
     }
 

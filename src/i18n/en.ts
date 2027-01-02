@@ -860,8 +860,8 @@ export const strings: Strings = {
     available: "The application closed unexpectedly with unsaved changes. Restore these changes?",
     stale: "The application closed with unsaved changes; the file was modified since and changes cannot be restored.",
     partial:
-      "The application closed with unsaved changes. Pages inserted from other files and subsequent changes cannot be restored; earlier changes can be restored. Restore?",
-    lost: "The application closed with unsaved changes. Those changes started with pages inserted from other files and cannot be restored.",
+      "The application closed with unsaved changes, and only the earlier part can be restored. Changes that cannot be restored are: pages inserted from other files; or edits that modify or delete annotations, form fields, or bookmarks after saving or exporting a password-protected document; and all changes after them. Restore the earlier changes?",
+    lost: "The application closed with unsaved changes that cannot be restored: those changes started with pages inserted from other files, or with modifying or deleting annotations, form fields, or bookmarks after saving or exporting a password-protected document.",
     restore: "Restore changes",
     discard: "Discard changes",
     later: "Decide later",
