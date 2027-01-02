@@ -37,6 +37,20 @@ pub fn extensions(kind: CreateKind) -> &'static [&'static str] {
     }
 }
 
+/// Whether MuPDF's conversion of `kind` is only an experiment (the Office kinds, B3-03): the user
+/// is told so before the PDF is made.
+pub fn is_experimental(kind: CreateKind) -> bool {
+    match kind {
+        CreateKind::Docx | CreateKind::Xlsx | CreateKind::Pptx => true,
+        CreateKind::Image
+        | CreateKind::Html
+        | CreateKind::Text
+        | CreateKind::Epub
+        | CreateKind::Xps
+        | CreateKind::Svg => false,
+    }
+}
+
 /// The pattern of an open dialog's filter for the files of `kinds`: `*.png;*.jpg;...`.
 pub fn pattern(kinds: &[CreateKind]) -> String {
     kinds
@@ -188,6 +202,55 @@ mod tests {
         assert_eq!(
             pattern(&[CreateKind::Text, CreateKind::Epub]),
             "*.txt;*.epub"
+        );
+    }
+
+    /// The installer cannot read [`extensions`], so its list is a second copy of it: this is what
+    /// keeps the two the same, and pictures the only files that can be selected together.
+    #[test]
+    fn the_installer_puts_the_same_extensions_in_explorers_menu() {
+        const HOOKS: &str = include_str!("../windows/installer-hooks.nsh");
+        let listed = |name: &str| {
+            let start = format!("!insertmacro {name} \"");
+            let mut found: Vec<&str> = HOOKS
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix(&start)?.strip_suffix('"'))
+                .collect();
+            found.sort_unstable();
+            found
+        };
+        let supported = |pictures: bool| {
+            let mut all: Vec<&str> = KINDS
+                .into_iter()
+                .filter(|kind| (*kind == CreateKind::Image) == pictures)
+                .flat_map(|kind| extensions(kind).iter().copied())
+                .collect();
+            all.sort_unstable();
+            all
+        };
+        for action in ["REGISTER", "UNREGISTER"] {
+            assert_eq!(
+                listed(&format!("PDF_READER_{action}_IMAGE_VERB")),
+                supported(true),
+                "{action}: pictures"
+            );
+            assert_eq!(
+                listed(&format!("PDF_READER_{action}_FILE_VERB")),
+                supported(false),
+                "{action}: every other kind"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_office_kinds_are_experimental() {
+        let experimental: Vec<CreateKind> = KINDS
+            .into_iter()
+            .filter(|kind| is_experimental(*kind))
+            .collect();
+        assert_eq!(
+            experimental,
+            [CreateKind::Docx, CreateKind::Xlsx, CreateKind::Pptx]
         );
     }
 

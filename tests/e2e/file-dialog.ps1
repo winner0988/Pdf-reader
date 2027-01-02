@@ -80,7 +80,8 @@ function Type-Into($box, $text) {
     [void][OpenDialog.Native]::SendValue($box, $WM_CHAR, [IntPtr]$VK_BACK, [IntPtr]1)
     [void][OpenDialog.Native]::SendValue($box, $WM_KEYUP, [IntPtr]$VK_BACK, [IntPtr]0xC0000001)
 }
-# The dialog's title, its edit boxes and its address bar, as one line.
+# The dialog's title, its edit boxes and its address bar, as one line; then what a message box
+# (which has no edit boxes) says.
 function Describe($when) {
     $edits = $dialog.FindAll($Scope::Descendants, (Property $Element::ClassNameProperty "Edit")) | ForEach-Object {
         $hidden = if ($_.Current.IsOffscreen) { " hidden" } else { "" }
@@ -89,6 +90,11 @@ function Describe($when) {
     $bars = $dialog.FindAll($Scope::Descendants, (Property $Element::ClassNameProperty "ToolbarWindow32")) |
         ForEach-Object { $_.Current.Name } | Where-Object { $_ }
     Write-Output "$when`: dialog '$($dialog.Current.Name)'; edits $($edits -join ', '); bars $($bars -join ' | ')"
+    if (-not $edits) {
+        # By its class: UI Automation calls it text on some computers and a pane on others.
+        $dialog.FindAll($Scope::Descendants, (Property $Element::ClassNameProperty "Static")) |
+            ForEach-Object { $_.Current.Name } | Where-Object { $_ } | ForEach-Object { Write-Output "says: $_" }
+    }
 }
 Describe "found"
 if ($Cancel) {

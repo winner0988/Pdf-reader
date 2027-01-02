@@ -1,5 +1,6 @@
-//! Collects image paths arriving from Explorer's context menu (`--create-pdf-from`, B5-13, #450)
-//! into batches and hands each batch to the shared PDF creation flow one at a time.
+//! Collects file paths arriving from Explorer's context menu (`--create-pdf-from`, B5-13, #450;
+//! every format of `create_pdf::extensions` since B10-03, #933) into batches and hands each batch
+//! to the shared PDF creation flow one at a time.
 //!
 //! When a user selects multiple images in File Explorer and invokes a static shell verb, Windows
 //! may launch `pdf-reader.exe --create-pdf-from "<path>"` once per selected file. The first launch
@@ -8,9 +9,12 @@
 //! - Starts after [`COLLECT_IDLE`] (1.5 s) with no new arrival;
 //! - Waits at most [`COLLECT_MAX_WAIT`] (60 s) from the first arrival of the batch;
 //! - Files arriving after a batch starts belong to the next batch, queued behind the active one;
-//! - Filters to existing regular files with one of the seven supported image extensions
-//!   (case-insensitive), deduplicates by canonical path (`same_file`), sorts by natural file-name
-//!   order, and rejects batches exceeding [`MAX_CREATE_SOURCES`] (200).
+//! - Filters to existing regular files with a supported extension (case-insensitive), deduplicates
+//!   by canonical path (`same_file`), sorts by natural file-name order, and rejects batches
+//!   exceeding [`MAX_CREATE_SOURCES`] (200);
+//! - Only pictures go together. The verbs of the other formats appear for one selected file only,
+//!   but two of them started within the idle window still end up in one batch: such a batch is
+//!   marked [`ReadyBatch::mixed`], and no PDF is made of any of its files.
 //! - Paths never leave the main process (ADR 0008); the frontend only receives counts and status.
 
 use std::collections::HashSet;
@@ -33,8 +37,8 @@ pub const COLLECT_IDLE: Duration = Duration::from_millis(1_500);
 /// Maximum time to wait from the first arrival of a batch before starting PDF creation.
 pub const COLLECT_MAX_WAIT: Duration = Duration::from_secs(60);
 
-/// Checks whether a candidate path is an existing regular image file and returns its deduplication
-/// key (canonical path matching `documents::same_file`).
+/// Checks whether a candidate path is an existing regular file of a kind a PDF can be made of and
+/// returns its deduplication key (canonical path matching `documents::same_file`).
 pub trait FileProbe {
     fn probe(&self, path: &Path) -> Option<PathBuf>;
 }
@@ -44,9 +48,7 @@ pub struct RealFileProbe;
 
 impl FileProbe for RealFileProbe {
     fn probe(&self, path: &Path) -> Option<PathBuf> {
-        if create_pdf::kind_of(path) != Some(CreateKind::Image) {
-            return None;
-        }
+        create_pdf::kind_of(path)?;
         let metadata = std::fs::metadata(path).ok()?;
         if !metadata.is_file() {
             return None;
@@ -59,13 +61,16 @@ impl FileProbe for RealFileProbe {
 /// A settled batch ready to be handed to the PDF creation flow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadyBatch {
-    /// Valid, deduplicated image files sorted by natural file-name order. Empty when all files
-    /// were skipped.
+    /// Valid, deduplicated files sorted by natural file-name order: pictures, or one file of
+    /// another kind, unless `mixed`. Empty when all files were skipped.
     pub files: Vec<PathBuf>,
     /// Count of incoming paths skipped (missing, directory, or unsupported extension).
     pub skipped: usize,
-    /// True when more than `MAX_CREATE_SOURCES` distinct valid images arrived in this batch.
+    /// True when more than `MAX_CREATE_SOURCES` distinct valid files arrived in this batch.
     pub too_many: bool,
+    /// True when a file that is not a picture arrived together with any other valid file: they
+    /// cannot go into one PDF, and which of them the user meant cannot be guessed.
+    pub mixed: bool,
 }
 
 #[derive(Debug)]
@@ -76,6 +81,8 @@ struct PendingBatch {
     canonical: HashSet<PathBuf>,
     skipped: usize,
     too_many: bool,
+    /// Whether any valid file so far is not a picture.
+    other_kind: bool,
 }
 
 impl PendingBatch {
@@ -87,6 +94,7 @@ impl PendingBatch {
             canonical: HashSet::new(),
             skipped: 0,
             too_many: false,
+            other_kind: false,
         }
     }
 
@@ -109,6 +117,7 @@ impl PendingBatch {
     fn finish(mut self) -> ReadyBatch {
         create_pdf::sort_paths(&mut self.files);
         ReadyBatch {
+            mixed: self.other_kind && self.files.len() > 1,
             files: self.files,
             skipped: self.skipped,
             too_many: self.too_many,
@@ -142,6 +151,7 @@ impl Collector {
         batch.last_at = now;
         for path in paths {
             if let Some(canonical_key) = probe.probe(&path) {
+                batch.other_kind |= create_pdf::kind_of(&path) != Some(CreateKind::Image);
                 if batch.too_many {
                     continue;
                 }
@@ -354,12 +364,14 @@ fn clear_collecting(status: &Arc<Mutex<SharedStatus>>) {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::cli;
 
-    /// Fake probe that accepts supported image extensions (case-insensitive) and canonicalises
-    /// paths by lowercasing, without touching the filesystem.
+    /// Fake probe that accepts supported extensions (case-insensitive) and canonicalises paths by
+    /// lowercasing, without touching the filesystem.
     struct FakeProbe {
         missing: HashSet<String>,
     }
@@ -378,9 +390,7 @@ mod tests {
             if self.missing.contains(&text) {
                 return None;
             }
-            if create_pdf::kind_of(path) != Some(CreateKind::Image) {
-                return None;
-            }
+            create_pdf::kind_of(path)?;
             Some(PathBuf::from(text))
         }
     }
@@ -522,7 +532,7 @@ mod tests {
         let png = root.join("photo.png");
         let jpg_upper = root.join("SCAN.JPG");
         let tif_mixed = root.join("Page.Tif");
-        let unsupported = root.join("notes.txt");
+        let unsupported = root.join("notes.md");
         let pdf = root.join("doc.pdf");
         let subdir = root.join("folder.png");
         let missing = root.join("missing.png");
@@ -530,7 +540,7 @@ mod tests {
         std::fs::write(&png, b"png").unwrap();
         std::fs::write(&jpg_upper, b"jpg").unwrap();
         std::fs::write(&tif_mixed, b"tif").unwrap();
-        std::fs::write(&unsupported, b"txt").unwrap();
+        std::fs::write(&unsupported, b"md").unwrap();
         std::fs::write(&pdf, b"pdf").unwrap();
         std::fs::create_dir(&subdir).unwrap();
 
@@ -621,5 +631,125 @@ mod tests {
         let batch = collector.take_ready(t0 + COLLECT_IDLE).expect("sorted");
         let names: Vec<String> = batch.files.iter().map(|p| name(p)).collect();
         assert_eq!(names, ["2.jpg", "10.png", "Page 1.png", "page 01b.gif"]);
+    }
+
+    /// What `--create-pdf-from` launches for `names`, each a launch of its own `gap` after the last,
+    /// make of the files in `root`: every batch they end up in.
+    fn launches(root: &Path, names: &[&str], gap: Duration) -> Vec<ReadyBatch> {
+        let mut collector = Collector::default();
+        let mut now = Instant::now();
+        let mut batches = Vec::new();
+        for name in names {
+            let launch =
+                cli::parse(["pdf-reader.exe", cli::CREATE_PDF_FROM_FLAG, name].map(OsString::from))
+                    .resolve_relative(root);
+            assert!(launch.documents.is_empty(), "{name} is not opened as a PDF");
+            batches.extend(collector.add(launch.create_from, now, &RealFileProbe).0);
+            now += gap;
+        }
+        batches.extend(collector.take_ready(now + COLLECT_IDLE));
+        batches
+    }
+
+    #[test]
+    fn a_file_of_every_format_goes_through_alone_in_any_case() {
+        let dir = TempDir::new("formats");
+        for kind in create_pdf::KINDS {
+            for extension in create_pdf::extensions(kind) {
+                let mut mixed_case = extension.to_string();
+                mixed_case[..1].make_ascii_uppercase();
+                for written in [
+                    extension.to_string(),
+                    extension.to_uppercase(),
+                    mixed_case.clone(),
+                ] {
+                    let name = format!("第 1 章.{written}");
+                    std::fs::write(dir.path().join(&name), b"content").unwrap();
+                    let batches = launches(dir.path(), &[&name], Duration::ZERO);
+                    let path = dir.path().join(&name);
+                    assert_eq!(
+                        batches,
+                        [ReadyBatch {
+                            files: vec![path.clone()],
+                            skipped: 0,
+                            too_many: false,
+                            mixed: false,
+                        }]
+                    );
+                    assert_eq!(
+                        create_pdf::sources_of(vec![path.clone()]).unwrap(),
+                        [(path.clone(), kind)]
+                    );
+                    std::fs::remove_file(path).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn files_that_do_not_go_together_are_marked_and_none_is_dropped() {
+        let dir = TempDir::new("mixed");
+        for name in ["a.docx", "b.docx", "c.html", "d.txt", "1.png", "2.jpg"] {
+            std::fs::write(dir.path().join(name), b"content").unwrap();
+        }
+        let soon = Duration::from_millis(100);
+        for names in [
+            &["a.docx", "b.docx"][..],
+            &["c.html", "d.txt"],
+            &["1.png", "d.txt"],
+            &["d.txt", "1.png"],
+            &["1.png", "2.jpg", "a.docx"],
+            &["1.png", "a.docx", "2.jpg", "missing.png"],
+        ] {
+            let [batch] = &launches(dir.path(), names, soon)[..] else {
+                panic!("one batch of {names:?}")
+            };
+            assert!(batch.mixed, "{names:?}");
+            assert_eq!(batch.files.len() + batch.skipped, names.len(), "{names:?}");
+            assert!(create_pdf::sources_of(batch.files.clone()).is_err());
+        }
+
+        // Pictures, with or without files that are skipped, are what they were.
+        for (names, skipped) in [
+            (&["1.png", "2.jpg"][..], 0),
+            (&["2.jpg", "gone.docx", "1.png"], 1),
+        ] {
+            let [batch] = &launches(dir.path(), names, soon)[..] else {
+                panic!("one batch of {names:?}")
+            };
+            assert!(!batch.mixed && !batch.too_many, "{names:?}");
+            assert_eq!((batch.files.len(), batch.skipped), (2, skipped));
+        }
+
+        // One file that is not a picture: the same one twice is still one, and a file that cannot
+        // be used is skipped next to it as it is next to pictures.
+        let [batch] = &launches(dir.path(), &["a.docx", "A.DOCX", "notes.md"], soon)[..] else {
+            panic!("one batch")
+        };
+        assert!(!batch.mixed);
+        assert_eq!((batch.files.len(), batch.skipped), (1, 1));
+
+        // Two of them, one after the other: a PDF each.
+        let batches = launches(dir.path(), &["a.docx", "b.docx"], COLLECT_IDLE);
+        assert_eq!(batches.len(), 2);
+        assert!(
+            batches
+                .iter()
+                .all(|batch| !batch.mixed && batch.files.len() == 1)
+        );
+    }
+
+    #[test]
+    fn a_file_that_does_not_go_with_too_many_pictures_is_still_noticed() {
+        let probe = FakeProbe::new();
+        let mut collector = Collector::default();
+        let t0 = Instant::now();
+        let mut paths: Vec<PathBuf> = (0..=MAX_CREATE_SOURCES)
+            .map(|n| PathBuf::from(format!(r"C:\img\{n}.png")))
+            .collect();
+        paths.push(PathBuf::from(r"C:\img\report.docx"));
+        collector.add(paths, t0, &probe);
+        let batch = collector.take_ready(t0 + COLLECT_IDLE).expect("ready");
+        assert!(batch.too_many && batch.mixed);
     }
 }

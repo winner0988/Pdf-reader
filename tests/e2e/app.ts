@@ -589,7 +589,8 @@ export async function appWindowShown(page: Page): Promise<boolean> {
 
 /**
  * Closes the message box the app behind `page` shows (B3-04: a batch done with the window
- * closed), as its Esc key does, through file-dialog.ps1. Returns what the script saw of it.
+ * closed), as its Esc key does, through file-dialog.ps1. Returns what the script saw of it: its
+ * title and its text.
  */
 export async function closeMessageBox(page: Page): Promise<string> {
   return answerFileDialog(page, "cancel");

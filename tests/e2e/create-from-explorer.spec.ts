@@ -1,12 +1,14 @@
-// Creating a PDF from images passed through File Explorer's context menu (`--create-pdf-from`,
+// Creating a PDF from files passed through File Explorer's context menu (`--create-pdf-from`,
 // B5-13, #450): multiple separate launches are collected by the running instance into one batch,
 // sorted by file name, saved via the shared save dialog, and opened as a new PDF tab. Unsupported
 // files are skipped with a native explanation before saving (or without showing a save dialog if
-// every file is skipped).
+// every file is skipped). The formats other than pictures (B10-03, #933) go one at a time: files
+// that do not go together end in an explanation, and no PDF is made of any of them.
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { strings as english } from "../../src/i18n/en";
 import { strings } from "../../src/i18n/zh-TW";
 import { answerFileDialog, closeMessageBox, corpus, documentTabs, expect, launchAgainWithArgs, test } from "./app";
 
@@ -63,7 +65,7 @@ test.describe("making a PDF from Explorer context menu (--create-pdf-from)", () 
 
     const img1 = path.join(folder, "a.jpg");
     const img2 = path.join(folder, "b.png");
-    const unsupported = path.join(folder, "notes.txt");
+    const unsupported = path.join(folder, "notes.md");
     copyFileSync(corpus("images/stamp-exif.jpg"), img1);
     copyFileSync(corpus("images/stamp-metadata.png"), img2);
     writeFileSync(unsupported, "not an image");
@@ -91,7 +93,7 @@ test.describe("making a PDF from Explorer context menu (--create-pdf-from)", () 
   test("when every file is unsupported, a notice explains why and no save dialog opens", async ({ launch }) => {
     const page = await launch();
 
-    const unsupported = path.join(folder, "only.txt");
+    const unsupported = path.join(folder, "only.md");
     writeFileSync(unsupported, "plain text");
 
     launchAgainWithArgs(["--create-pdf-from", unsupported]);
@@ -99,6 +101,117 @@ test.describe("making a PDF from Explorer context menu (--create-pdf-from)", () 
     const box = await closeMessageBox(page);
     expect(box).toContain("無法建立 PDF");
     await expect(documentTabs(page)).toHaveCount(0);
-    expect(readdirSync(folder)).toEqual(["only.txt"]);
+    expect(readdirSync(folder)).toEqual(["only.md"]);
+  });
+
+  // Every extension the installer registers besides the pictures', some of them not in lower case.
+  for (const { name, source, office = false } of [
+    { name: "page.html", source: "web-page.html" },
+    { name: "Page.HTM", source: "web-page.html" },
+    { name: "page.xhtml", source: "web-page.html" },
+    { name: "notes.TXT", source: "text.txt" },
+    { name: "book.Epub", source: "book.epub" },
+    { name: "print.xps", source: "page.xps" },
+    { name: "print.OXPS", source: "page.xps" },
+    { name: "drawing.Svg", source: "picture.svg" },
+    { name: "letter.DOCX", source: "letter.docx", office: true },
+    { name: "sheet.xlsx", source: "sheet.xlsx", office: true },
+    { name: "slides.Pptx", source: "slides.pptx", office: true },
+  ]) {
+    test(`${name} becomes a PDF that opens in a tab`, async ({ launch }) => {
+      const page = await launch();
+      const original = path.join(folder, name);
+      copyFileSync(corpus(`sources/${source}`), original);
+      launchAgainWithArgs(["--create-pdf-from", original]);
+
+      if (office) {
+        // The words of the in-app dialog, before the user says where the PDF goes.
+        const experimental = await closeMessageBox(page);
+        expect(experimental).toContain(t.experimentalTitle);
+        expect(experimental).toContain(t.experimental);
+      }
+      const made = path.join(folder, "made.pdf");
+      await answerFileDialog(page, { path: made });
+
+      await expect(page.getByRole("tab", { name: /made\.pdf/ })).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByRole("img", { name: strings.canvas.page(1) }).first()).toHaveAttribute(
+        "data-state",
+        "ready",
+      );
+      await expect(page.getByRole("status").filter({ hasText: t.done(1) })).toBeVisible();
+      expect(readFileSync(made).subarray(0, 5).toString()).toBe("%PDF-");
+      expect(readdirSync(folder).sort()).toEqual([name, "made.pdf"].sort());
+      expect(readFileSync(original).equals(readFileSync(corpus(`sources/${source}`)))).toBe(true);
+    });
+  }
+
+  test("files that do not go together end in an explanation, and the next one alone is made", async ({ launch }) => {
+    const page = await launch();
+    const picture = path.join(folder, "a.jpg");
+    const text = path.join(folder, "b.txt");
+    const letter = path.join(folder, "c.docx");
+    const sheet = path.join(folder, "d.xlsx");
+    copyFileSync(corpus("images/stamp-exif.jpg"), picture);
+    copyFileSync(corpus("sources/text.txt"), text);
+    copyFileSync(corpus("sources/letter.docx"), letter);
+    copyFileSync(corpus("sources/sheet.xlsx"), sheet);
+    const before = readdirSync(folder);
+
+    // A picture and a text; two Office files. In one launch, so that they always arrive together.
+    for (const files of [
+      [picture, text],
+      [letter, sheet],
+    ]) {
+      launchAgainWithArgs(["--create-pdf-from", ...files]);
+      const box = await closeMessageBox(page);
+      expect(box).toContain("這些檔案不能合在一起");
+      expect(box).toContain("只有圖片可以合在一起建立 PDF");
+      await expect(page.getByRole("status").filter({ hasText: /PDF|檔案/ })).toHaveCount(0);
+      await expect(documentTabs(page)).toHaveCount(0);
+      expect(readdirSync(folder)).toEqual(before);
+    }
+
+    // The next dialog is the save dialog of the next file: nothing was still waiting.
+    launchAgainWithArgs(["--create-pdf-from", text]);
+    await answerFileDialog(page, { path: path.join(folder, "text.pdf") });
+    await expect(page.getByRole("tab", { name: /text\.pdf/ })).toHaveAttribute("aria-selected", "true");
+    expect(readdirSync(folder)).toEqual([...before, "text.pdf"]);
+  });
+
+  test("a file that is not there is explained, alone and next to one that is", async ({ launch }) => {
+    const page = await launch();
+    const missing = path.join(folder, "missing.docx");
+    launchAgainWithArgs(["--create-pdf-from", missing]);
+    const alone = await closeMessageBox(page);
+    expect(alone).toContain("無法建立 PDF");
+    expect(alone).toContain("Word（DOCX）");
+    await expect(documentTabs(page)).toHaveCount(0);
+    expect(readdirSync(folder)).toEqual([]);
+
+    const text = path.join(folder, "text.txt");
+    copyFileSync(corpus("sources/text.txt"), text);
+    launchAgainWithArgs(["--create-pdf-from", missing, text]);
+    const skipped = await closeMessageBox(page);
+    expect(skipped).toContain("部分檔案已略過");
+    expect(skipped).toContain("接下來會用剩下的 1 個檔案建立 PDF");
+    await answerFileDialog(page, { path: path.join(folder, "text.pdf") });
+    await expect(page.getByRole("tab", { name: /text\.pdf/ })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("status").filter({ hasText: t.explorerDoneSkipped(1, 1) })).toBeVisible();
+  });
+
+  test("in English, an Office file is explained too, and closing the save dialog makes nothing", async ({ launch }) => {
+    const page = await launch(undefined, { systemLanguage: "en" });
+    const letter = path.join(folder, "letter.docx");
+    copyFileSync(corpus("sources/letter.docx"), letter);
+    launchAgainWithArgs(["--create-pdf-from", letter]);
+
+    const experimental = await closeMessageBox(page);
+    expect(experimental).toContain(english.create.experimentalTitle);
+    expect(experimental).toContain(english.create.experimental);
+    await expect(page.getByRole("status").filter({ hasText: english.create.explorerCreating(1) })).toBeVisible();
+    await answerFileDialog(page, "cancel");
+    await expect(page.getByRole("status").filter({ hasText: english.create.explorerCreating(1) })).toHaveCount(0);
+    await expect(documentTabs(page)).toHaveCount(0);
+    expect(readdirSync(folder)).toEqual(["letter.docx"]);
   });
 });

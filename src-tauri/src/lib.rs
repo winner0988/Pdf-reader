@@ -119,7 +119,7 @@ pub fn run() {
 
     tauri::Builder::default()
         // First, so that a second launch ends before anything else starts: it hands its files to
-        // this window (each gets a tab, or images after `--create-pdf-from` enter the collector)
+        // this window (each gets a tab, or files after `--create-pdf-from` enter the collector)
         // and exits (MVP-14, B5-13, ADR 0012). Paths stay in the main processes; relative ones are
         // taken from the second launch's working directory.
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {

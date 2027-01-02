@@ -4,6 +4,10 @@ PDF Reader 的每個版本。格式依 [Keep a Changelog](https://keepachangelog
 
 ## [Unreleased]
 
+### 新增
+
+- 檔案總管右鍵選單「用 PDF Reader 建立 PDF」不再只限圖片：網頁（HTML、HTM、XHTML）、純文字（TXT）、電子書（EPUB）、XPS（XPS、OXPS）、SVG、Word（DOCX）、Excel（XLSX）與 PowerPoint（PPTX）也有，一次一個檔案（選取兩個以上時不出現），圖片仍然可以多選；Office 文件在選擇存檔位置之前先說明轉換是實驗性的。同時收到不能合在一起的檔案時說明原因、不建立 PDF。不改變任何格式的預設程式，解除安裝時移除（#933）。
+
 ## [1.4.0] - 2027-01-02
 
 PDF Reader 是注重隱私、完全離線的 Windows 桌面 PDF 閱讀器，也能編輯、簽署與轉檔。這個版本以表單與簽署為主：可以在 PDF 上建立與修改表單欄位，也能從頁面的線條與方框建議欄位，把表單資料匯出成 FDF、XFDF、XML 或 CSV 再匯入，用勾號、叉號與圓點填寫紙本表單，簽在文件裡既有的空白簽章欄位，以及建立認證簽章；匯出 Word 時可以保留版面，包括表格、多欄、頁首頁尾、清單、圖片與直書。
