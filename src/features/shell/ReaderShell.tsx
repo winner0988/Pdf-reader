@@ -33,6 +33,8 @@ import { addFieldsEdit, useFieldDetection } from "@/features/forms/fieldDetectio
 import { FieldPropertiesPanel, type FormInspectorTab } from "@/features/forms/FieldPropertiesPanel";
 import { FlattenDialog } from "@/features/forms/FlattenDialog";
 import { FormEditBlockedDialog } from "@/features/forms/FormEditBlockedDialog";
+import { FormScriptsBar } from "@/features/forms/FormScriptsBar";
+import { useFormScripts } from "@/features/forms/useFormScripts";
 import {
   defaultFieldRectAt,
   defaultNewFieldProperties,
@@ -312,7 +314,7 @@ const SEARCH_REFRESH_MS = 1000;
 const hasPageSelection = () => (window.getSelection()?.toString() ?? "") !== "";
 
 /** Region order for F6 / Shift+F6 (docs/ux/screen-map.md, section 7). */
-const REGION_ORDER = ["toolbar", "banner", "sidebar", "canvas"];
+const REGION_ORDER = ["toolbar", "banner", "form-scripts", "sidebar", "canvas"];
 
 /** Moves focus to the next or previous region of `shell`: every tab has its own regions (MVP-14). */
 function focusRegion(shell: HTMLElement | null, direction: 1 | -1) {
@@ -530,6 +532,8 @@ export function ReaderShell({
   const pendingSelectNewFieldRef = useRef<{ page: number; previousIds: Set<FieldId> } | null>(null);
   const [passwordFieldValues, setPasswordFieldValues] = useState<ReadonlyMap<number, string>>(() => new Map());
   const [passwordFieldsCleared, setPasswordFieldsCleared] = useState(false);
+  /** The form field the user was in last. */
+  const lastFieldRef = useRef<HTMLElement | null>(null);
   const pageInputRef = useRef<HTMLInputElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLElement>(null);
@@ -1266,24 +1270,49 @@ export function ReaderShell({
   // Filling in the form (B2-09); the author's permission to fill in forms covers it, and flattening (MVP-19).
   const fillForms = permissions.fillForms && doc !== undefined && editingApi !== undefined;
   // One value after another: each edit gives the document a new id, which the next one must use.
+  const applyFieldEdit = async (edit: Edit, started?: (doc: DocumentId) => void): Promise<void> => {
+    const before = latestDocument();
+    if (!before || !editingApi) throw new Error("no document");
+    started?.(before.doc);
+    await editingApi.applyEdit(before.doc, edit);
+    // The document the edit made is announced on the open-events channel, which a big
+    // document's announcement reaches a moment after the answer: the next edit and saving
+    // need it.
+    if (latest) await until(() => latest()?.doc !== before.doc);
+  };
   const editField = (edit: Edit, started?: (doc: DocumentId) => void): Promise<void> => {
     if (!fillForms) return Promise.reject(new Error("the fields cannot be changed"));
     return edits
-      .run(async () => {
-        const before = latestDocument();
-        if (!before) throw new Error("no document");
-        started?.(before.doc);
-        await editingApi!.applyEdit(before.doc, edit);
-        // The document the edit made is announced on the open-events channel, which a big
-        // document's announcement reaches a moment after the answer: the next edit and saving
-        // need it.
-        if (latest) await until(() => latest()?.doc !== before.doc);
-      })
+      .run(() => applyFieldEdit(edit, started))
       .catch((error: unknown) => {
         showHint(editFailure(error, strings.forms.failed));
         throw error;
       });
   };
+  // A field's value goes to the form's scripts while the user has them on (#908, ADR 0045).
+  const formScripts = useFormScripts({
+    api: formsApi?.scripts,
+    doc,
+    session: document_?.session,
+    hasForm: fillForms && document_?.hasForm === true,
+    recoveryPending: (document_?.recovery ?? "none") !== "none",
+    edits,
+    latestDoc: () => latestDocument()?.doc,
+    apply: applyFieldEdit,
+    showHint,
+  });
+  const fillField = (edit: Edit, started?: (doc: DocumentId) => void): Promise<boolean | void> =>
+    edit.kind === "setFieldValue" && fillForms ? formScripts.fill(edit, started) : editField(edit, started);
+  // The bar goes with the user's choice: they go on where they were filling in the form.
+  const returnToForm = () => {
+    const box = lastFieldRef.current;
+    (box?.isConnected ? box : canvasRef.current)?.focus();
+  };
+  const { kind: scriptsKind, status: scriptsStatus, offered: scriptsOffered } = formScripts.view;
+  const formScriptsEntry =
+    scriptsStatus === "stopped" || (scriptsKind !== null && !scriptsOffered)
+      ? { status: scriptsStatus, onToggle: scriptsStatus === "on" ? formScripts.turnOff : formScripts.turnOn }
+      : null;
   const setPasswordFieldValue = useCallback((fieldId: number, value: string) => {
     setPasswordFieldValues((prev) => {
       const next = new Map(prev);
@@ -2060,9 +2089,10 @@ export function ReaderShell({
 
   const findings = document_?.findings ?? [];
   const scanComplete = document_?.scanComplete ?? true;
-  const bannerSays = JSON.stringify([findings, scanComplete]);
+  const blockedByForm = formScripts.view.blocked;
+  const bannerSays = JSON.stringify([findings, scanComplete, blockedByForm]);
   const bannerShown =
-    document_ !== null && hasBannerContent(findings, scanComplete) && !bannerDismissed.includes(bannerSays);
+    document_ !== null && hasBannerContent(findings, scanComplete, blockedByForm) && !bannerDismissed.includes(bannerSays);
   const closeDetails = () => {
     setDetailsOpen(false);
     detailsButtonRef.current?.focus();
@@ -3171,6 +3201,7 @@ export function ReaderShell({
               <SecurityBanner
                 findings={findings}
                 scanComplete={scanComplete}
+                formScripts={formScripts.view}
                 detailsOpen={detailsOpen}
                 detailsId={detailsId}
                 detailsButtonRef={detailsButtonRef}
@@ -3182,6 +3213,27 @@ export function ReaderShell({
                   setBannerDismissed((said) => [...said, bannerSays]);
                   setDetailsOpen(false);
                   canvasRef.current?.focus();
+                }}
+              />
+            )}
+            {document_ && (
+              <FormScriptsBar
+                view={formScripts.view}
+                onResize={(by) => {
+                  // The page stays where it is on the screen: the user may be about to click on it.
+                  if (canvasRef.current) canvasRef.current.scrollTop += by;
+                }}
+                onTurnOn={() => {
+                  formScripts.turnOn();
+                  returnToForm();
+                }}
+                onKeepOff={() => {
+                  formScripts.turnOff();
+                  returnToForm();
+                }}
+                onDismiss={() => {
+                  formScripts.dismissNotice();
+                  returnToForm();
                 }}
               />
             )}
@@ -3315,6 +3367,9 @@ export function ReaderShell({
               />
               <main
                 ref={canvasRef}
+              onFocusCapture={({ target }) => {
+                if (target instanceof HTMLElement && target.closest("[data-page-fields]")) lastFieldRef.current = target;
+              }}
               aria-label={strings.canvas.label}
               data-region="canvas"
               data-drop-active={dropActive || undefined}
@@ -3349,6 +3404,7 @@ export function ReaderShell({
                   wrong={state.wrong}
                   canRemember={state.canRemember}
                   rememberedFailed={state.rememberedFailed}
+                  valuesWaiting={formScripts.valuesWaiting}
                   remember={rememberPassword}
                   onRememberChange={setRememberPassword}
                   onUnlock={(password, remember) => onUnlock?.(password, remember)}
@@ -3412,7 +3468,8 @@ export function ReaderShell({
                       forms={formSource}
                       session={document_.session}
                       latest={latest}
-                      onFieldEdit={fillForms ? editField : undefined}
+                      onFieldEdit={fillForms ? fillField : undefined}
+                      fieldScripts={formScripts.fieldScripts}
                       onFieldScript={() => showHint(strings.forms.scriptNotRun)}
                       passwordFieldValues={passwordFieldValues}
                       passwordFieldsCleared={passwordFieldsCleared}
@@ -3564,6 +3621,7 @@ export function ReaderShell({
               id={detailsId}
               findings={findings}
               scanComplete={scanComplete}
+              formScripts={scriptsStatus === "stopped" ? "stopped" : scriptsKind !== null ? "available" : undefined}
               addresses={document_?.remoteAddresses}
               onOpenAddress={linksApi && document_?.doc !== undefined ? openRemoteAddress : undefined}
               hiddenLayerCount={document_?.hiddenLayerCount ?? 0}
@@ -3616,6 +3674,7 @@ export function ReaderShell({
           ocrNote={ocrView.note}
           sensitive={document_?.sensitive === true}
           capture={captureProtection}
+          formScripts={document_ && formScriptsEntry}
         />
         {presentation !== null && document_ !== null && renderer !== undefined && (
           <PresentationMode

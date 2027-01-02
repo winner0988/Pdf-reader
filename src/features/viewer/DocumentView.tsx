@@ -53,6 +53,7 @@ import type { AnnotationsApi, AnnotationSource } from "@/features/annotations/so
 import { DetectedFieldsOverlay } from "@/features/forms/DetectedFields";
 import { PageEditableFields, type FormEditSession } from "@/features/forms/PageEditableFields";
 import { PageFields } from "@/features/forms/PageFields";
+import type { FieldScripts } from "@/features/forms/useFormScripts";
 import { useFieldDrafts } from "@/features/forms/fieldDrafts";
 import type { FormSource } from "@/features/forms/source";
 import { linkHoverText } from "@/features/links/text";
@@ -177,7 +178,9 @@ type DocumentViewProps = {
   /** A form edit can get ahead of the document on screen. */
   latest?: () => { doc: DocumentId } | undefined;
   /** Changes the document for a field the user filled in; rejects if it could not. Without it the fields are only shown. */
-  onFieldEdit?: (edit: Edit, started?: (doc: DocumentId) => void) => Promise<void>;
+  onFieldEdit?: (edit: Edit, started?: (doc: DocumentId) => void) => Promise<boolean | void>;
+  /** The form's scripts (#908, ADR 0021). */
+  fieldScripts?: FieldScripts;
   /** The user entered a field that has scripts: they are not run. */
   onFieldScript?: () => void;
   /** Per-tab values typed into password fields: kept only in the input box, never saved (#864). */
@@ -362,6 +365,7 @@ export function DocumentView({
   session,
   latest,
   onFieldEdit,
+  fieldScripts,
   onFieldScript,
   passwordFieldValues,
   passwordFieldsCleared,
@@ -1156,6 +1160,7 @@ export function DocumentView({
             allowed={onFieldEdit !== undefined}
             onEdit={onFieldEdit ?? (() => Promise.reject(new Error("the fields cannot be changed")))}
             onScript={() => onFieldScript?.()}
+            scripts={onFieldEdit === undefined ? undefined : fieldScripts}
             passwordValues={passwordFieldValues}
             passwordCleared={passwordFieldsCleared}
             onPasswordChange={onPasswordFieldChange}

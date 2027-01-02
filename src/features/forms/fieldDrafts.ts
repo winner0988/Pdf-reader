@@ -5,7 +5,8 @@ import type { DocumentId, FormField } from "@/ipc/generated/contract";
 type Choice = { value: string; token: symbol; sentFrom?: DocumentId };
 type Choices = ReadonlyMap<number, Choice>;
 type Snapshot = { doc?: DocumentId; choices: Choices };
-type Commit = (value: string, started: (doc: DocumentId) => void) => Promise<void>;
+/** `false`: the document kept the value it had (a script of the form may have put it back). */
+type Commit = (value: string, started: (doc: DocumentId) => void) => Promise<boolean | void>;
 
 export type FieldDrafts = ReturnType<typeof useFieldDrafts>;
 
@@ -38,20 +39,25 @@ export function useFieldDrafts(session?: number, doc?: DocumentId, latest?: () =
     setChoices((current) => new Map(current).set(key, choice));
     // The queue can start this edit on a later document than the one clicked.
     // A success can arrive even after Undo, so it must not change the draft.
+    // Called again when the value is sent once more, on the document that replaced the first.
     const started = (sentFrom: DocumentId) => {
       setChoices((current) => {
-        if (current.get(key) !== choice) return current;
+        if (current.get(key)?.token !== choice.token) return current;
         return new Map(current).set(key, { ...choice, sentFrom });
       });
     };
-    void commit(choice.value, started).catch(() => {
+    const drop = () => {
       setChoices((current) => {
         if (current.get(key)?.token !== choice.token) return current;
         const next = new Map(current);
         next.delete(key);
         return next;
       });
-    });
+    };
+    // No later document has the value when the field kept its own: the draft ends here.
+    void commit(choice.value, started).then((changed) => {
+      if (changed === false) drop();
+    }, drop);
   };
 
   const draft = (field: FormField, snapshot: Snapshot) => {
