@@ -69,6 +69,53 @@ pub fn unlink(doc: &PdfDocument, removed: &HashSet<i32>) -> Result<(), EngineErr
     Ok(())
 }
 
+/// Goes through every object of `doc` and the dictionaries and arrays written directly inside
+/// each: `visit` gets each of them once, with its values, and with its number when it is an object
+/// of its own. It may keep them to change them afterwards (a clone would be another object), not
+/// before. A document with more than `MAX_NODES` of them is refused.
+pub fn each_node(
+    doc: &PdfDocument,
+    mut visit: impl FnMut(PdfObject, &[PdfObject], Option<i32>) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    let mut nodes = 0usize;
+    for number in 1..doc.xref_len()? {
+        let number = i32::try_from(number).unwrap_or(i32::MAX);
+        let Some(object) = doc.xref_object(number)? else {
+            continue;
+        };
+        let mut itself = Some(number);
+        let mut pending = vec![object];
+        while let Some(node) = pending.pop() {
+            nodes += 1;
+            if nodes > MAX_NODES {
+                return Err(EngineError::TooComplex);
+            }
+            let itself = itself.take();
+            let values = values(&node)?;
+            visit(node, &values, itself)?;
+            for value in values {
+                push_direct(&mut pending, value)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The values of a dictionary or the items of an array; none for anything else.
+pub fn values(node: &PdfObject) -> Result<Vec<PdfObject>, EngineError> {
+    let mut values = Vec::new();
+    if node.is_dict()? {
+        for index in 0..node.dict_len()? {
+            values.extend(node.get_dict_val(index_i32(index))?);
+        }
+    } else if node.is_array()? {
+        for index in 0..node.len()? {
+            values.extend(node.get_array(index_i32(index))?);
+        }
+    }
+    Ok(values)
+}
+
 fn index_i32(index: usize) -> i32 {
     i32::try_from(index).unwrap_or(i32::MAX)
 }

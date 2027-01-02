@@ -548,6 +548,21 @@ pub fn serve<R: Read, W: Write>(mut input: R, mut output: W) -> Result<(), Frame
                                 page_labels,
                             }
                         }
+                        // A limit on attachments says that nothing was changed
+                        // (`engine/attachments.rs`), and this edit was made.
+                        Err(err)
+                            if matches!(
+                                edit,
+                                WorkerEdit::AddAttachment { .. }
+                                    | WorkerEdit::DeleteAttachment { .. }
+                            ) =>
+                        {
+                            error(
+                                request,
+                                WorkerErrorCode::Internal,
+                                &format!("the pages after the edit: {err:?}"),
+                            )
+                        }
                         Err(err) => err.into_response(request, WorkerErrorCode::Internal),
                     },
                     Err(engine) => engine_error(request, &engine, WorkerErrorCode::Internal),
@@ -1515,6 +1530,8 @@ fn make(document: &mut PdfDocument, edit: &WorkerEdit) -> Result<(), EngineError
         WorkerEdit::AddFields { page, fields } => {
             document.add_fields(*page, fields)?;
         }
+        WorkerEdit::AddAttachment { name, bytes } => document.add_attachment(name, bytes)?,
+        WorkerEdit::DeleteAttachment { attachment } => document.delete_attachment(*attachment)?,
     }
     document.clear_text_cache();
     Ok(())
@@ -2568,6 +2585,7 @@ fn engine_error_code(engine: &EngineError, other: WorkerErrorCode) -> WorkerErro
         | EngineError::EncryptedCopy => WorkerErrorCode::InvalidRequest,
         EngineError::CorruptedPageTree
         | EngineError::CorruptedPageLabels
+        | EngineError::CorruptedAttachments
         | EngineError::InvalidSource(_)
         | EngineError::NotAppendable
         | EngineError::SanitizeCheckFailed => WorkerErrorCode::Corrupted,

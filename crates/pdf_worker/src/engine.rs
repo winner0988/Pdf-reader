@@ -262,6 +262,8 @@ pub enum EngineError {
     SanitizeCheckFailed,
     #[error("the page tree is corrupted: /Parent chain does not end")]
     CorruptedPageTree,
+    #[error("the name tree of the attachments is corrupted")]
+    CorruptedAttachments,
     #[error("the page labels tree is corrupted")]
     CorruptedPageLabels,
     /// An edit changed the page and then found it not as it should be (B7-13): the document is

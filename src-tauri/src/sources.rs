@@ -4,13 +4,17 @@
 //! it: the edit names the file, and every time the edit is made again (undo opens the document
 //! again and makes all but the last edit again, ADR 0013) the worker is sent the copy with it.
 //!
+//! So are the files attached to the document (B14-01, docs/architecture/attachments.md), as they
+//! are: nobody has looked at their bytes. They have a kind of number of their own, so an edit that
+//! takes pages can never be given one; the room they take is the same.
+//!
 //! The crash recovery journal cannot keep a copy (it is up to 64 MiB; the journal is 4 MiB), so
 //! the journal stops before the first edit that uses one (`recovery.rs`).
 
 use std::sync::Arc;
 
 use ipc_contract::limits::{MAX_REMOTE_ADDRESSES, MAX_SOURCES_BYTES};
-use ipc_contract::types::{Edit, SecurityFinding, SecurityReport, SourceId};
+use ipc_contract::types::{AttachmentFileId, Edit, SecurityFinding, SecurityReport, SourceId};
 use ipc_contract::worker::InsertedTextBox;
 
 /// Most files one document keeps copies of.
@@ -32,20 +36,59 @@ pub struct Source {
     pub text_boxes: Vec<InsertedTextBox>,
 }
 
-/// The copies a document keeps.
+/// A file to attach.
+#[derive(Debug)]
+pub struct AttachedFile {
+    /// As [`clean_attachment_name`](ipc_contract::attachments::clean_attachment_name) leaves it.
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+/// A file a document keeps, by what it is for.
+#[derive(Debug, Clone)]
+enum Kept {
+    Pages(Arc<Source>),
+    Attachment(Arc<AttachedFile>),
+}
+
+impl Kept {
+    fn size(&self) -> usize {
+        match self {
+            Kept::Pages(source) => {
+                source.bytes.len()
+                    + source
+                        .text_boxes
+                        .iter()
+                        .map(|text_box| text_box.model.subset.len())
+                        .sum::<usize>()
+            }
+            Kept::Attachment(file) => file.bytes.len(),
+        }
+    }
+}
+
+/// The files a document keeps.
 #[derive(Debug, Default)]
 pub struct Sources {
-    kept: Vec<(SourceId, Arc<Source>)>,
-    /// The number the next copy gets: never one that was used, so that a number never means two
-    /// files (an edit of the history may still name an old one).
+    kept: Vec<(u32, Kept)>,
+    /// The number the next file gets, whatever it is for: never one that was used, so that a
+    /// number never means two files (an edit of the history may still name an old one).
     next: u32,
 }
 
 /// The file an edit takes pages from, if it does.
-fn used_by(edit: &Edit) -> Option<SourceId> {
+fn pages_from(edit: &Edit) -> Option<SourceId> {
     match edit {
         Edit::InsertPages { source, .. } | Edit::ReplacePages { source, .. } => Some(*source),
         _ => None,
+    }
+}
+
+/// The number of the file an edit is made with, if it is made with one.
+fn used_by(edit: &Edit) -> Option<u32> {
+    match edit {
+        Edit::AddAttachment { file } => Some(file.0),
+        edit => pages_from(edit).map(|source| source.0),
     }
 }
 
@@ -61,10 +104,25 @@ impl Sources {
     }
 
     pub(crate) fn get(&self, id: SourceId) -> Option<&Arc<Source>> {
+        match self.find(id.0)? {
+            Kept::Pages(source) => Some(source),
+            Kept::Attachment(_) => None,
+        }
+    }
+
+    /// The name and the bytes of the file to attach `id`, for the worker.
+    pub fn attachment(&self, id: AttachmentFileId) -> Option<(String, Vec<u8>)> {
+        match self.find(id.0)? {
+            Kept::Attachment(file) => Some((file.name.clone(), file.bytes.clone())),
+            Kept::Pages(_) => None,
+        }
+    }
+
+    fn find(&self, id: u32) -> Option<&Kept> {
         self.kept
             .iter()
             .find(|(kept, _)| *kept == id)
-            .map(|(_, source)| source)
+            .map(|(_, file)| file)
     }
 
     /// Keeps `source` as a new file. First the files that no edit of `history` (those done and
@@ -76,22 +134,34 @@ impl Sources {
         source: Source,
         history: impl IntoIterator<Item = &'a Edit>,
     ) -> Result<SourceId, Full> {
-        let used: Vec<SourceId> = history.into_iter().filter_map(used_by).collect();
+        self.keep(Kept::Pages(Arc::new(source)), history)
+            .map(SourceId)
+    }
+
+    /// As [`Sources::add`], for a file to attach.
+    pub fn add_attachment<'a>(
+        &mut self,
+        file: AttachedFile,
+        history: impl IntoIterator<Item = &'a Edit>,
+    ) -> Result<AttachmentFileId, Full> {
+        self.keep(Kept::Attachment(Arc::new(file)), history)
+            .map(AttachmentFileId)
+    }
+
+    fn keep<'a>(
+        &mut self,
+        file: Kept,
+        history: impl IntoIterator<Item = &'a Edit>,
+    ) -> Result<u32, Full> {
+        let used: Vec<u32> = history.into_iter().filter_map(used_by).collect();
         self.kept.retain(|(id, _)| used.contains(id));
-        let size_of = |s: &Source| {
-            s.bytes.len()
-                + s.text_boxes
-                    .iter()
-                    .map(|tb| tb.model.subset.len())
-                    .sum::<usize>()
-        };
-        let bytes: usize = self.kept.iter().map(|(_, kept)| size_of(kept)).sum();
-        if self.kept.len() >= MAX_SOURCES || bytes + size_of(&source) > MAX_SOURCES_BYTES {
+        let bytes: usize = self.kept.iter().map(|(_, kept)| kept.size()).sum();
+        if self.kept.len() >= MAX_SOURCES || bytes + file.size() > MAX_SOURCES_BYTES {
             return Err(Full);
         }
-        let id = SourceId(self.next);
+        let id = self.next;
         self.next += 1;
-        self.kept.push((id, Arc::new(source)));
+        self.kept.push((id, file));
         Ok(id)
     }
 
@@ -102,7 +172,7 @@ impl Sources {
 
     #[cfg(test)]
     pub fn total_bytes(&self) -> usize {
-        self.kept.iter().map(|(_, s)| s.bytes.len()).sum()
+        self.kept.iter().map(|(_, kept)| kept.size()).sum()
     }
 
     /// What the files that `applied` (the edits the document has) took pages from had that is
@@ -112,7 +182,7 @@ impl Sources {
     pub fn security(&self, base: &SecurityReport, applied: &[Edit]) -> SecurityReport {
         let mut report = base.clone();
         let mut seen: Vec<SourceId> = Vec::new();
-        for id in applied.iter().filter_map(used_by) {
+        for id in applied.iter().filter_map(pages_from) {
             if seen.contains(&id) {
                 continue;
             }
@@ -257,6 +327,45 @@ mod tests {
         let history = [taking(a)];
         // The remaining room is big - 1, but we try to add big:
         assert_eq!(sources.add(file(big, 1, &[]), &history), Err(Full));
+    }
+
+    #[test]
+    fn a_file_to_attach_shares_the_room_and_is_never_one_to_take_pages_from() {
+        let attached = |len: usize| AttachedFile {
+            name: "data.csv".to_owned(),
+            bytes: vec![1; len],
+        };
+        let attaching = |file| Edit::AddAttachment { file };
+        let mut sources = Sources::default();
+        let pages = sources.add(file(10, 3, &[]), []).unwrap();
+        let data = sources
+            .add_attachment(attached(4), &[taking(pages)])
+            .unwrap();
+        assert_ne!(pages.0, data.0);
+        assert_eq!(
+            sources.attachment(data),
+            Some(("data.csv".to_owned(), vec![1; 4]))
+        );
+        // Neither is found under the other kind's number.
+        assert!(sources.get(SourceId(data.0)).is_none());
+        assert_eq!(sources.attachment(AttachmentFileId(pages.0)), None);
+        // It is kept while an edit attaches it, and says nothing in the banner.
+        let history = [taking(pages), attaching(data)];
+        let own = SecurityReport::default();
+        assert_eq!(sources.security(&own, &history), own);
+        let big = ipc_contract::limits::MAX_SOURCE_BYTES;
+        let next = sources.add_attachment(attached(big), &history).unwrap();
+        assert!(sources.attachment(data).is_some());
+        let history = [taking(pages), attaching(data), attaching(next)];
+        assert_eq!(sources.add(file(big, 1, &[]), &history), Err(Full));
+        assert_eq!(sources.add_attachment(attached(big), &history), Err(Full));
+        // Undone and replaced: its room is free again.
+        assert!(
+            sources
+                .add_attachment(attached(big), &[taking(pages)])
+                .is_ok()
+        );
+        assert!(sources.attachment(data).is_none());
     }
 
     #[test]

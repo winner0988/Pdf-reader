@@ -2,7 +2,9 @@
 // Attachments are listed with their genuine extensions, can be saved to disk,
 // receive the Mark of the Web (Zone.Identifier stream), and dangerous executable types
 // require confirmation before saving.
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+// A file is attached and an attachment deleted (B14-01): both can be undone, and the saved file has
+// the one byte for byte and nothing of the other.
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -88,5 +90,60 @@ test.describe("attachments", () => {
     const zoneContent = readFileSync(`${dest}:Zone.Identifier`, "utf-8");
     expect(zoneContent).toContain("[ZoneTransfer]");
     expect(zoneContent).toContain("ZoneId=3");
+  });
+
+  test("a file is attached, saved with the document and deleted again (B14-01)", async ({ launch }) => {
+    const file = path.join(folder, "report.pdf");
+    copyFileSync(corpus("benign/single-page.pdf"), file);
+    const bytes = Buffer.from(Array.from({ length: 5000 }, (_, index) => (index * 7) % 256));
+    const source = path.join(folder, "量測資料.csv");
+    writeFileSync(source, bytes);
+    const page = await launch(file);
+    await page.getByRole("tab", { name: strings.sidebar.attachmentsTab }).click();
+    await expect(page.getByText(t.empty)).toBeVisible();
+
+    // Nothing is chosen: nothing happens.
+    const add = page.getByRole("button", { name: t.add });
+    await add.click();
+    await answerFileDialog(page, "cancel");
+    await expect(add).toHaveAttribute("aria-disabled", "false");
+    await expect(page.getByText(t.empty)).toBeVisible();
+
+    await add.click();
+    await answerFileDialog(page, { path: source });
+    const items = page.getByTestId("attachment-item");
+    await expect(items).toHaveCount(1);
+    await expect(items).toContainText("量測資料.csv");
+    await expect(page.getByTestId("attachments-notice")).toHaveText(t.added("量測資料.csv"));
+    await expect(add).toBeFocused();
+    await page.keyboard.press("Control+z");
+    await expect(page.getByText(t.empty)).toBeVisible();
+    await expect(page.getByTestId("attachments-notice")).toHaveCount(0);
+    await page.keyboard.press("Control+y");
+    await expect(items).toHaveCount(1);
+
+    await page.keyboard.press("Control+s");
+    await expect(page.getByText(strings.saving.saved)).toBeVisible();
+    const withIt = readFileSync(file);
+    expect(withIt.includes(bytes)).toBe(true);
+    // Only the file and its name: not where it was.
+    expect(withIt.includes(path.basename(folder))).toBe(false);
+
+    // Out again, as it went in.
+    const copy = path.join(folder, "copy.csv");
+    await page.getByTestId("save-attachment-button").click();
+    await answerFileDialog(page, { path: copy });
+    await expect(page.getByTestId("attachments-notice")).toHaveText(t.saveSuccess);
+    expect(readFileSync(copy).equals(bytes)).toBe(true);
+
+    await page.getByRole("button", { name: t.deleteLabel("量測資料.csv") }).click();
+    const dialog = page.getByTestId("delete-attachment-dialog");
+    await expect(dialog).toContainText(t.deleteConfirm.message("量測資料.csv"));
+    await dialog.getByRole("button", { name: t.deleteConfirm.confirm }).click();
+    await expect(page.getByText(t.empty)).toBeVisible();
+    await expect(add).toBeFocused();
+    await page.keyboard.press("Control+s");
+    await expect.poll(() => readFileSync(file).includes(bytes)).toBe(false);
+    expect(readFileSync(file).includes("EmbeddedFile")).toBe(false);
   });
 });

@@ -3098,6 +3098,7 @@ export function ReaderShell({
               onOpenLink={openOutlineLink}
               pageEditing={pageEditing}
               outlineEditing={outlineEditing}
+              attachmentsEditing={outlineEditing}
               savePages={savePages}
               sensitive={document_.sensitive === true}
               isSensitive={document_.sensitive === true}

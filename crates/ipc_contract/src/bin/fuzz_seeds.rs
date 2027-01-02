@@ -968,6 +968,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 size: Some(1024),
                 description: Some("Meeting notes".to_owned()),
                 source: AttachmentSource::Document,
+                annotations: 2,
+                stays_in_file: true,
             }],
         },
         WorkerResponse::AttachmentWritten {
@@ -2659,6 +2661,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ..NewFieldProperties::default()
                     },
                 }],
+            },
+        },
+        WorkerRequest::Edit {
+            request,
+            doc,
+            edit: WorkerEdit::AddAttachment {
+                name: "data.csv".to_owned(),
+                bytes: b"a,b\n1,2\n".to_vec(),
+            },
+        },
+        WorkerRequest::Edit {
+            request,
+            doc,
+            edit: WorkerEdit::DeleteAttachment {
+                attachment: AttachmentId(7),
             },
         },
         WorkerRequest::Shutdown,

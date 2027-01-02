@@ -854,8 +854,8 @@ export const strings: Strings = {
     available: "The application closed unexpectedly with unsaved changes. Restore these changes?",
     stale: "The application closed with unsaved changes; the file was modified since and changes cannot be restored.",
     partial:
-      "The application closed with unsaved changes. Pages inserted from other files and subsequent changes cannot be restored; earlier changes can be restored. Restore?",
-    lost: "The application closed with unsaved changes. Those changes started with pages inserted from other files and cannot be restored.",
+      "The application closed with unsaved changes. Pages inserted from other files or attached files, and subsequent changes, cannot be restored; earlier changes can be restored. Restore?",
+    lost: "The application closed with unsaved changes. Those changes started with pages inserted from other files or an attached file and cannot be restored.",
     restore: "Restore changes",
     discard: "Discard changes",
     later: "Decide later",
@@ -2558,6 +2558,33 @@ export const strings: Strings = {
     },
     sensitiveWarning: "Saved files are not protected by sensitive document protections.",
     notMarked: "This file lacks \"Mark of the Web\"; Windows will not run additional checks before opening.",
+    add: "Attach file…",
+    added: (name: string) => `Attached "${name}"`,
+    delete: "Delete…",
+    deleteLabel: (name: string) => `Delete attachment "${name}"…`,
+    deleted: (name: string) => `Deleted attachment "${name}"`,
+    deleteConfirm: {
+      title: "Delete Attachment",
+      message: (name: string) => `Delete "${name}" from this document? You can undo this until you save.`,
+      onPages: (count: number) =>
+        count === 1
+          ? "Its icon on a page is removed too, with the replies to it."
+          : `Its ${count} icons on the pages are removed too, with the replies to them.`,
+      stays:
+        "This document has a signature or a signature field, so saving only adds changes to the end of the file: the attachment is no longer listed, but its content stays in the file.",
+      confirm: "Delete",
+      cancel: "Cancel",
+    },
+    editErrors: {
+      tooLarge: "This file is larger than 64 MB and was not attached.",
+      limitExceeded:
+        "Nothing was changed: there are too many attachments, or too many unsaved changes. Save the document and try again.",
+      corrupted:
+        "This cannot be changed: the list of attachments in this document is damaged, or the document also uses the file for something else. The document was not changed.",
+      unreadable: "Could not read this file. Make sure it exists and you have permission to open it.",
+      notAllowed: "The author of this document does not allow this action.",
+      other: "Could not change the attachments. The document was not changed. Please try again.",
+    },
   },
   annotationsList: {
     title: "Annotations",

@@ -274,6 +274,12 @@ pub struct UnlockSourceArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub struct SourceId(pub u32);
 
+/// A file the user chose to attach to an open document (B14-01, #1016), as the main process keeps
+/// it: named by `file` in `Edit::AddAttachment`. Not a [`SourceId`]: that one names a clean copy of
+/// a PDF, this one the bytes of a file nothing has looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+pub struct AttachmentFileId(pub u32);
+
 /// One source PDF held in the dedicated merge worker during a multi-file merge (B5-03, ADR 0032).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub struct MergeSourceId(pub u32);
@@ -1215,6 +1221,13 @@ pub enum Edit {
         page: u32,
         fields: Vec<crate::form_detection::NewField>,
     },
+    /// Attaches the file `file` (what `pick_attachment_file` kept of the file the user chose) to
+    /// the document, not to a page (B14-01, #1016). Its name comes from the main process; neither
+    /// its path nor its dates nor who attached it goes into the document.
+    AddAttachment { file: AttachmentFileId },
+    /// Removes attachment `attachment` everywhere the document has it: from the document's own
+    /// attachments, and with its annotation from every page (B14-01, #1016).
+    DeleteAttachment { attachment: AttachmentId },
 }
 
 impl Edit {
@@ -5330,6 +5343,21 @@ pub struct AttachmentInfo {
     pub source: AttachmentSource,
     /// Whether this attachment type is dangerous (executable, script, macro, etc.).
     pub is_dangerous: bool,
+    /// How many icons (file attachment annotations) on the pages have it: deleting it removes
+    /// them too, with the replies to them (B14-01).
+    pub annotations: u32,
+    /// Saving adds to the file, as for a signed document: a deleted attachment is no longer
+    /// listed, but its content stays in the file (B14-01).
+    pub stays_in_file: bool,
+}
+
+/// What `pick_attachment_file` tells of the file the user chose (B14-01, #1016): never its path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentFile {
+    pub file: AttachmentFileId,
+    /// The name it is attached under, cleaned as the names of a document's attachments are.
+    pub name: String,
 }
 
 /// The result of saving an attachment to disk (B3-20, ADR 0025).

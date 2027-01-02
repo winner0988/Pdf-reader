@@ -462,11 +462,17 @@ fn read(file: &Path, path: &Path) -> Option<(Stored, Read)> {
         && stored.edits.len() <= MAX_UNDO_EDITS as usize
         && stored.lost <= MAX_UNDO_EDITS
         && stored.edits.len() + stored.lost as usize <= MAX_UNDO_EDITS as usize
-        // The journal cannot keep another file: it never has an edit that takes its pages.
+        // The journal cannot keep another file: it never has an edit that takes its pages or
+        // attaches it.
         && stored
             .edits
             .iter()
-            .all(|edit| !matches!(edit, Edit::InsertPages { .. } | Edit::ReplacePages { .. }) && edit.validate().is_ok());
+            .all(|edit| {
+                !matches!(
+                    edit,
+                    Edit::InsertPages { .. } | Edit::ReplacePages { .. } | Edit::AddAttachment { .. }
+                ) && edit.validate().is_ok()
+            });
     if !valid {
         return None;
     }

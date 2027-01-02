@@ -155,6 +155,7 @@ pub fn run() {
             commands::get_remembered_passwords,
             commands::pick_pages_source,
             commands::unlock_pages_source,
+            commands::pick_attachment_file,
             commands::close_tab,
             commands::set_active_tab,
             commands::render_page,

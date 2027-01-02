@@ -11,14 +11,14 @@ use std::sync::OnceLock;
 
 use ipc_contract::form_detection::{FieldDetection, NewField};
 use ipc_contract::types::{
-    AnnotationId, AnnotationImportId, BookmarkId, CalloutLine, Certification, CropMargins, Edit,
-    EditableLinesPage, FieldBorderStyle, FieldColor, FieldFont, FieldId, FieldKind, FieldMaxLen,
-    FieldOption, FieldPropertiesPatch, FormDataImportId, HighlightColor, HighlightMark, InkColor,
-    InkWidth, LinkId, NewFieldKind, NewFieldProperties, NewLinkTarget, PageCorner, PageMarkPages,
-    PageMarkPosition, PageMarks, PageNumberFormat, PageNumberMark, Point, Quad, Rect, Restrictions,
-    Rgb, Rotation, SanitizeOptions, Shape, SourceId, StampImageId, StampName, SymbolKind,
-    TextAlign, TextBoxModelId, TextBoxStyle, TextMarkKind, Watermark, WatermarkContent,
-    WatermarkPages, WatermarkPlace,
+    AnnotationId, AnnotationImportId, AttachmentFileId, AttachmentId, BookmarkId, CalloutLine,
+    Certification, CropMargins, Edit, EditableLinesPage, FieldBorderStyle, FieldColor, FieldFont,
+    FieldId, FieldKind, FieldMaxLen, FieldOption, FieldPropertiesPatch, FormDataImportId,
+    HighlightColor, HighlightMark, InkColor, InkWidth, LinkId, NewFieldKind, NewFieldProperties,
+    NewLinkTarget, PageCorner, PageMarkPages, PageMarkPosition, PageMarks, PageNumberFormat,
+    PageNumberMark, Point, Quad, Rect, Restrictions, Rgb, Rotation, SanitizeOptions, Shape,
+    SourceId, StampImageId, StampName, SymbolKind, TextAlign, TextBoxModelId, TextBoxStyle,
+    TextMarkKind, Watermark, WatermarkContent, WatermarkPages, WatermarkPlace,
 };
 use ipc_contract::validate::Validate;
 use ipc_contract::worker::{
@@ -168,7 +168,7 @@ fuzz_target!(|data: &[u8]| {
     let mut applied_edits = Vec::new();
 
     for _ in 0..num_edits {
-        let kind = u.int_in_range(0..=50).unwrap_or(0);
+        let kind = u.int_in_range(0..=52).unwrap_or(0);
         let p = (u.int_in_range(0..=255).unwrap_or(0) as u32) % page_count;
 
         let edit = match kind {
@@ -923,6 +923,20 @@ fuzz_target!(|data: &[u8]| {
                     .collect();
                 Edit::AddFields { page: p, fields }
             }
+            49 => Edit::AddAttachment {
+                file: AttachmentFileId(1),
+            },
+            51 => {
+                // One the document has, when it has any: what is attached twice, in a damaged name
+                // tree or on a page is the document's.
+                let listed = document.list_attachments();
+                let pick = u.int_in_range(0..=255).unwrap_or(0) as usize;
+                let attachment = match listed.len() {
+                    0 => AttachmentId(1),
+                    count => listed[pick % count].id,
+                };
+                Edit::DeleteAttachment { attachment }
+            }
             _ => {
                 let mut ids: Vec<FieldId> = document
                     .page_fields(p)
@@ -1005,6 +1019,7 @@ fuzz_target!(|data: &[u8]| {
                         .collect(),
                 )
             },
+            |_file_id| Some(("fuzz 附件.bin".to_owned(), stamp_png.to_vec())),
         ) {
             Ok(w) => w,
             Err(_) => continue,
